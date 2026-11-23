@@ -1,0 +1,115 @@
+---
+title: "Sintaxe e léxico"
+description: "Comentários, literais, identificadores e ponto e vírgula."
+---
+
+Arquivos-fonte usam a extensão `.tsv` e são UTF-8. Colunas nos diagnósticos contam
+caracteres, não bytes.
+
+## Comentários
+
+```typescript
+// comentário de linha
+/* comentário de bloco, não aninha */
+```
+
+## Declarações de variável
+
+```typescript
+let contador = 0               // tipo inferido: number
+let nome: string = "ana"       // anotação opcional
+const limite = 10              // const não pode ser reatribuída
+```
+
+Toda variável precisa de inicializador, porque não existe `undefined` para usar como valor
+padrão. `var` não existe.
+
+## Literais numéricos
+
+Todo literal numérico é `number` (float64). `1` e `1.0` são o mesmo valor.
+
+```typescript
+10      1.5     .5      1e9     1E-3
+0xFF    0o17    0b1010
+1_000_000   0xFF_FF          // _ entre dígitos
+```
+
+Literais `bigint` terminam em `n` (`123n`, `0xFFn`) e precisam ser inteiros: `1.5n` é erro.
+O lexer e o parser já aceitam, mas o valor só fica disponível na [etapa 8](/roadmap).
+
+## Strings
+
+Aspas simples e duplas são equivalentes. Uma string não pode atravessar uma quebra de linha.
+
+```typescript
+"olá"   'olá'   "linha\nnova"   "é"   "\u{1F600}"   "\x41"
+```
+
+Escapes válidos (qualquer outro é erro):
+
+```text
+\"  \'  \`  \\  \/  \$  \n  \t  \r  \b  \f  \v  \0
+\xHH   \uHHHH   \u{H...}
+```
+
+## Template strings
+
+```typescript
+const n = 3
+console.log(`n = ${n}, dobro = ${n * 2}`)
+console.log(`aninhado: ${`[${n}]`}`)
+console.log(`várias
+linhas`)
+```
+
+Templates podem ocupar várias linhas (CRLF vira LF). Uma `\` antes da quebra de linha
+continua a linha sem inseri-la. Para escrever `${` literalmente, use `\${`.
+
+Uma substituição `${x}` aceita qualquer primitivo (`string`, `number`, `i32`, `i64`,
+`boolean`, `null`) e o converte como o `console.log` faria. É a **única** conversão
+implícita da linguagem; `void` é recusado. Veja [Tipos](/language/types#sem-coercao-implicita).
+
+## Ponto e vírgula
+
+O `;` é opcional, com uma regra mais restrita e previsível que o ASI do JavaScript. Um
+comando pode terminar sem `;` quando o próximo token:
+
+1. está numa linha seguinte, ou
+2. é `}`, ou
+3. é o fim do arquivo.
+
+```typescript
+let x = 1
+x += 2
+if (x > 2) { console.log(x) }
+```
+
+<Warning>
+  Como no JavaScript, `return` seguido de quebra de linha retorna **sem valor**:
+
+  ```typescript
+  return
+    x + 1   // não é o valor de retorno
+  ```
+</Warning>
+
+Uma expressão incompleta continua na linha seguinte: `let x = 1 +` e `2` na próxima linha
+formam `1 + 2`. O cabeçalho do `for` mantém seus próprios `;`.
+
+## Palavras reservadas e construções recusadas
+
+Algumas palavras não viram identificadores. O compilador explica por quê, em vez de
+reclamar de uma "variável indefinida":
+
+| Fonte | Diagnóstico |
+|---|---|
+| `undefined` | `there is no 'undefined' in TSX-VM; use 'null'` |
+| `any` | `'any' is not available; use a union, a generic, or 'never'` |
+| `var` | `'var' is not available; use 'let' or 'const'` |
+| `typeof` | `'typeof' is not available; types are static` |
+| `eval` | `'eval' is not available; there is no runtime compiler` |
+| `==` | `use '===' instead of '=='; TSX-VM has no loose equality` |
+| `class`, `new`, `this`, `enum`, `interface`, `switch` | `... not available yet (stage 9)` |
+| `try`, `catch`, `throw`, `finally` | `... not available yet (stage 10)` |
+| `async`, `await` | `... not available yet (stage 12)` |
+| `import`, `export` | `... not available yet (stage 13)` |

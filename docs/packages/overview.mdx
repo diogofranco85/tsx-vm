@@ -1,0 +1,50 @@
+---
+title: "Visão geral dos pacotes"
+description: "Como o toolchain se divide em pacotes Go e o que cada um faz."
+---
+
+O módulo Go é `github.com/diogofranco85/tsx-vm` e exige Go 1.21. Ele não tem dependências
+externas: só a biblioteca padrão.
+
+```mermaid
+flowchart LR
+  src[".tsv"] --> compiler
+  subgraph compiler["compiler"]
+    direction LR
+    L[Tokenize] --> P[Parse] --> C[Check] --> G[Compile]
+  end
+  compiler -- "*vm.Program" --> vmpkg
+  compiler -- "Marshal" --> tsvc[".tsvc"]
+  tsvc -- "Unmarshal" --> vmpkg["vm (Run)"]
+```
+
+| Pacote | Caminho | Papel |
+|---|---|---|
+| [`cli`](/packages/cli) | `cli/` | o binário `tsv`: comandos `run`, `build` e `disasm` |
+| [`compiler`](/packages/compiler) | `compiler/` | lexer, parser, AST, type checker e codegen |
+| [`vm`](/packages/vm) | `vm/` | formato do programa, serialização, disassembler, interpretador e nativos |
+| `stdlib` | `stdlib/` | declarações `.d.tsv` dos nativos (não é pacote Go) |
+| `spec` | `spec/` | fonte da verdade: gramática, tipos, [bytecode](/packages/bytecode) e concorrência |
+
+## A fronteira entre compilador e VM
+
+O `compiler` importa o `vm` só para montar um `*vm.Program`, e o `vm` não importa o
+`compiler`. O contrato entre os dois é o [formato `.tsvc`](/packages/bytecode): qualquer
+outra implementação que leia esse arquivo consegue rodar programas TSX-VM.
+
+<Warning>
+  Mudar opcodes ou o formato do arquivo exige atualizar, no mesmo commit, `spec/bytecode.md`,
+  o serializador (`vm/program.go`), o disassembler (`vm/disasm.go`) e os testes.
+</Warning>
+
+## Testes
+
+```bash
+make test     # go test ./... -count=1
+make check    # gofmt + go vet + testes
+```
+
+Cada fase tem testes próprios (`lexer_test.go`, `parser_test.go`, `check_test.go`,
+`codegen_test.go`, `machine_test.go`), e `cli/e2e_test.go` compila o binário de verdade e
+compara a saída dos programas de `examples/`. Os testes de erro verificam a mensagem e a
+posição (linha e coluna).

@@ -1,0 +1,447 @@
+package compiler
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/diogofranco85/tsx-vm/vm"
+)
+
+func buildOK(t *testing.T, src string) *vm.Program {
+	t.Helper()
+	p, err := Build(src, "a.tsv")
+	if err != nil {
+		t.Fatalf("Build failed:\n%s\n%v", src, err)
+	}
+	return p
+}
+
+// mnemonics lists the opcode names of a function, so tests assert on the shape
+// of the emitted code without hardcoding byte offsets.
+func mnemonics(f *vm.Function) []string {
+	var out []string
+	for pc := 0; pc < len(f.Code); {
+		op := vm.Opcode(f.Code[pc])
+		n, known := op.OperandBytes()
+		if !known {
+			out = append(out, "?")
+			break
+		}
+		out = append(out, op.Name())
+		pc += 1 + n
+	}
+	return out
+}
+
+func codeOf(t *testing.T, src string) string {
+	t.Helper()
+	p := buildOK(t, inMain(src))
+	return strings.Join(mnemonics(fnNamed(t, p, "main")), " ")
+}
+
+func fnNamed(t *testing.T, p *vm.Program, name string) *vm.Function {
+	t.Helper()
+	for _, f := range p.Functions {
+		if f.Name == name {
+			return f
+		}
+	}
+	t.Fatalf("function %q not in program", name)
+	return nil
+}
+
+// TestNumberOperatorsEmitNumOpcodes: with `number` as the only inferred
+// numeric type, every arithmetic literal expression lands on the _NUM family.
+// This is the codegen half of the v1-to-v2 change.
+func TestNumberOperatorsEmitNumOpcodes(t *testing.T) {
+	cases := []struct{ body, want string }{
+		{`const a = 1; const b = 2; console.log(a + b);`, "ADD_NUM"},
+		{`const a = 1; const b = 2; console.log(a - b);`, "SUB_NUM"},
+		{`const a = 1; const b = 2; console.log(a * b);`, "MUL_NUM"},
+		{`const a = 1; const b = 2; console.log(a / b);`, "DIV_NUM"},
+		{`const a = 1; const b = 2; console.log(a % b);`, "REM_NUM"},
+		{`const a = 1; console.log(-a);`, "NEG_NUM"},
+		{`const a = 1; const b = 2; console.log(a === b);`, "EQ_NUM"},
+		{`const a = 1; const b = 2; console.log(a !== b);`, "NE_NUM"},
+		{`const a = 1; const b = 2; console.log(a < b);`, "LT_NUM"},
+		{`const a = 1; const b = 2; console.log(a <= b);`, "LE_NUM"},
+		{`const a = 1; const b = 2; console.log(a > b);`, "GT_NUM"},
+		{`const a = 1; const b = 2; console.log(a >= b);`, "GE_NUM"},
+
+		// A decimal literal is the same type as an integral one, so it picks
+		// the same opcode. In v1 these were ADD_INT and ADD_FLOAT.
+		{`const a = 1.5; const b = 2.5; console.log(a + b);`, "ADD_NUM"},
+	}
+	for _, c := range cases {
+		if got := codeOf(t, c.body); !strings.Contains(got, c.want) {
+			t.Errorf("%s\n  emitted %s\n  want it to contain %s", c.body, got, c.want)
+		}
+	}
+}
+
+func TestStringAndBoolOpcodes(t *testing.T) {
+	cases := []struct{ body, want string }{
+		{`const a = "x"; const b = "y"; console.log(a + b);`, "CONCAT_STR"},
+		{`const a = "x"; const b = "y"; console.log(a === b);`, "EQ_STR"},
+		{`const a = "x"; const b = "y"; console.log(a !== b);`, "NE_STR"},
+		{`const a = true; const b = false; console.log(a === b);`, "EQ_BOOL"},
+		{`const a = true; console.log(!a);`, "NOT"},
+	}
+	for _, c := range cases {
+		if got := codeOf(t, c.body); !strings.Contains(got, c.want) {
+			t.Errorf("%s\n  emitted %s\n  want it to contain %s", c.body, got, c.want)
+		}
+	}
+}
+
+func TestExponentAndTemplateCode(t *testing.T) {
+	cases := []struct{ body, want string }{
+		{`let a = 2; console.log(a ** a);`, "LOAD_LOCAL LOAD_LOCAL POW_NUM"},
+		{`let a = 2; a **= 3;`, "LOAD_LOCAL PUSH_CONST POW_NUM STORE_LOCAL"},
+		// Strings skip TO_STR; empty chunks are not pushed.
+		{"let s = \"x\"; console.log(`${s}`);", "LOAD_LOCAL CALL_NATIVE"},
+		{"let n = 1; console.log(`a${n}`);", "PUSH_CONST LOAD_LOCAL TO_STR CONCAT_STR CALL_NATIVE"},
+		{"console.log(``);", "PUSH_CONST CALL_NATIVE"},
+	}
+	for _, c := range cases {
+		if got := codeOf(t, c.body); !strings.Contains(got, c.want) {
+			t.Errorf("%s\n  emitted %s\n  want it to contain %s", c.body, got, c.want)
+		}
+	}
+}
+
+// TestNullComparisonIsOneInstruction: EQ_NULL takes one operand, so comparing
+// against null must not push the literal. Getting this wrong silently drops an
+// argument, which is how it was caught.
+func TestNullComparisonIsOneInstruction(t *testing.T) {
+	for _, body := range []string{
+		`const a = null; console.log(a === null);`,
+		`const a = null; console.log(null === a);`,
+	} {
+		got := codeOf(t, body)
+		if !strings.Contains(got, "EQ_NULL") {
+			t.Errorf("%s emitted %s, want EQ_NULL", body, got)
+		}
+		// Two PUSH_NULLs would mean the literal was evaluated as an operand.
+		if strings.Count(got, "PUSH_NULL") > 1 {
+			t.Errorf("%s pushes null twice: %s", body, got)
+		}
+	}
+
+	if got := codeOf(t, `const a = null; console.log(a !== null);`); !strings.Contains(got, "NE_NULL") {
+		t.Errorf("emitted %s, want NE_NULL", got)
+	}
+}
+
+func TestConstantPoolDeduplicates(t *testing.T) {
+	p := buildOK(t, inMain(`console.log(1, 1, 1, "a", "a", 2.5, 2.5);`))
+	if len(p.Constants) != 3 {
+		t.Errorf("pool has %d constants, want 3 (1, \"a\", 2.5): %+v", len(p.Constants), p.Constants)
+	}
+}
+
+// TestIntegralAndDecimalLiteralsShareAPoolSlot: 1 and 1.0 are the same
+// `number`, so they must intern to one entry. In v1 they were distinct.
+func TestIntegralAndDecimalLiteralsShareAPoolSlot(t *testing.T) {
+	p := buildOK(t, inMain(`console.log(1); console.log(1.0);`))
+	if len(p.Constants) != 1 {
+		t.Errorf("pool = %+v, want a single number 1", p.Constants)
+	}
+	if p.Constants[0].Kind != vm.ConstNumber {
+		t.Errorf("constant kind = %v, want number", p.Constants[0].Kind)
+	}
+}
+
+func TestLiteralsThatNeedNoPoolEntry(t *testing.T) {
+	// Booleans and null have dedicated opcodes, so they never enter the pool.
+	p := buildOK(t, inMain(`console.log(true, false, null);`))
+	got := strings.Join(mnemonics(fnNamed(t, p, "main")), " ")
+	for _, want := range []string{"PUSH_TRUE", "PUSH_FALSE", "PUSH_NULL"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("emitted %s, want %s", got, want)
+		}
+	}
+	if len(p.Constants) != 0 {
+		t.Errorf("these literals should not enter the pool: %+v", p.Constants)
+	}
+}
+
+func TestNegativeLiteralFoldsIntoTheConstant(t *testing.T) {
+	// -5 should be one constant, not a constant plus NEG_NUM.
+	got := codeOf(t, `console.log(-5);`)
+	if strings.Contains(got, "NEG_NUM") {
+		t.Errorf("emitted %s, want the negation folded into the literal", got)
+	}
+}
+
+func TestShortCircuitEmitsJumps(t *testing.T) {
+	and := codeOf(t, `const a = true; const b = false; console.log(a && b);`)
+	if !strings.Contains(and, "JUMP_IF_FALSE") {
+		t.Errorf("&& emitted %s, want JUMP_IF_FALSE", and)
+	}
+	or := codeOf(t, `const a = true; const b = false; console.log(a || b);`)
+	if !strings.Contains(or, "JUMP_IF_TRUE") {
+		t.Errorf("|| emitted %s, want JUMP_IF_TRUE", or)
+	}
+}
+
+// TestBuiltinsCompileToCallNative: console.log is a native, not an opcode, so
+// the standard library can grow in the host without new instructions.
+func TestBuiltinsCompileToCallNative(t *testing.T) {
+	p := buildOK(t, inMain(`console.log("hi");`))
+	if got := strings.Join(mnemonics(fnNamed(t, p, "main")), " "); !strings.Contains(got, "CALL_NATIVE") {
+		t.Errorf("emitted %s, want CALL_NATIVE", got)
+	}
+	if len(p.Natives) != 1 || p.Natives[0].Name != "console.log" {
+		t.Errorf("native table = %+v", p.Natives)
+	}
+	if p.Natives[0].ArgCount != 1 {
+		t.Errorf("arg count = %d, want 1", p.Natives[0].ArgCount)
+	}
+}
+
+func TestVariadicNativeInternsPerArity(t *testing.T) {
+	// console.log is variadic, so each call shape is its own table entry; the
+	// VM needs the arity to know how many operands to take.
+	p := buildOK(t, inMain(`console.log(1); console.log(1, 2); console.log(1, 2, 3);`))
+	if len(p.Natives) != 3 {
+		t.Fatalf("native table = %+v, want one entry per arity", p.Natives)
+	}
+	seen := map[uint8]bool{}
+	for _, n := range p.Natives {
+		if n.Name != "console.log" {
+			t.Errorf("unexpected native %q", n.Name)
+		}
+		seen[n.ArgCount] = true
+	}
+	for _, argc := range []uint8{1, 2, 3} {
+		if !seen[argc] {
+			t.Errorf("no entry for %d arguments", argc)
+		}
+	}
+
+	// Repeating a shape must reuse its entry.
+	p = buildOK(t, inMain(`console.log(1); console.log(2);`))
+	if len(p.Natives) != 1 {
+		t.Errorf("identical call shapes were not shared: %+v", p.Natives)
+	}
+}
+
+func TestVoidCallLeavesNothingToPop(t *testing.T) {
+	p := buildOK(t, `function f(): void { }
+function main(): void { f(); }`)
+	for _, op := range mnemonics(fnNamed(t, p, "main")) {
+		if op == "POP" {
+			t.Errorf("a void call should not be popped: %v", mnemonics(fnNamed(t, p, "main")))
+		}
+	}
+}
+
+func TestNonVoidCallAsStatementIsPopped(t *testing.T) {
+	p := buildOK(t, `function f(): number { return 1; }
+function main(): void { f(); }`)
+	got := strings.Join(mnemonics(fnNamed(t, p, "main")), " ")
+	if !strings.Contains(got, "CALL POP") {
+		t.Errorf("emitted %s, want the discarded result to be popped", got)
+	}
+}
+
+func TestAssignmentStatementSkipsTheReload(t *testing.T) {
+	// As an expression, assignment leaves its value on the stack; as a
+	// statement nobody reads it, and `i = i + 1` is in every for loop.
+	stmt := codeOf(t, `let i = 0; i = i + 1;`)
+	if strings.Contains(stmt, "STORE_LOCAL LOAD_LOCAL POP") {
+		t.Errorf("assignment statement still reloads and pops: %s", stmt)
+	}
+
+	// Nested in an expression, the value is still produced.
+	nested := codeOf(t, `let i = 0; console.log(i = 5);`)
+	if !strings.Contains(nested, "STORE_LOCAL LOAD_LOCAL") {
+		t.Errorf("nested assignment lost its value: %s", nested)
+	}
+}
+
+func TestMaxStackIsTracked(t *testing.T) {
+	p := buildOK(t, inMain(`console.log(1 + 2 * 3 - 4);`))
+	f := fnNamed(t, p, "main")
+	if f.MaxStack < 2 {
+		t.Errorf("maxStack = %d, too small for a nested expression", f.MaxStack)
+	}
+	// An exact bound matters: the VM preallocates frames from it.
+	if f.MaxStack > 8 {
+		t.Errorf("maxStack = %d, suspiciously loose", f.MaxStack)
+	}
+}
+
+func TestParamsOccupyLeadingSlots(t *testing.T) {
+	p := buildOK(t, `function f(a: number, b: number): number { const c = a; return c + b; }
+function main(): void { console.log(f(1, 2)); }`)
+	f := fnNamed(t, p, "f")
+	if f.ParamCount != 2 {
+		t.Errorf("paramCount = %d, want 2", f.ParamCount)
+	}
+	if f.LocalCount != 3 {
+		t.Errorf("localCount = %d, want 3", f.LocalCount)
+	}
+}
+
+func TestLineTableIsOrderedAndUseful(t *testing.T) {
+	p := buildOK(t, `function main(): void {
+  console.log(1);
+  console.log(2);
+  console.log(3);
+}`)
+	f := fnNamed(t, p, "main")
+	if len(f.Lines) < 3 {
+		t.Fatalf("line table has %d entries, want at least 3: %+v", len(f.Lines), f.Lines)
+	}
+	for i := 1; i < len(f.Lines); i++ {
+		if f.Lines[i].Offset < f.Lines[i-1].Offset {
+			t.Errorf("line table is not sorted by offset: %+v", f.Lines)
+		}
+	}
+	// LineAt is what stack traces use, so check it resolves a real offset.
+	if got := f.LineAt(0); got != 2 {
+		t.Errorf("LineAt(0) = %d, want 2", got)
+	}
+}
+
+func TestDebugInfoFlagIsSet(t *testing.T) {
+	// Line tables are emitted, so the flag has to say so or a reader cannot
+	// know whether a trace is possible.
+	p := buildOK(t, inMain(`console.log(1);`))
+	if p.Flags&vm.FlagDebugInfo == 0 {
+		t.Error("FlagDebugInfo is not set despite line tables being present")
+	}
+}
+
+func TestTypeTableReservesIndexZero(t *testing.T) {
+	// A zero type index means "no type", which is how an exception handler
+	// says it catches everything.
+	p := buildOK(t, inMain(`console.log(1);`))
+	if len(p.Types) < 1 {
+		t.Fatal("type table is empty; index 0 must be reserved")
+	}
+	if p.Types[0].Name != "<none>" {
+		t.Errorf("type 0 = %q, want the reserved placeholder", p.Types[0].Name)
+	}
+}
+
+func TestEntryIndexPointsAtMain(t *testing.T) {
+	p := buildOK(t, `function a(): void { }
+function main(): void { a(); }`)
+	if p.Functions[p.Entry].Name != "main" {
+		t.Errorf("entry is %q, want main", p.Functions[p.Entry].Name)
+	}
+}
+
+func TestEveryFunctionEndsWithAReturn(t *testing.T) {
+	p := buildOK(t, `function f(): number { return 1; }
+function g(): void { console.log(1); }
+function main(): void { console.log(f()); g(); }`)
+	for _, f := range p.Functions {
+		ops := mnemonics(f)
+		last := ops[len(ops)-1]
+		if last != "RET" && last != "RET_VAL" {
+			t.Errorf("function %q ends with %s, want a return", f.Name, last)
+		}
+	}
+}
+
+func TestRoundTripThroughBytecode(t *testing.T) {
+	// Marshal and Unmarshal must agree, or `tsv build` output is unusable.
+	src, err := os.ReadFile("../examples/fib.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := Build(string(src), "fib.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := original.Marshal()
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	reloaded, err := vm.Unmarshal(image)
+	if err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if original.Disassemble() != reloaded.Disassemble() {
+		t.Error("round trip changed the program")
+	}
+	again, err := reloaded.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(image) != string(again) {
+		t.Error("marshal is not stable across a round trip")
+	}
+}
+
+// TestCompiledExamplesValidate: Unmarshal re-validates opcodes, indices, jump
+// targets and stages, so a round trip proves codegen emits bytecode this VM
+// can actually run.
+func TestCompiledExamplesValidate(t *testing.T) {
+	files, err := os.ReadDir("../examples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, e := range files {
+		if !strings.HasSuffix(e.Name(), ".tsv") {
+			continue
+		}
+		found++
+		src, err := os.ReadFile("../examples/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Build(string(src), e.Name())
+		if err != nil {
+			t.Fatalf("%s: build: %v", e.Name(), err)
+		}
+		image, err := p.Marshal()
+		if err != nil {
+			t.Fatalf("%s: marshal: %v", e.Name(), err)
+		}
+		if _, err := vm.Unmarshal(image); err != nil {
+			t.Fatalf("%s: emitted invalid bytecode: %v", e.Name(), err)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no examples found")
+	}
+}
+
+// TestNoOpcodeFromAFutureStageIsEmitted: the compiler must not emit an
+// instruction the VM cannot run yet, which the loader also enforces.
+func TestNoOpcodeFromAFutureStageIsEmitted(t *testing.T) {
+	files, err := os.ReadDir("../examples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range files {
+		if !strings.HasSuffix(e.Name(), ".tsv") {
+			continue
+		}
+		src, err := os.ReadFile("../examples/" + e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Build(string(src), e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p.Functions {
+			for _, name := range mnemonics(f) {
+				for _, op := range vm.Opcodes() {
+					if op.Name() == name && op.Stage() > vm.StageCore {
+						t.Errorf("%s: function %q emits %s, which is stage %d",
+							e.Name(), f.Name, name, op.Stage())
+					}
+				}
+			}
+		}
+	}
+}

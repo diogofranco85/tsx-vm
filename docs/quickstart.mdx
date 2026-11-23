@@ -1,0 +1,61 @@
+---
+title: "Primeiros passos"
+description: "Compile o toolchain e rode um programa .tsv."
+---
+
+## Requisitos
+
+- Go **1.21** ou mais novo. O build usa `GOTOOLCHAIN=local`, então nunca baixa outro toolchain.
+
+## Compilar o toolchain
+
+Compilador e VM ficam num único binário, `bin/tsv`.
+
+```bash
+make build
+```
+
+<Warning>
+  Rode `make build` de novo sempre que mudar código em `compiler/` ou `vm/`. Um `bin/tsv`
+  antigo continua com o comportamento antigo, e o erro parece um bug da linguagem.
+</Warning>
+
+## Primeiro programa
+
+Todo programa precisa de uma função `main(): void`, que é o ponto de entrada. Por
+enquanto, o nível superior do arquivo só aceita declarações de função.
+
+```typescript hello.tsv
+function main(): void {
+  const name = "mundo"
+  console.log(`olá, ${name}`)
+}
+```
+
+```bash
+./bin/tsv run hello.tsv
+# olá, mundo
+```
+
+## Compilar para bytecode
+
+```bash
+./bin/tsv build hello.tsv        # gera hello.tsvc
+./bin/tsv run hello.tsvc         # executa o bytecode sem recompilar
+./bin/tsv disasm hello.tsvc      # mostra o bytecode legível
+```
+
+## Comandos do repositório
+
+| Comando | O que faz |
+|---|---|
+| `make build` | compila `bin/tsv` |
+| `make test` | `go test ./...` |
+| `make check` | `gofmt`, `go vet` e testes |
+| `make examples` | roda todos os programas de `examples/` |
+| `make docs` | abre esta documentação localmente (Mintlify) |
+| `make clean` | apaga `bin/` e os `.tsvc` gerados |
+
+Os exemplos em [`examples/`](https://github.com/diogofranco85/tsx-vm/tree/main/examples)
+(`fib`, `factorial`, `fizzbuzz`, `loops`, `operators`) também são testes e2e: a saída de
+cada um é comparada em `cli/e2e_test.go`.

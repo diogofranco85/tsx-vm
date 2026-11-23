@@ -1,0 +1,43 @@
+---
+title: "console"
+description: "Saída padrão e de erro."
+---
+
+```typescript
+console.log(...args: printable[]): void
+console.error(...args: printable[]): void
+console.warn(...args: printable[]): void
+```
+
+`console.log` escreve na saída padrão; `console.error` e `console.warn` escrevem na saída de
+erro. Os três recebem um ou mais argumentos de qualquer tipo imprimível (todo tipo que não é
+`void`), separam os valores com espaço e terminam com uma quebra de linha.
+
+```typescript
+console.log("fib", 10, "=", 55)        // fib 10 = 55
+console.log(0.1 + 0.2)                 // 0.30000000000000004
+console.log(2 ** 53)                   // 9007199254740992
+console.log(1 / 0, 0 / 0)              // Infinity NaN
+console.log(true, null)                // true null
+console.error("falhou")                // vai para stderr
+```
+
+## Formatação de valores
+
+| Tipo | Saída |
+|---|---|
+| `number` | o decimal mais curto que preserva o valor, como no JS; `Infinity`, `-Infinity`, `NaN` |
+| `i32`, `i64` | decimal |
+| `boolean` | `true` / `false` |
+| `string` | o texto, sem aspas |
+| `null` | `null` |
+
+Um `number` inteiro sai sem ponto decimal (`4 / 2` imprime `2`). Expoentes de -6 a 20 saem
+como dígitos normais; fora dessa faixa entra a notação exponencial (`1e+21`).
+
+## Erros
+
+- Sem argumentos: `"console.log" expects at least one argument`.
+- Um argumento `void`, como o resultado de outra chamada a `console.log`, é recusado.
+- `console` ainda não é um objeto: `console.log` é um nome embutido. `const c = console` e
+  `console.table` são recusados até o acesso a membros chegar, na etapa 9.

@@ -1,0 +1,94 @@
+---
+title: "vm"
+description: "Formato do programa, carregamento, interpretador e nativos."
+---
+
+```go
+import "github.com/diogofranco85/tsx-vm/vm"
+```
+
+O pacote `vm` não depende do compilador. Ele só conhece o [formato do bytecode](/packages/bytecode).
+
+## Executar
+
+```go
+data, _ := os.ReadFile("fib.tsvc")
+prog, err := vm.Unmarshal(data)   // valida antes de qualquer execução
+if err != nil {
+    return err
+}
+return vm.Run(prog, os.Stdout, os.Stderr)
+```
+
+| Função | Uso |
+|---|---|
+| `Run(p, out, errOut) error` | carrega e executa; esvazia o buffer de saída mesmo após um trap |
+| `New(p, out, errOut) (*Machine, error)` | resolve os nativos; falha se algum não existir |
+| `(*Machine).Run() error` | executa o ponto de entrada |
+
+## Programa
+
+| Tipo | Conteúdo |
+|---|---|
+| `Program` | `Entry`, `Flags`, `Constants`, `Types`, `Functions`, `Natives` |
+| `Function` | parâmetros, locais, pilha máxima, código, handlers e tabela de linhas; `LineAt(pc)` |
+| `Constant` | `Kind` (`ConstNumber`, `ConstI32`, `ConstI64`, `ConstString`, `ConstBigint`) e o valor |
+| `NativeRef` | `Name`, `ArgCount`, `IsAsync` |
+
+| Método | Uso |
+|---|---|
+| `(*Program).Marshal() ([]byte, error)` | serializa para `.tsvc` |
+| `Unmarshal([]byte) (*Program, error)` | lê e valida um `.tsvc` |
+| `(*Program).Disassemble() string` | texto do `tsv disasm` |
+
+## Interpretador
+
+- O loop é **não recursivo**: uma chamada empilha um frame na heap da VM e continua no
+  mesmo loop. A pilha do Go nunca cresce com a recursão do programa.
+- O limite é de `MaxFrames` (10.000) frames. Passando disso, a VM para com
+  `call stack overflow`.
+- Como o bytecode é tipado, nenhuma instrução olha uma tag de tipo em tempo de execução.
+
+Representação dos valores (`Value`):
+
+| Tipo | Go |
+|---|---|
+| `number` | `float64` |
+| `i32` / `i64` | `int32` / `int64` |
+| `boolean` | `bool` |
+| `string` | `string` |
+| `null` | `nil` |
+
+## Traps
+
+Um erro de execução é um `*vm.Trap`, com `Detail` e `Frames []TraceEntry{Function, Line}`.
+A linha de cada frame vem da tabela de linhas da função.
+
+```text
+runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
+	at f (line 1)
+	at f (line 1)
+	...
+	at main (line 2)
+```
+
+Outros traps já implementados: divisão e resto inteiros por zero, conversões fora da faixa
+(`NUM_TO_I32`...) e opcodes de etapas futuras (`opcode LT_STR is not implemented by this VM`).
+
+## Opcodes e etapas
+
+A tabela completa de opcodes existe desde o início, para que os valores dos bytes nunca
+mudem. Cada opcode tem uma `Stage`, a etapa em que fica utilizável: `StageCore` (6),
+`StageStdlib` (8), `StageObjects` (9), `StageExceptions` (10) e `StageAsync` (12).
+`Opcodes()`, `Name()` e `OperandBytes()` permitem percorrer e inspecionar a tabela.
+
+## Nativos
+
+```go
+type NativeFunc func(m *Machine, args []Value) (Value, error)
+```
+
+Os nativos ficam registrados por nome em `vm/native.go`. Um nativo escreve com `m.Print` e
+`m.PrintErr` (este esvazia o stdout antes, para manter a ordem). `NativeNames()` e
+`HasNative(name)` consultam o registro, e cada nativo precisa ter a assinatura declarada em
+`stdlib/*.d.tsv`.

@@ -1,0 +1,15 @@
+// console.d.tsv — declarations for the console natives.
+//
+// A .d.tsv file declares the signature of a host native for the type checker.
+// The name after `native` is the key the VM resolves in its native registry
+// (vm/native.go), so this file and that table must agree; stdlib_test.go
+// verifies it.
+//
+// `...args` marks a variadic native. `printable` is the set of types that can
+// be rendered, which is every non-void type.
+
+declare namespace console {
+  native "console.log"   function log(...args: printable[]): void;
+  native "console.error" function error(...args: printable[]): void;
+  native "console.warn"  function warn(...args: printable[]): void;
+}

@@ -1,0 +1,641 @@
+package vm
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+)
+
+// Constant is one constant pool entry. Only the field matching Kind is valid.
+type Constant struct {
+	Kind ConstKind
+	Num  float64
+	I32  int32
+	I64  int64
+	Str  string
+}
+
+// Line maps a code offset to a source line.
+type Line struct {
+	Offset uint32
+	Line   uint32
+}
+
+// Upvalue describes how a closure captures one variable.
+type Upvalue struct {
+	// FromLocal selects the enclosing frame's local slot; otherwise the
+	// enclosing function's upvalue at Index.
+	FromLocal bool
+	Index     uint16
+}
+
+// Handler is one exception handler: the protected range, where to resume, and
+// which type it catches. TypeIndex 0 catches everything, which is how a
+// `finally` block is represented.
+type Handler struct {
+	StartPC   uint32
+	EndPC     uint32
+	HandlerPC uint32
+	TypeIndex uint32
+}
+
+// Field is one object field. Repr tells the garbage collector whether the slot
+// holds a pointer, without consulting any type information at runtime.
+type Field struct {
+	Name string
+	Slot uint16
+	Repr Repr
+}
+
+// Method is one vtable slot. FuncIndex 0 means abstract.
+type Method struct {
+	Name      string
+	Slot      uint16
+	FuncIndex uint32
+}
+
+// TypeKind distinguishes a class from an interface.
+type TypeKind byte
+
+// Type table kinds.
+const (
+	TypeClass     TypeKind = 0
+	TypeInterface TypeKind = 1
+)
+
+// TypeInfo is one entry of the type table. Index 0 of the table is reserved
+// for "no type", so a zero TypeIndex can mean absent.
+type TypeInfo struct {
+	Kind       TypeKind
+	Name       string
+	SuperIndex uint32
+	Interfaces []uint32
+	Fields     []Field
+	Methods    []Method
+	VTableSize uint16
+}
+
+// Function is one entry of the function table.
+type Function struct {
+	Name       string
+	ParamCount uint16
+	LocalCount uint16
+	MaxStack   uint16
+	Upvalues   []Upvalue
+	Code       []byte
+	Handlers   []Handler
+	Lines      []Line
+}
+
+// LineAt returns the source line for a program counter, using the last entry
+// whose offset is at or before pc.
+func (f *Function) LineAt(pc int) int {
+	line := 0
+	for _, e := range f.Lines {
+		if int(e.Offset) > pc {
+			break
+		}
+		line = int(e.Line)
+	}
+	return line
+}
+
+// NativeRef is a native function this module calls. The VM resolves Name to a
+// host function at load time, so bytecode stays valid as the host registry
+// grows and an unknown native fails loudly instead of mid-execution.
+type NativeRef struct {
+	Name     string
+	ArgCount uint8
+	IsAsync  bool
+}
+
+// Program is a loaded bytecode module.
+type Program struct {
+	Entry int
+	// Globals names the module-level variables, addressed by index through
+	// LOAD_GLOBAL and STORE_GLOBAL. The names are for diagnostics only.
+	Globals   []string
+	Flags     uint16
+	Constants []Constant
+	Types     []TypeInfo
+	Functions []*Function
+	Natives   []NativeRef
+}
+
+// writer appends fields in the .tsvc encoding.
+type writer struct{ b []byte }
+
+func (w *writer) u8(v byte)      { w.b = append(w.b, v) }
+func (w *writer) u16(v uint16)   { w.b = binary.LittleEndian.AppendUint16(w.b, v) }
+func (w *writer) u32(v uint32)   { w.b = binary.LittleEndian.AppendUint32(w.b, v) }
+func (w *writer) i32(v int32)    { w.u32(uint32(v)) }
+func (w *writer) i64(v int64)    { w.b = binary.LittleEndian.AppendUint64(w.b, uint64(v)) }
+func (w *writer) f64(v float64)  { w.b = binary.LittleEndian.AppendUint64(w.b, math.Float64bits(v)) }
+func (w *writer) str(v string)   { w.u32(uint32(len(v))); w.b = append(w.b, v...) }
+func (w *writer) bool(v bool)    { w.u8(boolByte(v)) }
+func (w *writer) bytes(v []byte) { w.u32(uint32(len(v))); w.b = append(w.b, v...) }
+
+func boolByte(v bool) byte {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+// Marshal serializes the program in the .tsvc format described by
+// spec/bytecode.md.
+func (p *Program) Marshal() ([]byte, error) {
+	if p.Entry < 0 || p.Entry >= len(p.Functions) {
+		return nil, fmt.Errorf("entry index %d is out of range for %d functions",
+			p.Entry, len(p.Functions))
+	}
+	if len(p.Constants) > math.MaxUint32 || len(p.Functions) > math.MaxUint32 {
+		return nil, fmt.Errorf("program is too large to serialize")
+	}
+
+	w := &writer{}
+	w.u32(Magic)
+	w.u16(Version)
+	w.u16(p.Flags)
+	w.u32(uint32(p.Entry))
+	w.u32(uint32(len(p.Globals)))
+	for _, name := range p.Globals {
+		w.str(name)
+	}
+
+	w.u32(uint32(len(p.Constants)))
+	for i, c := range p.Constants {
+		w.u8(byte(c.Kind))
+		switch c.Kind {
+		case ConstNumber:
+			w.f64(c.Num)
+		case ConstI32:
+			w.i32(c.I32)
+		case ConstI64:
+			w.i64(c.I64)
+		case ConstString, ConstBigint:
+			w.str(c.Str)
+		default:
+			return nil, fmt.Errorf("constant %d has unknown tag %d", i, c.Kind)
+		}
+	}
+
+	w.u32(uint32(len(p.Types)))
+	for _, t := range p.Types {
+		w.u8(byte(t.Kind))
+		w.str(t.Name)
+		w.u32(t.SuperIndex)
+		w.u32(uint32(len(t.Interfaces)))
+		for _, idx := range t.Interfaces {
+			w.u32(idx)
+		}
+		w.u32(uint32(len(t.Fields)))
+		for _, f := range t.Fields {
+			w.str(f.Name)
+			w.u16(f.Slot)
+			w.u8(byte(f.Repr))
+		}
+		w.u32(uint32(len(t.Methods)))
+		for _, m := range t.Methods {
+			w.str(m.Name)
+			w.u16(m.Slot)
+			w.u32(m.FuncIndex)
+		}
+		w.u16(t.VTableSize)
+	}
+
+	w.u32(uint32(len(p.Functions)))
+	for _, f := range p.Functions {
+		w.str(f.Name)
+		w.u16(f.ParamCount)
+		w.u16(f.LocalCount)
+		w.u16(f.MaxStack)
+		w.u32(uint32(len(f.Upvalues)))
+		for _, u := range f.Upvalues {
+			w.bool(u.FromLocal)
+			w.u16(u.Index)
+		}
+		w.bytes(f.Code)
+		w.u32(uint32(len(f.Handlers)))
+		for _, h := range f.Handlers {
+			w.u32(h.StartPC)
+			w.u32(h.EndPC)
+			w.u32(h.HandlerPC)
+			w.u32(h.TypeIndex)
+		}
+		w.u32(uint32(len(f.Lines)))
+		for _, l := range f.Lines {
+			w.u32(l.Offset)
+			w.u32(l.Line)
+		}
+	}
+
+	w.u32(uint32(len(p.Natives)))
+	for _, n := range p.Natives {
+		w.str(n.Name)
+		w.u8(n.ArgCount)
+		w.bool(n.IsAsync)
+	}
+
+	return w.b, nil
+}
+
+// reader reads the bytecode format, refusing to run past the end of input.
+type reader struct {
+	b []byte
+	i int
+}
+
+func (r *reader) need(n int) error {
+	if n < 0 || r.i+n > len(r.b) {
+		return fmt.Errorf("truncated bytecode: want %d more byte(s) at offset %d, have %d",
+			n, r.i, len(r.b)-r.i)
+	}
+	return nil
+}
+
+func (r *reader) u8() (byte, error) {
+	if err := r.need(1); err != nil {
+		return 0, err
+	}
+	v := r.b[r.i]
+	r.i++
+	return v, nil
+}
+
+func (r *reader) u16() (uint16, error) {
+	if err := r.need(2); err != nil {
+		return 0, err
+	}
+	v := binary.LittleEndian.Uint16(r.b[r.i:])
+	r.i += 2
+	return v, nil
+}
+
+func (r *reader) u32() (uint32, error) {
+	if err := r.need(4); err != nil {
+		return 0, err
+	}
+	v := binary.LittleEndian.Uint32(r.b[r.i:])
+	r.i += 4
+	return v, nil
+}
+
+func (r *reader) u64() (uint64, error) {
+	if err := r.need(8); err != nil {
+		return 0, err
+	}
+	v := binary.LittleEndian.Uint64(r.b[r.i:])
+	r.i += 8
+	return v, nil
+}
+
+func (r *reader) bool() (bool, error) {
+	v, err := r.u8()
+	return v != 0, err
+}
+
+func (r *reader) bytes(n int) ([]byte, error) {
+	if err := r.need(n); err != nil {
+		return nil, err
+	}
+	v := r.b[r.i : r.i+n]
+	r.i += n
+	return v, nil
+}
+
+func (r *reader) str() (string, error) {
+	n, err := r.u32()
+	if err != nil {
+		return "", err
+	}
+	raw, err := r.bytes(int(n))
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// count reads a vec length, bounded by the bytes actually remaining so a
+// corrupt length cannot drive a huge allocation.
+func (r *reader) count(elemSize int) (int, error) {
+	n, err := r.u32()
+	if err != nil {
+		return 0, err
+	}
+	if elemSize > 0 && int(n) > (len(r.b)-r.i)/elemSize+1 {
+		return 0, fmt.Errorf("implausible element count %d at offset %d", n, r.i)
+	}
+	return int(n), nil
+}
+
+// Unmarshal parses a .tsvc image. It validates the header, every opcode, every
+// index and every jump target, so the interpreter can run without bounds
+// checks on the code stream.
+func Unmarshal(data []byte) (*Program, error) {
+	r := &reader{b: data}
+
+	magic, err := r.u32()
+	if err != nil {
+		return nil, fmt.Errorf("reading magic: %w", err)
+	}
+	if magic != Magic {
+		return nil, fmt.Errorf("not a .tsvc file: magic is %#08x, want %#08x", magic, Magic)
+	}
+	version, err := r.u16()
+	if err != nil {
+		return nil, fmt.Errorf("reading version: %w", err)
+	}
+	if version != Version {
+		// v1 used int/float with different division semantics, and v2 has no
+		// global count, so reinterpreting either would change results.
+		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d", version, Version)
+	}
+
+	p := &Program{}
+	if p.Flags, err = r.u16(); err != nil {
+		return nil, fmt.Errorf("reading flags: %w", err)
+	}
+	entry, err := r.u32()
+	if err != nil {
+		return nil, fmt.Errorf("reading entry index: %w", err)
+	}
+	nGlobals, err := r.count(4)
+	if err != nil {
+		return nil, fmt.Errorf("reading global count: %w", err)
+	}
+	for i := 0; i < nGlobals; i++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, fmt.Errorf("reading global %d: %w", i, err)
+		}
+		p.Globals = append(p.Globals, name)
+	}
+
+	if p.Constants, err = readConstants(r); err != nil {
+		return nil, err
+	}
+	if p.Types, err = readTypes(r); err != nil {
+		return nil, err
+	}
+	if p.Functions, err = readFunctions(r); err != nil {
+		return nil, err
+	}
+	if p.Natives, err = readNatives(r); err != nil {
+		return nil, err
+	}
+
+	if int(entry) >= len(p.Functions) {
+		return nil, fmt.Errorf("entry index %d is out of range for %d functions",
+			entry, len(p.Functions))
+	}
+	p.Entry = int(entry)
+
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func readConstants(r *reader) ([]Constant, error) {
+	n, err := r.count(5) // a tag plus the smallest payload
+	if err != nil {
+		return nil, fmt.Errorf("reading constant count: %w", err)
+	}
+	out := make([]Constant, 0, n)
+	for i := 0; i < n; i++ {
+		tag, err := r.u8()
+		if err != nil {
+			return nil, fmt.Errorf("reading constant %d: %w", i, err)
+		}
+		switch ConstKind(tag) {
+		case ConstNumber:
+			v, err := r.u64()
+			if err != nil {
+				return nil, fmt.Errorf("reading number constant %d: %w", i, err)
+			}
+			out = append(out, Constant{Kind: ConstNumber, Num: math.Float64frombits(v)})
+		case ConstI32:
+			v, err := r.u32()
+			if err != nil {
+				return nil, fmt.Errorf("reading i32 constant %d: %w", i, err)
+			}
+			out = append(out, Constant{Kind: ConstI32, I32: int32(v)})
+		case ConstI64:
+			v, err := r.u64()
+			if err != nil {
+				return nil, fmt.Errorf("reading i64 constant %d: %w", i, err)
+			}
+			out = append(out, Constant{Kind: ConstI64, I64: int64(v)})
+		case ConstString, ConstBigint:
+			s, err := r.str()
+			if err != nil {
+				return nil, fmt.Errorf("reading string constant %d: %w", i, err)
+			}
+			out = append(out, Constant{Kind: ConstKind(tag), Str: s})
+		default:
+			return nil, fmt.Errorf("unknown constant tag %d in constant %d", tag, i)
+		}
+	}
+	return out, nil
+}
+
+func readTypes(r *reader) ([]TypeInfo, error) {
+	n, err := r.count(12)
+	if err != nil {
+		return nil, fmt.Errorf("reading type count: %w", err)
+	}
+	out := make([]TypeInfo, 0, n)
+	for i := 0; i < n; i++ {
+		t, err := readType(r)
+		if err != nil {
+			return nil, fmt.Errorf("reading type %d: %w", i, err)
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func readType(r *reader) (TypeInfo, error) {
+	var t TypeInfo
+	kind, err := r.u8()
+	if err != nil {
+		return t, err
+	}
+	t.Kind = TypeKind(kind)
+	if t.Name, err = r.str(); err != nil {
+		return t, err
+	}
+	if t.SuperIndex, err = r.u32(); err != nil {
+		return t, err
+	}
+
+	nIfaces, err := r.count(4)
+	if err != nil {
+		return t, err
+	}
+	for k := 0; k < nIfaces; k++ {
+		idx, err := r.u32()
+		if err != nil {
+			return t, err
+		}
+		t.Interfaces = append(t.Interfaces, idx)
+	}
+
+	nFields, err := r.count(7)
+	if err != nil {
+		return t, err
+	}
+	for k := 0; k < nFields; k++ {
+		var f Field
+		if f.Name, err = r.str(); err != nil {
+			return t, err
+		}
+		if f.Slot, err = r.u16(); err != nil {
+			return t, err
+		}
+		repr, err := r.u8()
+		if err != nil {
+			return t, err
+		}
+		f.Repr = Repr(repr)
+		t.Fields = append(t.Fields, f)
+	}
+
+	nMethods, err := r.count(10)
+	if err != nil {
+		return t, err
+	}
+	for k := 0; k < nMethods; k++ {
+		var m Method
+		if m.Name, err = r.str(); err != nil {
+			return t, err
+		}
+		if m.Slot, err = r.u16(); err != nil {
+			return t, err
+		}
+		if m.FuncIndex, err = r.u32(); err != nil {
+			return t, err
+		}
+		t.Methods = append(t.Methods, m)
+	}
+
+	t.VTableSize, err = r.u16()
+	return t, err
+}
+
+func readFunctions(r *reader) ([]*Function, error) {
+	n, err := r.count(20)
+	if err != nil {
+		return nil, fmt.Errorf("reading function count: %w", err)
+	}
+	out := make([]*Function, 0, n)
+	for i := 0; i < n; i++ {
+		f, err := readFunction(r)
+		if err != nil {
+			return nil, fmt.Errorf("reading function %d: %w", i, err)
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+func readFunction(r *reader) (*Function, error) {
+	f := &Function{}
+	var err error
+	if f.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if f.ParamCount, err = r.u16(); err != nil {
+		return nil, err
+	}
+	if f.LocalCount, err = r.u16(); err != nil {
+		return nil, err
+	}
+	if f.MaxStack, err = r.u16(); err != nil {
+		return nil, err
+	}
+
+	nUp, err := r.count(3)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nUp; k++ {
+		var u Upvalue
+		if u.FromLocal, err = r.bool(); err != nil {
+			return nil, err
+		}
+		if u.Index, err = r.u16(); err != nil {
+			return nil, err
+		}
+		f.Upvalues = append(f.Upvalues, u)
+	}
+
+	codeLen, err := r.u32()
+	if err != nil {
+		return nil, err
+	}
+	if f.Code, err = r.bytes(int(codeLen)); err != nil {
+		return nil, err
+	}
+
+	nHandlers, err := r.count(16)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nHandlers; k++ {
+		var h Handler
+		if h.StartPC, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if h.EndPC, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if h.HandlerPC, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if h.TypeIndex, err = r.u32(); err != nil {
+			return nil, err
+		}
+		f.Handlers = append(f.Handlers, h)
+	}
+
+	nLines, err := r.count(8)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nLines; k++ {
+		off, err := r.u32()
+		if err != nil {
+			return nil, err
+		}
+		line, err := r.u32()
+		if err != nil {
+			return nil, err
+		}
+		f.Lines = append(f.Lines, Line{Offset: off, Line: line})
+	}
+	return f, nil
+}
+
+func readNatives(r *reader) ([]NativeRef, error) {
+	n, err := r.count(6)
+	if err != nil {
+		return nil, fmt.Errorf("reading native count: %w", err)
+	}
+	out := make([]NativeRef, 0, n)
+	for i := 0; i < n; i++ {
+		var ref NativeRef
+		if ref.Name, err = r.str(); err != nil {
+			return nil, fmt.Errorf("reading native %d: %w", i, err)
+		}
+		if ref.ArgCount, err = r.u8(); err != nil {
+			return nil, fmt.Errorf("reading native %d: %w", i, err)
+		}
+		if ref.IsAsync, err = r.bool(); err != nil {
+			return nil, fmt.Errorf("reading native %d: %w", i, err)
+		}
+		out = append(out, ref)
+	}
+	return out, nil
+}

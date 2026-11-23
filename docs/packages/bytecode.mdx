@@ -1,0 +1,60 @@
+---
+title: "Formato do bytecode"
+description: "Resumo do formato .tsvc. A fonte da verdade é spec/bytecode.md."
+---
+
+<Info>
+  Esta página é um resumo. A especificação completa, com cada opcode e seus operandos, está
+  em [`spec/bytecode.md`](https://github.com/diogofranco85/tsx-vm/blob/main/spec/bytecode.md).
+</Info>
+
+Versão **2**, little-endian. Inteiros com sinal são em complemento de dois.
+
+## Layout do arquivo
+
+```text
+Header          magic "TSV\0", versão, flags, índice da entrada
+ConstantPool    number | i32 | i64 | string | bigint
+TypeTable       classes e interfaces (índice 0 reservado)
+FunctionTable   params, locais, pilha máxima, código, handlers, linhas
+NativeTable     nome, aridade e async de cada nativo usado
+```
+
+As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho.
+
+## Constant pool
+
+| tag | Tipo | Conteúdo |
+|---|---|---|
+| `0` | number | `f64` |
+| `1` | i32 | `i32` |
+| `2` | i64 | `i64` |
+| `3` | string | `str` |
+| `4` | bigint | `str` com o texto decimal |
+
+As constantes são deduplicadas por (tag, valor). Um float é comparado pelo padrão de bits.
+
+## Famílias de opcodes
+
+| Faixa | Família | Exemplos |
+|---|---|---|
+| `0x00–0x0F` | pilha e constantes | `PUSH_CONST`, `POP`, `DUP`, `PUSH_NULL` |
+| `0x10–0x1F` | locais e upvalues | `LOAD_LOCAL`, `STORE_LOCAL` |
+| `0x20–0x4F` | aritmética tipada | `ADD_NUM`, `POW_NUM`, `DIV_I32`, `ADD_BIG`, `CONCAT_STR` |
+| `0x50–0x6F` | comparação tipada | `LT_NUM`, `EQ_STR`, `EQ_NULL` |
+| `0x70–0x7F` | lógica e bits | `NOT`, `BIT_AND`, `SHL` |
+| `0x80–0x8F` | conversões | `NUM_TO_I32`, `TO_STR` |
+| `0x90–0x9F` | controle de fluxo | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_NULL` |
+| `0xA0–0xAF` | chamadas | `CALL`, `CALL_NATIVE`, `RET`, `RET_VAL` |
+| `0xB0–0xBF` | objetos | `NEW`, `GET_FIELD` *(etapa 9)* |
+| `0xC0–0xCF` | arrays | `ARRAY_GET`, `ARRAY_PUSH` *(etapa 8)* |
+| `0xD0–0xDF` | exceções | `THROW`, `END_TRY` *(etapa 10)* |
+| `0xE0–0xEF` | concorrência | `AWAIT`, `SPAWN`, `YIELD` *(etapa 12)* |
+
+## Verificação no carregamento
+
+Antes de executar, o loader confere o magic e a versão, se cada opcode é conhecido e cabe no
+código, se cada índice (constante, tipo, função, nativo) é válido e se cada salto cai no
+início de uma instrução. Por isso o loop do interpretador não faz checagem de limites.
+Profundidade de pilha e consistência de tipos **não** são verificadas, porque o compilador é
+o único produtor de bytecode.

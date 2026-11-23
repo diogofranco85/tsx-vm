@@ -1,0 +1,90 @@
+---
+title: "Operadores"
+description: "Precedência, associatividade e as regras de tipo de cada operador."
+---
+
+## Precedência
+
+Da mais fraca para a mais forte:
+
+| Nível | Operadores | Associatividade |
+|---|---|---|
+| 1 | `=` `+=` `-=` `*=` `/=` `%=` `**=` `&&=` `\|\|=` `??=` | direita |
+| 2 | `??` | esquerda |
+| 3 | `\|\|` | esquerda |
+| 4 | `&&` | esquerda |
+| 5 | `===` `!==` | esquerda |
+| 6 | `<` `<=` `>` `>=` | esquerda |
+| 7 | `+` `-` | esquerda |
+| 8 | `*` `/` `%` | esquerda |
+| 9 | `**` | **direita** |
+| 10 | `!` `-` `+` (unários) | prefixo |
+| 11 | chamada `f(...)`, acesso `console.log` | esquerda |
+
+```typescript
+1 + 2 * 3        // 7
+2 ** 3 ** 2      // 512, ou seja 2 ** (3 ** 2)
+a || b && c      // a || (b && c)
+```
+
+## Regras de tipo
+
+| Operador | Operandos | Resultado |
+|---|---|---|
+| `+` | dois `number`, `i32`, `i64` ou dois `string` | o mesmo tipo |
+| `-` `*` `/` `%` | dois de um tipo numérico | o mesmo tipo |
+| `**` | dois `number` | `number` |
+| `<` `<=` `>` `>=` | dois numéricos do mesmo tipo, ou duas `string` | `boolean` |
+| `===` `!==` | dois do mesmo tipo (não `void`) | `boolean` |
+| `&&` `\|\|` | dois `boolean` | `boolean` |
+| `!` | `boolean` | `boolean` |
+| `-` `+` unários | numérico | o mesmo tipo |
+
+`&&` e `||` só aceitam `boolean`, porque não há truthiness. Eles fazem curto-circuito: o lado
+direito nem é avaliado quando o esquerdo já decide o resultado.
+
+`%` é o resto do JavaScript, definido também para float: `7.5 % 2` é `1.5`, e `-7 % 2` é `-1`.
+A divisão de `number` por zero dá `Infinity`, `-Infinity` ou `NaN`, como no JS.
+
+<Warning>
+  `<`, `<=`, `>` e `>=` entre strings passam no checker, mas hoje a VM para com
+  `opcode LT_STR is not implemented by this VM`. A comparação de strings chega na etapa 8.
+</Warning>
+
+## `**` e o menos unário
+
+Como no TypeScript, um operador unário não pode ser o operando esquerdo de `**`, porque não
+fica claro se `-a ** b` significa `(-a) ** b` ou `-(a ** b)`:
+
+```typescript
+-2 ** 2      // erro: unary '-' cannot be the left operand of '**'; add parentheses
+(-2) ** 2    // 4
+-(2 ** 2)    // -4
+2 ** -1      // 0.5: o unário à direita é permitido
+```
+
+## Atribuição composta
+
+`x op= e` significa `x = x op e`, com as mesmas regras de tipo de `op`:
+
+```typescript
+let n = 2
+n **= 10     // 1024
+n += 1       // 1025
+let s = "a"
+s += "b"     // "ab"
+let ok = true
+ok &&= n > 0
+```
+
+O alvo precisa ser uma variável `let`: `1 += 2` é erro de sintaxe, e atribuir a uma `const`
+é erro de tipo. Uma atribuição também é uma expressão e devolve o valor atribuído.
+
+## Ausentes de propósito
+
+| Operador | Motivo |
+|---|---|
+| `==` `!=` | sem igualdade frouxa; use `===` e `!==` |
+| `typeof` `instanceof` `in` | tipos são estáticos; `instanceof` chega na etapa 9 |
+| `++` `--` | etapa 8 |
+| `?.` | etapa 9 (encadeamento opcional) |

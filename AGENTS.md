@@ -1,0 +1,94 @@
+# AGENTS.md
+ 
+Guia para agentes de IA (e humanos) que trabalham neste repositório.
+ 
+## Visão geral
+Linguagem de programação com **sintaxe o mais parecida possível com TypeScript**, compilada **direto para bytecode próprio** e executada em uma **VM própria** (stack-based, estilo JVM/CLR).
+ 
+- Nome provisório: `TSX-VM`. Fonte: `.tsv`. Bytecode: `.tsvc`.
+- **Nunca** transpilar para JavaScript e **nunca** usar um motor JS para executar código do usuário.
+- Compilador e VM serão escritos em Go
+
+## Estrutura
+```
+/compiler   lexer, parser, AST, type checker, codegen
+/vm         loader, interpretador, fibers, scheduler, heap/GC, nativos
+/stdlib     declarações (.d.tsv) dos nativos + código escrito na própria linguagem
+/spec       gramática (EBNF), sistema de tipos, bytecode, modelo de concorrência
+/examples   programas .tsv de exemplo
+/tests      unitários e e2e
+/cli        comandos: build, run, disasm
+```
+ 
+## Comandos
+Ajuste conforme o `package.json` quando existir.
+```
+npm install
+npm test            # vitest (unitários e e2e)
+npm run build       # compila o projeto
+npm run tsv -- build <arquivo.tsv>   # gera .tsvc
+npm run tsv -- run <arquivo.tsv>     # compila e executa
+npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
+```
+ 
+## Princípios de design da linguagem
+- Sintaxe e API de biblioteca **iguais às do TS/JS** sempre que possível.
+- Semântica **estática e sólida** por baixo. Proibido na linguagem: `any`, coerções implícitas, `undefined` (só `null`), `==`/`!=` frouxos (só `===`/`!==`), protótipos, `eval`, `with`, `this` dinâmico, adicionar propriedades a objetos em runtime.
+- Tipagem estática com inferência local. Bytecode **tipado** (sem checagem de tipo em runtime).
+- Tipos: `number` (float64), `string` (UTF-8, imutável), `boolean`, `bigint`, `null`, `void`, arrays, tuplas, unions, literais, `interface`, `type`, `enum`, generics. Tipos inteiros explícitos (`i32`, `i64`) são extensão opcional e aditiva.
+- Se algo for ambíguo entre "igual ao TS" e "semântica sólida", **pare e pergunte**; não decida sozinho.
+## Concorrência
+- `async/await` + `Promise<T>` na superfície.
+- Por baixo: **fibers (green threads)**, scheduler **cooperativo single-thread**.
+- Cada fiber tem call stack e operand stack próprias, na heap da VM.
+- O interpretador tem **loop não recursivo** (frames na heap, nunca na stack do host). Não introduza recursão do host no loop de execução.
+- `await` suspende só o fiber atual. Sem state machines no compilador.
+- Erros em um fiber nunca derrubam os outros. Detectar deadlock com erro claro.
+- Fora de escopo por enquanto: paralelismo multi-core, GC thread-safe, workers.
+## Bytecode
+- Fonte da verdade: `/spec/bytecode.md`. **Qualquer mudança em opcodes ou no formato do arquivo exige atualizar a spec, o serializador, o disassembler e os testes no mesmo commit.**
+- Header com magic number e versão; constant pool; tabela de funções (params, locals, pilha máxima, código, tabela offset→linha); tabela de tipos/classes; tabela de handlers de exceção.
+- Todo programa deve poder ser inspecionado com o `disasm`.
+## Stdlib
+- Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`.
+- Nativos (I/O, fs, rede, math, hashing, operações básicas) ficam no host, registrados por `CALL_NATIVE id`, com assinaturas em `.d.tsv`.
+- O que puder ser escrito **na própria linguagem** (`map`, `filter`, `Set` sobre `Map`, `JSON`...) deve ser, para estressar o compilador.
+## Convenções de código
+- TypeScript strict. **Sem `any`** no código do projeto. Prefira unions discriminadas para tokens, AST e instruções.
+- Funções pequenas e tipadas. Sem dependências pesadas; `vitest` para testes.
+- Mensagens de erro (sintaxe, tipo, runtime) **sempre com arquivo, linha e coluna**. Erros de runtime incluem stack trace por fiber, usando a tabela de linhas.
+- Não deixe código morto, TODOs soltos ou `console.log` de debug commitados.
+## Testes
+- Todo código novo vem com testes. **Rode a suíte inteira antes de dar uma etapa como concluída.**
+- Cada fase do pipeline (lexer, parser, checker, codegen, VM) tem testes unitários próprios, mais testes e2e que executam programas de `/examples` e comparam a saída.
+- Testes de concorrência devem ser **determinísticos** (scheduler previsível, timers com relógio virtual).
+- Testes de erro: verifique também a mensagem e a posição (linha/coluna) dos diagnósticos.
+## Fluxo de trabalho
+- Trabalhe **por etapas**, um commit por etapa (mensagens no imperativo, ex.: `Add lexer with position tracking`).
+- Antes de cada etapa, descreva em poucas linhas o desenho e aponte decisões ambíguas (generics, `number` vs inteiros, formato de erro etc.).
+- Ao final de cada etapa: resuma em poucas linhas o que foi feito e proponha a próxima.
+- Não avance para a próxima etapa sem a etapa atual estar com testes passando.
+- Atualize `/spec` junto com o código quando o comportamento mudar.
+## Roadmap
+1. Repo, config e `/spec`.
+2. Lexer.
+3. Parser + AST.
+4. Type checker.
+5. Codegen + serializador + disassembler.
+6. VM (loop não recursivo, call stack, `console.log`).
+7. CLI + exemplos e2e. *(marco 1: roda programas com funções)*
+8. Arrays, strings, `Math`, stdlib Fase 1.
+9. Classes, interfaces, enums, closures.
+10. Exceções.
+11. Heap + GC mark-and-sweep.
+12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop.
+13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
+14. Exemplos maiores e revisão final da spec.
+## O que NÃO fazer
+- Não transpilar para JS nem delegar execução a V8/QuickJS.
+- Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
+- Não acoplar a VM ao compilador (só via formato de bytecode).
+- Não adicionar dependências grandes sem alinhar antes.
+- Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
+
+Apos cada implementação finalizada se necessario atualize a documentação em ./docs

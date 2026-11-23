@@ -1,0 +1,371 @@
+(* TSX-VM grammar (EBNF, ISO/IEC 14977 style).
+
+   TSX-VM is a fork of the TypeScript *syntax*, compiled by a Go compiler to
+   its own bytecode and executed by its own Go virtual machine. It is not
+   TypeScript: there is no JavaScript runtime underneath, the standard library
+   is native to this VM, and the unsound parts of TS are absent by
+   construction rather than by lint rule.
+
+   Source files use the .tsv extension and are UTF-8. Comments (// and /* */,
+   non-nesting) are skipped. Semicolons are optional: see "Semicolon
+   insertion" at the end of this file.
+
+   Sections marked [stage N] are not accepted by the parser until that stage
+   of the roadmap lands. The grammar is written whole so the shape of the
+   language is fixed up front and later stages only remove restrictions.
+*)
+
+(* ======================================================================
+   Program structure
+   ====================================================================== *)
+
+program            = { statementListItem } ;
+
+statementListItem  = declaration | statement ;
+
+declaration        = functionDecl
+                   | classDecl              (* [stage 9] *)
+                   | interfaceDecl          (* [stage 9] *)
+                   | typeAliasDecl
+                   | enumDecl               (* [stage 9] *)
+                   | lexicalDecl
+                   | importDecl             (* [stage 13] *)
+                   | exportDecl ;           (* [stage 13] *)
+
+(* ======================================================================
+   Declarations
+   ====================================================================== *)
+
+lexicalDecl        = ( "let" | "const" ) bindingList ";" ;
+bindingList        = binding { "," binding } ;
+binding            = bindingTarget [ ":" type ] [ "=" expression ] ;
+bindingTarget      = identifier
+                   | arrayPattern           (* [stage 9] *)
+                   | objectPattern ;        (* [stage 9] *)
+
+(* A `const` binding and a `let` without a type annotation both require an
+   initializer: there is no `undefined` to fall back on. *)
+
+arrayPattern       = "[" [ patternElements ] "]" ;
+patternElements    = patternElement { "," patternElement } [ "," restElement ] ;
+patternElement     = bindingTarget [ "=" expression ] ;
+restElement        = "..." identifier ;
+
+objectPattern      = "{" [ propPatterns ] "}" ;
+propPatterns       = propPattern { "," propPattern } [ "," restElement ] ;
+propPattern        = propertyName [ ":" bindingTarget ] [ "=" expression ] ;
+
+functionDecl       = [ "async" ] "function" identifier [ typeParams ]
+                     "(" [ params ] ")" ":" type block ;
+
+params             = param { "," param } [ "," restParam ] ;
+param              = [ paramModifier ] identifier [ "?" ] ":" type [ "=" expression ] ;
+restParam          = "..." identifier ":" type ;
+paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* [stage 9] ctor only *)
+
+typeParams         = "<" typeParam { "," typeParam } ">" ;
+typeParam          = identifier [ "extends" type ] [ "=" type ] ;
+
+typeAliasDecl      = "type" identifier [ typeParams ] "=" type ";" ;
+
+interfaceDecl      = "interface" identifier [ typeParams ]
+                     [ "extends" typeRefList ] objectTypeBody ;
+typeRefList        = typeRef { "," typeRef } ;
+
+enumDecl           = [ "const" ] "enum" identifier "{" [ enumMembers ] "}" ;
+enumMembers        = enumMember { "," enumMember } [ "," ] ;
+enumMember         = propertyName [ "=" expression ] ;
+
+classDecl          = [ "abstract" ] "class" identifier [ typeParams ]
+                     [ "extends" typeRef ] [ "implements" typeRefList ] classBody ;
+classBody          = "{" { classMember } "}" ;
+classMember        = [ "static" ] [ accessModifier ] [ "abstract" ] [ "readonly" ]
+                     ( fieldDef | methodDef | accessorDef | ctorDef ) ;
+accessModifier     = "public" | "private" | "protected" ;
+fieldDef           = propertyName [ "?" ] [ ":" type ] [ "=" expression ] ";" ;
+methodDef          = [ "async" ] propertyName [ typeParams ]
+                     "(" [ params ] ")" ":" type ( block | ";" ) ;
+accessorDef        = ( "get" propertyName "(" ")" ":" type block )
+                   | ( "set" propertyName "(" param ")" block ) ;
+ctorDef            = "constructor" "(" [ params ] ")" block ;
+
+importDecl         = "import" importClause "from" stringLiteral ";" ;
+importClause       = namedImports | identifier [ "," namedImports ] | namespaceImport ;
+namedImports       = "{" [ importSpec { "," importSpec } [ "," ] ] "}" ;
+importSpec         = identifier [ "as" identifier ] ;
+namespaceImport    = "*" "as" identifier ;
+
+exportDecl         = "export" ( declaration | "default" expression ";" | namedExports ) ;
+namedExports       = "{" [ exportSpec { "," exportSpec } [ "," ] ] "}" [ "from" stringLiteral ] ";" ;
+exportSpec         = identifier [ "as" identifier ] ;
+
+(* ======================================================================
+   Statements
+   ====================================================================== *)
+
+statement          = block
+                   | emptyStmt
+                   | exprStmt
+                   | ifStmt
+                   | iterationStmt
+                   | switchStmt            (* [stage 9] *)
+                   | continueStmt
+                   | breakStmt
+                   | returnStmt
+                   | throwStmt             (* [stage 10] *)
+                   | tryStmt ;             (* [stage 10] *)
+
+block              = "{" { statementListItem } "}" ;
+emptyStmt          = ";" ;
+exprStmt           = expression ";" ;
+
+ifStmt             = "if" "(" expression ")" statement [ "else" statement ] ;
+
+iterationStmt      = whileStmt | doWhileStmt | forStmt | forOfStmt ;
+whileStmt          = "while" "(" expression ")" statement ;
+doWhileStmt        = "do" statement "while" "(" expression ")" ";" ;
+forStmt            = "for" "(" [ forInit ] ";" [ expression ] ";" [ expression ] ")" statement ;
+forInit            = ( "let" | "const" ) bindingList | expression ;
+forOfStmt          = "for" "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
+
+continueStmt       = "continue" [ identifier ] ";" ;   (* labels: [stage 9] *)
+breakStmt          = "break" [ identifier ] ";" ;
+returnStmt         = "return" [ expression ] ";" ;
+throwStmt          = "throw" expression ";" ;
+
+switchStmt         = "switch" "(" expression ")" "{" { caseClause } [ defaultClause ] "}" ;
+caseClause         = "case" expression ":" { statementListItem } ;
+defaultClause      = "default" ":" { statementListItem } ;
+
+tryStmt            = "try" block
+                     ( catchClause [ finallyClause ] | finallyClause ) ;
+catchClause        = "catch" [ "(" identifier [ ":" type ] ")" ] block ;
+finallyClause      = "finally" block ;
+
+(* ======================================================================
+   Expressions
+
+   Parsed with a Pratt parser. The productions are ordered loosest to
+   tightest, mirroring the precedence table in compiler/parser.go. Every
+   binary operator is left-associative; assignment and `??`-style
+   right-hand nesting are right-associative.
+
+   Operators deliberately absent, and the diagnostics the parser gives
+   instead:
+     ==  !=      -> "use '===' instead of '=='; TSX-VM has no loose equality"
+     typeof      -> "'typeof' is not available; types are static"
+     instanceof  -> [stage 9] narrowing on class types
+     in          -> objects have a fixed shape, so membership is static
+     void  with  -> no equivalent construct
+     ++  --      -> [stage 8] (sequence points are a whole design question)
+   ====================================================================== *)
+
+expression         = assignmentExpr ;
+
+assignmentExpr     = arrowFunction
+                   | conditionalExpr [ assignmentOp assignmentExpr ] ;
+assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
+                   | "&&=" | "||=" | "??=" ;
+
+(* The assignment target must be an lvalue: an identifier, a member access or
+   an element access. The parser rejects anything else at the operator's
+   position. *)
+
+arrowFunction      = [ "async" ] arrowParams "=>" ( block | assignmentExpr ) ;
+arrowParams        = identifier
+                   | "(" [ params ] ")" [ ":" type ] ;
+
+conditionalExpr    = nullishExpr [ "?" assignmentExpr ":" assignmentExpr ] ;
+
+nullishExpr        = logicalOrExpr { "??" logicalOrExpr } ;
+logicalOrExpr      = logicalAndExpr { "||" logicalAndExpr } ;
+logicalAndExpr     = equalityExpr { "&&" equalityExpr } ;
+equalityExpr       = relationalExpr { ( "===" | "!==" ) relationalExpr } ;
+relationalExpr     = additiveExpr { ( "<" | "<=" | ">" | ">=" ) additiveExpr } ;
+additiveExpr       = multiplicativeExpr { ( "+" | "-" ) multiplicativeExpr } ;
+multiplicativeExpr = exponentExpr { ( "*" | "/" | "%" ) exponentExpr } ;
+exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associative *)
+                   | unaryExpr ;
+(* As in TypeScript, a unary operator cannot be the left operand of "**":
+   -a ** b is an error ("add parentheses"); (-a) ** b and -(a ** b) are fine.
+   "**" and "**=" apply to number only.
+
+   Compound assignment "x op= e" means "x = x op e". The MVP desugars it in
+   the parser, which is exact while targets are plain variables. *)
+
+unaryExpr          = ( "!" | "-" | "+" | "await" ) unaryExpr   (* await: [stage 12] *)
+                   | postfixExpr ;
+
+postfixExpr        = primaryExpr { postfixOp } ;
+postfixOp          = "." identifier
+                   | "?." identifier                           (* [stage 9] *)
+                   | "?." "(" [ arguments ] ")"
+                   | "?." "[" expression "]"
+                   | "[" expression "]"                        (* [stage 8] *)
+                   | [ typeArgs ] "(" [ arguments ] ")"
+                   | "as" type ;                               (* narrowing only, no casts *)
+
+arguments          = argument { "," argument } ;
+argument           = expression | "..." expression ;           (* spread: [stage 8] *)
+typeArgs           = "<" type { "," type } ">" ;
+
+primaryExpr        = literal
+                   | identifier
+                   | "this"                                    (* [stage 9] *)
+                   | "super"                                   (* [stage 9] *)
+                   | arrayLiteral                              (* [stage 8] *)
+                   | objectLiteral                             (* [stage 9] *)
+                   | templateString
+                   | newExpr                                   (* [stage 9] *)
+                   | functionExpr
+                   | "(" expression ")" ;
+
+newExpr            = "new" typeRef [ typeArgs ] "(" [ arguments ] ")" ;
+functionExpr       = [ "async" ] "function" [ identifier ] "(" [ params ] ")" ":" type block ;
+arrayLiteral       = "[" [ argument { "," argument } [ "," ] ] "]" ;
+objectLiteral      = "{" [ objectEntry { "," objectEntry } [ "," ] ] "}" ;
+objectEntry        = propertyName ":" expression
+                   | identifier                                (* shorthand *)
+                   | "..." expression ;                        (* spread *)
+
+literal            = numberLiteral | bigintLiteral | stringLiteral
+                   | "true" | "false" | "null" ;
+propertyName       = identifier | stringLiteral | numberLiteral ;
+
+(* ======================================================================
+   Types
+   ====================================================================== *)
+
+type               = unionType ;
+unionType          = intersectionType { "|" intersectionType } ;
+intersectionType   = postfixType { "&" postfixType } ;          (* [stage 9] *)
+postfixType        = primaryType { "[" "]" } ;                  (* T[] *)
+primaryType        = typeRef
+                   | literalType
+                   | tupleType
+                   | objectTypeBody
+                   | functionType
+                   | "(" type ")" ;
+
+typeRef            = identifier [ typeArgs ] ;
+literalType        = stringLiteral | numberLiteral | "true" | "false" | "null" ;
+tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
+tupleElement       = [ identifier ":" ] type ;
+functionType       = [ typeParams ] "(" [ typeParamList ] ")" "=>" type ;
+typeParamList      = typeParamEntry { "," typeParamEntry } ;
+typeParamEntry     = [ "..." ] identifier [ "?" ] ":" type ;
+
+objectTypeBody     = "{" { objectTypeMember } "}" ;
+objectTypeMember   = [ "readonly" ] propertyName [ "?" ] ":" type [ ";" | "," ]
+                   | propertyName "(" [ typeParamList ] ")" ":" type [ ";" | "," ] ;
+
+(* Built-in type names, recognised by the checker rather than the grammar:
+     number   IEEE-754 float64, exactly like TypeScript's number
+     i32 i64  explicit two's-complement integers, opt-in
+     bigint   arbitrary precision integer
+     string   immutable UTF-8
+     boolean
+     null     the only empty value: there is no `undefined`
+     void     the absence of a return value
+     never    the empty type, produced by exhaustiveness analysis
+     Array<T> / T[]
+   See spec/types.md for the full type system, including which conversions
+   are allowed between number, i32, i64 and bigint. *)
+
+(* ======================================================================
+   Lexical grammar
+   ====================================================================== *)
+
+identifier         = identStart { identPart } ;                 (* not a reserved word *)
+identStart         = unicodeLetter | "_" | "$" ;
+identPart          = identStart | unicodeDigit ;
+
+numberLiteral      = decimalLiteral | hexLiteral | octalLiteral | binaryLiteral ;
+decimalLiteral     = digits [ "." [ digits ] ] [ exponent ]
+                   | "." digits [ exponent ] ;
+exponent           = ( "e" | "E" ) [ "+" | "-" ] digits ;
+hexLiteral         = "0" ( "x" | "X" ) hexDigits ;
+octalLiteral       = "0" ( "o" | "O" ) octalDigits ;
+binaryLiteral      = "0" ( "b" | "B" ) binaryDigits ;
+bigintLiteral      = ( digits | hexDigits | octalDigits | binaryDigits ) "n" ;
+
+(* Numeric separators are allowed between digits: 1_000_000, 0xFF_FF. *)
+digits             = digit { [ "_" ] digit } ;
+hexDigits          = hexDigit { [ "_" ] hexDigit } ;
+octalDigits        = octalDigit { [ "_" ] octalDigit } ;
+binaryDigits       = binaryDigit { [ "_" ] binaryDigit } ;
+digit              = "0".."9" ;
+hexDigit           = digit | "a".."f" | "A".."F" ;
+octalDigit         = "0".."7" ;
+binaryDigit        = "0" | "1" ;
+
+stringLiteral      = '"' { doubleChar | escape } '"'
+                   | "'" { singleChar | escape } "'" ;
+escape             = "\" ( '"' | "'" | "`" | "\" | "/" | "$" | "n" | "t" | "r"
+                         | "b" | "f" | "v" | "0"
+                         | "x" hexDigit hexDigit
+                         | "u" hexDigit hexDigit hexDigit hexDigit
+                         | "u" "{" hexDigits "}" ) ;
+
+templateString     = "`" { templateChar | escape | templateSub } "`" ;
+templateSub        = "${" expression "}" ;
+
+(* Templates may span lines; CRLF cooks to LF and "\" before a line break
+   is a continuation. The lexer splits a template around each "${" into
+   head, middle and tail tokens with the expression's tokens in between, so
+   nested templates and "{" "}" inside a substitution work. A bigint literal
+   is integral (1.5n and 1e3n are errors). "?." followed by a digit is not
+   optional chaining: a?.5:b is a conditional, as in JavaScript. *)
+
+punctuator         = "**=" | "&&=" | "||=" | "??=" | "===" | "!=="
+                   | "**" | "+=" | "-=" | "*=" | "/=" | "%=" | "?."
+                   | "<=" | ">=" | "&&" | "||" | "??" | "=>"
+                   | "=" | "<" | ">" | "!" | "+" | "-" | "*" | "/" | "%"
+                   | "(" | ")" | "{" | "}" | "[" | "]" | "," | ";" | ":"
+                   | "." | "?" ;              (* longest match wins *)
+
+(* Reserved words. The grammar treats them as distinct tokens, so an
+   identifier can never collide with one. *)
+reservedWord       = "abstract" | "as" | "async" | "await" | "break" | "case"
+                   | "catch" | "class" | "const" | "constructor" | "continue"
+                   | "default" | "do" | "else" | "enum" | "export" | "extends"
+                   | "false" | "finally" | "for" | "from" | "function" | "get"
+                   | "if" | "implements" | "import" | "interface" | "let"
+                   | "new" | "null" | "of" | "private" | "protected" | "public"
+                   | "readonly" | "return" | "set" | "static" | "super"
+                   | "switch" | "this" | "throw" | "true" | "try" | "type"
+                   | "while" ;
+
+(* Reserved for future use, rejected with an explanatory message rather than
+   silently treated as an identifier: *)
+futureReserved     = "undefined" | "typeof" | "instanceof" | "in" | "void"
+                   | "with" | "eval" | "var" | "yield" | "namespace"
+                   | "declare" | "module" | "any" | "unknown" | "symbol" ;
+
+(* ======================================================================
+   Semicolon insertion
+
+   TypeScript code in the wild omits semicolons, and the stated goal is that
+   simple TS compiles with few or no edits. Full ECMAScript ASI is a large
+   amount of special-case machinery, so TSX-VM uses a restricted and
+   predictable rule instead:
+
+   A statement may end without a ";" when the next token
+     (a) is on a later line, or
+     (b) is "}", or
+     (c) is end of file.
+
+   Two consequences, both diagnosed explicitly rather than silently
+   reinterpreted:
+
+   1. A line starting with "(" or "[" after an expression statement is a
+      continuation of that expression, exactly as in JavaScript. Where this
+      is ambiguous the compiler reports it and asks for a semicolon, instead
+      of picking an interpretation.
+
+   2. "return", "break" and "continue" do not allow a line break before
+      their operand; a newline there ends the statement. This matches
+      JavaScript and is the one ASI rule that silently changes meaning, so
+      the compiler warns when a "return" is followed by an expression on the
+      next line.
+   ====================================================================== *)

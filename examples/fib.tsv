@@ -1,0 +1,14 @@
+// Stage 7 subset of TSX-VM: `number` is float64, so `/` is true division.
+// Top-level statements arrive in stage 3; for now `main` is the entry point.
+function fib(n: number): number {
+  if (n < 2) {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+function main(): void {
+  for (let i = 0; i < 10; i = i + 1) {
+    console.log("fib", i, "=", fib(i));
+  }
+}

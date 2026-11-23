@@ -1,0 +1,60 @@
+---
+title: "Visão geral"
+description: "A API do JS/TS, implementada como nativos no host ou na própria linguagem."
+---
+
+A biblioteca padrão mantém a superfície da API do JavaScript e do TypeScript, para que
+código portado não precise de edição. Por baixo, cada função é uma de duas coisas:
+
+- **Nativo**: uma função Go no host, chamada pela instrução `CALL_NATIVE`. Fica reservado
+  ao que a linguagem não consegue expressar: I/O, sistema de arquivos, intrínsecos de `Math`,
+  relógio e as operações primitivas de string e array.
+- **Código TSX-VM**: tudo que pode ser escrito na própria linguagem (`map`, `filter`, `Set`
+  sobre `Map`, `JSON`...) é escrito nela, de propósito, para testar o compilador.
+
+## Declarações `.d.tsv`
+
+A assinatura de cada nativo fica num arquivo `stdlib/*.d.tsv`, e o nome depois de `native`
+é a chave no registro da VM (`vm/native.go`):
+
+```typescript stdlib/console.d.tsv
+declare namespace console {
+  native "console.log"   function log(...args: printable[]): void;
+  native "console.error" function error(...args: printable[]): void;
+  native "console.warn"  function warn(...args: printable[]): void;
+}
+```
+
+O bytecode refere-se a um nativo pelo nome, e a VM o resolve no carregamento. Um nativo
+desconhecido falha antes de o programa começar, não no meio da execução. O teste
+`vm/stdlib_test.go` garante que as declarações e o registro não divergem.
+
+## Disponível hoje
+
+| API | Implementação |
+|---|---|
+| [`console.log`, `console.error`, `console.warn`](/stdlib/console) | nativo |
+
+## Planejado
+
+| Etapa | API |
+|---|---|
+| 8 | `Math.*`, métodos de `string`, `Array<T>` (`push`, `map`, `filter`, `reduce`...), `Number`, `parseInt`, `parseFloat`, `String(x)`, `Error` |
+| 12 | `Promise`, `setTimeout`, `clearTimeout` |
+| 13 | `Map`, `Set`, `JSON`, `Date`, `process`, `fs`, `fs/promises`, `path` |
+
+Fora de escopo por enquanto: `net`, `http`, `RegExp`, `crypto` e `URL`.
+
+## Diferenças em relação ao JavaScript
+
+São os pontos onde um programa portado pode mudar de comportamento em vez de só falhar na
+compilação:
+
+| JavaScript | TSX-VM |
+|---|---|
+| `arr[99]` num array curto dá `undefined` | **trap**: não existe `undefined` |
+| `map.get(k)` sem a chave dá `undefined` | devolve `T \| null`, e o checker obriga a tratar |
+| `arr.find(...)` sem resultado dá `undefined` | devolve `T \| null` |
+| `"1" + 1` dá `"11"` | erro de tipo |
+| `[3, 20, 100].sort()` ordena como texto | ordena como número, porque o tipo do elemento é conhecido |
+| `JSON.parse` devolve `any` | devolve um tipo declarado, ou não compila |

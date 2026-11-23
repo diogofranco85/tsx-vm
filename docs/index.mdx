@@ -1,0 +1,62 @@
+---
+title: "TSX-VM"
+description: "Sintaxe de TypeScript, semântica estática e sólida, bytecode e VM próprios."
+---
+
+TSX-VM é uma linguagem com **sintaxe o mais parecida possível com TypeScript**, compilada
+direto para um **bytecode próprio** (`.tsvc`) e executada numa **VM própria**, stack-based,
+no estilo JVM/CLR. Compilador e VM são escritos em Go.
+
+<Warning>
+  TSX-VM **não** transpila para JavaScript e **não** usa nenhum motor JS. Não há V8,
+  QuickJS nem Node por baixo: o código do usuário só roda na VM do projeto.
+</Warning>
+
+```typescript fib.tsv
+function fib(n: number): number {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function main(): void {
+  for (let i = 0; i < 10; i += 1) {
+    console.log(`fib(${i}) = ${fib(i)}`)
+  }
+}
+```
+
+## O que muda em relação ao TypeScript
+
+A superfície é a do TS. O que muda é o que fica por baixo: se o type checker aceita um
+programa, a VM nunca precisa olhar um tipo em tempo de execução.
+
+| TypeScript | TSX-VM |
+|---|---|
+| `any`, `unknown` | não existem |
+| `undefined` | não existe; só `null` |
+| `==` e `!=` | erro de compilação; use `===` e `!==` |
+| `"n = " + 1` | erro de tipo; sem coerção implícita |
+| `if (xs.length)` | erro de tipo; condição precisa ser `boolean` |
+| `eval`, `with`, protótipos, `this` dinâmico | não existem |
+
+<CardGroup cols={2}>
+  <Card title="Primeiros passos" icon="rocket" href="/quickstart">
+    Compile o toolchain e rode o primeiro programa.
+  </Card>
+  <Card title="Referência da linguagem" icon="book" href="/language/syntax">
+    Sintaxe, tipos, operadores e instruções.
+  </Card>
+  <Card title="Biblioteca padrão" icon="box" href="/stdlib/overview">
+    `console` hoje, o resto da API do JS no roadmap.
+  </Card>
+  <Card title="Pacotes" icon="cubes" href="/packages/overview">
+    `cli`, `compiler`, `vm` e o formato do bytecode.
+  </Card>
+</CardGroup>
+
+<Note>
+  A linguagem está em desenvolvimento, por etapas. Cada página diz o que já funciona e o
+  que só chega numa etapa futura. Veja o [roadmap](/roadmap).
+</Note>

@@ -1,0 +1,84 @@
+// Exercises every loop form, break/continue, short-circuit evaluation, and
+// the numeric semantics that distinguish TSX-VM v2 from v1.
+
+function isPrime(n: number): boolean {
+  if (n < 2) {
+    return false;
+  }
+  for (let d = 2; d * d <= n; d = d + 1) {
+    if (n % d === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function main(): void {
+  // while, with continue and break
+  let i = 0;
+  let sum = 0;
+  while (true) {
+    i = i + 1;
+    if (i > 20) {
+      break;
+    }
+    if (i % 2 === 1) {
+      continue;
+    }
+    sum = sum + i;
+  }
+  console.log("sum of even numbers up to 20:", sum);
+
+  // Fractions accumulate exactly here, because 0.5 is a power of two.
+  let total = 0;
+  for (let k = 0; k < 5; k = k + 1) {
+    total = total + 0.5;
+  }
+  console.log("float total:", total);
+
+  // Short-circuiting is not an optimization: the skipped side would divide by
+  // zero, which for `number` is Infinity rather than a trap.
+  const n = 0;
+  if (n !== 0 && 10 / n > 1) {
+    console.log("unreachable");
+  } else {
+    console.log("short-circuit on && worked");
+  }
+  if (n === 0 || 10 / n > 1) {
+    console.log("short-circuit on || worked");
+  }
+
+  // Nested loops
+  let count = 0;
+  for (let p = 2; p <= 30; p = p + 1) {
+    if (isPrime(p)) {
+      console.log("prime:", p);
+      count = count + 1;
+    }
+  }
+  console.log("primes found:", count);
+
+  // `number` is float64, so division is true division. This is the headline
+  // difference from bytecode v1, where 7 / 2 was 3.
+  console.log("7 / 2 =", 7 / 2);
+  console.log("-7 / 2 =", -7 / 2);
+  console.log("7 % 2 =", 7 % 2);
+  console.log("-7 % 2 =", -7 % 2);
+  console.log("7.5 % 2 =", 7.5 % 2);
+
+  // IEEE-754 has no division trap; it has infinities and NaN.
+  console.log("1 / 0 =", 1 / 0);
+  console.log("-1 / 0 =", -1 / 0);
+  console.log("0 / 0 =", 0 / 0);
+
+  // An integral result prints without a decimal point, as in JavaScript.
+  console.log("4 / 2 =", 4 / 2);
+
+  // String concatenation and comparison
+  const greeting = "hello" + " " + "world";
+  console.log(greeting, greeting === "hello world");
+
+  // null is the only empty value, and it compares with === like anything else.
+  const nothing = null;
+  console.log("null === null:", nothing === null);
+}

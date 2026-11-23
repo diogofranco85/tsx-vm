@@ -1,0 +1,57 @@
+---
+title: "Funções"
+description: "Declaração, parâmetros, retorno, recursão e o ponto de entrada."
+---
+
+## Declaração
+
+Parâmetros e tipo de retorno são sempre anotados.
+
+```typescript
+function soma(a: number, b: number): number {
+  return a + b
+}
+```
+
+Funções podem chamar umas às outras em qualquer ordem, inclusive recursivamente:
+
+```typescript
+function fatorial(n: number): number {
+  if (n <= 1) {
+    return 1
+  }
+  return n * fatorial(n - 1)
+}
+```
+
+## Regras checadas
+
+- O número de argumentos tem que bater: `function "f" expects 2 argument(s), found 1`.
+- Cada argumento tem que ter o tipo do parâmetro, sem conversão.
+- Uma função não-`void` precisa retornar um valor **em todos os caminhos**.
+- Um parâmetro não pode ser `void`.
+- Uma função não é um valor: `let g = f` é erro. Funções de primeira classe e closures
+  chegam na etapa 9.
+
+## Ponto de entrada
+
+Todo programa declara `function main(): void`, sem parâmetros. Por enquanto o nível superior
+do arquivo só aceita declarações de função; instruções soltas no topo chegam na etapa 4.
+
+```typescript
+function main(): void {
+  console.log(fatorial(5))   // 120
+}
+```
+
+## Pilha de chamadas
+
+O interpretador não usa a pilha do Go: cada chamada é um frame na heap da VM. Uma recursão
+sem fim para com um erro claro em vez de derrubar o processo:
+
+```text
+runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
+	at f (line 1)
+	at f (line 1)
+	...
+```

@@ -1,0 +1,92 @@
+# TSX-VM standard library
+
+The library keeps the JavaScript and TypeScript API surface, so ported code
+needs no edit. What differs is underneath: these are natives in the Go host or
+code written in TSX-VM itself, never a JavaScript engine.
+
+## Layout
+
+| Path | Contents |
+|------|----------|
+| `*.d.tsv` | native signatures for the type checker |
+| `*.tsv`   | library code written in TSX-VM |
+
+A `.d.tsv` file declares what the host provides. The `native "name"` form
+binds a declaration to a key in the VM's native registry (`vm/native.go`); the
+compiler emits `CALL_NATIVE` against the module's native table, and the VM
+resolves names to host functions at load time. An unknown native fails at load,
+not mid-execution.
+
+`stdlib_test.go` asserts that every declared native exists in the registry and
+that every registered native is declared, so the two cannot drift.
+
+## What is written in TSX-VM, and why
+
+Anything that can be is: `map`, `filter`, `reduce`, `Set` over `Map`, `JSON`,
+the `Promise` combinators. Writing them in the language is a deliberate stress
+test of the compiler, and it is how a missing feature gets found before a user
+finds it.
+
+Natives are reserved for what the language cannot express: I/O, the file
+system, `Math` intrinsics, the clock, and the primitive string and array
+operations the VM implements directly.
+
+## Roadmap
+
+### Stage 1 (current)
+
+| API | Status |
+|-----|--------|
+| `console.log`, `console.error`, `console.warn` | native, done |
+
+### Stage 8 — arrays, strings, Math
+
+| API | Implementation |
+|-----|----------------|
+| `Math.*` | native |
+| `string.length`, `slice`, `indexOf`, `split`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `repeat`, `charAt`, `charCodeAt` | native |
+| `Array<T>.push`, `pop`, `length`, indexing | VM opcodes |
+| `Array<T>.map`, `filter`, `reduce`, `forEach`, `find`, `findIndex`, `includes`, `indexOf`, `join`, `slice`, `concat`, `reverse`, `every`, `some` | TSX-VM |
+| `Array<T>.sort` | TSX-VM, with a native comparison for primitives |
+| `Number`, `parseInt`, `parseFloat`, `isNaN`, `isFinite` | native |
+| `String(x)`, `x.toString()`, `toFixed` | native |
+| `Error` and its subclasses | TSX-VM, over the exception tables |
+
+### Stage 13 — collections, JSON, I/O
+
+| API | Implementation |
+|-----|----------------|
+| `Map<K,V>` | TSX-VM, over a native hash primitive |
+| `Set<T>` | TSX-VM, over `Map` |
+| `JSON.parse`, `JSON.stringify` | TSX-VM |
+| `Date` | native clock, formatting in TSX-VM |
+| `Promise.all`, `allSettled`, `race`, `any`, `resolve`, `reject` | TSX-VM, over the promise opcodes |
+| `setTimeout`, `clearTimeout` | native, on the scheduler's timer heap |
+| `process.argv`, `env`, `exit` | native |
+| `fs`, `fs/promises` | native, async through the completion queue |
+| `path` | TSX-VM |
+
+### Out of scope for now
+
+`net`, `http`, `RegExp`, `crypto`, `URL`. `RegExp` in particular is a whole
+engine; it is listed here so its absence is a decision rather than an
+oversight.
+
+## Differences from JavaScript
+
+These follow from the type system (`spec/types.md`) and are the places where a
+ported program can change behaviour rather than fail to compile:
+
+| JavaScript | TSX-VM |
+|------------|--------|
+| `arr[99]` on a short array gives `undefined` | **traps**: there is no `undefined` |
+| `map.get(k)` on a missing key gives `undefined` | returns `T \| null`, so the check is forced |
+| `arr.find(...)` with no match gives `undefined` | returns `T \| null` |
+| `"1" + 1` gives `"11"` | a type error; there is no coercion |
+| `[3, 20, 100].sort()` sorts lexicographically | sorts numerically, since the element type is known |
+| `parseInt("abc")` gives `NaN` | gives `NaN`, unchanged |
+| `JSON.parse` returns `any` | returns a declared type, or fails to check |
+
+The array and `Map` cases are the two that matter in practice. Both replace a
+silent `undefined` with something the checker makes you handle, which is the
+entire point of the language.

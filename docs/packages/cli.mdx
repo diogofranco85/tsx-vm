@@ -1,0 +1,68 @@
+---
+title: "cli"
+description: "O binário tsv: run, build e disasm."
+---
+
+O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador e a VM.
+
+```bash
+make build    # gera bin/tsv
+```
+
+## `tsv run`
+
+```bash
+tsv run <arquivo.tsv|arquivo.tsvc>
+```
+
+Compila se preciso e executa. A escolha é pela extensão: um `.tsvc` é carregado direto, sem
+passar pelo compilador. A saída do programa vai para stdout, e `console.error`,
+`console.warn` e os erros vão para stderr.
+
+## `tsv build`
+
+```bash
+tsv build <arquivo.tsv> [-o saida.tsvc]
+```
+
+Compila para bytecode. Sem `-o`, troca `.tsv` por `.tsvc` ao lado do fonte.
+
+```text
+$ tsv build examples/fib.tsv
+wrote examples/fib.tsvc (366 bytes)
+```
+
+## `tsv disasm`
+
+```bash
+tsv disasm <arquivo.tsv|arquivo.tsvc>
+```
+
+Mostra o bytecode em texto: constantes, nativos e, para cada função, o offset, a linha do
+fonte, o opcode, os operandos e um comentário.
+
+```text
+function fib/1  locals=1 maxStack=3
+  0000  line 4    LOAD_LOCAL       0          ; param
+  0003  line 4    PUSH_CONST       #0         ; number 2
+  0008  line 4    LT_NUM
+  0009  line 4    JUMP_IF_FALSE    0018
+```
+
+## Saída e código de retorno
+
+| Situação | stderr | código |
+|---|---|---|
+| sucesso | | `0` |
+| erro de compilação | `arquivo:linha:coluna: mensagem` | `1` |
+| erro de execução | `runtime error: ...` e o stack trace | `1` |
+| `.tsvc` inválido | `arquivo.tsvc: ...` | `1` |
+
+Nos diagnósticos aparece só o nome base do arquivo (`fib.tsv`, não o caminho), para que as
+mensagens fiquem curtas e estáveis nos testes.
+
+## `tsv.sh`
+
+O script na raiz encontra um Go instalado (no `PATH` ou nos locais de instalação comuns) e
+oferece atalhos: `./tsv.sh test`, `./tsv.sh examples` e `./tsv.sh demo <arquivo>`, que
+desmonta, compila e roda o programa a partir do bytecode.

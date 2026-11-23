@@ -1,0 +1,76 @@
+---
+title: "Tipos"
+description: "Tipos primitivos, inferência e a ausência de coerções."
+---
+
+A regra que guia o sistema de tipos: **se o checker aceita um programa, a VM nunca precisa
+olhar um tipo em tempo de execução**. O bytecode é tipado (`ADD_NUM`, `ADD_I32`,
+`CONCAT_STR`...) e não faz checagem de tipo enquanto roda.
+
+## Tipos disponíveis hoje
+
+| Tipo | Representação | Observação |
+|---|---|---|
+| `number` | float64 IEEE-754 | igual ao `number` do TypeScript; `7 / 2` é `3.5` |
+| `i32` | inteiro de 32 bits | opcional; nenhum literal produz `i32` |
+| `i64` | inteiro de 64 bits | opcional; idem |
+| `boolean` | `true` / `false` | o único tipo aceito numa condição |
+| `string` | UTF-8 imutável | |
+| `null` | o único valor vazio | não existe `undefined` |
+| `void` | ausência de valor | só como tipo de retorno |
+
+<Note>
+  `bigint`, arrays, tuplas, unions (`string | null`), literais, `interface`, `type`,
+  `enum`, classes e generics estão na spec (`spec/types.md`) e chegam nas etapas 4, 8 e 9.
+</Note>
+
+## Inferência local
+
+O tipo de uma variável é inferido do inicializador, dentro da função. Parâmetros e retornos
+de função são sempre anotados.
+
+```typescript
+let a = 1            // number
+let s = "x"          // string
+let ok = a > 0       // boolean
+let n: number = 2    // anotação explícita
+```
+
+## Sem coerção implícita
+
+Todo operador exige operandos do mesmo tipo. Não existe promoção numérica, coerção para
+string nem truthiness.
+
+```typescript
+1 + 1.5          // ok: number + number
+"n = " + 1       // erro: operator '+' cannot be applied to string and number
+if (x) { }       // erro: 'if' condition must be boolean, found number
+let n = 1
+n = "a"          // erro: cannot assign a value of type string to "n" of type number
+```
+
+A exceção são as **template strings**: `` `n = ${1}` `` aceita qualquer primitivo, porque a
+conversão está escrita na sintaxe e não surpreende ninguém.
+
+## `null`, e nada mais
+
+Não existe `undefined`. Toda variável tem inicializador, e `null` é um valor comum:
+
+```typescript
+const nada = null
+console.log(nada === null)   // true
+```
+
+Tipos anuláveis (`string | null`) e o narrowing com `x !== null` chegam na
+[etapa 4](/roadmap). Até lá, `??` e `??=` são recusados.
+
+## `number` versus inteiros
+
+`number` é float64 para que o código TypeScript signifique o que diz: `7 / 2` é `3.5`, e
+`0.1 + 0.2` é `0.30000000000000004`. `i32` e `i64` existem para quando um inteiro é o que
+você quer de fato. Eles dão a volta (wrap) em overflow e **param o programa** (trap) na
+divisão por zero, em vez de produzir `Infinity`.
+
+Nenhum literal produz `i32` ou `i64`: `const a: i32 = 1` é erro, porque `1` é `number`.
+Hoje, então, não há como obter um valor inteiro. As funções de conversão (`i32(x)`,
+`Number(x)`) chegam na [etapa 8](/roadmap).

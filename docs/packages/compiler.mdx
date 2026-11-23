@@ -1,0 +1,100 @@
+---
+title: "compiler"
+description: "Lexer, parser, AST, type checker e geração de bytecode."
+---
+
+```go
+import "github.com/diogofranco85/tsx-vm/compiler"
+```
+
+## Pipeline
+
+| Fase | Função | Entrada → saída |
+|---|---|---|
+| lexer | `Tokenize(source, file string) ([]Token, error)` | texto → tokens com linha e coluna |
+| parser | `Parse(source, file string) (*File, error)` | texto → AST |
+| checker | `Check(f *File) (*Info, error)` | AST → tipos e slots resolvidos |
+| codegen | `Compile(f *File, info *Info) (*vm.Program, error)` | AST + `Info` → programa |
+| tudo | `Build(source, file string) (*vm.Program, error)` | texto → programa |
+
+```go
+prog, err := compiler.Build(src, "main.tsv")
+if err != nil {
+    var cerr *compiler.Error
+    if errors.As(err, &cerr) {
+        fmt.Println(cerr.Line, cerr.Col, cerr.Detail)
+    }
+    return err
+}
+return vm.Run(prog, os.Stdout, os.Stderr)
+```
+
+Cada fase devolve o **primeiro** erro que encontra. Não há recuperação de erro.
+
+## `Error`
+
+```go
+type Error struct {
+    File   string
+    Line   int
+    Col    int
+    Detail string
+}
+```
+
+`Error()` formata como `file:line:col: detail`. Todo erro de sintaxe e de tipo é um
+`*compiler.Error`, e as colunas contam runes, não bytes.
+
+## Lexer
+
+`Token` traz `Kind`, `Text` (o lexema cru), `Line`, `Col` e o valor já decodificado: `Num`
+para números e `Str` para strings, templates, identificadores e bigint (em dígitos decimais).
+`NewlineBefore` diz se há uma quebra de linha antes do token, e o parser usa isso para a
+inserção de ponto e vírgula.
+
+Templates seguem o modelo do ECMAScript: `` `a${x}b${y}c` `` vira `TokTemplateHead` (`a`),
+os tokens de `x`, `TokTemplateMiddle` (`b`), os tokens de `y` e `TokTemplateTail` (`c`). Um
+template sem substituição é um único `TokTemplate`.
+
+Os pontuadores são reconhecidos pelo casamento mais longo (`**=` antes de `**`, que vem
+antes de `*`). `Punctuators()` lista todos eles.
+
+## AST
+
+Uniões discriminadas por interface: `Expr` e `Stmt`, ambas com `Position() Pos`.
+
+| Expressões | Instruções |
+|---|---|
+| `NumberLit`, `StringLit`, `BoolLit`, `NullLit`, `BigIntLit` | `VarDecl` |
+| `TemplateLit` (`Quasis` tem um item a mais que `Exprs`) | `Block`, `If`, `While`, `For` |
+| `Ident`, `Unary`, `Binary` | `Return`, `Break`, `Continue` |
+| `Assign`, `Call` | `ExprStmt` |
+
+O topo é `File{Name, Funcs []*FuncDecl}`. Duas reescritas acontecem já no parser:
+
+- `-literal` e `+literal` viram um único `NumberLit`;
+- `x op= e` vira `Assign{x, Binary{op, x, e}}`.
+
+## Checker
+
+`Check` faz duas passadas: primeiro coleta as assinaturas, para que as funções se chamem em
+qualquer ordem, e depois checa cada corpo. O resultado fica num `Info` separado da AST:
+
+| Campo | Conteúdo |
+|---|---|
+| `Types map[Expr]Type` | tipo de cada expressão |
+| `Slots map[Node]int` | slot local de cada declaração e uso |
+| `LocalCount map[*FuncDecl]int` | slots de que cada função precisa |
+| `FuncIndex`, `Sigs` | posição e assinatura de cada função na tabela |
+| `Entry` | índice de `main` |
+
+## Codegen
+
+Emite bytecode tipado escolhendo o opcode pelo tipo do operando (`ADD_NUM`, `ADD_I32`,
+`CONCAT_STR`...), deduplica o constant pool, monta a tabela de linhas e calcula a pilha
+máxima de cada função. Também otimiza alguns casos:
+
+- `x === null` vira um único `EQ_NULL`, sem empilhar o literal;
+- `&&` e `||` viram saltos de curto-circuito;
+- uma atribuição usada como instrução não relê o valor;
+- uma substituição de template que já é `string` não recebe `TO_STR`.

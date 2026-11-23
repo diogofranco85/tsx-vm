@@ -1,0 +1,36 @@
+---
+title: "Roadmap"
+description: "As etapas de desenvolvimento e o estado de cada uma."
+---
+
+A linguagem é construída por etapas. A gramática completa já está escrita em
+`spec/grammar.ebnf`, e cada etapa só retira restrições. Construções de etapas futuras são
+reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemplo
+`'class' ... not available yet (stage 9)`.
+
+| # | Etapa | Estado |
+|---|---|---|
+| 1 | Repositório, config e `/spec` | concluída |
+| 2 | Lexer | concluída |
+| 3 | Parser + AST | concluída |
+| 4 | Type checker: tipos anuláveis, unions, narrowing | próxima |
+| 5 | Codegen, serializador e disassembler | base pronta |
+| 6 | VM: loop não recursivo, call stack, `console.log` | base pronta |
+| 7 | CLI e exemplos e2e (marco 1: programas com funções) | concluída |
+| 8 | Arrays, strings, `Math`, `bigint`, conversões, stdlib fase 1 | |
+| 9 | Classes, interfaces, enums, closures, `?.`, `switch` | |
+| 10 | Exceções: `try`, `catch`, `finally`, `throw` | |
+| 11 | Heap e GC mark-and-sweep | |
+| 12 | Fibers, scheduler, `Promise`, `async`/`await`, `setTimeout` | |
+| 13 | Stdlib fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos | |
+| 14 | Exemplos maiores e revisão final da spec | |
+
+## Já reconhecido, ainda recusado
+
+| Construção | Mensagem atual | Etapa |
+|---|---|---|
+| `123n` (valor bigint) | `bigint is not available yet (stage 8)` | 8 |
+| `a?.b` | `optional chaining is not available yet (stage 9)` | 9 |
+| `??`, `??=` | `operator '??' needs nullable types, which are not available yet` | 4 |
+| instruções no nível superior | `expected a function declaration at top level` | 4 |
+| funções aninhadas | `nested functions are not supported` | 9 |

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "TSX-VM",
+  "colors": {
+    "primary": "#2F6FEB",
+    "light": "#5B8EF0",
+    "dark": "#1F4FB0"
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Linguagem",
+        "groups": [
+          {
+            "group": "Começando",
+            "pages": ["index", "quickstart", "roadmap"]
+          },
+          {
+            "group": "Referência da linguagem",
+            "pages": [
+              "language/syntax",
+              "language/types",
+              "language/operators",
+              "language/control-flow",
+              "language/functions",
+              "language/diagnostics"
+            ]
+          },
+          {
+            "group": "Biblioteca padrão",
+            "pages": ["stdlib/overview", "stdlib/console"]
+          }
+        ]
+      },
+      {
+        "tab": "Pacotes",
+        "groups": [
+          {
+            "group": "Toolchain",
+            "pages": [
+              "packages/overview",
+              "packages/cli",
+              "packages/compiler",
+              "packages/vm",
+              "packages/bytecode"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
