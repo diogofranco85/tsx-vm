@@ -18,3 +18,5 @@ function main(): void {
   s += "b"
   console.log(`${s}${"!"} null=${null} nested=${`[${n * 2}]`}`)
 }
+
+main()

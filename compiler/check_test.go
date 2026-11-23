@@ -60,7 +60,6 @@ func TestChecksValidPrograms(t *testing.T) {
 		`const s = "a"; console.log(s + "b");`,
 		`console.log(1 === 1, 1.5 !== 2.5, true === false, "a" === "b");`,
 		`console.log(1 < 2, 1.0 >= 0.5);`,
-		`console.log("a" < "b");`,
 		`console.log(!true && false || true);`,
 		`if (true) { console.log(1); } else { console.log(2); }`,
 		`while (false) { break; }`,
@@ -154,6 +153,8 @@ func TestInferenceRejectsMismatch(t *testing.T) {
 		// null is not assignable to a non-nullable type; unions arrive later.
 		{`const x: number = null;`,
 			`a.tsv:2:19: cannot assign a value of type null to "x" of type number`},
+		{`const x: string | null = 1;`,
+			`a.tsv:2:26: cannot assign a value of type number to "x" of type string | null`},
 	}
 	for _, c := range cases {
 		if got := checkSrc(t, inMain(c.body)); got != c.want {
@@ -175,6 +176,8 @@ func TestNoImplicitConversion(t *testing.T) {
 			"a.tsv:2:18: operator '&&' cannot be applied to boolean and number"},
 		{`console.log("a" < 1);`,
 			"a.tsv:2:17: operator '<' cannot be applied to string and number"},
+		{`console.log("a" < "b");`,
+			"a.tsv:2:17: operator '<' requires a numeric type, found string"},
 
 		// number and i32 are distinct types, and neither promotes. There is no
 		// way to produce an i32 yet, which is exactly what this asserts: the
@@ -200,7 +203,7 @@ func TestOperatorTypeRules(t *testing.T) {
 		{`console.log("a" % "b");`,
 			"a.tsv:2:17: operator '%' requires a numeric type, found string"},
 		{`console.log(true < false);`,
-			"a.tsv:2:18: operator '<' requires a numeric type or string, found boolean"},
+			"a.tsv:2:18: operator '<' requires a numeric type, found boolean"},
 		{`console.log(1 && 2);`,
 			"a.tsv:2:15: operator '&&' requires boolean, found number"},
 		{`console.log(!1);`,
@@ -218,7 +221,7 @@ func TestOperatorTypeRules(t *testing.T) {
 		{`let b = true; b &&= 1;`,
 			"a.tsv:2:17: operator '&&' cannot be applied to boolean and number"},
 		{`let n = 1; n ??= 2;`,
-			"a.tsv:2:14: operator '??' needs nullable types, which are not available yet"},
+			"a.tsv:2:14: the left side of '??' has type number, which is never null; '??' would never use its right side"},
 		{`console.log(1n);`,
 			"a.tsv:2:13: bigint is not available yet (stage 8)"},
 		{"console.log(`${console.log(1)}`);",
@@ -416,19 +419,17 @@ func TestUnknownBuiltinIsExplained(t *testing.T) {
 	}
 }
 
-func TestEntryPointRules(t *testing.T) {
-	cases := []struct{ src, want string }{
-		{`function f(): void { }`,
-			"a.tsv:1:1: missing entry point: declare 'function main(): void'"},
-		{``, "a.tsv:1:1: missing entry point: declare 'function main(): void'"},
-		{`function main(): number { return 1; }`,
-			"a.tsv:1:10: 'main' must have signature '(): void'"},
-		{`function main(a: number): void { console.log(a); }`,
-			"a.tsv:1:10: 'main' must have signature '(): void'"},
-	}
-	for _, c := range cases {
-		if got := checkSrc(t, c.src); got != c.want {
-			t.Errorf("%q\n  got  %s\n  want %s", c.src, got, c.want)
+// TestMainIsAnOrdinaryFunction: the entry point is the module's top-level
+// code, so `main` needs no particular signature and need not exist.
+func TestMainIsAnOrdinaryFunction(t *testing.T) {
+	for _, src := range []string{
+		``,
+		`function f(): void { }`,
+		`function main(): number { return 1; } console.log(main());`,
+		`function main(a: number): void { console.log(a); } main(1);`,
+	} {
+		if got := checkSrc(t, src); got != "" {
+			t.Errorf("%q\n  unexpected error: %s", src, got)
 		}
 	}
 }
@@ -478,14 +479,14 @@ function main(): void { console.log(f(1, 2)); }`)
 		t.Errorf("f needs %d locals, want 3 (a, b, c)", got)
 	}
 	// Parameters occupy the first slots, in declaration order.
-	if s := info.Slots[&fn.Params[0]]; s != 0 {
+	if s := info.Refs[&fn.Params[0]].Slot; s != 0 {
 		t.Errorf("param a slot = %d, want 0", s)
 	}
-	if s := info.Slots[&fn.Params[1]]; s != 1 {
+	if s := info.Refs[&fn.Params[1]].Slot; s != 1 {
 		t.Errorf("param b slot = %d, want 1", s)
 	}
 	decl := fn.Body.Stmts[0].(*VarDecl)
-	if s := info.Slots[decl]; s != 2 {
+	if s := info.Refs[decl].Slot; s != 2 {
 		t.Errorf("local c slot = %d, want 2", s)
 	}
 
@@ -500,13 +501,12 @@ func TestFuncIndexAndEntry(t *testing.T) {
 function main(): void { a(); }
 function b(): void { }`)
 
-	if info.FuncIndex["a"] != 0 || info.FuncIndex["main"] != 1 || info.FuncIndex["b"] != 2 {
-		t.Errorf("FuncIndex = %v, want declaration order", info.FuncIndex)
+	// The module function is index 0; declarations follow in order.
+	if info.FuncIndex[ModuleName] != 0 || info.FuncIndex["a"] != 1 ||
+		info.FuncIndex["main"] != 2 || info.FuncIndex["b"] != 3 {
+		t.Errorf("FuncIndex = %v, want the module then declaration order", info.FuncIndex)
 	}
-	if info.Entry != 1 {
-		t.Errorf("Entry = %d, want 1", info.Entry)
-	}
-	if len(info.Sigs) != 3 || info.Sigs[info.Entry].Name != "main" {
+	if len(info.Sigs) != 4 || info.Sigs[0].Name != ModuleName {
 		t.Errorf("Sigs = %+v", info.Sigs)
 	}
 }
@@ -516,8 +516,8 @@ func TestShadowingUsesDistinctSlots(t *testing.T) {
 	fn := f.Funcs[0]
 	outer := fn.Body.Stmts[0].(*VarDecl)
 	inner := fn.Body.Stmts[1].(*Block).Stmts[0].(*VarDecl)
-	if info.Slots[outer] == info.Slots[inner] {
-		t.Errorf("shadowed declarations share slot %d", info.Slots[outer])
+	if info.Refs[outer] == info.Refs[inner] {
+		t.Errorf("shadowed declarations share storage %+v", info.Refs[outer])
 	}
 }
 
@@ -552,5 +552,188 @@ func TestErrorMessagesAreEnglishAndLocated(t *testing.T) {
 	}
 	if strings.ContainsAny(msg, "áãçéê") {
 		t.Errorf("message is not in English: %s", msg)
+	}
+}
+
+// --- stage 4: top-level code, nullable types, narrowing, aliases ---
+
+func TestTopLevelCodeIsChecked(t *testing.T) {
+	for _, src := range []string{
+		`let x = 1; x += 1; console.log(x);`,
+		`const limit = 3; function f(): number { return limit; } console.log(f());`,
+		`let n = 0; function inc(): void { n += 1; } inc();`,
+		`for (let i = 0; i < 3; i += 1) { console.log(i); }`,
+		`{ const local = 1; console.log(local); }`,
+	} {
+		if got := checkSrc(t, src); got != "" {
+			t.Errorf("%s\n  unexpected error: %s", src, got)
+		}
+	}
+}
+
+func TestTopLevelDeclarationsBecomeGlobals(t *testing.T) {
+	f, info := checkOK(t, `const a = 1; { const b = 2; console.log(b); } let c = "x";`)
+	if got := strings.Join(info.Globals, ","); got != "a,c" {
+		t.Errorf("globals = %s, want a,c (a block-scoped b is a local)", got)
+	}
+	if r := info.Refs[f.Stmts[0]]; !r.Global || r.Slot != 0 {
+		t.Errorf("a = %+v, want global 0", r)
+	}
+	if got := info.LocalCount[info.Module]; got != 1 {
+		t.Errorf("module needs %d locals, want 1 (b)", got)
+	}
+}
+
+func TestNullableTypes(t *testing.T) {
+	for _, src := range []string{
+		`let s: string | null = null; s = "a"; s = null;`,
+		`let s: null | string = "a";`,
+		`type Name = string | null; let n: Name = null; n = "a";`,
+		`type Id = number; type MaybeId = Id | null; let i: MaybeId = 1;`,
+		`function f(x: number | null): void { } f(1); f(null);`,
+		`function f(): string | null { return null; }`,
+		`function f(): string | null { return "a"; }`,
+		`const n = null; console.log(n);`,
+		"function f(x: number | null): string { return `${x}`; }",
+		`function f(x: number | null): void { console.log(x); }`,
+		`type A = string; type B = A;`,     // aliases may chain
+		`let x: B = "a"; type B = string;`, // and be used before they are declared
+	} {
+		if got := checkSrc(t, src); got != "" {
+			t.Errorf("%s\n  unexpected error: %s", src, got)
+		}
+	}
+}
+
+func TestNullableRules(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`function f(x: string | null): string { return x + "a"; }`,
+			"a.tsv:1:47: 'x' is possibly null; check it with '!== null' or use '??' before '+'"},
+		{`function f(x: number | null): number { return -x; }`,
+			"a.tsv:1:48: 'x' is possibly null; check it with '!== null' or use '??' before '-'"},
+		{`function f(x: boolean | null): boolean { return !x; }`,
+			"a.tsv:1:50: 'x' is possibly null; check it with '!== null' or use '??' before '!'"},
+		{`function f(x: boolean | null): void { if (x) { } }`,
+			"a.tsv:1:43: 'if' condition must be boolean, found boolean | null; compare with '!== null'"},
+		{`function f(x: string | null): string { return x; }`,
+			`a.tsv:1:47: cannot return a value of type string | null from function "f" of type string`},
+		{`function g(s: string): void { } function f(x: string | null): void { g(x); }`,
+			`a.tsv:1:72: argument 1 of "g" expects string, found string | null`},
+		{`function f(x: string | null): boolean { return x === "a"; }`,
+			"a.tsv:1:50: 'x' is possibly null; check it with '!== null' before comparing with '==='"},
+		{`const n = 1; console.log(n === null);`,
+			"a.tsv:1:28: this comparison is always false: a value of type number is never null"},
+		{`const n = 1; console.log(n !== null);`,
+			"a.tsv:1:28: this comparison is always true: a value of type number is never null"},
+		{`let x = null;`,
+			`a.tsv:1:5: cannot infer a type for "x" from null alone; annotate it, e.g. 'let x: string | null = null'`},
+		{`let x: number | string = 1;`,
+			"a.tsv:1:8: union type 'number | string' is not supported; only 'T | null' is available yet"},
+		{`let x: string | void = "a";`,
+			"a.tsv:1:17: 'void' cannot be part of a union"},
+		{`let x: Missing = 1;`, `a.tsv:1:8: unknown type "Missing"`},
+		{`type T = T;`, `a.tsv:1:6: type "T" refers to itself`},
+		{`type A = B; type B = A;`, `a.tsv:1:6: type "A" refers to itself`},
+		{`type T = number; type T = string;`, `a.tsv:1:23: type "T" is already declared at line 1`},
+		{`type number = string;`, `a.tsv:1:6: cannot redeclare the built-in type "number"`},
+		{`return;`, "a.tsv:1:1: 'return' is only allowed inside a function"},
+	}
+	for _, c := range cases {
+		if got := checkSrc(t, c.src); got != c.want {
+			t.Errorf("%s\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}
+
+func TestNullish(t *testing.T) {
+	for _, src := range []string{
+		`function f(x: string | null): string { return x ?? "default"; }`,
+		`function f(x: number | null, y: number | null): number { return x ?? y ?? 0; }`,
+		`function f(x: number | null, y: number | null): number | null { return x ?? y; }`,
+		`let s: string | null = null; s ??= "set"; console.log(s + "!");`,
+		`const n = null; console.log(n ?? 1);`,
+	} {
+		if got := checkSrc(t, src); got != "" {
+			t.Errorf("%s\n  unexpected error: %s", src, got)
+		}
+	}
+	cases := []struct{ src, want string }{
+		{`const n = 1; console.log(n ?? 2);`,
+			"a.tsv:1:28: the left side of '??' has type number, which is never null; '??' would never use its right side"},
+		{`function f(x: string | null): string { return x ?? 1; }`,
+			"a.tsv:1:49: operator '??' cannot be applied to string | null and number"},
+		{`function f(x: number | null, y: number | null): number { return x ?? y; }`,
+			`a.tsv:1:67: cannot return a value of type number | null from function "f" of type number`},
+	}
+	for _, c := range cases {
+		if got := checkSrc(t, c.src); got != c.want {
+			t.Errorf("%s\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}
+
+// TestNarrowing covers the forms that refine `T | null` to `T`, each paired
+// with a near miss that must stay an error. A wrong refinement would let a
+// null reach a typed opcode, so the misses matter as much as the hits.
+func TestNarrowing(t *testing.T) {
+	ok := []string{
+		`function f(x: string | null): string { if (x !== null) { return x; } return ""; }`,
+		`function f(x: string | null): string { if (null !== x) { return x; } return ""; }`,
+		`function f(x: string | null): string { if (x === null) { return ""; } return x; }`,
+		`function f(x: string | null): string { if (x === null) { return ""; } else { return x; } }`,
+		`function f(x: string | null): string { if (!(x === null)) { return x; } return ""; }`,
+		`function f(x: string | null, y: string | null): string { if (x !== null && y !== null) { return x + y; } return ""; }`,
+		`function f(x: string | null): boolean { return x !== null && x === "a"; }`,
+		`function f(x: string | null): boolean { return x === null || x === "a"; }`,
+		`function f(x: string | null): string { while (x !== null) { return x; } return ""; }`,
+		`function f(x: string | null): void { for (; x !== null; ) { console.log(x + "!"); x = null; } }`,
+		`function f(x: string | null): string { x = "a"; return x; }`,
+		`let s: string | null = "a"; console.log(s + "b");`,
+		`let g: number | null = 1; if (g !== null) { console.log(g + 1); }`,
+		`function f(): void { let i = 0; while (i < 3) { i += 1; } }`,
+	}
+	for _, src := range ok {
+		if got := checkSrc(t, src); got != "" {
+			t.Errorf("%s\n  unexpected error: %s", src, got)
+		}
+	}
+
+	bad := []struct{ src, want string }{
+		// A refinement ends with its branch.
+		{`function f(x: string | null): string { if (x !== null) { } return x; }`,
+			`a.tsv:1:67: cannot return a value of type string | null from function "f" of type string`},
+		// || proves nothing about x on the true side.
+		{`function f(x: string | null, b: boolean): string { if (x !== null || b) { return x; } return ""; }`,
+			`a.tsv:1:82: cannot return a value of type string | null from function "f" of type string`},
+		// Reassigning to null undoes the refinement.
+		{`function f(x: string | null): string { if (x !== null) { x = null; return x; } return ""; }`,
+			`a.tsv:1:75: cannot return a value of type null from function "f" of type string`},
+		// A loop body that resets the variable invalidates the condition's
+		// refinement on the next iteration.
+		{`function f(x: number | null): void { for (let i = 0; i < 2; i += 1) { if (x !== null) { } console.log(x + 1); x = null; } }`,
+			"a.tsv:1:103: 'x' is possibly null; check it with '!== null' or use '??' before '+'"},
+		{`function f(x: number | null): void { if (x !== null) { while (true) { console.log(x + 1); x = null; } } }`,
+			"a.tsv:1:83: 'x' is possibly null; check it with '!== null' or use '??' before '+'"},
+		// An early exit narrows only if the branch cannot fall through.
+		{`function f(x: string | null, b: boolean): string { if (x === null) { if (b) { return ""; } } return x; }`,
+			`a.tsv:1:101: cannot return a value of type string | null from function "f" of type string`},
+		// After `if (x === null) { x = ... }` only an assignment that kept x
+		// non-null would do; assigning null does not.
+		{`function f(x: string | null): string { if (x === null) { return ""; } x = null; return x; }`,
+			`a.tsv:1:88: cannot return a value of type null from function "f" of type string`},
+		// A call may reassign a global.
+		{`let g: number | null = 1; function clear(): void { g = null; } if (g !== null) { clear(); console.log(g + 1); }`,
+			"a.tsv:1:103: 'g' is possibly null; check it with '!== null' or use '??' before '+'"},
+		// What the module proved does not hold inside a function.
+		{`let g: number | null = 1; function f(): number { return g; }`,
+			`a.tsv:1:57: cannot return a value of type number | null from function "f" of type number`},
+		// The right side of && cannot undo what the left side proved.
+		{`function f(x: string | null): boolean { return x !== null && (x = null) === null && x === "a"; }`,
+			"a.tsv:1:87: 'x' is possibly null; check it with '!== null' before comparing with '==='"},
+	}
+	for _, c := range bad {
+		if got := checkSrc(t, c.src); got != c.want {
+			t.Errorf("%s\n  got  %s\n  want %s", c.src, got, c.want)
+		}
 	}
 }

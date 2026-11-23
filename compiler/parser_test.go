@@ -49,7 +49,7 @@ func sexpr(n Node) string {
 			kw = "const"
 		}
 		ty := ""
-		if x.Declared != TypeInvalid {
+		if x.Declared != nil {
 			ty = ":" + x.Declared.String()
 		}
 		return "(" + kw + " " + x.Name + ty + " " + sexpr(x.Value) + ")"
@@ -416,9 +416,9 @@ func TestMultipleParams(t *testing.T) {
 	if len(fn.Params) != 5 {
 		t.Fatalf("got %d params", len(fn.Params))
 	}
-	wantTypes := []Type{TypeNumber, TypeI32, TypeI64, TypeBool, TypeString}
+	wantTypes := []string{"number", "i32", "i64", "boolean", "string"}
 	for i, w := range wantTypes {
-		if fn.Params[i].Type != w {
+		if fn.Params[i].Type.String() != w {
 			t.Errorf("param %d type = %v, want %v", i, fn.Params[i].Type, w)
 		}
 	}
@@ -446,16 +446,14 @@ func TestPositionsAreRecorded(t *testing.T) {
 
 func TestSyntaxErrors(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"let x = 1;",
-			"a.tsv:1:1: expected a function declaration at top level, found 'let'"},
 		{"function main(): void { let x = 1 2; }",
 			"a.tsv:1:35: expected ';', found number literal 2"},
 		{"function main(): void { let x; }",
 			"a.tsv:1:30: 'let' 'x' must be initialized with '=', found ';'"},
 		{"function main(): void { let = 1; }",
 			"a.tsv:1:29: expected 'identifier', found '='"},
-		{"function main(): void { let x: nope = 1; }",
-			"a.tsv:1:32: expected a type ('number', 'i32', 'i64', 'boolean', 'string', 'null' or 'void'), found identifier 'nope'"},
+		{"function main(): void { let x: = 1; }",
+			"a.tsv:1:32: expected a type, found '='"},
 		{"function main(): void { let x: void = 1; }",
 			"a.tsv:1:29: variable 'x' cannot have type 'void'"},
 		{"function main(): void { 1 + ; }",
@@ -502,9 +500,14 @@ func TestSyntaxErrors(t *testing.T) {
 			"a.tsv:1:13: expected ':', found ')'"},
 		{"function f(a: void): void {}",
 			"a.tsv:1:12: parameter 'a' cannot have type 'void'"},
+		{"let x: string | = 1;",
+			"a.tsv:1:17: expected a type, found '='"},
+		{"type T = void;",
+			"a.tsv:1:6: type 'T' cannot be 'void'; void is only a return type"},
+		{"function f(): void { type T = number; }",
+			"a.tsv:1:22: type aliases must be declared at top level"},
 		{"function f(: number): void {}",
 			"a.tsv:1:12: expected 'identifier', found ':'"},
-		{"42;", "a.tsv:1:1: expected a function declaration at top level, found number literal 42"},
 	}
 	for _, c := range cases {
 		if got := parseErr(t, c.src); got != c.want {

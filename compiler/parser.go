@@ -78,8 +78,8 @@ func Parse(source, file string) (*File, error) {
 // atAlias recognizes `type Name`. `type` stays a contextual keyword, as in
 // TypeScript, so `type = 1` still assigns to a variable called type.
 func (p *parser) atAlias() bool {
-	t := p.peek()
-	return t.Kind == TokIdent && t.Str == "type" && p.toks[p.i+1].Kind == TokIdent
+	t, next := p.peek(), p.toks[p.i+1]
+	return t.Kind == TokIdent && t.Str == "type" && (next.Kind == TokIdent || typeKeywords[next.Kind])
 }
 
 func (p *parser) aliasDecl() (*AliasDecl, error) {
@@ -93,9 +93,11 @@ func (p *parser) aliasDecl() (*AliasDecl, error) {
 		return nil, err
 	}
 	if ty.isVoid() {
-		return nil, p.errorAt(name, "type %s cannot be 'void'; void is only a return type", strQuote(name.Str))
+		return nil, p.errorAt(name, "type %s cannot be 'void'; void is only a return type", strQuote(name.Text))
 	}
-	return &AliasDecl{Pos: posOf(kw), Name: name.Str, NamePos: posOf(name), Type: ty}, p.endStmt()
+	// A keyword name (`type number = ...`) reaches the checker, which explains
+	// that built-in types cannot be redeclared.
+	return &AliasDecl{Pos: posOf(kw), Name: name.Text, NamePos: posOf(name), Type: ty}, p.endStmt()
 }
 
 // --- token helpers ---

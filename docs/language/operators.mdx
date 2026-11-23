@@ -34,8 +34,9 @@ a || b && c      // a || (b && c)
 | `+` | dois `number`, `i32`, `i64` ou dois `string` | o mesmo tipo |
 | `-` `*` `/` `%` | dois de um tipo numérico | o mesmo tipo |
 | `**` | dois `number` | `number` |
-| `<` `<=` `>` `>=` | dois numéricos do mesmo tipo, ou duas `string` | `boolean` |
-| `===` `!==` | dois do mesmo tipo (não `void`) | `boolean` |
+| `<` `<=` `>` `>=` | dois numéricos do mesmo tipo | `boolean` |
+| `===` `!==` | dois do mesmo tipo (não `void`), ou um anulável e `null` | `boolean` |
+| `??` | um `T \| null` e um `T` | `T` |
 | `&&` `\|\|` | dois `boolean` | `boolean` |
 | `!` | `boolean` | `boolean` |
 | `-` `+` unários | numérico | o mesmo tipo |
@@ -46,10 +47,13 @@ direito nem é avaliado quando o esquerdo já decide o resultado.
 `%` é o resto do JavaScript, definido também para float: `7.5 % 2` é `1.5`, e `-7 % 2` é `-1`.
 A divisão de `number` por zero dá `Infinity`, `-Infinity` ou `NaN`, como no JS.
 
-<Warning>
-  `<`, `<=`, `>` e `>=` entre strings passam no checker, mas hoje a VM para com
-  `opcode LT_STR is not implemented by this VM`. A comparação de strings chega na etapa 8.
-</Warning>
+Nenhum operador aceita um valor `T | null` sem antes provar que ele não é `null`, com
+exceção de `===`/`!==` contra `null` e de `??`. Veja [narrowing](/language/types#narrowing).
+
+<Note>
+  `<`, `<=`, `>` e `>=` entre strings são recusados até a etapa 8, quando chega a biblioteca
+  de strings.
+</Note>
 
 ## `**` e o menos unário
 

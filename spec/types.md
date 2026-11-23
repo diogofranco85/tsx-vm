@@ -76,6 +76,13 @@ of bug this language exists to prevent.
 
 ## 3. `null`, and nothing else
 
+*Implemented in stage 4:* `T | null` for every primitive `T`, `type` aliases,
+narrowing by `=== null` / `!== null` (also through `!`, `&&`, `||` and early
+exits), `??` and `??=`. General unions and literal types arrive with stage 9.
+A narrowing is dropped when the variable is assigned, at the head of a loop
+whose body assigns it, and, for mutable globals, at every call to a user
+function, since the callee may assign it.
+
 There is no `undefined`. A type is nullable only if it says so:
 
 ```ts

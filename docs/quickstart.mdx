@@ -22,14 +22,12 @@ make build
 
 ## Primeiro programa
 
-Todo programa precisa de uma função `main(): void`, que é o ponto de entrada. Por
-enquanto, o nível superior do arquivo só aceita declarações de função.
+As instruções do nível superior do arquivo rodam em ordem, como num script TypeScript.
+Não há função de entrada obrigatória.
 
 ```typescript hello.tsv
-function main(): void {
-  const name = "mundo"
-  console.log(`olá, ${name}`)
-}
+const name = "mundo"
+console.log(`olá, ${name}`)
 ```
 
 ```bash
@@ -57,5 +55,5 @@ function main(): void {
 | `make clean` | apaga `bin/` e os `.tsvc` gerados |
 
 Os exemplos em [`examples/`](https://github.com/diogofranco85/tsx-vm/tree/main/examples)
-(`fib`, `factorial`, `fizzbuzz`, `loops`, `operators`) também são testes e2e: a saída de
+(`fib`, `factorial`, `fizzbuzz`, `loops`, `operators`, `nullable`) também são testes e2e: a saída de
 cada um é comparada em `cli/e2e_test.go`.

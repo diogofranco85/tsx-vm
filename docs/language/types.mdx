@@ -17,11 +17,12 @@ olhar um tipo em tempo de execução**. O bytecode é tipado (`ADD_NUM`, `ADD_I3
 | `boolean` | `true` / `false` | o único tipo aceito numa condição |
 | `string` | UTF-8 imutável | |
 | `null` | o único valor vazio | não existe `undefined` |
+| `T \| null` | `T` ou `null` | para qualquer primitivo `T` |
 | `void` | ausência de valor | só como tipo de retorno |
 
 <Note>
-  `bigint`, arrays, tuplas, unions (`string | null`), literais, `interface`, `type`,
-  `enum`, classes e generics estão na spec (`spec/types.md`) e chegam nas etapas 4, 8 e 9.
+  `bigint`, arrays, tuplas, unions gerais (`number | string`), tipos literais, `interface`,
+  `enum`, classes e generics estão na spec (`spec/types.md`) e chegam nas etapas 8 e 9.
 </Note>
 
 ## Inferência local
@@ -54,15 +55,68 @@ conversão está escrita na sintaxe e não surpreende ninguém.
 
 ## `null`, e nada mais
 
-Não existe `undefined`. Toda variável tem inicializador, e `null` é um valor comum:
+Não existe `undefined`. Um tipo só aceita `null` se disser isso:
 
 ```typescript
-const nada = null
-console.log(nada === null)   // true
+let a: string = null            // erro: cannot assign a value of type null to "a" of type string
+let b: string | null = null     // ok
+let c = null                    // erro: cannot infer a type for "c" from null alone
 ```
 
-Tipos anuláveis (`string | null`) e o narrowing com `x !== null` chegam na
-[etapa 4](/roadmap). Até lá, `??` e `??=` são recusados.
+Um valor `T | null` não pode ser usado como `T` até o compilador provar que não é `null`:
+
+```typescript
+function saudar(nome: string | null): string {
+  return nome + "!"     // erro: 'nome' is possibly null; check it with '!== null' or use '??' before '+'
+}
+```
+
+### Narrowing
+
+Dentro de um teste contra `null`, a variável muda de tipo:
+
+```typescript
+function saudar(nome: string | null): string {
+  if (nome === null) {
+    return "anônimo"
+  }
+  return nome + "!"     // aqui nome é string
+}
+```
+
+O narrowing entende `=== null` e `!== null` (de qualquer lado), `!`, `&&` e `||`, e
+continua depois de um `if` que sempre sai (`return`, `break`, `continue`). Ele se desfaz:
+
+- quando a variável recebe outro valor;
+- no começo de um laço cujo corpo atribui a variável;
+- para globais `let`, a cada chamada de função, porque a função pode tê-las alterado.
+
+Comparar um valor que nunca é `null` com `null` é erro, porque o resultado é sempre o mesmo:
+`this comparison is always false: a value of type number is never null`.
+
+### `??` e `??=`
+
+```typescript
+function rotulo(nome: string | null): string {
+  return nome ?? "anônimo"      // string
+}
+let tamanho: number | null = null
+tamanho ??= 3                   // atribui só se for null
+```
+
+O lado esquerdo de `??` precisa ser anulável. O resultado tem o tipo não-nulo, a menos que
+o lado direito também seja anulável.
+
+## Aliases de tipo
+
+```typescript
+type Nome = string | null
+type Id = number
+function achar(id: Id): Nome { return null }
+```
+
+Aliases ficam no nível superior e podem ser usados antes da declaração. Um alias que se
+refere a si mesmo é erro.
 
 ## `number` versus inteiros
 

@@ -1,3 +1,4 @@
+
 function label(n: number): string {
   if (n % 15 === 0) {
     return "FizzBuzz";
@@ -21,3 +22,5 @@ function main(): void {
     }
   }
 }
+
+main()

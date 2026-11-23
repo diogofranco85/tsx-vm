@@ -30,7 +30,7 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 
 | Tipo | Conteúdo |
 |---|---|
-| `Program` | `Entry`, `Flags`, `Constants`, `Types`, `Functions`, `Natives` |
+| `Program` | `Entry`, `Flags`, `Globals` (nomes), `Constants`, `Types`, `Functions`, `Natives` |
 | `Function` | parâmetros, locais, pilha máxima, código, handlers e tabela de linhas; `LineAt(pc)` |
 | `Constant` | `Kind` (`ConstNumber`, `ConstI32`, `ConstI64`, `ConstString`, `ConstBigint`) e o valor |
 | `NativeRef` | `Name`, `ArgCount`, `IsAsync` |
@@ -72,7 +72,8 @@ runtime error: call stack overflow (more than 10000 frames); check for runaway r
 	at main (line 2)
 ```
 
-Outros traps já implementados: divisão e resto inteiros por zero, conversões fora da faixa
+Ler uma global antes da declaração dela também é um trap
+(`cannot access "x" before its declaration runs`). Outros traps já implementados: divisão e resto inteiros por zero, conversões fora da faixa
 (`NUM_TO_I32`...) e opcodes de etapas futuras (`opcode LT_STR is not implemented by this VM`).
 
 ## Opcodes e etapas

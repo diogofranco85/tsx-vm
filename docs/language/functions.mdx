@@ -29,19 +29,50 @@ function fatorial(n: number): number {
 - O número de argumentos tem que bater: `function "f" expects 2 argument(s), found 1`.
 - Cada argumento tem que ter o tipo do parâmetro, sem conversão.
 - Uma função não-`void` precisa retornar um valor **em todos os caminhos**.
+- Parâmetros e retorno aceitam tipos anuláveis: `function achar(id: number): string | null`.
 - Um parâmetro não pode ser `void`.
 - Uma função não é um valor: `let g = f` é erro. Funções de primeira classe e closures
   chegam na etapa 9.
 
 ## Ponto de entrada
 
-Todo programa declara `function main(): void`, sem parâmetros. Por enquanto o nível superior
-do arquivo só aceita declarações de função; instruções soltas no topo chegam na etapa 4.
+O programa começa pelas instruções do nível superior do arquivo, em ordem. O compilador as
+reúne numa função sintetizada, `<module>`, que é a entrada do bytecode. `main` não tem nada
+de especial: se o programa tiver uma, ela só roda quando o topo a chamar.
 
 ```typescript
 function main(): void {
   console.log(fatorial(5))   // 120
 }
+
+main()
+```
+
+As funções podem ser declaradas depois do código que as chama. `return` fora de uma função
+é erro.
+
+## Variáveis do topo
+
+Variáveis declaradas no nível superior são globais: qualquer função pode lê-las e, se forem
+`let`, atribuí-las.
+
+```typescript
+let chamadas = 0
+function contar(): void {
+  chamadas += 1
+}
+contar()
+contar()
+console.log(chamadas)   // 2
+```
+
+Uma função pode rodar antes da declaração que inicializa uma global. Ler a global nesse
+momento é erro de execução, como a *temporal dead zone* do JavaScript:
+
+```text
+runtime error: cannot access "limite" before its declaration runs
+	at mostrar (line 4)
+	at <module> (line 1)
 ```
 
 ## Pilha de chamadas

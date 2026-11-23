@@ -1,0 +1,37 @@
+// Stage 4: top-level code, `T | null`, narrowing and `??`.
+type Name = string | null
+
+function lookup(id: number): Name {
+  if (id === 1) {
+    return "ana"
+  }
+  return null
+}
+
+function greet(name: Name): string {
+  // `name` is `string | null` here, so returning it would not compile.
+  if (name === null) {
+    return "(nobody)"
+  }
+  // After the early return, `name` is narrowed to `string`.
+  return name
+}
+
+let greeted = 0
+function count(): void {
+  greeted += 1
+}
+
+const first = lookup(1)
+if (first !== null) {
+  console.log(first)
+  count()
+}
+console.log(lookup(2) ?? "anon")
+console.log(greet(lookup(3)))
+
+let size: number | null = null
+size ??= 3
+console.log(`length ${size}`)
+count()
+console.log(`greeted ${greeted} times`)

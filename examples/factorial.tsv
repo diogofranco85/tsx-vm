@@ -21,3 +21,5 @@ function main(): void {
   // `number` loses precision, which is the honest behaviour of IEEE-754.
   console.log("18! =", factorial(18));
 }
+
+main()

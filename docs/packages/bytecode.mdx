@@ -8,19 +8,23 @@ description: "Resumo do formato .tsvc. A fonte da verdade é spec/bytecode.md."
   em [`spec/bytecode.md`](https://github.com/diogofranco85/tsx-vm/blob/main/spec/bytecode.md).
 </Info>
 
-Versão **2**, little-endian. Inteiros com sinal são em complemento de dois.
+Versão **3**, little-endian. Inteiros com sinal são em complemento de dois.
 
 ## Layout do arquivo
 
 ```text
-Header          magic "TSV\0", versão, flags, índice da entrada
+Header          magic "TSV\0", versão, flags, índice da entrada, nomes das globais
 ConstantPool    number | i32 | i64 | string | bigint
 TypeTable       classes e interfaces (índice 0 reservado)
 FunctionTable   params, locais, pilha máxima, código, handlers, linhas
 NativeTable     nome, aridade e async de cada nativo usado
 ```
 
-As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho.
+As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho. A entrada é a função
+sintetizada `<module>`, com as instruções do topo do arquivo. As globais começam não
+inicializadas: ler uma antes da declaração é um trap.
+
+A VM recusa imagens das versões 1 e 2 em vez de tentar reinterpretá-las.
 
 ## Constant pool
 
@@ -39,7 +43,7 @@ As constantes são deduplicadas por (tag, valor). Um float é comparado pelo pad
 | Faixa | Família | Exemplos |
 |---|---|---|
 | `0x00–0x0F` | pilha e constantes | `PUSH_CONST`, `POP`, `DUP`, `PUSH_NULL` |
-| `0x10–0x1F` | locais e upvalues | `LOAD_LOCAL`, `STORE_LOCAL` |
+| `0x10–0x1F` | locais, upvalues e globais | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_GLOBAL` |
 | `0x20–0x4F` | aritmética tipada | `ADD_NUM`, `POW_NUM`, `DIV_I32`, `ADD_BIG`, `CONCAT_STR` |
 | `0x50–0x6F` | comparação tipada | `LT_NUM`, `EQ_STR`, `EQ_NULL` |
 | `0x70–0x7F` | lógica e bits | `NOT`, `BIT_AND`, `SHL` |

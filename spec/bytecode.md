@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 2. Little-endian. Signed integers are two's complement.
+Version 3. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -38,12 +38,23 @@ understand only by length, so every table is length-prefixed.
 | Field       | Type | Value                                      |
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
-| version     | u16  | `2`                                        |
+| version     | u16  | `3`                                        |
 | flags       | u16  | bit 0: debug info present; others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
+| globals     | vec  | `str` name of each module-level variable   |
 
-The entry point is the synthesized function holding the module's top-level
-statements. There is no required `main`.
+The entry point is the synthesized function `<module>` holding the module's
+top-level statements; the compiler always places it at index 0. There is no
+required `main`: a `function main` is an ordinary function, called only if
+the top-level code calls it.
+
+Globals are the variables declared at the top level of the module (not inside
+a block). `LOAD_GLOBAL` and `STORE_GLOBAL` address them by index into this
+table. The names exist for diagnostics. Every global starts **uninitialized**:
+reading one before its declaration has run (a function called earlier in the
+module) traps with `cannot access "x" before its declaration runs`, which is
+JavaScript's temporal dead zone. It cannot read as `null`, because a `number`
+global holding null would break the typed bytecode.
 
 ### Constant pool
 
@@ -400,7 +411,7 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v2  entry=<module>
+TSX-VM bytecode v3  entry=<module>  globals=1
 
 constants:
   #0  number 10
@@ -417,6 +428,13 @@ function fib/1  locals=1 maxStack=3
   0014  line 3   LOAD_LOCAL    0          ; param n
   0017  line 3   RET_VAL
 ```
+
+## Changes from version 2
+
+Version 3 adds the `globals` table to the header and implements `LOAD_GLOBAL`
+and `STORE_GLOBAL`, so top-level statements and module-level variables work.
+The VM rejects a v2 image: its header has no global table, so reading it as v3
+would misparse every section after the header.
 
 ## Changes from version 1
 

@@ -70,23 +70,29 @@ Uniões discriminadas por interface: `Expr` e `Stmt`, ambas com `Position() Pos`
 | `Ident`, `Unary`, `Binary` | `Return`, `Break`, `Continue` |
 | `Assign`, `Call` | `ExprStmt` |
 
-O topo é `File{Name, Funcs []*FuncDecl}`. Duas reescritas acontecem já no parser:
+O topo é `File{Name, Funcs, Aliases, Stmts}`: funções, aliases `type` e as instruções do
+nível superior, na ordem. Anotações de tipo ficam como `*TypeNode` (os nomes escritos, como
+`string | null`) e só o checker as resolve, porque um alias pode vir depois do uso. Duas reescritas acontecem já no parser:
 
 - `-literal` e `+literal` viram um único `NumberLit`;
 - `x op= e` vira `Assign{x, Binary{op, x, e}}`.
 
 ## Checker
 
-`Check` faz duas passadas: primeiro coleta as assinaturas, para que as funções se chamem em
-qualquer ordem, e depois checa cada corpo. O resultado fica num `Info` separado da AST:
+`Check` resolve os aliases, coleta as assinaturas (para que as funções se chamem em qualquer
+ordem) e checa o código do topo e depois cada corpo de função. O narrowing de `T | null` é
+feito por escopo: cada ramo de um `if` ou corpo de laço guarda o que a condição provou, e
+uma atribuição, um laço que atribui ou uma chamada (para globais) desfaz o que ficou
+inválido. O resultado fica num `Info` separado da AST:
 
 | Campo | Conteúdo |
 |---|---|
 | `Types map[Expr]Type` | tipo de cada expressão |
-| `Slots map[Node]int` | slot local de cada declaração e uso |
+| `Refs map[Node]Ref` | onde cada declaração e uso mora: slot local ou índice de global |
 | `LocalCount map[*FuncDecl]int` | slots de que cada função precisa |
 | `FuncIndex`, `Sigs` | posição e assinatura de cada função na tabela |
-| `Entry` | índice de `main` |
+| `Globals []string` | nomes das variáveis do topo, por índice |
+| `Module *FuncDecl` | a função sintetizada `<module>`, sempre índice 0 e entrada |
 
 ## Codegen
 

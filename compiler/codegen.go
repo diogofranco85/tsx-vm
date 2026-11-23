@@ -15,13 +15,15 @@ func Compile(f *File, info *Info) (*vm.Program, error) {
 		info:       info,
 		pool:       map[poolKey]int{},
 		nativePool: map[string]int{},
-		prog:       &vm.Program{Entry: info.Entry},
+		prog:       &vm.Program{Entry: info.FuncIndex[ModuleName], Globals: info.Globals},
 		funcs:      info.FuncIndex,
 		// Index 0 of the type table is the reserved "no type", so a zero type
 		// index can mean absent.
 		types: []vm.TypeInfo{{Name: "<none>"}},
 	}
-	for _, fn := range f.Funcs {
+	// The function table follows FuncIndex: the module first, then the
+	// declarations in source order.
+	for _, fn := range append([]*FuncDecl{info.Module}, f.Funcs...) {
 		out, err := g.function(fn)
 		if err != nil {
 			return nil, err
@@ -236,8 +238,7 @@ func (g *gen) stmt(s Stmt) error {
 		if err := g.expr(x.Value); err != nil {
 			return err
 		}
-		g.emitU16(vm.OpStoreLocal, g.info.Slots[x])
-		g.pop(1)
+		g.store(g.info.Refs[x])
 		return nil
 
 	case *Block:
@@ -397,8 +398,7 @@ func (g *gen) discard(e Expr) error {
 		if err := g.expr(a.Value); err != nil {
 			return err
 		}
-		g.emitU16(vm.OpStoreLocal, g.info.Slots[a.Target])
-		g.pop(1)
+		g.store(g.info.Refs[a.Target])
 		return nil
 	}
 
@@ -452,8 +452,7 @@ func (g *gen) expr(e Expr) error {
 		return g.template(x)
 
 	case *Ident:
-		g.emitU16(vm.OpLoadLocal, g.info.Slots[x])
-		g.push(1)
+		g.load(g.info.Refs[x])
 		return nil
 
 	case *Unary:
@@ -554,6 +553,9 @@ func (g *gen) binary(x *Binary) error {
 	if x.Op == PuncAnd || x.Op == PuncOr {
 		return g.logical(x)
 	}
+	if x.Op == PuncNullish {
+		return g.nullish(x)
+	}
 
 	// Comparing against `null` is one instruction taking one operand, because
 	// it is the most frequent test in a language with no `undefined`. The
@@ -637,18 +639,54 @@ func (g *gen) logical(x *Binary) error {
 	return nil
 }
 
+// nullish emits `a ?? b`: keep a unless it is null, in which case drop it and
+// evaluate b. JUMP_IF_NOT_NULL consumes its operand, hence the DUP.
+func (g *gen) nullish(x *Binary) error {
+	if err := g.expr(x.Left); err != nil {
+		return err
+	}
+	g.emit(vm.OpDup)
+	g.push(1)
+	keep := g.emitJump(vm.OpJumpIfNotNull)
+	g.pop(1)
+	g.emit(vm.OpPop)
+	g.pop(1)
+	if err := g.expr(x.Right); err != nil {
+		return err
+	}
+	g.patch(keep)
+	return nil
+}
+
 func (g *gen) assign(x *Assign) error {
 	if err := g.expr(x.Value); err != nil {
 		return err
 	}
-	g.emitU16(vm.OpStoreLocal, g.info.Slots[x.Target])
-	g.pop(1)
+	g.store(g.info.Refs[x.Target])
 
 	// Assignment is an expression, so reload the stored value. An ExprStmt
 	// pops it right away; nested uses need it on the stack.
-	g.emitU16(vm.OpLoadLocal, g.info.Slots[x.Target])
-	g.push(1)
+	g.load(g.info.Refs[x.Target])
 	return nil
+}
+
+// load and store address a variable wherever the checker placed it.
+func (g *gen) load(r Ref) {
+	if r.Global {
+		g.emitU32(vm.OpLoadGlobal, r.Slot)
+	} else {
+		g.emitU16(vm.OpLoadLocal, r.Slot)
+	}
+	g.push(1)
+}
+
+func (g *gen) store(r Ref) {
+	if r.Global {
+		g.emitU32(vm.OpStoreGlobal, r.Slot)
+	} else {
+		g.emitU16(vm.OpStoreLocal, r.Slot)
+	}
+	g.pop(1)
 }
 
 func (g *gen) call(x *Call) error {

@@ -82,3 +82,5 @@ function main(): void {
   const nothing = null;
   console.log("null === null:", nothing === null);
 }
+
+main()

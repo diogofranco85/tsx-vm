@@ -13,7 +13,7 @@ main.tsv:1:44: operator '+' cannot be applied to string and number
 main.tsv:1:40: 'if' condition must be boolean, found number
 main.tsv:1:38: cannot assign to constant "x"
 main.tsv:1:10: function "f" must return a value of type number on every path
-main.tsv:1:1: missing entry point: declare 'function main(): void'
+main.tsv:3:10: 'nome' is possibly null; check it with '!== null' or use '??' before '+'
 ```
 
 Quando o erro vem de um hábito do JS ou do TS, a mensagem diz o que usar no lugar:
@@ -34,8 +34,9 @@ runtime error: call stack overflow (more than 10000 frames); check for runaway r
 	at main (line 2)
 ```
 
-Hoje o trap que um programa consegue disparar é o estouro da pilha de chamadas (e a
-comparação de strings com `<`, que a VM ainda não implementa). A VM também já trata a divisão
+Hoje os traps que um programa consegue disparar são o estouro da pilha de chamadas e a
+leitura de uma global antes da declaração dela (`cannot access "x" before its declaration
+runs`). A VM também já trata a divisão
 inteira por zero e as conversões fora da faixa, que passam a ser alcançáveis quando
 `i32(x)` chegar, na etapa 8. Depois da etapa 12, um trap rejeita a `Promise` do fiber atual em vez de derrubar o
 programa inteiro.

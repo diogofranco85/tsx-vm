@@ -328,11 +328,12 @@ func TestTypeTableReservesIndexZero(t *testing.T) {
 	}
 }
 
-func TestEntryIndexPointsAtMain(t *testing.T) {
+func TestEntryIsTheModuleFunction(t *testing.T) {
 	p := buildOK(t, `function a(): void { }
-function main(): void { a(); }`)
-	if p.Functions[p.Entry].Name != "main" {
-		t.Errorf("entry is %q, want main", p.Functions[p.Entry].Name)
+function main(): void { a(); }
+main();`)
+	if p.Entry != 0 || p.Functions[0].Name != ModuleName {
+		t.Errorf("entry is %d (%q), want 0 (%s)", p.Entry, p.Functions[p.Entry].Name, ModuleName)
 	}
 }
 
@@ -443,5 +444,34 @@ func TestNoOpcodeFromAFutureStageIsEmitted(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func moduleCode(t *testing.T, src string) string {
+	t.Helper()
+	return strings.Join(mnemonics(fnNamed(t, buildOK(t, src), ModuleName)), " ")
+}
+
+func TestTopLevelDeclarationsUseGlobals(t *testing.T) {
+	p := buildOK(t, `let n = 1; function inc(): void { n += 1; } inc(); console.log(n);`)
+	if strings.Join(p.Globals, ",") != "n" {
+		t.Errorf("globals = %v, want [n]", p.Globals)
+	}
+	if got := strings.Join(mnemonics(fnNamed(t, p, "inc")), " "); got != "LOAD_GLOBAL PUSH_CONST ADD_NUM STORE_GLOBAL RET" {
+		t.Errorf("inc emitted %s", got)
+	}
+	// A block inside the module is a local scope, not a global one.
+	if got := moduleCode(t, `{ const b = 1; console.log(b); }`); !strings.Contains(got, "STORE_LOCAL LOAD_LOCAL") {
+		t.Errorf("block-scoped module variable emitted %s", got)
+	}
+}
+
+// TestNullishKeepsTheLeftValue: `a ?? b` evaluates a once, and b only when a
+// is null.
+func TestNullishKeepsTheLeftValue(t *testing.T) {
+	got := moduleCode(t, `let s: string | null = null; console.log(s ?? "d");`)
+	want := "LOAD_GLOBAL DUP JUMP_IF_NOT_NULL POP PUSH_CONST CALL_NATIVE"
+	if !strings.Contains(got, want) {
+		t.Errorf("emitted %s\n  want it to contain %s", got, want)
 	}
 }

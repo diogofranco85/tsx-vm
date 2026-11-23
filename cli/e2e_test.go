@@ -111,6 +111,37 @@ func TestRunOperators(t *testing.T) {
 	}
 }
 
+func TestRunNullable(t *testing.T) {
+	want := "ana\nanon\n(nobody)\nlength 3\ngreeted 2 times\n"
+	if got := runOK(t, "run", "examples/nullable.tsv"); got != want {
+		t.Errorf("nullable output:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestReadingAGlobalBeforeItsDeclarationTraps: a function may run before the
+// top-level `const` it reads has been initialized. That is JavaScript's
+// temporal dead zone, and it is a runtime error with a stack trace.
+func TestReadingAGlobalBeforeItsDeclarationTraps(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "tdz.tsv")
+	program := "show()\nconst limit = 3\nfunction show(): void {\n  console.log(limit)\n}\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code == 0 {
+		t.Fatal("expected a non-zero exit code")
+	}
+	for _, want := range []string{
+		`runtime error: cannot access "limit" before its declaration runs`,
+		"at show (line 4)",
+		"at <module> (line 1)",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
 func TestRunLoops(t *testing.T) {
 	out := runOK(t, "run", "examples/loops.tsv")
 	for _, want := range []string{
@@ -175,7 +206,7 @@ func TestBuildThenRunBytecode(t *testing.T) {
 
 func TestBuildDefaultsOutputName(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "hello.tsv")
-	if err := os.WriteFile(src, []byte(`function main(): void { console.log("hi"); }`), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(`console.log("hi")`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runOK(t, "build", src)
@@ -187,7 +218,8 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v2  entry=main",
+		"TSX-VM bytecode v3  entry=<module>  globals=0",
+		"function <module>/0",
 		"constants:",
 		"function fib/1",
 		"function main/0",
@@ -217,7 +249,8 @@ func TestCompileErrorsGoToStderrWithExitCode(t *testing.T) {
 		{"parse", `function main(): void { let x = ; }`, "expected an expression"},
 		{"type", `function main(): void { console.log("a" + 1); }`,
 			"operator '+' cannot be applied to string and number"},
-		{"no main", `function f(): void { }`, "missing entry point"},
+		{"possibly null", `function f(s: string | null): string { return s + "a"; }`,
+			"'s' is possibly null"},
 
 		// The omitted constructs are named, with the replacement, instead of
 		// failing as an unexpected token later on.
@@ -263,7 +296,8 @@ func TestNumberDivisionByZeroDoesNotTrap(t *testing.T) {
   console.log(-1 / 0);
   console.log(0 / 0);
   console.log(7 / 2);
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +320,8 @@ func TestRuntimeErrorHasStackTrace(t *testing.T) {
 function main(): void {
   console.log("before");
   console.log(down(0));
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +359,8 @@ func TestDeepRecursionSucceeds(t *testing.T) {
 
 function main(): void {
   console.log(down(5000));
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +375,8 @@ func TestConsoleErrorGoesToStderr(t *testing.T) {
   console.log("out");
   console.error("err");
   console.warn("warn");
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
