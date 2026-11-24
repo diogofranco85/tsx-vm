@@ -58,10 +58,34 @@ Outros erros novos da etapa 9:
 | `const f = (x) => x` | `parameter "x" needs a type annotation` |
 | `xs.filter(x => x)` com `xs: number[]` | `the callback of "filter" must return boolean, found number` |
 
+### Exceções, tuplas e construções ainda não suportadas
+
+Erros novos da etapa 10:
+
+| Programa | Erro |
+|---|---|
+| `throw "x"` | `only an Error can be thrown, found string; use 'throw new Error("x")'` |
+| `throw 42` | `only an Error can be thrown, found number; use 'throw new Error(...)'` |
+| `catch (e: TypeError)` | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` |
+| `class Error {}` | `cannot redeclare the built-in class "Error"` |
+| `t[2]` com `t: [number, string]` | `index 2 is out of range for the tuple [number, string] of length 2` |
+| `const t: [number, string] = [1]` | `the tuple [number, string] needs 2 element(s), found 1` |
+| `[...xs]` | `spread syntax '...' is not supported yet` |
+| `function f(...xs: number[])` | `rest parameters are not supported yet` |
+| `const [a, b] = [1, 2]` | `destructuring is not supported yet; declare each variable on its own` |
+| `function f({ x }: P)` | `destructuring is not supported yet; take the value as one parameter` |
+| `catch ({ message })` | `destructuring is not supported yet; bind the error to a name` |
+| `function id<T>(x: T): T` | `generic functions are not supported yet` |
+| `class A<T>`, `type B<T> = T[]` | `generic classes are not supported yet`, `generic type aliases are not supported yet` |
+| `new Array<number>(3)` | `type arguments are not supported yet; the types are inferred or annotated` |
+| `function f(x?: number)` | `optional parameters are not supported yet outside constructors; use 'T \| null'` |
+
 ## Erros de execução
 
-Um erro em tempo de execução (trap) termina o programa e imprime um stack trace montado a
-partir da tabela de linhas do bytecode:
+Um erro em tempo de execução (trap) é uma exceção: dentro de um `try` ele vira um
+`RangeError`, `TypeError`, `ReferenceError`, `SyntaxError` ou `Error` e pode ser capturado
+(veja [Traps viram exceções](/language/errors#traps-viram-excecoes)). Sem um `catch`, termina
+o programa e imprime um stack trace montado a partir da tabela de linhas do bytecode:
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
@@ -109,6 +133,14 @@ runtime error: Array.reduce: reduce of an empty array with no initial value
 	at <Array.reduce:(number, number) => number>
 	at soma (line 3)
 	at <module> (line 5)
+```
+
+Um `Error` lançado com `throw` e não capturado sai em outro formato, como no Node:
+
+```text
+Uncaught RangeError: bad
+    at f (line 2)
+    at <module> (line 4)
 ```
 
 Depois da etapa 12, um trap rejeita a `Promise` do fiber atual em vez de derrubar o

@@ -132,9 +132,11 @@ reclamar de uma "variável indefinida":
 | `typeof x` fora de uma comparação | `'typeof' is only allowed in a comparison such as 'typeof x === "string"'; types are static` |
 | `eval` | `'eval' is not available; there is no runtime compiler` |
 | `==` | `use '===' instead of '=='; TSX-VM has no loose equality` |
-| `try`, `catch`, `throw`, `finally` | `... not available yet (stage 10)` |
 | `async`, `await` | `... not available yet (stage 12)` |
 | `import`, `export` | `... not available yet (stage 13)` |
+| spread (`[...xs]`), rest (`...xs`) | `spread syntax '...' is not supported yet`, `rest parameters are not supported yet` |
+| desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` |
+| generics (`function id<T>`) | `generic functions are not supported yet` |
 
 `class`, `new`, `this`, `enum`, `interface`, `switch`, `case`, `default`, `typeof`,
 `instanceof` e `extends` são aceitos desde a etapa 9 e são palavras reservadas: não servem de
@@ -142,3 +144,6 @@ identificador (`let class = 1` dá `expected 'identifier', found 'class'`). Como
 `implements`, `abstract`, `static`, `private`, `protected` e `readonly` só são palavras-chave
 no contexto em que aparecem, então `let as = 1` é válido. Veja
 [Objetos e classes](/language/classes) e [Unions e enums](/language/unions).
+
+`try`, `catch`, `finally`, `throw` e `do` são aceitos desde a etapa 10 e também são
+reservados. Veja [Exceções](/language/errors).

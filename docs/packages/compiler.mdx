@@ -66,8 +66,8 @@ Uniões discriminadas por interface: `Expr` e `Stmt`, ambas com `Position() Pos`
 | Expressões | Instruções |
 |---|---|
 | `NumberLit`, `StringLit`, `BoolLit`, `NullLit`, `BigIntLit` | `VarDecl` |
-| `TemplateLit` (`Quasis` tem um item a mais que `Exprs`) | `Block`, `If`, `While`, `For`, `ForOf` |
-| `Ident`, `Unary`, `Binary`, `Cond`, `Update` | `Return`, `Break`, `Continue` |
+| `TemplateLit` (`Quasis` tem um item a mais que `Exprs`) | `Block`, `If`, `While`, `DoWhile`, `For`, `ForOf` |
+| `Ident`, `Unary`, `Binary`, `Cond`, `Update` | `Return`, `Break`, `Continue`, `Throw`, `Try` |
 | `Assign`, `Call`, `Index`, `Member`, `OptChain` | `ExprStmt`, `Switch` |
 | `ArrayLit`, `ObjectLit`, `FuncLit` (arrows e expressões `function`) | `FuncStmt` (função aninhada) |
 | `NewExpr`, `ThisExpr`, `SuperExpr`, `AsExpr` | `ClassStmt`, `InitField` |
@@ -118,6 +118,23 @@ inválido. O resultado fica num `Info` separado da AST:
 | `codegen.go` | codegen principal, closures e células |
 | `codegen_class.go` | tabela de tipos (classes, formas, visões), `NEW`, campos, vtables e métodos ligados |
 | `codegen_union.go` | `switch` (`SWITCH_STR`, `SWITCH_I32` ou cadeia) e constantes literais |
+| `check_try.go` | prelúdio `Error`, `throw`, `try`/`catch`/`finally`, `do...while`, `never` em chamadas e tuplas |
+| `codegen_try.go` | tabela de handlers, `finally` com conclusão pendente, `throw` e `do...while` |
+
+### Prelúdio `Error`
+
+A hierarquia `Error` é código TSX-VM em `stdlib/error.tsv`, embutido no compilador por
+`stdlib/embed.go` (`stdlib.ErrorPrelude`). Quando o parser vê `try`, `throw` ou o nome de uma
+das classes, o checker compila o prelúdio antes das classes do programa. Como há um módulo
+só, não há nada para ligar.
+
+### `finally`
+
+Cada bloco `finally` é emitido uma vez. `return`, `break` e `continue` dentro do `try` ou
+do `catch` gravam uma conclusão pendente (`kind` e `value`) e saltam para ele; depois do
+bloco, um despacho retoma a conclusão ou a passa ao próximo `finally` de fora. O código
+cresce linearmente com o aninhamento, nunca exponencialmente. Veja
+[Exceções no bytecode](/packages/bytecode#excecoes).
 
 ### Métodos com callback
 

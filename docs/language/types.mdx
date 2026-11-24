@@ -20,8 +20,9 @@ olhar um tipo em tempo de execução**. O bytecode é tipado (`ADD_NUM`, `ADD_I3
 | `null` | o único valor vazio | não existe `undefined` |
 | `T \| null` | `T` ou `null` | para qualquer `T`, arrays incluídos |
 | `T[]`, `Array<T>` | array de `T` | tipo referência; veja [Arrays](#arrays) |
+| `[A, B]` | tupla | tamanho fixo, um tipo por posição; veja [Tuplas](#tuplas) |
 | `void` | ausência de valor | só como tipo de retorno |
-| `never` | o tipo vazio | nenhum valor tem; veja [exaustividade](/language/unions#exaustividade-e-never) |
+| `never` | o tipo vazio | nenhum valor tem; retorno de uma função que sempre lança ([Exceções](/language/errors#never)); veja [exaustividade](/language/unions#exaustividade-e-never) |
 | `"a"`, `1`, `true` | tipo literal | em runtime, a base; veja [Unions](/language/unions#tipos-literais) |
 | `A \| B` | union | sem etiqueta: cada membro guarda a própria representação |
 | `(a: T) => R` | tipo de função | uma closure; veja [Funções como valores](/language/closures) |
@@ -30,8 +31,8 @@ olhar um tipo em tempo de execução**. O bytecode é tipado (`ADD_NUM`, `ADD_I3
 | `enum` | constantes nomeadas | `number` ou `string`, nominal por enum |
 
 <Note>
-  Tuplas (`[number, string]`) e generics estão na spec (`spec/types.md`), mas ainda não são
-  aceitos: `const t: [number, string] = [1, "a"]` dá `expected a type, found '['`.
+  Generics estão na spec (`spec/types.md`), mas ainda não são aceitos:
+  `function id<T>(x: T): T` dá `generic functions are not supported yet`.
 </Note>
 
 ## Inferência local
@@ -148,8 +149,8 @@ console.log(xs, ys, grid, ns, maybe)
 // [ 3, 1, 2 ] [ 10, 20 ] [ [ 1, 2 ], [ 3, 4 ] ] [ 'a', null ] null
 ```
 
-- `a[i]` recebe um índice `number`. Um índice fracionário ou fora da faixa **para o
-  programa** (trap): não existe `undefined`. `a[i] = v` também nunca cresce o array; use
+- `a[i]` recebe um índice `number`. Um índice fracionário ou fora da faixa lança um
+  `RangeError` (trap): não existe `undefined`. `a[i] = v` também nunca cresce o array; use
   `push`. `.length` é `number` e só pode ser lido.
 - Arrays são referências: duas variáveis podem apontar para o mesmo array, e
   [`===` compara identidade](/language/operators#igualdade-de-arrays).
@@ -195,6 +196,48 @@ if (first !== null) {
   console.log(first + 1)    // 2
 }
 ```
+
+## Tuplas
+
+`[number, string]` tem tamanho fixo e um tipo por posição. Rótulos (`[x: number, y: string]`)
+só documentam e são ignorados. Em runtime uma tupla é um array, então `===` compara
+identidade.
+
+```typescript
+const p: [x: number, label: string] = [3, "p"]
+const n: 2 = p.length
+console.log(p[0] * 2, p[1].toUpperCase(), n)
+let i = 1
+const v = p[i]          // number | string
+for (const e of p) {
+  console.log(e)
+}
+const pares: [string, number][] = [["a", 1], ["b", 2]]
+for (const par of pares) {
+  console.log(par[0], par[1])
+}
+p[0] = 4
+console.log(p, v)
+// 6 P 2
+// 3
+// p
+// a 1
+// b 2
+// [ 4, 'p' ] p
+```
+
+- Um índice literal dá o tipo daquela posição; um índice fora da faixa é erro de compilação
+  (`index 2 is out of range for the tuple [number, string] of length 2`). Um índice calculado
+  dá a union dos elementos.
+- Escrever exige índice literal (`a tuple element can only be assigned at a constant index,
+  which says which position's type applies`).
+- `.length` tem o tipo literal do tamanho (`2`), e `for...of` dá a union dos elementos.
+- O literal precisa do tipo pelo contexto: sem anotação, `[1, "a"]` continua sendo um array
+  com elementos misturados, e é erro.
+- Tuplas são **invariantes**, como arrays: `[number, string]` não é atribuível a
+  `(number | string)[]` nem a `[number, string | null]`.
+- Ainda não há métodos de array numa tupla (`property 'map' does not exist on type [number,
+  string]`), nem elementos opcionais ou rest.
 
 ## `bigint`
 

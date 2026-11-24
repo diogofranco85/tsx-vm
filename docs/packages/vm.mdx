@@ -49,6 +49,10 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 - O limite é de `MaxFrames` (10.000) frames. Passando disso, a VM para com
   `call stack overflow`.
 - Como o bytecode é tipado, nenhuma instrução olha uma tag de tipo em tempo de execução.
+- Um `throw` ou um trap **desempilha sem recursão do host**: `unwind` percorre a pilha de
+  frames de dentro para fora, procura na tabela de handlers de cada um a primeira faixa que
+  contém a instrução, descarta os frames de cima, esvazia a pilha de operandos do frame,
+  empilha o erro e continua o mesmo loop em `handlerPC`.
 
 Representação dos valores (`Value`):
 
@@ -84,6 +88,20 @@ quando as tabelas crescerem. Veja [Visões e itables](/packages/bytecode#visoes-
 `console.log` percorre objetos e arrays como o `util.inspect` do Node e marca um ciclo com
 `[Circular]`.
 
+## Exceções
+
+`vm/exception.go` implementa `THROW`, `RETHROW` e o desempilhamento. No carregamento, `New`
+localiza as classes cuja raiz se chama `Error`; um trap numa faixa protegida é
+*materializado* como instância da classe certa (`RangeError`, `TypeError`,
+`ReferenceError`, `SyntaxError` ou `Error`), com `message`, `name` e `stack` preenchidos. Um
+nativo escolhe a classe devolvendo um erro com o tipo dela; um erro comum vira `Error`. A VM
+acha esses campos pelo nome, então serve para qualquer subclasse do usuário.
+
+`THROW` preenche `stack` (`Name: message` e uma linha `    at f (line n)` por frame) se ainda
+estiver vazio; `RETHROW` não toca nele. Sem handler, `Run` devolve um `*vm.Uncaught`, que
+imprime `Uncaught ` e o stack; um trap relançado por um `finally` continua saindo como o
+`*vm.Trap` original. Veja [Exceções](/language/errors).
+
 ## Traps
 
 Um erro de execução é um `*vm.Trap`, com `Detail` e `Frames []TraceEntry{Function, Line}`.
@@ -103,8 +121,8 @@ célula ainda não escrita (uma função içada que lê um `let` antes da declar
 errado para com `cannot convert an instance of A to B`. Outros traps: índice de array fracionário ou fora da faixa, divisão e resto inteiros por zero,
 divisão bigint por zero e expoente bigint negativo, conversões inválidas (`NUM_TO_I32`,
 `TO_BIG`, `BIG_TO_I64`...), erros reportados por nativos (com o nome do nativo). Um opcode de etapa
-futura é recusado já no carregamento (`opcode THROW at offset N belongs to stage 10, which
-this VM does not implement yet`). A lista completa, com as
+futura é recusado já no carregamento (`opcode AWAIT at offset N belongs to stage 12, which
+this VM does not implement yet`). Dentro de um `try`, todos esses traps são capturáveis. A lista completa, com as
 mensagens, está em [Diagnósticos](/language/diagnostics#erros-de-execucao).
 
 ## Opcodes e etapas

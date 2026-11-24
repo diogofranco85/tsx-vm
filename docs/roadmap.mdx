@@ -6,7 +6,7 @@ description: "As etapas de desenvolvimento e o estado de cada uma."
 A linguagem é construída por etapas. A gramática completa já está escrita em
 `spec/grammar.ebnf`, e cada etapa só retira restrições. Construções de etapas futuras são
 reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemplo
-`'try' is not available yet (stage 10)`.
+`'async' is not available yet (stage 12)`.
 
 | # | Etapa | Estado |
 |---|---|---|
@@ -19,7 +19,7 @@ reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemp
 | 7 | CLI e exemplos e2e (marco 1: programas com funções) | concluída |
 | 8 | Arrays, strings, `Math`, `bigint`, conversões, stdlib fase 1 | concluída |
 | 9 | Closures, `?.`, callbacks de array (9a); objetos, interfaces e classes (9b); unions, `typeof`, `switch`, `never` e enums (9c) | concluída |
-| 10 | Exceções: `try`, `catch`, `finally`, `throw` | |
+| 10 | Exceções (`try`, `catch`, `finally`, `throw`, hierarquia `Error`), `do...while` e tuplas | concluída |
 | 11 | Heap e GC mark-and-sweep | |
 | 12 | Fibers, scheduler, `Promise`, `async`/`await`, `setTimeout` | |
 | 13 | Stdlib fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos | |
@@ -30,13 +30,14 @@ reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemp
 | Construção | Mensagem atual | Etapa |
 |---|---|---|
 | getters e setters (`get x()`) | `getters and setters are not supported yet; use a method` | a definir |
-| spread (`[...xs]`) | `expected an expression, found '.'` | a definir |
-| desestruturação (`const [a, b] = par`) | `expected 'identifier', found '['` | a definir |
-| generics (`function id<T>(x: T): T`) | `expected '(', found '<'` | a definir |
+| spread (`[...xs]`) | `spread syntax '...' is not supported yet` | a definir |
+| rest (`function f(...xs: number[])`) | `rest parameters are not supported yet` | a definir |
+| desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` | a definir |
+| generics (`function id<T>(x: T): T`) | `generic functions are not supported yet` | a definir |
+| parâmetro opcional fora de construtor (`function f(x?: number)`) | `optional parameters are not supported yet outside constructors; use 'T \| null'` | a definir |
+| `catch` tipado (`catch (e: TypeError)`) | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` | recusado por desenho |
 | mapeamento reverso de enum (`E[0]`) | `enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist` | recusado por desenho |
-| função que devolve `never` | `function "f" must return a value of type never on every path` | 10 (precisa de `throw`) |
 | `number \| i32`, `number \| i64` | `union type 'number \| i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart` | recusado por desenho |
-| `try`, `catch`, `finally`, `throw` | `'try' is not available yet (stage 10)` | 10 |
 | `async`, `await` | `'async' is not available yet (stage 12)` | 12 |
 | `import`, `export` | `'import' is not available yet (stage 13)` | 13 |
 
@@ -62,3 +63,12 @@ referência traz os detalhes:
 - Predicados (`filter`, `find`, `some`...) precisam devolver `boolean`
   ([Array](/stdlib/array#metodos-com-callback)).
 - Sem `undefined`, `any`, coerções implícitas nem truthiness ([Tipos](/language/types)).
+- Só um `Error` (ou subclasse) pode ser lançado, e o `catch` recebe um `Error`
+  ([Exceções](/language/errors)).
+- Onde o JS dá `undefined` ou `Infinity` (índice fora da faixa, `as` errado, divisão inteira
+  por zero), a VM lança um `RangeError` ou `TypeError`
+  ([Traps viram exceções](/language/errors#traps-viram-excecoes)).
+- Tuplas são invariantes: `[number, string]` não é atribuível a `(number | string)[]`
+  ([Tuplas](/language/types#tuplas)).
+- `stack` é preenchido no primeiro `throw`, não na construção do `Error`
+  ([`stack`](/language/errors#stack)).

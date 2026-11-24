@@ -1,0 +1,301 @@
+---
+title: "Exceções"
+description: "throw, try/catch/finally, a hierarquia Error, traps como exceções e never."
+---
+
+Exceções funcionam como no JavaScript, com uma restrição: **só um `Error` (ou subclasse)
+pode ser lançado**. Por isso o `catch` sempre recebe um valor de tipo conhecido.
+
+## `throw` e `try`
+
+```typescript
+class NotFound extends Error {
+  constructor(public key: string) {
+    super(`missing ${key}`)
+    this.name = "NotFound"
+  }
+}
+function find(k: string): number {
+  if (k === "a") {
+    return 1
+  }
+  throw new NotFound(k)
+}
+try {
+  console.log(find("a"))
+  console.log(find("b"))
+} catch (e) {
+  if (e instanceof NotFound) {
+    console.log("not found:", e.key)
+  }
+  console.log(e.name, e.message)
+} finally {
+  console.log("done")
+}
+// 1
+// not found: b
+// NotFound missing b
+// done
+```
+
+- `catch (e)` tem o tipo `Error`. A única anotação aceita é `catch (e: Error)`; para chegar a
+  uma subclasse, use `instanceof`, que faz narrowing.
+- `catch { }` sem variável, `try/finally` sem `catch` e `try/catch/finally` são aceitos.
+- `throw "x"` é erro de compilação:
+  `only an Error can be thrown, found string; use 'throw new Error("x")'`.
+- `throw` encerra o caminho, como `return`: código depois dele é inalcançável.
+
+## `finally`
+
+O bloco `finally` roda na saída normal, num `throw` e num `return`, `break` ou `continue`
+que deixa o `try` ou o `catch`. Um `return` ou `throw` dentro do `finally` substitui o que
+estava pendente, como no JS:
+
+```typescript
+function steps(): string {
+  try {
+    console.log("try")
+    return "from try"
+  } finally {
+    console.log("finally")
+  }
+}
+console.log(steps())
+
+function overrides(): string {
+  try {
+    throw new Error("lost")
+  } finally {
+    return "finally wins"
+  }
+}
+console.log(overrides())
+
+function replaces(): string {
+  try {
+    throw new Error("a")
+  } finally {
+    throw new TypeError("b")
+  }
+}
+try {
+  replaces()
+} catch (e) {
+  console.log(e.name, e.message)
+}
+// try
+// finally
+// from try
+// finally wins
+// TypeError b
+```
+
+O `finally` também roda num laço, a cada `break` ou `continue`:
+
+```typescript
+for (let i = 0; i < 4; i++) {
+  try {
+    if (i === 1) {
+      continue
+    }
+    if (i === 3) {
+      break
+    }
+    console.log("loop", i)
+  } finally {
+    console.log("cleanup", i)
+  }
+}
+// loop 0
+// cleanup 0
+// cleanup 1
+// loop 2
+// cleanup 2
+// cleanup 3
+```
+
+### Narrowing através do `try`
+
+O `catch` pode começar depois de qualquer ponto do `try`, e o `finally` depois de qualquer
+ponto do `try` ou do `catch`. Por isso cada um começa sem o narrowing das variáveis que
+esses blocos atribuem:
+
+```typescript
+let x: number | null = 1
+try {
+  x = null
+} catch {
+}
+console.log(x + 1)
+// erro: 'x' is possibly null; check it with '!== null' or use '??' before '+'
+```
+
+## A hierarquia `Error`
+
+`Error`, `TypeError`, `RangeError`, `SyntaxError` e `ReferenceError` são classes escritas na
+própria linguagem, em
+[`stdlib/error.tsv`](https://github.com/diogofranco85/tsx-vm/blob/main/stdlib/error.tsv).
+Cada uma tem o construtor `(message?: string)` e os campos `message`, `name` e `stack`. O
+compilador as inclui em todo programa que usa `try`, `throw` ou um desses nomes; redeclarar
+uma é erro (`cannot redeclare the built-in class "Error"`).
+
+Uma classe própria estende `Error` (ou uma subclasse), chama `super(message)` e define
+`this.name`, como no exemplo acima.
+
+### `stack`
+
+`stack` fica `""` até o erro ser lançado pela primeira vez. No primeiro `throw` a VM o
+preenche com `Name: message` e o trace. Relançar mantém o trace original:
+
+```typescript
+function inner(): void {
+  throw new RangeError("deep down")
+}
+function outer(): void {
+  try {
+    inner()
+  } catch (e) {
+    console.log("outer saw:", e.message)
+    throw e
+  }
+}
+try {
+  outer()
+} catch (e) {
+  console.log(e.stack)
+}
+// outer saw: deep down
+// RangeError: deep down
+//     at inner (line 2)
+//     at outer (line 6)
+//     at <module> (line 13)
+```
+
+### Imprimir um Error
+
+`console.log` de um Error imprime o `stack`, como o Node; dentro de um array ou objeto sai
+`[Name: message]`. Um template ou `String(e)` usa `toString()`, que dá `Name: message` (só
+`Name` quando a mensagem é vazia).
+
+```typescript
+const e = new Error("boom")
+console.log(e.stack === "")
+console.log(`${e}`, String(new TypeError("t")))
+try {
+  throw e
+} catch (err) {
+  console.log(err)
+  console.log([err], { err: err })
+}
+// true
+// Error: boom TypeError: t
+// Error: boom
+//     at <module> (line 5)
+// [ [Error: boom] ] { err: [Error: boom] }
+```
+
+## Traps viram exceções
+
+Os erros de execução da VM (índice fora da faixa, `as` errado, recursão sem fim...) também
+podem ser capturados. Dentro de um `try`, o trap vira uma instância da classe da tabela
+abaixo, com a mensagem de sempre em `message`:
+
+```typescript
+const xs = [10, 20, 30]
+try {
+  console.log(xs[3])
+} catch (e) {
+  console.log(e instanceof RangeError, e.message)
+}
+try {
+  console.log("ab".repeat(-1))
+} catch (e) {
+  console.log(e.name, e.message)
+}
+try {
+  console.log(BigInt("x"))
+} catch (e) {
+  console.log(e.name, e.message)
+}
+// true index 3 is out of range for an array of length 3
+// RangeError String.repeat: invalid count value: -1
+// SyntaxError BigInt.fromString: cannot convert "x" to bigint
+```
+
+| Trap | Classe |
+|---|---|
+| índice de array ou string fracionário ou fora da faixa | `RangeError` |
+| tamanho inválido de array | `RangeError` |
+| divisão ou resto inteiro (`i32`, `i64`) por zero, divisão `bigint` por zero, expoente `bigint` negativo | `RangeError` |
+| conversão inválida (`i32(1.5)`, `BigInt(1.5)`...) | `RangeError` |
+| recursão sem fim (mais de 10.000 frames) | `RangeError` |
+| `as` para a classe errada | `TypeError` |
+| campo ou método lido em `null` | `TypeError` |
+| global ou variável capturada lida antes da declaração | `ReferenceError` |
+| nativo: `String.repeat`, `padStart`/`padEnd`, `toFixed` | `RangeError` |
+| nativo: `reduce` de array vazio sem valor inicial | `TypeError` |
+| nativo: `BigInt("x")` | `SyntaxError` |
+| qualquer outro | `Error` |
+
+Onde o JS devolveria `undefined` (`xs[3]`) ou deixaria passar (um `as` errado), o TSX-VM
+lança. A tabela completa está em `spec/bytecode.md`, seção "Runtime errors".
+
+Um `throw` dentro de um callback (`xs.map(x => ...)`) atravessa o método de array até o
+`catch` de fora, normalmente.
+
+## `never`
+
+Uma função em que todo caminho lança pode devolver `never`. Uma chamada a ela encerra o
+caminho, então o checker não exige `return` depois:
+
+```typescript
+function fail(message: string): never {
+  throw new Error(message)
+}
+function checked(n: number): number {
+  if (n >= 0) {
+    return n
+  }
+  fail("negative")
+}
+```
+
+Código depois de uma chamada a uma função `never` é inalcançável (`unreachable code`).
+
+## Erro não capturado
+
+Um Error que ninguém captura termina o programa com código de saída `1`, imprimindo
+`Uncaught` e o stack:
+
+```typescript
+function f(): void {
+  throw new RangeError("bad")
+}
+f()
+```
+
+```text
+Uncaught RangeError: bad
+    at f (line 2)
+    at <module> (line 4)
+```
+
+Um trap não capturado mantém o formato `runtime error: ...`, mesmo quando um `finally`
+rodou no caminho:
+
+```typescript
+const xs = [1, 2, 3]
+try {
+  console.log(xs[3])
+} finally {
+  console.log("cleanup")
+}
+```
+
+```text
+cleanup
+runtime error: index 3 is out of range for an array of length 3
+	at <module> (line 3)
+```
+
+Veja também [Diagnósticos](/language/diagnostics#erros-de-execucao).

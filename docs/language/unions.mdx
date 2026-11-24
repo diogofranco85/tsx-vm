@@ -197,8 +197,9 @@ function nome(f: Forma): string {
 Código depois de um `switch` exaustivo em que toda cláusula retorna é `unreachable code`.
 
 <Note>
-  Uma função que devolve `never` precisa de `throw`, que chega na etapa 10. Hoje,
-  `function falha(): never { }` é recusada
+  Uma função pode devolver `never` quando todo caminho dela lança; veja
+  [Exceções](/language/errors#never). Uma que pode terminar normalmente, como
+  `function falha(): never { }`, é recusada
   (`function "falha" must return a value of type never on every path`).
 </Note>
 

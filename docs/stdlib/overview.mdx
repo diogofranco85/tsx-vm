@@ -42,12 +42,12 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`Math`](/stdlib/math) e [`Number`](/stdlib/number): constantes (`Math.PI`, `Number.EPSILON`...) | constantes do compilador |
 | [`Number(s)`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `toFixed`, `BigInt(s)`](/stdlib/number) | nativo |
 | [`String(x)`, `x.toString()`, `BigInt(n)`, `i32(x)`, `i64(x)`](/language/types#conversoes) | opcodes de conversão |
+| [`Error`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`](/language/errors#a-hierarquia-error) | código TSX-VM (`stdlib/error.tsv`), sobre as tabelas de exceção |
 
 ## Planejado
 
 | Etapa | API |
 |---|---|
-| 10 | `Error` e subclasses |
 | 12 | `Promise`, `setTimeout`, `clearTimeout` |
 | 13 | `Map`, `Set`, `JSON`, `Date`, `process`, `fs`, `fs/promises`, `path` |
 
@@ -60,7 +60,7 @@ compilação:
 
 | JavaScript | TSX-VM |
 |---|---|
-| `arr[99]` num array curto dá `undefined` | **trap**: não existe `undefined` |
+| `arr[99]` num array curto dá `undefined` | lança `RangeError`: não existe `undefined` |
 | `map.get(k)` sem a chave dá `undefined` | devolve `T \| null`, e o checker obriga a tratar |
 | `arr.find(...)` sem resultado dá `undefined` | devolve `T \| null` |
 | `"1" + 1` dá `"11"` | erro de tipo |
