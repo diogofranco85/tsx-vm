@@ -1,0 +1,131 @@
+// Stage 9b: object types, interfaces and classes.
+
+// An abstract base with one concrete method and one left to subclasses.
+abstract class Shape {
+  static count = 0
+  constructor(readonly name: string) {
+    Shape.count++
+  }
+  abstract area(): number
+  describe(): string {
+    return `${this.name} with area ${this.area().toFixed(2)}`
+  }
+}
+
+class Circle extends Shape {
+  constructor(private r: number) {
+    super("circle")
+  }
+  area(): number {
+    return Math.PI * this.r * this.r
+  }
+}
+
+class Rect extends Shape {
+  w: number
+  h: number
+  constructor(w: number, h: number) {
+    super("rect")
+    this.w = w
+    this.h = h
+  }
+  area(): number {
+    return this.w * this.h
+  }
+}
+
+class Square extends Rect {
+  constructor(side: number) {
+    super(side, side)
+  }
+  describe(): string {
+    return "square: " + super.describe()
+  }
+}
+
+const shapes: Shape[] = [new Circle(1), new Rect(2, 3), new Square(2)]
+for (const s of shapes) {
+  console.log(s.describe())
+}
+console.log("created", Shape.count)
+
+// instanceof narrows to the subclass.
+for (const s of shapes) {
+  if (s instanceof Rect) {
+    console.log(s.name, "is a rect", s.w, "x", s.h)
+  }
+}
+
+// Interfaces are structural: a literal and a class both satisfy one.
+interface Point {
+  x: number
+  y: number
+}
+interface Named {
+  readonly label: string
+  note?: string
+}
+class Vec {
+  constructor(public x: number, public y: number) {}
+  len(): number {
+    return Math.hypot(this.x, this.y)
+  }
+  toString(): string {
+    return `(${this.x}, ${this.y})`
+  }
+}
+function sum(ps: Point[]): Point {
+  let x = 0
+  let y = 0
+  for (const p of ps) {
+    x += p.x
+    y += p.y
+  }
+  return { x, y }
+}
+const total = sum([{ y: 2, x: 1 }, new Vec(3, 4), { x: 10, y: 20 }])
+console.log("sum", total)
+const tag: Named = { label: "origin" }
+console.log(tag, tag.note ?? "no note")
+
+// A method used as a value is bound to its object.
+const vs = [new Vec(3, 4), new Vec(6, 8)]
+const lens = vs.map(v => v.len())
+const first = vs[0]
+console.log("lengths", lens, [1, 2].map(first.len), `${first}`, String(vs[1]))
+
+// Objects print like Node, and === is identity.
+const p = { x: 1, y: "a", inner: { ok: true } }
+p.x += 41
+console.log(p, new Circle(2), p === p, vs[0] === vs[1])
+
+// A union of classes narrows with instanceof; `as` is a checked downcast.
+class Cat {
+  constructor(public lives: number) {}
+}
+class Fish {
+  fins = 2
+}
+function describePet(pet: Cat | Fish): string {
+  if (pet instanceof Cat) {
+    return `cat with ${pet.lives} lives`
+  }
+  return `fish with ${pet.fins} fins`
+}
+console.log([new Cat(9), new Fish()].map(describePet))
+const someShape: Shape = shapes[2]
+console.log("downcast", (someShape as Rect).w)
+
+// Private state behind methods: the counter cannot be written from outside.
+class Counter {
+  private n = 0
+  next(): number {
+    this.n++
+    return this.n
+  }
+}
+const counter = new Counter()
+const tick = counter.next
+tick()
+tick()
+console.log("counter", counter.next(), counter)

@@ -33,23 +33,31 @@ operations the VM implements directly.
 
 ## Roadmap
 
-### Stage 1 (current)
+### Stage 1
 
 | API | Status |
 |-----|--------|
 | `console.log`, `console.error`, `console.warn` | native, done |
 
-### Stage 8 — arrays, strings, Math
+### Stage 8 — arrays, strings, Math (current)
+
+Natives are receiver-first: for a method, the first argument is the receiver.
+String lengths and indices count UTF-16 code units, like JavaScript.
+
+| File | Natives |
+|------|---------|
+| `string.d.tsv` | `String.length`, `String.index`, `String.at`, `String.charAt`, `String.charCodeAt`, `String.codePointAt`, `String.indexOf`, `String.lastIndexOf`, `String.includes`, `String.startsWith`, `String.endsWith`, `String.slice`, `String.substring`, `String.toUpperCase`, `String.toLowerCase`, `String.trim`, `String.trimStart`, `String.trimEnd`, `String.repeat`, `String.padStart`, `String.padEnd`, `String.split`, `String.replace`, `String.replaceAll` |
+| `array.d.tsv` | `Array.pop`, `Array.shift`, `Array.unshift`, `Array.at`, `Array.slice`, `Array.concat`, `Array.indexOf`, `Array.lastIndexOf`, `Array.includes`, `Array.join`, `Array.reverse`, `Array.fill`, `Array.sortNumbers`, `Array.sortStrings`, `Array.reduce`, `Array.reduceRight` (the seed of a reduce without an initial value) |
+| `math.d.tsv` | `Math.abs`, `Math.floor`, `Math.ceil`, `Math.round`, `Math.trunc`, `Math.sign`, `Math.sqrt`, `Math.cbrt`, `Math.exp`, `Math.log`, `Math.log2`, `Math.log10`, `Math.sin`, `Math.cos`, `Math.tan`, `Math.asin`, `Math.acos`, `Math.atan`, `Math.atan2`, `Math.pow`, `Math.hypot`, `Math.min`, `Math.max`, `Math.random` |
+| `number.d.tsv` | `Number.fromString`, `Number.fromBigInt`, `Number.parseInt`, `Number.parseFloat`, `Number.isNaN`, `Number.isFinite`, `Number.isInteger`, `Number.isSafeInteger`, `Number.toFixed` |
+| `bigint.d.tsv` | `BigInt.fromString` |
 
 | API | Implementation |
 |-----|----------------|
-| `Math.*` | native |
-| `string.length`, `slice`, `indexOf`, `split`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `repeat`, `charAt`, `charCodeAt` | native |
-| `Array<T>.push`, `pop`, `length`, indexing | VM opcodes |
-| `Array<T>.map`, `filter`, `reduce`, `forEach`, `find`, `findIndex`, `includes`, `indexOf`, `join`, `slice`, `concat`, `reverse`, `every`, `some` | TSX-VM |
-| `Array<T>.sort` | TSX-VM, with a native comparison for primitives |
-| `Number`, `parseInt`, `parseFloat`, `isNaN`, `isFinite` | native |
-| `String(x)`, `x.toString()`, `toFixed` | native |
+| `Array<T>.push`, `length`, indexing | VM opcodes |
+| `String(x)`, `x.toString()`, `BigInt(n)`, `i32(x)`, `i64(x)` | VM conversion opcodes |
+| `Math.PI` and the other constants, `Number.MAX_SAFE_INTEGER` etc. | compiler constants |
+| `Array<T>.map`, `filter`, `forEach`, `find`, `findIndex`, `findLast`, `findLastIndex`, `some`, `every`, `reduce`, `reduceRight`, `flatMap`, `sort(cmp)` | bytecode synthesized by the compiler per element and callback type (stage 9); TSX-VM source once generics land |
 | `Error` and its subclasses | TSX-VM, over the exception tables |
 
 ### Stage 13 — collections, JSON, I/O

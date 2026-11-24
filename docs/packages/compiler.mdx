@@ -66,12 +66,14 @@ Uniões discriminadas por interface: `Expr` e `Stmt`, ambas com `Position() Pos`
 | Expressões | Instruções |
 |---|---|
 | `NumberLit`, `StringLit`, `BoolLit`, `NullLit`, `BigIntLit` | `VarDecl` |
-| `TemplateLit` (`Quasis` tem um item a mais que `Exprs`) | `Block`, `If`, `While`, `For` |
-| `Ident`, `Unary`, `Binary` | `Return`, `Break`, `Continue` |
-| `Assign`, `Call` | `ExprStmt` |
+| `TemplateLit` (`Quasis` tem um item a mais que `Exprs`) | `Block`, `If`, `While`, `For`, `ForOf` |
+| `Ident`, `Unary`, `Binary`, `Cond`, `Update` | `Return`, `Break`, `Continue` |
+| `Assign`, `Call`, `Index`, `Member`, `OptChain` | `ExprStmt`, `Switch` |
+| `ArrayLit`, `ObjectLit`, `FuncLit` (arrows e expressões `function`) | `FuncStmt` (função aninhada) |
+| `NewExpr`, `ThisExpr`, `SuperExpr`, `AsExpr` | `ClassStmt`, `InitField` |
 
-O topo é `File{Name, Funcs, Aliases, Stmts}`: funções, aliases `type` e as instruções do
-nível superior, na ordem. Anotações de tipo ficam como `*TypeNode` (os nomes escritos, como
+O topo é `File{Name, Funcs, Aliases, Interfaces, Classes, Enums, Stmts}`: funções, aliases
+`type`, interfaces, classes, enums e as instruções do nível superior, na ordem. Anotações de tipo ficam como `*TypeNode` (os nomes escritos, como
 `string | null`) e só o checker as resolve, porque um alias pode vir depois do uso. Duas reescritas acontecem já no parser:
 
 - `-literal` e `+literal` viram um único `NumberLit`;
@@ -79,8 +81,9 @@ nível superior, na ordem. Anotações de tipo ficam como `*TypeNode` (os nomes 
 
 ## Checker
 
-`Check` resolve os aliases, coleta as assinaturas (para que as funções se chamem em qualquer
-ordem) e checa o código do topo e depois cada corpo de função. O narrowing de `T | null` é
+`Check` resolve os aliases, interfaces, classes e enums, coleta as assinaturas (para que as
+funções se chamem em qualquer ordem) e checa o código do topo e depois cada corpo de função.
+Arrows são checados onde aparecem, com os tipos dos parâmetros vindos do contexto. O narrowing de `T | null` é
 feito por escopo: cada ramo de um `if` ou corpo de laço guarda o que a condição provou, e
 uma atribuição, um laço que atribui ou uma chamada (para globais) desfaz o que ficou
 inválido. O resultado fica num `Info` separado da AST:
@@ -93,6 +96,37 @@ inválido. O resultado fica num `Info` separado da AST:
 | `FuncIndex`, `Sigs` | posição e assinatura de cada função na tabela |
 | `Globals []string` | nomes das variáveis do topo, por índice |
 | `Module *FuncDecl` | a função sintetizada `<module>`, sempre índice 0 e entrada |
+| `LocalNames map[*FuncDecl][]string` | nome de cada slot local, parâmetros primeiro; vai para a tabela `localNames` |
+| `Lowered map[Expr]*Lowering` | como cada chamada, propriedade ou constante da biblioteca compila (nativo, opcodes ou constante) |
+| `Captures`, `FuncValues`, `ScopeSyms`, `SelfRefs` | upvalues de cada função, índice que `MAKE_CLOSURE` recebe, variáveis de cada escopo (para criar as células na entrada) e o nome de uma expressão `function` nomeada |
+| `OptTests` | os receptores de `?.`, testados contra `null` logo depois de avaliados |
+| `Classes`, `Named` | as classes, bases antes das subclasses, e o tipo de cada interface e classe |
+| `Access`, `Bound`, `Shapes` | como cada acesso a propriedade, chamada de método, `new` e `super(...)` compila; cada método usado como valor; a forma de cada literal de objeto |
+| `InstanceOf`, `Casts`, `ToStrings` | a classe de cada `instanceof` e `as`; a chamada `toString()` de um objeto num template |
+| `TypeOfs`, `Exhaustive`, `SwitchBase`, `CaseConsts` | o kind de cada `typeof x === "k"`; cada `switch` exaustivo, o tipo que ele compara e o literal de cada `case` |
+
+### Arquivos
+
+| Arquivo | Conteúdo |
+|---|---|
+| `parser_class.go` | parser de classes, interfaces, tipos de objeto e literais de objeto |
+| `check.go` | checker principal: escopos, narrowing, funções, closures e capturas |
+| `check_class.go` | tipos de objeto, interfaces, classes, atribuição definida, visibilidade e atribuibilidade estrutural |
+| `check_union.go` | enums, tipos literais, unions, `typeof`, unions discriminadas, `switch`, exaustividade e `never` |
+| `library.go` | assinaturas da biblioteca padrão vistas pelo checker |
+| `callbacks.go` | os métodos de array com callback |
+| `codegen.go` | codegen principal, closures e células |
+| `codegen_class.go` | tabela de tipos (classes, formas, visões), `NEW`, campos, vtables e métodos ligados |
+| `codegen_union.go` | `switch` (`SWITCH_STR`, `SWITCH_I32` ou cadeia) e constantes literais |
+
+### Métodos com callback
+
+`map`, `filter`, `reduce`, `sort(cmp)` e os demais não podem ser nativos: um nativo teria de
+chamar de volta o interpretador, que precisa continuar não recursivo. `callbacks.go` gera, a
+partir de um modelo em código TSX-VM, uma função auxiliar por método, tipo de elemento e
+tipo de callback, compartilhada por todas as chamadas com essa forma (o nome no trace é
+`<Array.reduce:(number, number) => number>`). Quando houver generics, esses modelos viram
+funções genéricas em `stdlib/*.tsv` e o arquivo sai.
 
 ## Codegen
 
@@ -104,3 +138,7 @@ máxima de cada função. Também otimiza alguns casos:
 - `&&` e `||` viram saltos de curto-circuito;
 - uma atribuição usada como instrução não relê o valor;
 - uma substituição de template que já é `string` não recebe `TO_STR`.
+- um método que nenhuma subclasse sobrescreve é chamado com `CALL` direto, sem vtable;
+- um acesso por um tipo classe usa `GET_FIELD`; só um tipo estrutural usa `GET_PROP`;
+- um `switch` de strings constantes vira `SWITCH_STR`, e um de inteiros finitos
+  `NUM_TO_I32 SWITCH_I32`.

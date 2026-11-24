@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"math/big"
+	"strings"
 )
 
 // Constant is one constant pool entry. Only the field matching Kind is valid.
@@ -27,6 +29,10 @@ type Upvalue struct {
 	// enclosing function's upvalue at Index.
 	FromLocal bool
 	Index     uint16
+	// Cell records that the captured slot holds a cell (shared, mutable)
+	// rather than a value copied into the closure. The interpreter does not
+	// need it; the disassembler and the stage-11 collector do.
+	Cell bool
 }
 
 // Handler is one exception handler: the protected range, where to resume, and
@@ -54,13 +60,17 @@ type Method struct {
 	FuncIndex uint32
 }
 
-// TypeKind distinguishes a class from an interface.
+// TypeKind distinguishes a class, an interface and an object shape.
 type TypeKind byte
 
-// Type table kinds.
+// Type table kinds. A class is nominal, with a vtable. An interface is a
+// structural view: its fields and methods are the members GET_PROP,
+// SET_PROP and INVOKE_INTERFACE address. An object is the shape of an
+// object literal; it can be created with NEW and also serves as a view.
 const (
 	TypeClass     TypeKind = 0
 	TypeInterface TypeKind = 1
+	TypeObject    TypeKind = 2
 )
 
 // TypeInfo is one entry of the type table. Index 0 of the table is reserved
@@ -85,6 +95,9 @@ type Function struct {
 	Code       []byte
 	Handlers   []Handler
 	Lines      []Line
+	// LocalNames names each local slot in slot order, parameters first. It is
+	// debug info: it may be empty, or shorter than LocalCount.
+	LocalNames []string
 }
 
 // LineAt returns the source line for a program counter, using the last entry
@@ -214,6 +227,7 @@ func (p *Program) Marshal() ([]byte, error) {
 		for _, u := range f.Upvalues {
 			w.bool(u.FromLocal)
 			w.u16(u.Index)
+			w.bool(u.Cell)
 		}
 		w.bytes(f.Code)
 		w.u32(uint32(len(f.Handlers)))
@@ -227,6 +241,10 @@ func (p *Program) Marshal() ([]byte, error) {
 		for _, l := range f.Lines {
 			w.u32(l.Offset)
 			w.u32(l.Line)
+		}
+		w.u32(uint32(len(f.LocalNames)))
+		for _, name := range f.LocalNames {
+			w.str(name)
 		}
 	}
 
@@ -432,6 +450,11 @@ func readConstants(r *reader) ([]Constant, error) {
 			if err != nil {
 				return nil, fmt.Errorf("reading string constant %d: %w", i, err)
 			}
+			if ConstKind(tag) == ConstBigint {
+				if _, err := parseBigConst(s); err != nil {
+					return nil, fmt.Errorf("constant %d: %w", i, err)
+				}
+			}
 			out = append(out, Constant{Kind: ConstKind(tag), Str: s})
 		default:
 			return nil, fmt.Errorf("unknown constant tag %d in constant %d", tag, i)
@@ -556,7 +579,7 @@ func readFunction(r *reader) (*Function, error) {
 		return nil, err
 	}
 
-	nUp, err := r.count(3)
+	nUp, err := r.count(4)
 	if err != nil {
 		return nil, err
 	}
@@ -566,6 +589,9 @@ func readFunction(r *reader) (*Function, error) {
 			return nil, err
 		}
 		if u.Index, err = r.u16(); err != nil {
+			return nil, err
+		}
+		if u.Cell, err = r.bool(); err != nil {
 			return nil, err
 		}
 		f.Upvalues = append(f.Upvalues, u)
@@ -615,7 +641,31 @@ func readFunction(r *reader) (*Function, error) {
 		}
 		f.Lines = append(f.Lines, Line{Offset: off, Line: line})
 	}
+
+	nNames, err := r.count(4)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nNames; k++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		f.LocalNames = append(f.LocalNames, name)
+	}
 	return f, nil
+}
+
+// parseBigConst parses a bigint constant: an optional '-' and decimal digits.
+// It is stricter than big.Int.SetString, which also accepts '+' and, with
+// base 0, prefixes and underscores the format does not allow.
+func parseBigConst(s string) (*big.Int, error) {
+	digits := strings.TrimPrefix(s, "-")
+	if !isDigits(digits, 10) {
+		return nil, fmt.Errorf("malformed bigint constant %q", s)
+	}
+	b, _ := new(big.Int).SetString(s, 10)
+	return b, nil
 }
 
 func readNatives(r *reader) ([]NativeRef, error) {

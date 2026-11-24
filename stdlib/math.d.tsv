@@ -1,0 +1,31 @@
+// math.d.tsv — declarations for the Math natives.
+//
+// Math.PI, E, LN2, LN10, LOG2E, LOG10E, SQRT2 and SQRT1_2 are compiler
+// constants, not natives. min, max and hypot are variadic.
+
+declare namespace Math {
+  native "Math.abs"    function abs(x: number): number;
+  native "Math.floor"  function floor(x: number): number;
+  native "Math.ceil"   function ceil(x: number): number;
+  native "Math.round"  function round(x: number): number;
+  native "Math.trunc"  function trunc(x: number): number;
+  native "Math.sign"   function sign(x: number): number;
+  native "Math.sqrt"   function sqrt(x: number): number;
+  native "Math.cbrt"   function cbrt(x: number): number;
+  native "Math.exp"    function exp(x: number): number;
+  native "Math.log"    function log(x: number): number;
+  native "Math.log2"   function log2(x: number): number;
+  native "Math.log10"  function log10(x: number): number;
+  native "Math.sin"    function sin(x: number): number;
+  native "Math.cos"    function cos(x: number): number;
+  native "Math.tan"    function tan(x: number): number;
+  native "Math.asin"   function asin(x: number): number;
+  native "Math.acos"   function acos(x: number): number;
+  native "Math.atan"   function atan(x: number): number;
+  native "Math.atan2"  function atan2(y: number, x: number): number;
+  native "Math.pow"    function pow(x: number, y: number): number;
+  native "Math.hypot"  function hypot(...values: number[]): number;
+  native "Math.min"    function min(...values: number[]): number;
+  native "Math.max"    function max(...values: number[]): number;
+  native "Math.random" function random(): number;
+}

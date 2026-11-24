@@ -1,0 +1,34 @@
+// array.d.tsv — declarations for the array natives.
+//
+// Methods are receiver-first: `a.slice(1)` compiles to CALL_NATIVE
+// "Array.slice" with (a, 1). push, length and indexing are opcodes
+// (ARRAY_PUSH, ARRAY_LEN, ARRAY_GET/SET), not natives. Equality in indexOf and
+// lastIndexOf is ===; includes uses SameValueZero, so it finds NaN.
+
+// map, filter, forEach, find, findIndex, findLast, findLastIndex, some,
+// every, reduce, reduceRight, flatMap and sort(cmp) take a callback, which a
+// native cannot run: the interpreter loop is not recursive. The compiler
+// synthesizes them as bytecode functions instead (compiler/callbacks.go)
+// until generics let them be written here in TSX-VM.
+
+declare namespace Array {
+  native "Array.pop"         function pop<T>(a: T[]): T | null;
+  native "Array.shift"       function shift<T>(a: T[]): T | null;
+  native "Array.unshift"     function unshift<T>(a: T[], v: T): number;
+  native "Array.at"          function at<T>(a: T[], i: number): T | null;
+  native "Array.slice"       function slice<T>(a: T[], start?: number, end?: number): T[];
+  native "Array.concat"      function concat<T>(a: T[], other: T[]): T[];
+  native "Array.indexOf"     function indexOf<T>(a: T[], v: T): number;
+  native "Array.lastIndexOf" function lastIndexOf<T>(a: T[], v: T): number;
+  native "Array.includes"    function includes<T>(a: T[], v: T): boolean;
+  native "Array.join"        function join<T>(a: T[], sep?: string): string;
+  native "Array.reverse"     function reverse<T>(a: T[]): T[];
+  native "Array.fill"        function fill<T>(a: T[], v: T): T[];
+  native "Array.sortNumbers" function sortNumbers(a: number[]): number[];   // number[].sort()
+  native "Array.sortStrings" function sortStrings(a: string[]): string[];   // string[].sort()
+  // The seed of reduce/reduceRight without an initial value: the first (last)
+  // element, trapping on an empty array. Only the compiler-generated helpers
+  // call these; the callback methods themselves are bytecode, see below.
+  native "Array.reduce"      function reduce<T>(a: T[]): T;
+  native "Array.reduceRight" function reduceRight<T>(a: T[]): T;
+}

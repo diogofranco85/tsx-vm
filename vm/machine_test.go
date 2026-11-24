@@ -315,8 +315,6 @@ func TestComparisonsAndLogic(t *testing.T) {
 			asm(OpPushConst, u32b(0), OpPushConst, u32b(0), OpEqNum), "false\n"},
 		{"eq string", []Constant{str("a")},
 			asm(OpPushConst, u32b(0), OpPushConst, u32b(0), OpEqStr), "true\n"},
-		// LT_STR lands with the string library in stage 8, so it is not
-		// exercised here; the loader rejects it until then.
 		{"ne bool", nil, asm(OpPushTrue, OpPushFalse, OpNeBool), "true\n"},
 		{"not", nil, asm(OpPushTrue, OpNot), "false\n"},
 		{"i32 lt", []Constant{i32c(1), i32c(2)},

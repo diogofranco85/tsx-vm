@@ -6,7 +6,7 @@ description: "As etapas de desenvolvimento e o estado de cada uma."
 A linguagem é construída por etapas. A gramática completa já está escrita em
 `spec/grammar.ebnf`, e cada etapa só retira restrições. Construções de etapas futuras são
 reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemplo
-`'class' ... not available yet (stage 9)`.
+`'try' is not available yet (stage 10)`.
 
 | # | Etapa | Estado |
 |---|---|---|
@@ -17,8 +17,8 @@ reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemp
 | 5 | Codegen, serializador e disassembler | base pronta |
 | 6 | VM: loop não recursivo, call stack, `console.log` | base pronta |
 | 7 | CLI e exemplos e2e (marco 1: programas com funções) | concluída |
-| 8 | Arrays, strings, `Math`, `bigint`, conversões, stdlib fase 1 | |
-| 9 | Classes, interfaces, enums, closures, `?.`, `switch` | |
+| 8 | Arrays, strings, `Math`, `bigint`, conversões, stdlib fase 1 | concluída |
+| 9 | Closures, `?.`, callbacks de array (9a); objetos, interfaces e classes (9b); unions, `typeof`, `switch`, `never` e enums (9c) | concluída |
 | 10 | Exceções: `try`, `catch`, `finally`, `throw` | |
 | 11 | Heap e GC mark-and-sweep | |
 | 12 | Fibers, scheduler, `Promise`, `async`/`await`, `setTimeout` | |
@@ -29,8 +29,36 @@ reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemp
 
 | Construção | Mensagem atual | Etapa |
 |---|---|---|
-| `123n` (valor bigint) | `bigint is not available yet (stage 8)` | 8 |
-| `a?.b` | `optional chaining is not available yet (stage 9)` | 9 |
-| unions gerais (`number \| string`) | `union type ... is not supported; only 'T \| null' is available yet` | 9 |
-| `<` entre strings | `operator '<' requires a numeric type, found string` | 8 |
-| funções aninhadas | `nested functions are not supported` | 9 |
+| getters e setters (`get x()`) | `getters and setters are not supported yet; use a method` | a definir |
+| spread (`[...xs]`) | `expected an expression, found '.'` | a definir |
+| desestruturação (`const [a, b] = par`) | `expected 'identifier', found '['` | a definir |
+| generics (`function id<T>(x: T): T`) | `expected '(', found '<'` | a definir |
+| mapeamento reverso de enum (`E[0]`) | `enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist` | recusado por desenho |
+| função que devolve `never` | `function "f" must return a value of type never on every path` | 10 (precisa de `throw`) |
+| `number \| i32`, `number \| i64` | `union type 'number \| i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart` | recusado por desenho |
+| `try`, `catch`, `finally`, `throw` | `'try' is not available yet (stage 10)` | 10 |
+| `async`, `await` | `'async' is not available yet (stage 12)` | 12 |
+| `import`, `export` | `'import' is not available yet (stage 13)` | 13 |
+
+## Diferenças do TypeScript
+
+Os pontos em que um programa TS válido é recusado ou se comporta diferente. Cada página da
+referência traz os detalhes:
+
+- `typeof` só como teste (`typeof x === "string"`), nunca como valor
+  ([Unions](/language/unions#narrowing-com-typeof)).
+- Não existe `this` dinâmico, e um método usado como valor fica **ligado** ao objeto
+  ([Classes](/language/classes#metodos-como-valores)).
+- Classes são **nominais**; interfaces e tipos de objeto são estruturais
+  ([Classes](/language/classes#classes-sao-nominais)).
+- Propriedades opcionais são estritas: um objeto sem `p` não satisfaz `{ p?: T }`
+  ([Objetos](/language/classes#literais-de-objeto)).
+- `super(...)` precisa ser a primeira instrução do construtor, e `this` não escapa antes de
+  todos os campos estarem atribuídos ([Classes](/language/classes#atribuicao-definida)).
+- Sem getters e setters por enquanto.
+- Enums não têm mapeamento reverso e não são valores ([Enums](/language/unions#enum)).
+- Tipos de função são exatos: sem parâmetros a mais ou a menos e sem variância
+  ([Funções como valores](/language/closures#tipos-de-funcao)).
+- Predicados (`filter`, `find`, `some`...) precisam devolver `boolean`
+  ([Array](/stdlib/array#metodos-com-callback)).
+- Sem `undefined`, `any`, coerções implícitas nem truthiness ([Tipos](/language/types)).

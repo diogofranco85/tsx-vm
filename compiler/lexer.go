@@ -49,6 +49,20 @@ const (
 	KwBoolean
 	KwString
 	KwVoid
+	KwClass
+	KwInterface
+	KwNew
+	KwThis
+	KwSuper
+	KwExtends
+	KwTypeof
+	KwSwitch
+	KwCase
+	KwDefault
+	KwEnum
+	// KwInstanceof stays the last keyword: isNameToken takes every kind from
+	// KwLet to it as a property name.
+	KwInstanceof
 
 	// Punctuation.
 	PuncStarStarAssign // **=
@@ -58,6 +72,8 @@ const (
 	PuncStrictEq       // ===
 	PuncStrictNe       // !==
 	PuncStarStar       // **
+	PuncPlusPlus       // ++
+	PuncMinusMinus     // --
 	PuncPlusAssign     // +=
 	PuncMinusAssign    // -=
 	PuncStarAssign     // *=
@@ -106,9 +122,12 @@ var kindNames = map[TokenKind]string{
 	KwTrue: "true", KwFalse: "false", KwNull: "null",
 	KwNumber: "number", KwI32: "i32", KwI64: "i64",
 	KwBoolean: "boolean", KwString: "string", KwVoid: "void",
+	KwClass: "class", KwInterface: "interface", KwNew: "new", KwThis: "this",
+	KwSuper: "super", KwExtends: "extends", KwInstanceof: "instanceof",
+	KwTypeof: "typeof", KwSwitch: "switch", KwCase: "case", KwDefault: "default", KwEnum: "enum",
 
 	PuncStarStarAssign: "**=", PuncAndAssign: "&&=", PuncOrAssign: "||=",
-	PuncNullishAssign: "??=", PuncStarStar: "**", PuncPlusAssign: "+=",
+	PuncNullishAssign: "??=", PuncStarStar: "**", PuncPlusPlus: "++", PuncMinusMinus: "--", PuncPlusAssign: "+=",
 	PuncMinusAssign: "-=", PuncStarAssign: "*=", PuncSlashAssign: "/=",
 	PuncPercentAssign: "%=", PuncQuestionDot: "?.",
 	PuncStrictEq: "===", PuncStrictNe: "!==", PuncLe: "<=", PuncGe: ">=",
@@ -137,6 +156,9 @@ var Keywords = map[string]TokenKind{
 	"true": KwTrue, "false": KwFalse, "null": KwNull,
 	"number": KwNumber, "i32": KwI32, "i64": KwI64,
 	"boolean": KwBoolean, "string": KwString, "void": KwVoid,
+	"class": KwClass, "interface": KwInterface, "new": KwNew, "this": KwThis,
+	"super": KwSuper, "extends": KwExtends, "instanceof": KwInstanceof,
+	"typeof": KwTypeof, "switch": KwSwitch, "case": KwCase, "default": KwDefault, "enum": KwEnum,
 }
 
 // rejected names the constructs TSX-VM deliberately omits, mapped to the
@@ -144,31 +166,26 @@ var Keywords = map[string]TokenKind{
 // of letting them parse as an identifier and fail later as "undefined
 // variable". See spec/types.md §11.
 var rejected = map[string]string{
-	"undefined":  "there is no 'undefined' in TSX-VM; use 'null'",
-	"any":        "'any' is not available; use a union, a generic, or 'never'",
-	"unknown":    "'unknown' is not available; use a tagged union",
-	"typeof":     "'typeof' is not available; types are static",
-	"instanceof": "'instanceof' is not available yet (stage 9)",
-	"in":         "the 'in' operator is not available; object shapes are static",
-	"var":        "'var' is not available; use 'let' or 'const'",
-	"eval":       "'eval' is not available; there is no runtime compiler",
-	"with":       "'with' is not available",
-	"void":       "", // a real keyword, listed here only to document the overlap
-	"yield":      "'yield' is not available; generators are out of scope",
-	"this":       "'this' is not available yet (stage 9)",
-	"class":      "classes are not available yet (stage 9)",
-	"interface":  "interfaces are not available yet (stage 9)",
-	"enum":       "enums are not available yet (stage 9)",
-	"new":        "'new' is not available yet (stage 9)",
-	"try":        "'try' is not available yet (stage 10)",
-	"catch":      "'catch' is not available yet (stage 10)",
-	"finally":    "'finally' is not available yet (stage 10)",
-	"throw":      "'throw' is not available yet (stage 10)",
-	"switch":     "'switch' is not available yet (stage 9)",
-	"async":      "'async' is not available yet (stage 12)",
-	"await":      "'await' is not available yet (stage 12)",
-	"import":     "'import' is not available yet (stage 13)",
-	"export":     "'export' is not available yet (stage 13)",
+	"undefined": "there is no 'undefined' in TSX-VM; use 'null'",
+	"any":       "'any' is not available; use a union, a generic, or 'never'",
+	"unknown":   "'unknown' is not available; use a tagged union",
+	// typeof is a keyword, so the lexer never rejects it; the checker uses
+	// this message for a typeof outside a narrowing comparison.
+	"typeof":  "'typeof' is only allowed in a comparison such as 'typeof x === \"string\"'; types are static",
+	"in":      "the 'in' operator is not available; object shapes are static",
+	"var":     "'var' is not available; use 'let' or 'const'",
+	"eval":    "'eval' is not available; there is no runtime compiler",
+	"with":    "'with' is not available",
+	"void":    "", // a real keyword, listed here only to document the overlap
+	"yield":   "'yield' is not available; generators are out of scope",
+	"try":     "'try' is not available yet (stage 10)",
+	"catch":   "'catch' is not available yet (stage 10)",
+	"finally": "'finally' is not available yet (stage 10)",
+	"throw":   "'throw' is not available yet (stage 10)",
+	"async":   "'async' is not available yet (stage 12)",
+	"await":   "'await' is not available yet (stage 12)",
+	"import":  "'import' is not available yet (stage 13)",
+	"export":  "'export' is not available yet (stage 13)",
 }
 
 // punctuators, longest first: the order implements maximal munch, so "===" is
@@ -179,7 +196,7 @@ var punctuators = []struct {
 }{
 	{"**=", PuncStarStarAssign}, {"&&=", PuncAndAssign}, {"||=", PuncOrAssign},
 	{"??=", PuncNullishAssign}, {"===", PuncStrictEq}, {"!==", PuncStrictNe},
-	{"**", PuncStarStar}, {"+=", PuncPlusAssign}, {"-=", PuncMinusAssign},
+	{"**", PuncStarStar}, {"++", PuncPlusPlus}, {"--", PuncMinusMinus}, {"+=", PuncPlusAssign}, {"-=", PuncMinusAssign},
 	{"*=", PuncStarAssign}, {"/=", PuncSlashAssign}, {"%=", PuncPercentAssign},
 	{"?.", PuncQuestionDot},
 	{"<=", PuncLe}, {">=", PuncGe},

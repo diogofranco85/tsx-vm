@@ -34,12 +34,20 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | API | Implementação |
 |---|---|
 | [`console.log`, `console.error`, `console.warn`](/stdlib/console) | nativo |
+| [métodos de `string`](/stdlib/string) (`slice`, `split`, `indexOf`, `padStart`...) | nativo; `length` e `s[i]` também |
+| [`Array<T>`](/stdlib/array): `push`, `length`, indexação | opcodes da VM |
+| [`Array<T>`](/stdlib/array): `pop`, `slice`, `concat`, `join`, `sort()`... | nativo |
+| [`Array<T>`](/stdlib/array#metodos-com-callback): `map`, `filter`, `forEach`, `find`, `reduce`, `flatMap`, `sort(cmp)`... | bytecode gerado pelo compilador por tipo de elemento e de callback; código TSX-VM quando houver generics |
+| [`Math`](/stdlib/math): funções | nativo |
+| [`Math`](/stdlib/math) e [`Number`](/stdlib/number): constantes (`Math.PI`, `Number.EPSILON`...) | constantes do compilador |
+| [`Number(s)`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `toFixed`, `BigInt(s)`](/stdlib/number) | nativo |
+| [`String(x)`, `x.toString()`, `BigInt(n)`, `i32(x)`, `i64(x)`](/language/types#conversoes) | opcodes de conversão |
 
 ## Planejado
 
 | Etapa | API |
 |---|---|
-| 8 | `Math.*`, métodos de `string`, `Array<T>` (`push`, `map`, `filter`, `reduce`...), `Number`, `parseInt`, `parseFloat`, `String(x)`, `Error` |
+| 10 | `Error` e subclasses |
 | 12 | `Promise`, `setTimeout`, `clearTimeout` |
 | 13 | `Map`, `Set`, `JSON`, `Date`, `process`, `fs`, `fs/promises`, `path` |
 
@@ -57,4 +65,6 @@ compilação:
 | `arr.find(...)` sem resultado dá `undefined` | devolve `T \| null` |
 | `"1" + 1` dá `"11"` | erro de tipo |
 | `[3, 20, 100].sort()` ordena como texto | ordena como número, porque o tipo do elemento é conhecido |
+| `xs.pop()` num array vazio dá `undefined` | devolve `null`, e o tipo é `T \| null` |
+| `isNaN("x")` converte o argumento | erro de tipo; só aceita `number` |
 | `JSON.parse` devolve `any` | devolve um tipo declarado, ou não compila |

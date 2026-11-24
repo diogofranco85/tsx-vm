@@ -34,8 +34,12 @@ Todo literal numérico é `number` (float64). `1` e `1.0` são o mesmo valor.
 1_000_000   0xFF_FF          // _ entre dígitos
 ```
 
-Literais `bigint` terminam em `n` (`123n`, `0xFFn`) e precisam ser inteiros: `1.5n` é erro.
-O lexer e o parser já aceitam, mas o valor só fica disponível na [etapa 8](/roadmap).
+Literais `bigint` terminam em `n` (`123n`, `0xFFn`, `1_000n`) e precisam ser inteiros:
+`1.5n` é erro. Veja [`bigint`](/language/types#bigint).
+
+```typescript
+console.log(123n, 0xFFn, 1_000n, 2n ** 64n)   // 123n 255n 1000n 18446744073709551616n
+```
 
 ## Strings
 
@@ -52,6 +56,24 @@ Escapes válidos (qualquer outro é erro):
 \xHH   \uHHHH   \u{H...}
 ```
 
+## Arrays e indexação
+
+Um literal de array lista os elementos entre colchetes. `xs[i]` lê um elemento, `xs[i] = v`
+escreve, e os índices encadeiam:
+
+```typescript
+const xs = [3, 1, 2]
+const grid = [[1, 2], [3, 4]]
+xs[0] = 9
+console.log(xs[0], xs.length, grid[1][0])   // 9 3 3
+console.log("olá"[2])                        // á
+```
+
+Uma string também aceita `s[i]`, que devolve uma `string` de uma unidade UTF-16, mas não
+aceita escrita: `s[0] = "x"` é erro (`cannot assign to a character of a string; strings are
+immutable`). Spread (`[...xs]`) e vírgula final (`[1, 2,]`) ainda não são aceitos. Veja
+[Arrays](/language/types#arrays).
+
 ## Template strings
 
 ```typescript
@@ -66,8 +88,9 @@ Templates podem ocupar várias linhas (CRLF vira LF). Uma `\` antes da quebra de
 continua a linha sem inseri-la. Para escrever `${` literalmente, use `\${`.
 
 Uma substituição `${x}` aceita qualquer primitivo (`string`, `number`, `i32`, `i64`,
-`boolean`, `null`) e o converte como o `console.log` faria. É a **única** conversão
-implícita da linguagem; `void` é recusado. Veja [Tipos](/language/types#sem-coercao-implicita).
+`bigint`, `boolean`, `null`) e o converte como o `String(x)` do JS: um bigint sai sem o `n`
+e `-0` sai como `0`. É a **única** conversão implícita da linguagem. `void` e arrays são
+recusados (`an array cannot be used in a template; convert it with '.join(",")'`). Veja [Tipos](/language/types#sem-coercao-implicita).
 
 ## Ponto e vírgula
 
@@ -106,10 +129,16 @@ reclamar de uma "variável indefinida":
 | `undefined` | `there is no 'undefined' in TSX-VM; use 'null'` |
 | `any` | `'any' is not available; use a union, a generic, or 'never'` |
 | `var` | `'var' is not available; use 'let' or 'const'` |
-| `typeof` | `'typeof' is not available; types are static` |
+| `typeof x` fora de uma comparação | `'typeof' is only allowed in a comparison such as 'typeof x === "string"'; types are static` |
 | `eval` | `'eval' is not available; there is no runtime compiler` |
 | `==` | `use '===' instead of '=='; TSX-VM has no loose equality` |
-| `class`, `new`, `this`, `enum`, `interface`, `switch` | `... not available yet (stage 9)` |
 | `try`, `catch`, `throw`, `finally` | `... not available yet (stage 10)` |
 | `async`, `await` | `... not available yet (stage 12)` |
 | `import`, `export` | `... not available yet (stage 13)` |
+
+`class`, `new`, `this`, `enum`, `interface`, `switch`, `case`, `default`, `typeof`,
+`instanceof` e `extends` são aceitos desde a etapa 9 e são palavras reservadas: não servem de
+identificador (`let class = 1` dá `expected 'identifier', found 'class'`). Como no TS, `as`,
+`implements`, `abstract`, `static`, `private`, `protected` e `readonly` só são palavras-chave
+no contexto em que aparecem, então `let as = 1` é válido. Veja
+[Objetos e classes](/language/classes) e [Unions e enums](/language/unions).

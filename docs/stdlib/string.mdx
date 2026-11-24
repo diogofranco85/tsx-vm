@@ -1,0 +1,83 @@
+---
+title: "string"
+description: "Comprimento, indexação e métodos de string."
+---
+
+Strings são imutáveis e guardadas em UTF-8, mas `.length`, os índices e a ordem contam
+**unidades de código UTF-16**, exatamente como no JavaScript. Um emoji fora do plano básico
+ocupa duas unidades.
+
+Os métodos são nativos do host (`stdlib/string.d.tsv`). Eles recebem o receptor como
+primeiro argumento: `s.slice(1, 2)` compila para `CALL_NATIVE "String.slice"` com
+`(s, 1, 2)`.
+
+```typescript
+const s = "olá 😀"
+console.log(s.length, s[0], s.charAt(2), s.charCodeAt(2), s.codePointAt(4))
+// 6 o á 225 128512
+```
+
+## Referência
+
+| Membro | Assinatura | Observação |
+|---|---|---|
+| `length` | `number` | unidades UTF-16 |
+| `s[i]` | `string` | uma unidade; **trap** fora da faixa |
+| `at(i)` | `(i: number) => string \| null` | `i` negativo conta do fim; `null` fora da faixa |
+| `charAt(i)` | `(i: number) => string` | `""` fora da faixa |
+| `charCodeAt(i)` | `(i: number) => number` | `NaN` fora da faixa |
+| `codePointAt(i)` | `(i: number) => number \| null` | `null` fora da faixa |
+| `indexOf(search, from?)` | `(string, number?) => number` | `-1` se não achar |
+| `lastIndexOf(search)` | `(string) => number` | |
+| `includes(search)` | `(string) => boolean` | |
+| `startsWith(search)` | `(string) => boolean` | |
+| `endsWith(search)` | `(string) => boolean` | |
+| `slice(start, end?)` | `(number, number?) => string` | índices negativos contam do fim |
+| `substring(start, end?)` | `(number, number?) => string` | troca `start` e `end` se vierem invertidos |
+| `toUpperCase()`, `toLowerCase()` | `() => string` | |
+| `trim()`, `trimStart()`, `trimEnd()` | `() => string` | |
+| `repeat(count)` | `(number) => string` | **trap** com `count` negativo ou infinito |
+| `padStart(length, fill?)`, `padEnd(length, fill?)` | `(number, string?) => string` | `fill` padrão é `" "` |
+| `split(sep?)` | `(string?) => string[]` | sem `sep`, devolve `[s]` |
+| `replace(pattern, replacement)` | `(string, string) => string` | só a primeira ocorrência |
+| `replaceAll(pattern, replacement)` | `(string, string) => string` | |
+| `toString()` | `() => string` | a própria string |
+
+`at` e `codePointAt` devolvem `T | null` onde o JS devolveria `undefined`. Um parâmetro
+opcional é um argumento omitido, nunca `undefined`.
+
+## Exemplos
+
+```typescript
+console.log(s.at(0), s.at(2), s.at(99), "abc".charAt(9) === "")
+// o á null true
+console.log("banana".indexOf("an"), "banana".indexOf("an", 2), "banana".lastIndexOf("an"), "banana".indexOf("x"))
+// 1 3 3 -1
+console.log("banana".includes("nan"), "hello".startsWith("he"), "hello".endsWith("lo"))
+// true true true
+console.log("abcdef".slice(1, 3), "abcdef".slice(-2), "abcdef".substring(4, 1))
+// bc ef bcd
+console.log("Olá".toUpperCase(), "Olá".toLowerCase())
+// OLÁ olá
+console.log("ab".repeat(3), "7".padStart(3, "0"), "a".padStart(5, "xy"))
+// ababab 007 xyxya
+console.log("a,b,c".split(","), "abc".split(""), "abc".split())
+// [ 'a', 'b', 'c' ] [ 'a', 'b', 'c' ] [ 'abc' ]
+console.log("a-b-c".replace("-", "+"), "a-b-c".replaceAll("-", "+"))
+// a+b-c a+b+c
+```
+
+## Comparação
+
+`===` compara o conteúdo. `<`, `<=`, `>` e `>=` comparam por unidades UTF-16; veja
+[ordem de strings](/language/operators#ordem-de-strings).
+
+## Diferenças em relação ao JavaScript
+
+- Strings são imutáveis também na escrita por índice: `s[0] = "x"` é erro de compilação
+  (`cannot assign to a character of a string; strings are immutable`), não um no-op
+  silencioso.
+- `replace`, `replaceAll` e `split` aceitam só `string`; `RegExp` está fora de escopo.
+  `split` não tem o segundo argumento `limit`.
+- Um método recebe exatamente os tipos declarados: `"x".indexOf(1)` é erro, não coerção.
+- `for (const c of s)` ainda não funciona; percorra com um `for` e `s[i]`.

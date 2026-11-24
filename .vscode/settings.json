@@ -1,0 +1,7 @@
+{
+  // ponytail: .tsv reuses the TypeScript mode for highlighting; replace with a
+  // dedicated "tsv" language extension (TextMate grammar) when one exists.
+  "files.associations": { "*.tsv": "typescript" },
+  // The TS server does not know TSX-VM rules (i32, no undefined, ...).
+  "typescript.validate.enable": false
+}

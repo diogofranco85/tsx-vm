@@ -19,6 +19,7 @@ console.log(0.1 + 0.2)                 // 0.30000000000000004
 console.log(2 ** 53)                   // 9007199254740992
 console.log(1 / 0, 0 / 0)              // Infinity NaN
 console.log(true, null)                // true null
+console.log(["a", "b"], [2n], -0)      // [ 'a', 'b' ] [ 2n ] -0
 console.error("falhou")                // vai para stderr
 ```
 
@@ -27,17 +28,70 @@ console.error("falhou")                // vai para stderr
 | Tipo | Saída |
 |---|---|
 | `number` | o decimal mais curto que preserva o valor, como no JS; `Infinity`, `-Infinity`, `NaN` |
+| `-0` | `-0` (como o `console.log` do Node; `String(-0)` e templates dão `0`) |
 | `i32`, `i64` | decimal |
+| `bigint` | decimal com `n` (`10n`); `String(x)` e templates omitem o `n` |
 | `boolean` | `true` / `false` |
 | `string` | o texto, sem aspas |
 | `null` | `null` |
+| `T[]` | como o Node: `[ 1, 2 ]`, `[]`, strings internas entre aspas |
+| objeto | `{ x: 1, y: 'a' }`, `{}`; campos na ordem da forma |
+| instância de classe | `Ponto { x: 1, y: 2 }` |
+| função | `[Function: nome]`, `[Function (anonymous)]`, `[Function: bound m]` para um método ligado |
+| enum | o valor do membro (`0`, `green`) |
 
 Um `number` inteiro sai sem ponto decimal (`4 / 2` imprime `2`). Expoentes de -6 a 20 saem
 como dígitos normais; fora dessa faixa entra a notação exponencial (`1e+21`).
+
+### Arrays
+
+Um array sai como no `console.log` do Node: elementos separados por `, ` entre `[ ` e ` ]`,
+strings internas entre aspas simples (ou duplas, se o texto tiver `'`), com escapes como `\n`.
+
+```typescript
+console.log(["it's", "a\nb", 'x"y'])         // [ "it's", 'a\nb', 'x"y' ]
+console.log([[1, 2], [3]], [null, 1], [-0])   // [ [ 1, 2 ], [ 3 ] ] [ null, 1 ] [ -0 ]
+const vazio: number[] = []
+console.log(vazio)                            // []
+```
+
+### Objetos e funções
+
+Um objeto sai com os campos na ordem da forma, prefixado pelo nome da classe numa instância.
+Um valor que aparece de novo dentro de si mesmo sai como `[Circular]` (o Node escreve
+`<ref *1> ... [Circular *1]`).
+
+```typescript
+function nomeada(): void {}
+class P {
+  constructor(public x: number, public y: number) {}
+}
+class No {
+  prox: No | null = null
+  valor = 1
+}
+const n = new No()
+n.prox = n
+console.log(nomeada, () => 1)
+// [Function: nomeada] [Function (anonymous)]
+console.log(new P(1, 2), { a: 1, b: "s", c: [1], d: { e: true } }, {})
+// P { x: 1, y: 2 } { a: 1, b: 's', c: [ 1 ], d: { e: true } } {}
+console.log(n)
+// No { prox: [Circular], valor: 1 }
+```
+
+Um template ou `String(o)` não usa esse formato: chama `o.toString()`, que precisa estar
+declarado. Veja [Objetos e classes](/language/classes#impressao-templates-e-igualdade).
+
+<Note>
+  A saída é sempre uma linha só. O Node quebra linhas depois de 72 colunas e resume arrays com
+  mais de 100 itens (`... 5 more items`); o TSX-VM ainda imprime tudo.
+</Note>
 
 ## Erros
 
 - Sem argumentos: `"console.log" expects at least one argument`.
 - Um argumento `void`, como o resultado de outra chamada a `console.log`, é recusado.
-- `console` ainda não é um objeto: `console.log` é um nome embutido. `const c = console` e
-  `console.table` são recusados até o acesso a membros chegar, na etapa 9.
+- `console` não é um objeto: `console.log` é um nome embutido. `const c = console` dá
+  `"console" is a namespace and cannot be used as a value`, e `console.table` dá
+  `property 'table' does not exist on console`.

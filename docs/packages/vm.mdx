@@ -23,7 +23,7 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 | Função | Uso |
 |---|---|
 | `Run(p, out, errOut) error` | carrega e executa; esvazia o buffer de saída mesmo após um trap |
-| `New(p, out, errOut) (*Machine, error)` | resolve os nativos; falha se algum não existir |
+| `New(p, out, errOut) (*Machine, error)` | resolve os nativos (falha se algum não existir) e monta as formas, vtables e itables |
 | `(*Machine).Run() error` | executa o ponto de entrada |
 
 ## Programa
@@ -31,7 +31,8 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 | Tipo | Conteúdo |
 |---|---|
 | `Program` | `Entry`, `Flags`, `Globals` (nomes), `Constants`, `Types`, `Functions`, `Natives` |
-| `Function` | parâmetros, locais, pilha máxima, código, handlers e tabela de linhas; `LineAt(pc)` |
+| `Function` | parâmetros, locais, pilha máxima, `Upvalues` (como a closure captura cada variável), código, handlers, tabela de linhas e `LocalNames` (nomes dos slots, para o `disasm`); `LineAt(pc)` |
+| `TypeInfo` | `Kind` (`TypeClass`, `TypeInterface`, `TypeObject`), `Name`, `SuperIndex`, `Interfaces`, `Fields`, `Methods`, `VTableSize` |
 | `Constant` | `Kind` (`ConstNumber`, `ConstI32`, `ConstI64`, `ConstString`, `ConstBigint`) e o valor |
 | `NativeRef` | `Name`, `ArgCount`, `IsAsync` |
 
@@ -57,7 +58,31 @@ Representação dos valores (`Value`):
 | `i32` / `i64` | `int32` / `int64` |
 | `boolean` | `bool` |
 | `string` | `string` |
+| `bigint` | `*big.Int` (cada resultado é um valor novo) |
+| `T[]` | `*Array` (`Elems []Value`), uma referência |
+| função | `*Closure` (`Fn` e `Up []Value`, os upvalues) |
+| variável capturada e atribuída | `*Cell`, compartilhada pelo frame e pelas closures |
+| objeto, instância | `*Object` (`Shape` e `Fields []Value`) |
+| literal, enum | a base: `string` ou `float64` |
+| union | a representação do membro, sem etiqueta |
 | `null` | `nil` |
+
+Por enquanto, arrays, closures, células e objetos vivem na heap do Go e quem os coleta é o
+GC do Go. A heap própria da VM, que usa o byte `repr` dos arrays e dos campos, chega na
+etapa 11.
+
+## Objetos, vtables e itables
+
+No carregamento, `New` transforma cada entrada da tabela de tipos num `*Shape`: resolve a
+vtable de cada classe (um slot abstrato fica vazio) e, para cada par (tipo concreto, visão),
+a *itable* que diz em que campo está cada propriedade da interface e qual função (ou campo
+com closure, num literal) implementa cada método. Por isso `GET_FIELD` é um índice em
+`Fields`, e `GET_PROP`/`INVOKE_INTERFACE` são dois índices, sem busca por nome. As itables
+são calculadas todas de uma vez (formas × visões); um cache por ponto de chamada fica para
+quando as tabelas crescerem. Veja [Visões e itables](/packages/bytecode#visoes-e-itables).
+
+`console.log` percorre objetos e arrays como o `util.inspect` do Node e marca um ciclo com
+`[Circular]`.
 
 ## Traps
 
@@ -73,8 +98,14 @@ runtime error: call stack overflow (more than 10000 frames); check for runaway r
 ```
 
 Ler uma global antes da declaração dela também é um trap
-(`cannot access "x" before its declaration runs`). Outros traps já implementados: divisão e resto inteiros por zero, conversões fora da faixa
-(`NUM_TO_I32`...) e opcodes de etapas futuras (`opcode LT_STR is not implemented by this VM`).
+(`cannot access "x" before its declaration runs`), e o mesmo vale para `LOAD_CELL` numa
+célula ainda não escrita (uma função içada que lê um `let` antes da declaração). Um `CAST`
+errado para com `cannot convert an instance of A to B`. Outros traps: índice de array fracionário ou fora da faixa, divisão e resto inteiros por zero,
+divisão bigint por zero e expoente bigint negativo, conversões inválidas (`NUM_TO_I32`,
+`TO_BIG`, `BIG_TO_I64`...), erros reportados por nativos (com o nome do nativo). Um opcode de etapa
+futura é recusado já no carregamento (`opcode THROW at offset N belongs to stage 10, which
+this VM does not implement yet`). A lista completa, com as
+mensagens, está em [Diagnósticos](/language/diagnostics#erros-de-execucao).
 
 ## Opcodes e etapas
 

@@ -95,8 +95,8 @@ func TestConsoleLogFormatsLikeJavaScript(t *testing.T) {
 	}{
 		{[]Value{float64(1)}, "1"}, // integral: no ".0"
 		{[]Value{float64(1.5)}, "1.5"},
-		{[]Value{float64(-0)}, "0"},        // JS prints -0 as "0"
-		{[]Value{math.Inf(1)}, "Infinity"}, // not Go's "+Inf"
+		{[]Value{math.Copysign(0, -1)}, "-0"}, // Node's inspect keeps the sign
+		{[]Value{math.Inf(1)}, "Infinity"},    // not Go's "+Inf"
 		{[]Value{math.Inf(-1)}, "-Infinity"},
 		{[]Value{math.NaN()}, "NaN"},
 		{[]Value{float64(1e21)}, "1e+21"},                 // exponent form above 1e21

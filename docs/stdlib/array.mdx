@@ -1,0 +1,149 @@
+---
+title: "Array"
+description: "Leitura, escrita, métodos e métodos com callback de T[]."
+---
+
+`T[]` e `Array<T>` são o mesmo tipo. As regras de tipo (invariância, inferência de
+literais, narrowing de elementos) estão em [Tipos](/language/types#arrays).
+
+`push`, `length` e a indexação são opcodes da VM (`ARRAY_PUSH`, `ARRAY_LEN`, `ARRAY_GET`,
+`ARRAY_SET`). Os métodos sem callback são nativos do host (`stdlib/array.d.tsv`), chamados
+com o receptor como primeiro argumento. Os [métodos com callback](#metodos-com-callback) são
+bytecode gerado pelo compilador.
+
+```typescript
+const xs = [5, 3, 20, 100, 1]
+console.log(xs.push(7), xs.pop(), xs.shift(), xs.unshift(0), xs)
+// 6 7 5 5 [ 0, 3, 20, 100, 1 ]
+```
+
+## Referência
+
+| Membro | Assinatura | Observação |
+|---|---|---|
+| `length` | `number` | só leitura |
+| `xs[i]`, `xs[i] = v` | `T` | **trap** com índice fracionário ou fora da faixa; nunca cresce o array |
+| `push(v)` | `(v: T) => number` | devolve o novo tamanho; um elemento por chamada |
+| `pop()` | `() => T \| null` | `null` num array vazio |
+| `shift()` | `() => T \| null` | `null` num array vazio |
+| `unshift(v)` | `(v: T) => number` | devolve o novo tamanho |
+| `at(i)` | `(i: number) => T \| null` | `i` negativo conta do fim; `null` fora da faixa |
+| `slice(start?, end?)` | `(number?, number?) => T[]` | cópia rasa |
+| `concat(other)` | `(other: T[]) => T[]` | um array novo |
+| `indexOf(v)`, `lastIndexOf(v)` | `(v: T) => number` | compara com `===`; `-1` se não achar |
+| `includes(v)` | `(v: T) => boolean` | SameValueZero: acha `NaN` |
+| `join(sep?)` | `(string?) => string` | `sep` padrão é `","`; `null` vira `""` |
+| `toString()` | `() => string` | o mesmo que `join()` |
+| `reverse()` | `() => T[]` | inverte no lugar e devolve o próprio array |
+| `fill(v)` | `(v: T) => T[]` | preenche no lugar |
+| `sort()` | `() => T[]` | só `number[]` (ordem numérica) e `string[]` (ordem UTF-16); no lugar |
+| `sort(cmp)` | `(cmp: (a: T, b: T) => number) => T[]` | qualquer `T`; veja abaixo |
+
+## Exemplos
+
+```typescript
+console.log(xs.at(0), xs.at(-1), xs.at(10))
+// 0 1 null
+console.log(xs.slice(1), xs.slice(1, 3), xs.concat([8, 9]))
+// [ 3, 20, 100, 1 ] [ 3, 20 ] [ 0, 3, 20, 100, 1, 8, 9 ]
+console.log(xs.indexOf(20), xs.lastIndexOf(42), xs.includes(100))
+// 2 -1 true
+console.log(xs.join(), xs.join(" - "))
+// 0,3,20,100,1 0 - 3 - 20 - 100 - 1
+console.log(xs.reverse(), xs)
+// [ 1, 100, 20, 3, 0 ] [ 1, 100, 20, 3, 0 ]
+console.log([3, 20, 100].sort(), ["b", "a", "B"].sort())
+// [ 3, 20, 100 ] [ 'B', 'a', 'b' ]
+console.log([NaN].indexOf(NaN), [NaN].includes(NaN))
+// -1 true
+
+const vazio: number[] = []
+console.log(vazio.pop(), vazio.shift(), vazio.at(0))
+// null null null
+```
+
+Quando o resultado é `T | null`, o checker obriga a tratar o `null`:
+
+```typescript
+const pilha = [1, 2]
+const topo = pilha.pop()
+console.log(topo ?? 0)
+```
+
+## Métodos com callback
+
+Recebem uma função, normalmente um arrow cujos parâmetros vêm do contexto. O callback pode
+declarar menos parâmetros do que o método passa, como no JS (`xs.map(x => ...)` ignora o
+índice e o array).
+
+| Método | Callback | Resultado |
+|---|---|---|
+| `map(f)` | `(v: T, i: number, a: T[]) => U` | `U[]` |
+| `filter(f)` | `(v: T, i: number, a: T[]) => boolean` | `T[]` |
+| `forEach(f)` | `(v: T, i: number, a: T[]) => void` | `void` |
+| `find(f)`, `findLast(f)` | `(v: T, i: number, a: T[]) => boolean` | `T \| null` |
+| `findIndex(f)`, `findLastIndex(f)` | `(v: T, i: number, a: T[]) => boolean` | `number` (`-1` se não achar) |
+| `some(f)`, `every(f)` | `(v: T, i: number, a: T[]) => boolean` | `boolean` |
+| `reduce(f, init?)`, `reduceRight(f, init?)` | `(acc: A, v: T, i: number, a: T[]) => A` | `A` (o tipo de `init`, ou `T`) |
+| `flatMap(f)` | `(v: T, i: number, a: T[]) => U[]` | `U[]` |
+| `sort(cmp)` | `(a: T, b: T) => number` | o próprio array, ordenado no lugar |
+
+```typescript
+const xs = [5, 3, 8, 1]
+console.log(xs.map(x => x * 10), xs.map((x, i) => `${i}:${x}`))
+// [ 50, 30, 80, 10 ] [ '0:5', '1:3', '2:8', '3:1' ]
+console.log(xs.filter(x => x > 2), xs.find(x => x > 6), xs.find(x => x > 9))
+// [ 5, 3, 8 ] 8 null
+console.log(xs.findIndex(x => x === 8), xs.findLast(x => x < 5), xs.findLastIndex(x => x > 9))
+// 2 1 -1
+console.log(xs.some(x => x > 7), xs.every(x => x > 0))
+// true true
+console.log(xs.reduce((s, x) => s + x), xs.reduce((s, x) => s + String(x), ">"))
+// 17 >5381
+console.log(xs.reduceRight((s, x) => s + String(x), "<"), xs.flatMap(x => [x, -x]))
+// <1835 [ 5, -5, 3, -3, 8, -8, 1, -1 ]
+let visto = ""
+xs.forEach((x, i) => {
+  visto += `${i}=${x} `
+})
+console.log(visto)
+// 0=5 1=3 2=8 3=1
+const nomes = ["bia", "Ana", "caio"]
+nomes.sort((a, b) => a.length - b.length)
+console.log(nomes, xs.sort((a, b) => b - a))
+// [ 'bia', 'Ana', 'caio' ] [ 8, 5, 3, 1 ]
+```
+
+- `sort(cmp)` ordena no lugar, é **estável** (chaves iguais mantêm a ordem, como `bia` e
+  `Ana` acima) e O(n log n).
+- Os laços nunca visitam índices adicionados durante a chamada, como no JS.
+- `reduce` sem valor inicial num array vazio para o programa:
+  `reduce of an empty array with no initial value`.
+
+<Warning>
+  **Predicados precisam devolver `boolean`.** Não existe truthiness, então
+  `xs.filter(x => x)` com `x: number` é erro
+  (`the callback of "filter" must return boolean, found number`). O comparador de `sort`
+  precisa devolver `number`: `xs.sort((a, b) => a < b)` dá
+  `the callback of "sort" must return number, found boolean`.
+</Warning>
+
+Outros erros:
+
+```text
+xs.map(1)     erro: argument 1 of "map" must be a function taking up to (number, number, number[]), found number
+[true].sort() erro: 'sort' without a comparator needs number[] or string[], found boolean[]; pass a comparator
+```
+
+## Diferenças em relação ao JavaScript
+
+| JavaScript | TSX-VM |
+|---|---|
+| `xs[99]` num array curto dá `undefined` | **trap**: `index 99 is out of range for an array of length 3` |
+| `xs[5] = 1` cresce o array com buracos | **trap**; use `push` |
+| `xs.length = 0` trunca | erro de compilação; `length` é só leitura |
+| `[3, 20, 100].sort()` ordena como texto | ordena como número |
+| `xs.pop()` vazio dá `undefined` | devolve `null`, e o tipo é `T \| null` |
+| `push(a, b, c)` | um elemento por chamada |
+| `new Array(n)` | não existe (`"Array" is not a class`); use um literal e `push` |
+| `arr.find(...)` sem resultado dá `undefined` | devolve `null`, e o tipo é `T \| null` |

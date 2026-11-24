@@ -23,6 +23,41 @@ main.tsv:1:39: use '===' instead of '=='; TSX-VM has no loose equality
 main.tsv:1:33: there is no 'undefined' in TSX-VM; use 'null'
 ```
 
+### Funções, objetos e unions
+
+Um exemplo completo, com a posição apontando o `switch`:
+
+```typescript main.tsv
+type S = "a" | "b" | "c"
+function f(s: S): number {
+  switch (s) {
+    case "a":
+      return 1
+    case "b":
+      return 2
+  }
+}
+```
+
+```text
+main.tsv:3:3: switch is not exhaustive: missing "c"
+```
+
+Outros erros novos da etapa 9:
+
+| Programa | Erro |
+|---|---|
+| `switch` sobre `"a" \| "b" \| "c"` sem `case "c"`, numa função `number` | `switch is not exhaustive: missing "c"` |
+| `n?.toString()` com `n: number` | `the left side of '?.' has type number, which is never null` |
+| `s.length` com `s: string \| null` | `'s' is possibly null; ... before reading 'length'` |
+| `new A().x` com `private x` | `property 'x' is private and only accessible within class 'A'` |
+| `new A()` com `abstract class A` | `cannot create an instance of the abstract class "A"` |
+| `console.log(this.x)` antes de `this.x = 1` no construtor | `field 'x' is read before it is assigned` |
+| uma instrução depois de `return` | `unreachable code` |
+| `console.log(typeof x)` | `'typeof' is only allowed in a comparison ...` |
+| `const f = (x) => x` | `parameter "x" needs a type annotation` |
+| `xs.filter(x => x)` com `xs: number[]` | `the callback of "filter" must return boolean, found number` |
+
 ## Erros de execução
 
 Um erro em tempo de execução (trap) termina o programa e imprime um stack trace montado a
@@ -30,15 +65,53 @@ partir da tabela de linhas do bytecode:
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
-	at f (line 1)
-	at main (line 2)
+	at f (line 2)
+	at f (line 2)
+	...
+	at <module> (line 4)
 ```
 
-Hoje os traps que um programa consegue disparar são o estouro da pilha de chamadas e a
-leitura de uma global antes da declaração dela (`cannot access "x" before its declaration
-runs`). A VM também já trata a divisão
-inteira por zero e as conversões fora da faixa, que passam a ser alcançáveis quando
-`i32(x)` chegar, na etapa 8. Depois da etapa 12, um trap rejeita a `Promise` do fiber atual em vez de derrubar o
+Os traps que um programa consegue disparar hoje:
+
+| Situação | Mensagem |
+|---|---|
+| índice de array fora da faixa | `index 3 is out of range for an array of length 3` |
+| índice de array fracionário | `index 1.5 is not an integer` |
+| índice de string fora da faixa | `String.index: index 5 is out of range for a string of length 3` |
+| `reduce`/`reduceRight` sem valor inicial num array vazio | `Array.reduce: reduce of an empty array with no initial value` |
+| downcast `as` para a classe errada | `cannot convert an instance of A to B` |
+| `i32(x)` / `i64(x)` de um `number` inválido | `cannot convert 1.5 to i32: it is not an integer in range` |
+| `i32(x)` / `i64(x)` de um inteiro grande demais | `cannot convert 1099511627776 to i32: out of range` |
+| `BigInt(x)` de um `number` fracionário | `cannot convert 1.5 to bigint: it is not an integer` |
+| `BigInt(s)` de um texto inválido | `BigInt.fromString: cannot convert "12x" to bigint` |
+| divisão ou resto inteiro (`i32`, `i64`) por zero | `integer division by zero`, `integer remainder by zero` |
+| divisão ou resto `bigint` por `0n` | `bigint division by zero` |
+| expoente `bigint` negativo | `bigint exponent must be non-negative` |
+| argumento inválido para um nativo | `String.repeat: invalid count value: -1`, `Number.toFixed: toFixed() digits argument must be between 0 and 100` |
+| global lida antes da declaração | `cannot access "x" before its declaration runs` |
+| recursão sem fim | `call stack overflow (more than 10000 frames); check for runaway recursion` |
+
+Um erro reportado por um nativo começa com o nome dele (`String.repeat: ...`). O trace mostra
+cada frame:
+
+```text
+runtime error: index 1 is out of range for an array of length 1
+	at f (line 2)
+	at <module> (line 4)
+```
+
+Os métodos com callback são funções geradas pelo compilador, com o nome
+`<Array.método:tipo do callback>` e sem tabela de linhas própria, então aparecem no trace sem
+linha:
+
+```text
+runtime error: Array.reduce: reduce of an empty array with no initial value
+	at <Array.reduce:(number, number) => number>
+	at soma (line 3)
+	at <module> (line 5)
+```
+
+Depois da etapa 12, um trap rejeita a `Promise` do fiber atual em vez de derrubar o
 programa inteiro.
 
 O código de saída do `tsv` é `1` em qualquer erro, de compilação ou de execução.

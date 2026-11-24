@@ -3,6 +3,7 @@
 package main_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,10 +80,18 @@ fib 9 = 34
 }
 
 func TestRunFizzBuzz(t *testing.T) {
-	want := strings.Join([]string{
-		"1", "2", "Fizz", "4", "Buzz", "Fizz", "7", "8", "Fizz", "Buzz",
-		"11", "Fizz", "13", "14", "FizzBuzz", "16", "17", "Fizz", "19", "Buzz",
-	}, "\n") + "\n"
+	var lines []string
+	for i, label := range []string{
+		"", "", "Fizz", "", "Buzz", "Fizz", "", "", "Fizz", "Buzz",
+		"", "Fizz", "", "", "FizzBuzz", "", "", "Fizz", "", "Buzz",
+	} {
+		if label == "" {
+			lines = append(lines, fmt.Sprintf("valor retornado %d", i+1))
+		} else {
+			lines = append(lines, label+" teste teste")
+		}
+	}
+	want := strings.Join(lines, "\n") + "\n"
 	if got := runOK(t, "run", "examples/fizzbuzz.tsv"); got != want {
 		t.Errorf("fizzbuzz output:\n got %q\nwant %q", got, want)
 	}
@@ -108,6 +117,157 @@ func TestRunOperators(t *testing.T) {
 	want := "n = 56\n2 ** 3 ** 2 = 512, ok: true\nab! null=null nested=[112]\n"
 	if got := runOK(t, "run", "examples/operators.tsv"); got != want {
 		t.Errorf("operators output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunCollections(t *testing.T) {
+	want := strings.Join([]string{
+		"[ 3, 3, 5, 5, 5 ] max 5",
+		"4.20",
+		"-1",
+		"6 OLÁ 😀 true",
+		"[ [ 1, 2 ], [ 13, 4 ] ]",
+		"bigint 18446744073709551616n 18446744073709552000 true",
+		"42 41! 255",
+		"float 3.44345",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/collections.tsv"); got != want {
+		t.Errorf("collections output:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestArrayIndexOutOfRangeTraps: there is no undefined, so a bad index is a
+// runtime error with a located trace instead of a silent value.
+func TestArrayIndexOutOfRangeTraps(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "oob.tsv")
+	if err := os.WriteFile(src, []byte("const xs = [1, 2, 3]\nconsole.log(xs[3])\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code == 0 {
+		t.Fatal("expected a non-zero exit code")
+	}
+	for _, want := range []string{
+		"runtime error: index 3 is out of range for an array of length 3",
+		"at <module> (line 2)",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestRunClosures(t *testing.T) {
+	want := strings.Join([]string{
+		"counters 2 1 [Function (anonymous)]",
+		"per-iteration [ 0, 1, 2 ]",
+		"identity true false",
+		"ops [ 9, 18, 3 ]",
+		"twice 20 [ 2, 4, 6 ] [Function: double]",
+		"recursion odd 3628800",
+		"filter [ 5, 3, 8 ] 8 null",
+		"index 2 1 -1",
+		"tests true true",
+		"reduce 17 >5381",
+		"reduceRight <1835 [ 5, -5, 3, -3, 8, -8, 1, -1 ]",
+		"forEach 0:5 1:3 2:8 3:1 ",
+		"sorted edu bia duda ana caio",
+		"chain 5 null 0",
+		"call null",
+		"call 42",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/closures.tsv"); got != want {
+		t.Errorf("closures output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunClasses(t *testing.T) {
+	want := strings.Join([]string{
+		"circle with area 3.14",
+		"rect with area 6.00",
+		"square: rect with area 4.00",
+		"created 3",
+		"rect is a rect 2 x 3",
+		"rect is a rect 2 x 2",
+		"sum { x: 14, y: 26 }",
+		"{ label: 'origin', note: null } no note",
+		"lengths [ 5, 10 ] [ 5, 5 ] (3, 4) (6, 8)",
+		"{ x: 42, y: 'a', inner: { ok: true } } Circle { name: 'circle', r: 2 } true false",
+		"[ 'cat with 9 lives', 'fish with 2 fins' ]",
+		"downcast 2",
+		"counter 3 Counter { n: 3 }",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/classes.tsv"); got != want {
+		t.Errorf("classes output:\n got %q\nwant %q", got, want)
+	}
+	// The compiled image runs the same, through the loader's checks.
+	out := filepath.Join(t.TempDir(), "classes.tsvc")
+	runOK(t, "build", "examples/classes.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("classes from bytecode:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunUnions(t *testing.T) {
+	want := strings.Join([]string{
+		"circle r=1 3.14",
+		"square 2 4.00",
+		"rect 2x3 6.00",
+		"0 11 green south sideways",
+		"favorite is green",
+		"number 42; string of length 5; yes",
+		"idle -> running -> done",
+		"one two | two | three | many",
+		"4",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/unions.tsv"); got != want {
+		t.Errorf("unions output:\n got %q\nwant %q", got, want)
+	}
+	// The switch tables go through the loader's checks when run from bytecode.
+	out := filepath.Join(t.TempDir(), "unions.tsvc")
+	runOK(t, "build", "examples/unions.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("unions from bytecode:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestTrapInsideACallbackHasTheFullTrace: the callback, the synthesized
+// helper and the caller all appear, with real lines where there is source.
+func TestTrapInsideACallbackHasTheFullTrace(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "cb.tsv")
+	program := `const xs = [1, 2]
+function at(i: number): number {
+  return xs[i]
+}
+console.log(xs.map(x => at(x)))
+const empty: number[] = []
+console.log(empty.reduce((s, x) => s + x))`
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code == 0 {
+		t.Fatal("an out-of-range index in a callback should exit non-zero")
+	}
+	want := "runtime error: index 2 is out of range for an array of length 2\n" +
+		"\tat at (line 3)\n" +
+		"\tat <anonymous> (line 5)\n" +
+		"\tat <Array.map:(number) => number>\n" +
+		"\tat <module> (line 5)\n"
+	if stderr != want {
+		t.Errorf("trace:\n got %q\nwant %q", stderr, want)
+	}
+
+	program = "const empty: number[] = []\nconsole.log(empty.reduce((s, x) => s + x))"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, _ = tsv(t, "run", src)
+	want = "runtime error: Array.reduce: reduce of an empty array with no initial value\n" +
+		"\tat <Array.reduce:(number, number) => number>\n" +
+		"\tat <module> (line 2)\n"
+	if stderr != want {
+		t.Errorf("reduce trace:\n got %q\nwant %q", stderr, want)
 	}
 }
 

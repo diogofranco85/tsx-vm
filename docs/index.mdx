@@ -37,17 +37,21 @@ programa, a VM nunca precisa olhar um tipo em tempo de execução.
 | `==` e `!=` | erro de compilação; use `===` e `!==` |
 | `"n = " + 1` | erro de tipo; sem coerção implícita |
 | `if (xs.length)` | erro de tipo; condição precisa ser `boolean` |
-| `eval`, `with`, protótipos, `this` dinâmico | não existem |
+| `eval`, `with`, protótipos, `this` dinâmico | não existem; um método usado como valor fica ligado ao objeto |
+| `typeof x` | só como teste de narrowing (`typeof x === "string"`), nunca como valor |
+| classes | nominais; interfaces e tipos de objeto continuam estruturais |
+| `enum` | sem mapeamento reverso (`E[0]` é erro) |
+| `xs.filter(x => x)` | erro de tipo; predicados devolvem `boolean` |
 
 <CardGroup cols={2}>
   <Card title="Primeiros passos" icon="rocket" href="/quickstart">
     Compile o toolchain e rode o primeiro programa.
   </Card>
   <Card title="Referência da linguagem" icon="book" href="/language/syntax">
-    Sintaxe, tipos, operadores e instruções.
+    Sintaxe, tipos, operadores, instruções, closures, classes e unions.
   </Card>
   <Card title="Biblioteca padrão" icon="box" href="/stdlib/overview">
-    `console` hoje, o resto da API do JS no roadmap.
+    `console`, `string`, `Array`, `Math` e `Number` hoje; o resto da API do JS no roadmap.
   </Card>
   <Card title="Pacotes" icon="cubes" href="/packages/overview">
     `cli`, `compiler`, `vm` e o formato do bytecode.

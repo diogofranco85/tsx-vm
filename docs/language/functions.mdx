@@ -1,6 +1,6 @@
 ---
 title: "Funções"
-description: "Declaração, parâmetros, retorno, recursão e o ponto de entrada."
+description: "Declaração, parâmetros, retorno, recursão, funções como valores e o ponto de entrada."
 ---
 
 ## Declaração
@@ -31,8 +31,20 @@ function fatorial(n: number): number {
 - Uma função não-`void` precisa retornar um valor **em todos os caminhos**.
 - Parâmetros e retorno aceitam tipos anuláveis: `function achar(id: number): string | null`.
 - Um parâmetro não pode ser `void`.
-- Uma função não é um valor: `let g = f` é erro. Funções de primeira classe e closures
-  chegam na etapa 9.
+- Não há sobrecarga: use um parâmetro union ou nomes diferentes.
+
+## Funções como valores
+
+Uma função também é um valor: `const g = f` e `xs.map(f)` funcionam, e uma `function` pode
+ser declarada dentro de outra (é içada para o começo do bloco). Arrows, expressões
+`function`, closures e tipos de função estão em [Funções como valores](/language/closures).
+
+```typescript
+function dobro(x: number): number {
+  return x * 2
+}
+console.log([1, 2].map(dobro))   // [ 2, 4 ]
+```
 
 ## Ponto de entrada
 

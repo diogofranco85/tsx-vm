@@ -25,7 +25,7 @@ source level.
 ```
 Header
 ConstantPool
-TypeTable          (classes and interfaces)
+TypeTable          (classes, interfaces and object shapes)
 FunctionTable
 NativeTable        (imported native signatures)
 ```
@@ -66,7 +66,7 @@ A `vec` of entries, each a `u8` tag plus a payload:
 | `1` | i32      | `i32`   | |
 | `2` | i64      | `i64`   | |
 | `3` | string   | `str`   | |
-| `4` | bigint   | `str`   | decimal text; the VM parses it once at load |
+| `4` | bigint   | `str`   | decimal text: an optional `-` then digits; the VM parses it once at load and rejects anything else |
 
 Constants are deduplicated by (tag, value). A float is keyed by its bit
 pattern, so `-0.0` and `NaN` behave predictably.
@@ -77,7 +77,7 @@ A `vec` of type descriptors. Index 0 is reserved for "no type".
 
 | Field       | Type  | Description                                     |
 |-------------|-------|-------------------------------------------------|
-| kind        | u8    | `0` class, `1` interface                        |
+| kind        | u8    | `0` class, `1` interface, `2` object shape      |
 | name        | str   | fully qualified name, used in traces            |
 | superIndex  | u32   | base class, or `0`                              |
 | interfaces  | vec   | `u32` indices of implemented interfaces         |
@@ -105,7 +105,44 @@ Method slot:
 | funcIndex| u32  | function table index, or `0` when abstract  |
 
 A subclass reuses its base's vtable indices and appends new ones, so
-`INVOKE_VIRTUAL slot` is a single indexed load.
+`INVOKE_VIRTUAL slot` is a single indexed load. A class lists its whole
+layout, inherited fields first, and its whole vtable; `funcIndex` names a
+method function whose parameter 0 is the receiver, or is `0` for an
+abstract slot.
+
+The three kinds:
+
+- A **class** is nominal. `NEW` creates its instances; `GET_FIELD`,
+  `SET_FIELD`, `INVOKE_VIRTUAL`, `IS_TYPE` and `CAST` name it. `superIndex`
+  and `interfaces` record `extends` and `implements` (for `IS_TYPE`, traces
+  and the disassembler; the checker already proved conformance).
+- An **object shape** is the layout of an object literal, one per distinct
+  set of property names and types. `NEW` creates it (fields null) and
+  `GET_FIELD`/`SET_FIELD` address it. Its methods list is empty.
+- An **interface** is a structural **view**, never instantiated: its fields
+  are the properties and its methods the method members of a structural
+  type, each numbered from 0 in declaration order, with `funcIndex` 0. A
+  structural type the program uses without a name (`{ x: number }` as an
+  annotation) is an object shape and can serve as a view too.
+
+#### Why views: values whose static type is structural
+
+A value of an interface type may be any class instance or object literal
+that has the members, in any field order, so the interface cannot fix a
+slot. Converting the object to the interface's layout at the assignment
+(a copy) would be unsound, because objects are mutable and aliased: a write
+through one view must be seen through the other. Instead the VM resolves,
+**at load time**, an *itable* for every pair of a concrete type (class or
+object shape) and a view: for each view property the field slot that holds
+it, for each view method the class method, or the field holding a closure
+for a literal's function property, or "absent" when the shape lacks the
+members. `GET_PROP view, k` is then two indexed loads (`shape.itabs[view]`,
+`.props[k]`) and no name lookup, constant time like `GET_FIELD`. The
+checker emits view opcodes only where the static type is structural; a
+receiver whose static type is a class always uses the class's own slots.
+
+*ponytail:* itables are computed eagerly, shapes x views entries; cache
+them per call site on first use if type tables grow large.
 
 ### Function table
 
@@ -121,6 +158,7 @@ A `vec` of functions:
 | code       | vec  | `u8` instructions                                      |
 | handlers   | vec  | exception handlers                                     |
 | lines      | vec  | line table entries                                     |
+| localNames | vec  | `str` name per local slot, in slot order (debug info)  |
 
 Upvalue descriptor:
 
@@ -128,6 +166,16 @@ Upvalue descriptor:
 |-----------|------|-------------------------------------------------------|
 | fromLocal | u8   | `1` capture the enclosing frame's local, `0` its upvalue |
 | index     | u16  | local slot or upvalue index in the enclosing function |
+| cell      | u8   | `1` the captured slot holds a cell (shared, mutable variable), `0` a copied value |
+
+`MAKE_CLOSURE` copies each captured slot into the new closure. A variable
+that is captured and assigned lives in a **cell**: its slot holds a pointer
+to a heap box, so copying the slot shares the variable. Every other capture
+copies the value itself. The interpreter does not read `cell`; it is there for
+the disassembler and the stage-11 collector, which must know what a slot
+holds without type information. The entry function has no upvalues, and a
+function with upvalues is only reached through `MAKE_CLOSURE` and
+`CALL_CLOSURE`: the loader rejects a `CALL` to it.
 
 Exception handler:
 
@@ -145,20 +193,32 @@ needs no separate concept for it.
 Line table entry: `u32 offset`, `u32 line`. Sorted by increasing offset; the
 line for a PC is the one from the last entry with `offset <= pc`.
 
+`localNames` names the local slots, parameters first, for the disassembler
+and debuggers. It may be empty (no debug info) or shorter than `localCount`;
+the loader rejects it when longer.
+
 ### Native table
 
 A `vec` of the natives this module calls:
 
 | Field      | Type | Description                                     |
 |------------|------|-------------------------------------------------|
-| name       | str  | e.g. `string.split`, `fs.readFile`              |
-| argCount   | u8   | fixed arity, including the receiver             |
+| name       | str  | e.g. `String.split`, `fs.readFile`              |
+| argCount   | u8   | arity of this call site, including the receiver |
 | isAsync    | u8   | `1` if it returns a Promise and may suspend     |
 
 `CALL_NATIVE` takes an index into this table, not a global ID, so bytecode
 stays valid when the host's native registry grows. The VM resolves names to
 host functions at load time and fails loudly on an unknown name, instead of
-discovering it mid-execution. Signatures for the checker live in `stdlib/*.d.tsv`.
+discovering it mid-execution. Signatures for the checker live in `stdlib/*.d.tsv`,
+and `stdlib/README.md` lists every native this VM provides.
+
+Natives are **receiver-first**: for a method, argument 0 is the receiver
+(`s.slice(1)` is `String.slice(s, 1)`). An omitted optional trailing parameter
+is simply a shorter argument list. A void native pushes nothing; any other
+native pushes exactly one value, which may be `null`. A native error is a trap
+whose message starts with the native's name (`String.repeat: invalid count
+value: -1`).
 
 ## Execution model
 
@@ -184,11 +244,30 @@ instruction inspects a tag to decide what it means. Representations:
 | `number` | float64 |
 | `i32` | int32 |
 | `i64` | int64 |
-| `bigint` | pointer to a heap bigint |
+| `bigint` | pointer to an immutable arbitrary-precision integer; every operation allocates a new one |
 | `boolean` | bool |
-| `string` | pointer to an immutable heap string |
+| `string` | pointer to an immutable UTF-8 string |
 | `null` | the null pointer |
-| object, array, closure, Promise | pointer to a heap object |
+| `T[]` | pointer to a mutable array object (reference semantics) |
+| object, closure, Promise | pointer to a heap object |
+| literal type, enum | its base: a `"a"` is a string, `E.A` a number or string |
+| union `A \| B` | the member's own representation, untagged |
+
+**Unions carry no tag.** Every value already has a distinguishable runtime
+representation (float64, string, bool, bigint, null, array, closure,
+object with its shape), so a union value is simply whichever member it
+holds. The checker proved the set of possibilities; the two instructions
+that look at a value's kind, `TYPEOF_IS` and `IS_TYPE`, only choose among
+them. This is why a union may not mix `number` with `i32` or `i64`: typeof
+calls all three "number", and nothing could tell them apart. A literal
+union or an enum is its base type, so `"a" | "b"` uses the string opcodes
+and `Dir` the number ones. (*ponytail:* an array or field slot of a union
+mixing values and pointers is marked `ptr`; the stage-11 collector must
+check such a slot's dynamic type, or the union gets a boxed form then.)
+
+String length and indices count **UTF-16 code units**, as in JavaScript,
+although strings are stored as UTF-8: `"😀".length` is 2. An ASCII string
+indexes in O(1); others may take O(n).
 
 ## Opcodes
 
@@ -219,6 +298,21 @@ Immediates follow the opcode byte. `→` separates the stack before and after.
 | `STORE_UPVALUE` | 0x13 | `u16` idx  | `v` → —   |
 | `LOAD_GLOBAL`   | 0x14 | `u32` idx  | — → `v`   |
 | `STORE_GLOBAL`  | 0x15 | `u32` idx  | `v` → —   |
+| `NEW_CELL`      | 0x16 | `u16` slot | — → —     |
+| `LOAD_CELL`     | 0x17 | —          | `cell` → `v` |
+| `STORE_CELL`    | 0x18 | —          | `v cell` → — |
+
+`LOAD_UPVALUE`/`STORE_UPVALUE` read and write the current closure's own
+upvalue slots. `NEW_CELL` puts a fresh, uninitialized cell in a local slot;
+the compiler emits it when a cell variable's scope starts (for a parameter,
+after loading the argument, which it then stores into the cell), and again at
+the end of every iteration of a `for (let ...)` loop, copying the current
+value, so each iteration's closures see their own binding as in JavaScript.
+A cell variable is read with `LOAD_LOCAL slot LOAD_CELL` (or
+`LOAD_UPVALUE idx LOAD_CELL`) and written with the value first, then the
+cell, then `STORE_CELL`. `LOAD_CELL` on a cell never written traps
+`cannot access "x" before its declaration runs`, which is reachable when a
+hoisted function runs before the `let` it reads.
 
 ### Arithmetic (0x20–0x4F)
 
@@ -238,6 +332,10 @@ Typed per operand type. Only the combinations the checker can produce exist.
   error. `REM_NUM` is JavaScript's `%` (truncated, sign of the dividend).
 - `i32`/`i64` wrap on overflow. Division or remainder by zero **traps**.
   `MIN / -1` wraps rather than trapping.
+- `bigint` is exact. `DIV_BIG` truncates toward zero and `REM_BIG` takes the
+  sign of the dividend, as in JavaScript. Division or remainder by zero traps
+  `bigint division by zero`; `POW_BIG` with a negative exponent traps
+  `bigint exponent must be non-negative`.
 - `CONCAT_STR` 0x40 takes `a b` → `a++b`.
 
 ### Comparison (0x50–0x6F)
@@ -256,6 +354,11 @@ the most frequent comparison in a language with no `undefined`. `bigint` has no
 `GT_BIG`/`GE_BIG`: the compiler swaps the operands and uses `LT_BIG`/`LE_BIG`,
 which costs nothing because both sides are already on the stack. String
 ordering beyond `LT_STR` is synthesized the same way.
+
+All comparisons take `a b` → `bool`. `LT_STR` orders by **UTF-16 code units**,
+like JavaScript, which differs from UTF-8 byte order where a character above
+U+FFFF meets one from U+E000 to U+FFFF. `EQ_REF`/`NE_REF` compare pointer
+identity (arrays, later objects); `null` equals `null`.
 
 ### Logic and bitwise (0x70–0x7F)
 
@@ -283,9 +386,14 @@ of them has a dedicated opcode.
 | `I64_TO_NUM`  | 0x83 | i64 → number | never (may lose precision) |
 | `I32_TO_I64`  | 0x84 | i32 → i64 | never |
 | `I64_TO_I32`  | 0x85 | i64 → i32 | out of range |
-| `TO_BIG`      | 0x86 | integer → bigint | never |
-| `BIG_TO_I64`  | 0x87 | bigint → i64 | out of range |
-| `TO_STR`      | 0x88 | any primitive → string | never |
+| `TO_BIG`      | 0x86 | number, i32 or i64 → bigint | a non-integral or non-finite number: `cannot convert 1.5 to bigint: it is not an integer` |
+| `BIG_TO_I64`  | 0x87 | bigint → i64 | out of range: `cannot convert 9223372036854775808n to i64: out of range` |
+| `TO_STR`      | 0x88 | any primitive or `null` → string | never |
+
+`TO_STR` is JavaScript's `String(x)`: `-0` gives `"0"`, a bigint gives its
+digits without `n`, `null` gives `"null"`. `TO_BIG` is the one opcode that
+inspects its operand's runtime representation, because `BigInt(x)` accepts
+all three numeric types through one instruction.
 
 ### Control flow (0x90–0x9F)
 
@@ -299,8 +407,24 @@ of them has a dedicated opcode.
 | `SWITCH_I32`        | 0x95 | jump table   | `i32` → —  | dense `switch` |
 | `SWITCH_STR`        | 0x96 | jump table   | `string` → —| string `switch` |
 
-A jump table is `u32 count`, then `count` × (`i32`/`u32` key, `u32` target),
-then a `u32` default target. Keys are sorted so the VM can binary search.
+A jump table is `u32 count`, then `count` × (key, `u32` target), then a
+`u32` default target. For `SWITCH_I32` a key is an `i32` value; for
+`SWITCH_STR` it is a `u32` constant pool index naming a string. The VM
+binary searches the keys and jumps to the matching target, or to the
+default when none matches; the scrutinee is popped either way. The loader
+requires the keys **strictly increasing** (no duplicates): by signed value
+for `SWITCH_I32`, by the string's UTF-16 code units (the `LT_STR` order)
+for `SWITCH_STR`, whose keys must also be string constants. Every target,
+the default included, must be an instruction boundary.
+
+The compiler emits `SWITCH_STR` for a switch whose cases are all string
+constants, and `NUM_TO_I32 SWITCH_I32` for one whose scrutinee is a
+finite set of integers in `i32` range (a numeric enum, or a union like
+`0 | 1 | 2`), so the conversion cannot trap. Any other switch is a chain:
+the scrutinee goes to a scratch local, and each case in order is
+`LOAD_LOCAL`, the case, the typed `EQ_*`, `JUMP_IF_TRUE`. Clause bodies
+follow in source order, so a clause without `break` falls into the next,
+as in JavaScript.
 
 ### Calls (0xA0–0xAF)
 
@@ -308,8 +432,8 @@ then a `u32` default target. Keys are sorted so the VM can binary search.
 |-------------------|------|-------------------------|-------|-------|
 | `CALL`            | 0xA0 | `u32` func, `u8` argc   | `arg1..argN` → `ret?` | static target |
 | `CALL_CLOSURE`    | 0xA1 | `u8` argc               | `fn arg1..argN` → `ret?` | function value |
-| `INVOKE_VIRTUAL`  | 0xA2 | `u16` slot, `u8` argc   | `recv arg1..argN` → `ret?` | vtable dispatch |
-| `INVOKE_INTERFACE`| 0xA3 | `u32` type, `u16` slot, `u8` argc | same | interface dispatch |
+| `INVOKE_VIRTUAL`  | 0xA2 | `u32` class, `u16` slot, `u8` argc | `recv arg1..argN` → `ret?` | vtable dispatch |
+| `INVOKE_INTERFACE`| 0xA3 | `u32` view, `u16` slot, `u8` argc | same | itable dispatch |
 | `CALL_NATIVE`     | 0xA4 | `u32` idx, `u8` argc    | `arg1..argN` → `ret?` | host function |
 | `RET`             | 0xA5 | —                       | —     | void return |
 | `RET_VAL`         | 0xA6 | —                       | `v` → — | value goes to the caller's stack |
@@ -318,33 +442,82 @@ then a `u32` default target. Keys are sorted so the VM can binary search.
 Arguments are pushed left to right, so they are already in parameter slot order
 when the callee's frame is built.
 
+A function value is a closure: a function index plus its captured upvalues.
+`MAKE_CLOSURE` of a function with no upvalues returns the same closure every
+time, so a top-level function named twice as a value is `===` to itself.
+`CALL_CLOSURE argc` takes the closure from under its arguments, checks that
+the target takes `argc` parameters (a mismatch traps; the compiler never
+emits one), and runs it with the closure's upvalues. Function values compare
+by identity with `EQ_REF`. The loader checks that every upvalue of a
+`MAKE_CLOSURE` target names a local slot or an upvalue the enclosing function
+has.
+
+`INVOKE_VIRTUAL class, slot, argc` calls the receiver's own vtable entry
+`slot` with `recv` as argument 0; `argc` counts the arguments after the
+receiver. The class immediate is the receiver's static type: the loader
+checks the slot against its vtable, and the disassembler names the method.
+`INVOKE_INTERFACE view, slot, argc` calls method `slot` of the view through
+the receiver's itable: a class method gets the receiver as argument 0, a
+literal's function property is a closure called with the arguments alone.
+A method whose class has no subclass overriding it is called directly with
+`CALL func, argc+1`, the receiver first; so is `super.m()` and every
+constructor. A method used as a value is a closure: the compiler
+synthesizes `(args) => recv.m(args)` with the receiver as its one upvalue,
+so it stays bound (there is no dynamic `this`).
+
 ### Objects and fields (0xB0–0xBF)
 
 | Opcode       | Byte | Immediates             | Stack | Notes |
 |--------------|------|------------------------|-------|-------|
-| `NEW`        | 0xB0 | `u32` type             | — → `obj` | fields zeroed/null |
-| `GET_FIELD`  | 0xB1 | `u16` slot             | `obj` → `v` | constant offset |
-| `SET_FIELD`  | 0xB2 | `u16` slot             | `obj v` → — | |
-| `IS_TYPE`    | 0xB3 | `u32` type             | `obj` → `bool` | `instanceof` |
-| `CAST`       | 0xB4 | `u32` type             | `obj` → `obj` | traps on failure |
+| `NEW`        | 0xB0 | `u32` type             | — → `obj` | a class or object shape; every field null |
+| `GET_FIELD`  | 0xB1 | `u32` type, `u16` slot | `obj` → `v` | constant offset in a class or shape |
+| `SET_FIELD`  | 0xB2 | `u32` type, `u16` slot | `obj v` → — | |
+| `IS_TYPE`    | 0xB3 | `u32` class            | `v` → `bool` | `instanceof`: the object's class is it or a subclass; `null` gives `false` |
+| `CAST`       | 0xB4 | `u32` class            | `v` → `v` | checked downcast (`as`); `null` passes; traps `cannot convert an instance of A to B` |
+| `GET_PROP`   | 0xB5 | `u32` view, `u16` slot | `obj` → `v` | property `slot` of a view, through the itable |
+| `SET_PROP`   | 0xB6 | `u32` view, `u16` slot | `obj v` → — | |
+| `TYPEOF_IS`  | 0xB7 | `u8` kind              | `v` → `bool` | `typeof v === kind`, from the value's representation |
+
+`TYPEOF_IS` kinds: `0` string, `1` number (a float64, i32 or i64), `2`
+bigint, `3` boolean, `4` object (an array, an object, or `null`, as in
+JavaScript), `5` function (a closure). The loader rejects any other kind.
+It compiles `typeof x === "kind"`; `!==` adds `NOT`.
 
 There is no name-based property access: the shape is fixed at `new`, so every
-access is a constant slot. This is the single most important consequence of
-banning runtime property addition.
+access is a constant slot, or two constant-time indexes through a view's
+itable. This is the single most important consequence of banning runtime
+property addition. The type immediate of `GET_FIELD`/`SET_FIELD` is the
+receiver's static type: the loader checks the slot against it and the
+disassembler names the field (`; Point.x`); the interpreter ignores it.
+
+A field or method access on `null` traps `cannot read 'x' of null` (or
+`cannot call 'm' of null`). The checker rejects every such access in source
+code, so the trap only guards hand-written bytecode, as does the trap
+`an object of type A does not have the members of I` for a view access on
+a shape lacking them.
+
+Field initialization is the compiler's job: `new C(a)` is
+`NEW @C DUP a CALL C.constructor, 2`, and the constructor stores parameter
+properties and field initializers with `SET_FIELD` right after `super(...)`.
+A static field is a global named `C.x`.
 
 ### Arrays (0xC0–0xCF)
 
 | Opcode        | Byte | Immediates | Stack | Notes |
 |---------------|------|------------|-------|-------|
-| `NEW_ARRAY`   | 0xC0 | `u8` repr  | `len` → `arr` | `repr` selects the element width |
-| `ARRAY_LIT`   | 0xC1 | `u8` repr, `u32` n | `e1..eN` → `arr` | |
-| `ARRAY_GET`   | 0xC2 | —          | `arr idx` → `v` | **traps** when out of range |
-| `ARRAY_SET`   | 0xC3 | —          | `arr idx v` → — | traps |
-| `ARRAY_LEN`   | 0xC4 | —          | `arr` → `i32` | |
-| `ARRAY_PUSH`  | 0xC5 | —          | `arr v` → — | grows by doubling |
+| `NEW_ARRAY`   | 0xC0 | `u8` repr  | `len` → `arr` | `len` is a `number`; elements are `null`; traps `invalid array length -1` unless a non-negative integer |
+| `ARRAY_LIT`   | 0xC1 | `u8` repr, `u32` n | `e1..eN` → `arr` | the n popped values, in order |
+| `ARRAY_GET`   | 0xC2 | —          | `arr idx` → `v` | `idx` is a `number`; **traps** when not an integer in range |
+| `ARRAY_SET`   | 0xC3 | —          | `arr idx v` → — | same traps; never grows the array |
+| `ARRAY_LEN`   | 0xC4 | —          | `arr` → `number` | |
+| `ARRAY_PUSH`  | 0xC5 | —          | `arr v` → `number` | appends; pushes the new length, as JS `push` returns it |
 
-An out-of-range read traps rather than yielding `undefined`, because
-`undefined` does not exist. See `spec/types.md` §3.
+`repr` is `0` (value) or `1` (pointer), recorded for the garbage collector;
+the loader rejects any other byte. Index traps read
+`index 1.5 is not an integer` and
+`index 3 is out of range for an array of length 3`, with the index formatted
+like a `number`. An out-of-range read traps rather than yielding `undefined`,
+because `undefined` does not exist. See `spec/types.md` §3.
 
 ### Exceptions (0xD0–0xDF)
 
@@ -379,7 +552,9 @@ tables, on:
 
 - integer division or remainder by zero;
 - a failed conversion (`NUM_TO_I32` on a non-integral value, `CAST`);
-- an array index out of range;
+- an array or string index that is not an integer in range;
+- bigint division by zero or a negative bigint exponent;
+- a native that reports an error (the message names the native);
 - a field or method access on `null`;
 - frame limit exceeded (default 10000 frames per fiber);
 - a deadlock, when every fiber is blocked with no pending timer or I/O;
@@ -399,7 +574,24 @@ Before any code runs, the loader checks:
   in range;
 - every jump target lands on an instruction boundary within the function;
 - handler ranges are well formed and nested consistently;
-- `paramCount <= localCount`.
+- `paramCount <= localCount` and `len(localNames) <= localCount`;
+- every bigint constant is well formed;
+- every array `repr` byte is `0` or `1`;
+- every opcode belongs to a roadmap stage this VM implements: stage 9, all
+  of it;
+- every jump table has strictly increasing keys, string constants for
+  `SWITCH_STR`, and every `TYPEOF_IS` kind is `0` to `5`;
+- every type entry has a known kind; its fields use slots `0..n-1` exactly
+  once with a known `repr`; only a class extends, only a class, without a
+  cycle; `interfaces` name interfaces; every method slot is below
+  `vtableSize`, a class method names a function that takes a receiver and
+  has no upvalues, and a view's methods have no function;
+- every object opcode names a type of the right kind (`NEW` a class or
+  shape; `IS_TYPE`, `CAST` and `INVOKE_VIRTUAL` a class; `GET_FIELD` and
+  `SET_FIELD` a class or shape; the view opcodes an interface or shape) and
+  a field, vtable or view method slot that exists;
+- every `MAKE_CLOSURE` capture is in range, the entry function has no
+  upvalues, and no `CALL` targets a function that has upvalues.
 
 This is why the interpreter loop performs no bounds checks of its own. Stack
 depth and type consistency are **not** verified, because the compiler is the
@@ -418,7 +610,9 @@ constants:
   #1  string "fib("
 
 types:
-  @1  class Point  fields=[x:0 value, y:1 value]  vtable=2
+  @1   class Shape  fields=[name:0 ptr]  methods=[area:0 abstract describe:1 Shape.describe]  vtable=2
+  @2   class Circle extends Shape  fields=[name:0 ptr r:1 value]  methods=[area:0 Circle.area describe:1 Shape.describe]  vtable=2
+  @3   interface Point  fields=[x:0 value y:1 value]  vtable=0
 
 function fib/1  locals=1 maxStack=3
   0000  line 2   LOAD_LOCAL    0          ; param n
@@ -429,7 +623,80 @@ function fib/1  locals=1 maxStack=3
   0017  line 3   RET_VAL
 ```
 
+Object opcodes name the type and the member they address:
+
+```
+  0003  line 11   GET_FIELD        @1, 0      ; Shape.name
+  0019  line 11   INVOKE_VIRTUAL   @1, 0, 0   ; Shape.area
+  0059  line 81   GET_PROP         @3, 0      ; Point.x
+```
+
+A closure shows its target and where each upvalue comes from, both on
+`MAKE_CLOSURE` and on every upvalue access:
+
+```
+function makeCounter/0  locals=1 maxStack=2
+  0000  line 2    NEW_CELL         0          ; cell for n
+  0015  line 3    MAKE_CLOSURE     3          ; <anonymous>; captures local 0 (cell)
+
+function <anonymous>/0  locals=0 maxStack=2 upvalues=1
+  0000  line 3    LOAD_UPVALUE     0          ; captures local 0 (cell)
+  0003  line 3    LOAD_CELL
+```
+
+## Console output
+
+`console.log`, `console.error` and `console.warn` render each argument like
+Node's `util.inspect`, which is not `TO_STR`: a function prints as
+`[Function: name]` or `[Function (anonymous)]`, a top-level string prints raw,
+`-0` prints `-0`, a bigint prints with a trailing `n` (`10n`), and an array
+prints as `[ 1, 'a', null, [ 2, 3 ] ]` (empty: `[]`). An object prints its
+fields in slot order, `{ x: 1, y: 'a' }` (empty: `{}`), prefixed by its
+class name for a class instance (`Point { x: 1, y: 2 }`); a value reached
+again through itself prints `[Circular]`, where Node writes
+`<ref *1> ... [Circular *1]`. Strings inside an array
+are single-quoted with JavaScript escapes; Node's quote choice applies (double
+quotes when the string has `'` but no `"`, backticks when it has both). Output
+is always one line.
+
 ## Changes from version 2
+
+Version 3 was amended in place before release (no image of the earlier v3
+draft was ever published):
+
+- the function table gains `localNames` after `lines`;
+- bigint constants are validated at load;
+- every stage-8 opcode (bigint arithmetic and comparison, `LT_STR`, `TO_BIG`,
+  `BIG_TO_I64`, arrays) is executable, with the stacks and traps above;
+  `ARRAY_LEN` and `ARRAY_PUSH` push a `number`, and array indices are
+  `number`;
+- `EQ_REF`/`NE_REF` move from stage 9 to stage 8, for array identity;
+- natives are receiver-first and may return `null`;
+- closures (stage 9a): `MAKE_CLOSURE`, `CALL_CLOSURE`, `LOAD_UPVALUE` and
+  `STORE_UPVALUE` are executable; the cell opcodes `NEW_CELL` 0x16,
+  `LOAD_CELL` 0x17 and `STORE_CELL` 0x18 are new; the upvalue descriptor
+  gains the `cell` byte; the loader checks captures and rejects a `CALL` to a
+  function with upvalues;
+- objects (stage 9b): `NEW`, `GET_FIELD`, `SET_FIELD`, `IS_TYPE`, `CAST`,
+  `INVOKE_VIRTUAL` and `INVOKE_INTERFACE` are executable; the type table
+  gains kind `2` (object shape) and interfaces become views whose fields
+  and methods are the structural members; `GET_FIELD`/`SET_FIELD` take a
+  `u32` type before the slot (6 bytes of immediates), `INVOKE_VIRTUAL` a
+  `u32` class before the slot (7 bytes, like `INVOKE_INTERFACE`); `GET_PROP` 0xB5 and
+  `SET_PROP` 0xB6 are new; the loader validates every type entry and every
+  object opcode's type kind and slot, and resolves the itables;
+- unions, enums and switch (stage 9c): `SWITCH_I32` and `SWITCH_STR` are
+  executable, with the table format above (a `SWITCH_STR` key is a string
+  constant index; keys strictly increasing, checked at load); `TYPEOF_IS`
+  0xB7 is new; no opcode of stage 9 is pending any more. The disassembler
+  prints each table entry under its switch (`case "circle" -> 0043`) and
+  names a `TYPEOF_IS` kind (`; typeof "number"`);
+- the callback array methods are compiler-generated bytecode functions named
+  `<Array.method:type>`, with no line table of their own (a trace shows them
+  without a line); `Array.reduce` and `Array.reduceRight` are natives that
+  only pick the seed of a reduce without an initial value, trapping
+  `reduce of an empty array with no initial value`.
+
 
 Version 3 adds the `globals` table to the header and implements `LOAD_GLOBAL`
 and `STORE_GLOBAL`, so top-level statements and module-level variables work.

@@ -209,11 +209,6 @@ func TestValidateRejectsStructurallyBrokenCode(t *testing.T) {
 
 		// An opcode from a later roadmap stage must be rejected at load time,
 		// so "the compiler emits it" and "the VM runs it" cannot drift apart.
-		{"opcode from an unimplemented stage",
-			&Program{Entry: 0, Functions: []*Function{{Name: "f",
-				Code: asm(OpArrayLen, OpRet)}}},
-			"does not implement yet"},
-
 		{"async opcode from an unimplemented stage",
 			&Program{Entry: 0, Functions: []*Function{{Name: "f",
 				Code: asm(OpAwait, OpRet)}}},
@@ -249,10 +244,10 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 		},
 		Types: []TypeInfo{
 			{Name: "<none>"},
-			{Kind: TypeClass, Name: "Point", VTableSize: 2,
+			{Kind: TypeClass, Name: "Point", VTableSize: 2, Interfaces: []uint32{2},
 				Fields:  []Field{{Name: "x", Slot: 0, Repr: ReprValue}, {Name: "label", Slot: 1, Repr: ReprPtr}},
 				Methods: []Method{{Name: "norm", Slot: 0, FuncIndex: 0}}},
-			{Kind: TypeInterface, Name: "Shape", VTableSize: 1, Interfaces: []uint32{1}},
+			{Kind: TypeInterface, Name: "Shape", VTableSize: 1, Methods: []Method{{Name: "norm", Slot: 0}}},
 		},
 		Natives: []NativeRef{
 			{Name: "console.log", ArgCount: 2},
@@ -260,10 +255,13 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 		},
 		Functions: []*Function{{
 			Name: "<module>", ParamCount: 0, LocalCount: 2, MaxStack: 4,
-			Upvalues: []Upvalue{{FromLocal: true, Index: 1}, {FromLocal: false, Index: 0}},
 			Code:     asm(OpPushConst, u32b(0), OpStoreLocal, u16b(0), OpRet),
 			Handlers: []Handler{{StartPC: 0, EndPC: 5, HandlerPC: 0, TypeIndex: 1}},
 			Lines:    []Line{{Offset: 0, Line: 1}, {Offset: 5, Line: 2}},
+		}, {
+			Name: "inner", LocalCount: 0,
+			Upvalues: []Upvalue{{FromLocal: true, Index: 1, Cell: true}, {FromLocal: false, Index: 0}},
+			Code:     asm(OpRet),
 		}},
 	}
 
@@ -303,10 +301,11 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 		t.Errorf("native table did not survive: %+v", reloaded.Natives)
 	}
 
-	f := reloaded.Functions[0]
-	if len(f.Upvalues) != 2 || !f.Upvalues[0].FromLocal || f.Upvalues[1].FromLocal {
-		t.Errorf("upvalues did not survive: %+v", f.Upvalues)
+	inner := reloaded.Functions[1]
+	if u := inner.Upvalues; len(u) != 2 || !u[0].FromLocal || !u[0].Cell || u[1].FromLocal {
+		t.Errorf("upvalues did not survive: %+v", u)
 	}
+	f := reloaded.Functions[0]
 	if len(f.Handlers) != 1 || f.Handlers[0].TypeIndex != 1 {
 		t.Errorf("handlers did not survive: %+v", f.Handlers)
 	}

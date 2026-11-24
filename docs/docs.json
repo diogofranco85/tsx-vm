@@ -14,7 +14,11 @@
         "groups": [
           {
             "group": "Começando",
-            "pages": ["index", "quickstart", "roadmap"]
+            "pages": [
+              "index",
+              "quickstart",
+              "roadmap"
+            ]
           },
           {
             "group": "Referência da linguagem",
@@ -24,12 +28,22 @@
               "language/operators",
               "language/control-flow",
               "language/functions",
+              "language/closures",
+              "language/classes",
+              "language/unions",
               "language/diagnostics"
             ]
           },
           {
             "group": "Biblioteca padrão",
-            "pages": ["stdlib/overview", "stdlib/console"]
+            "pages": [
+              "stdlib/overview",
+              "stdlib/console",
+              "stdlib/string",
+              "stdlib/array",
+              "stdlib/math",
+              "stdlib/number"
+            ]
           }
         ]
       },

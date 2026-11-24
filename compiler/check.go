@@ -1,22 +1,9 @@
 package compiler
 
-// builtins maps a source-level builtin call to the native it compiles to. The
-// standard library keeps the JavaScript names, so ported TypeScript needs no
-// edit; `console.log` is written as a dotted name until member access lands
-// (stage 9), at which point `console` becomes an ordinary object.
-//
-// ponytail: a flat name table instead of a real `console` object. Replace it
-// with an object in the global scope when GET_FIELD exists.
-var builtins = map[string]string{
-	"console.log":   "console.log",
-	"console.error": "console.error",
-	"console.warn":  "console.warn",
-}
-
-// builtinVariadic marks the builtins that take any number of arguments.
-var builtinVariadic = map[string]bool{
-	"console.log": true, "console.error": true, "console.warn": true,
-}
+import (
+	"fmt"
+	"math"
+)
 
 // ModuleName is the synthesized function holding the top-level statements.
 // It is the program's entry point.
@@ -30,6 +17,30 @@ type symbol struct {
 	Slot    int
 	Global  bool
 	IsConst bool
+	// owner is the function whose frame holds the slot; scope is where the
+	// name was declared.
+	owner *fnState
+	scope *scope
+	param bool
+	// captured: some closure reads it as an upvalue. assigned: something
+	// assigns it after its declaration. forceCell: a closure may be created
+	// before the variable is initialized (a hoisted function, or a closure in
+	// its own initializer), so a copy would capture nothing.
+	captured, assigned, forceCell bool
+	initialized                   bool
+	// hoisted is the nested function declaration this name binds, if any.
+	hoisted *FuncDecl
+}
+
+// isCell reports a variable stored in a heap cell shared by its frame and
+// every closure over it (spec/types.md §7). A captured variable that is
+// never assigned is copied into each closure instead.
+//
+// ponytail: "assigned" means anywhere, even before the capture, so a `let`
+// written once before a closure reads it still gets a cell. Track the
+// assignment order if the extra indirection ever shows up in a profile.
+func (s *symbol) isCell() bool {
+	return s != nil && !s.Global && s.captured && (s.assigned || s.forceCell)
 }
 
 // scope is one lexical level. Shadowing an outer name is allowed; redeclaring
@@ -40,8 +51,11 @@ type symbol struct {
 // scope that introduced it and disappears with that scope.
 type scope struct {
 	names    map[string]*symbol
+	order    []*symbol
 	narrowed map[*symbol]Type
 	parent   *scope
+	// fn is the function the scope belongs to.
+	fn *fnState
 }
 
 func newScope(parent *scope) *scope {
@@ -57,21 +71,19 @@ func (s *scope) lookup(name string) (*symbol, bool) {
 	return nil, false
 }
 
-// typeOf is the symbol's type at this point in the flow, after narrowing.
-func (s *scope) typeOf(sym *symbol) Type {
-	for cur := s; cur != nil; cur = cur.parent {
-		if t, ok := cur.narrowed[sym]; ok {
-			return t
-		}
-	}
-	return sym.Type
+// Ref is a resolved variable reference: a local slot, a global index or,
+// with Upvalue, an index into the closure's upvalues. Whether the variable
+// lives in a cell is only known once its whole function has been checked,
+// so codegen asks Cell() rather than reading a field fixed at resolution.
+type Ref struct {
+	Slot    int
+	Global  bool
+	Upvalue bool
+	sym     *symbol
 }
 
-// Ref is a resolved variable reference: a local slot or a global index.
-type Ref struct {
-	Slot   int
-	Global bool
-}
+// Cell reports access through a heap cell.
+func (r Ref) Cell() bool { return r.sym.isCell() }
 
 // Signature is a checked function signature.
 type Signature struct {
@@ -89,14 +101,101 @@ type Info struct {
 	Refs map[Node]Ref
 	// LocalCount is the number of slots each function needs.
 	LocalCount map[*FuncDecl]int
-	// FuncIndex is the position of each function in the bytecode function
-	// table; Sigs is indexed the same way.
+	// FuncIndex is the position of each top-level function in the bytecode
+	// function table; Sigs is indexed the same way and covers every function.
 	FuncIndex map[string]int
 	Sigs      []Signature
+	// Funcs lists every function in table order: the module, the top-level
+	// declarations, then nested functions and literals as they were met.
+	// FuncOf is the reverse map.
+	Funcs  []*FuncDecl
+	FuncOf map[*FuncDecl]int
+	// Captures holds each function's upvalues, in upvalue index order.
+	Captures map[*FuncDecl][]Capture
+	// FuncValues maps a function literal, or a top-level function named as
+	// a value, to the function table index MAKE_CLOSURE takes.
+	FuncValues map[Expr]int
+	// ScopeSyms lists the variables declared directly in a block, a `for`
+	// or a function body (with its parameters), in declaration order, so
+	// codegen can create their cells on entry.
+	ScopeSyms map[Node][]*symbol
+	// OptTests marks the receivers of `?.`: codegen tests each for null
+	// right after evaluating it.
+	OptTests map[Expr]bool
+	// SelfRefs binds the name of a named function expression, in the
+	// enclosing frame, so the function can call itself.
+	SelfRefs map[*FuncLit]*symbol
 	// Globals names the module-level variables, by global index.
 	Globals []string
 	// Module is the synthesized entry function. It is always index 0.
 	Module *FuncDecl
+	// LocalNames names each function's local slots, parameters first.
+	LocalNames map[*FuncDecl][]string
+	// Lowered says how each library call, property and constant compiles.
+	Lowered map[Expr]*Lowering
+	// Classes lists every class, bases before subclasses; Named maps every
+	// interface and class name to its type.
+	Classes []*classInfo
+	Named   map[string]Type
+	// Access says how each property read, method call, `new` and
+	// `super(...)` compiles.
+	Access map[Expr]*Access
+	// Bound holds each method used as a value.
+	Bound map[*Member]*Bound
+	// Shapes is the runtime shape of each object literal.
+	Shapes map[*ObjectLit]Type
+	// InstanceOf is the class tested by each `instanceof`.
+	InstanceOf map[*Binary]Type
+	// Casts is the class each checked downcast `as` tests.
+	Casts map[*AsExpr]Type
+	// ToStrings is the `toString()` call that prints an object in a
+	// template or String().
+	ToStrings map[Expr]*Call
+	// Exhaustive marks each switch proven to run a clause for every value:
+	// it has a default, or its cases cover a finite scrutinee.
+	Exhaustive map[*Switch]bool
+	// TypeOfs is the kind each `typeof x === "kind"` tests, with x.
+	TypeOfs map[*Binary]TypeOfTest
+	// SwitchBase is the primitive type each switch compares; CaseConsts
+	// the literal of each constant case.
+	SwitchBase map[*Switch]Type
+	CaseConsts map[*Case]Type
+}
+
+// Capture is one upvalue: the enclosing frame's local slot (FromLocal) or
+// the enclosing function's upvalue at Index, for variable sym.
+type Capture struct {
+	FromLocal bool
+	Index     int
+	sym       *symbol
+}
+
+// Cell reports a capture of a cell rather than of a value.
+func (c Capture) Cell() bool { return c.sym.isCell() }
+
+// fnState is what the checker tracks for the function being checked. A
+// nested function or literal links to the enclosing one through parent.
+type fnState struct {
+	decl   *FuncDecl
+	parent *fnState
+	// result is the declared or contextual return type; with infer set it
+	// is inferred from the returns instead (inferred tells whether one was
+	// seen yet).
+	result          Type
+	infer, inferred bool
+	nextSlot        int
+	maxSlot         int
+	loopDepth       int
+	switchDepth     int
+	localNames      []string
+	captures        []Capture
+	upIndex         map[*symbol]int
+	// hint is the return type the context expects of an arrow, or
+	// TypeInvalid.
+	hint Type
+	// hoistedIn is the block scope a nested function declaration is hoisted
+	// to: its closure is created when that block starts.
+	hoistedIn *scope
 }
 
 type checker struct {
@@ -109,14 +208,35 @@ type checker struct {
 	resolving map[string]bool
 	// globals is the module scope; every function body sees it.
 	globals *scope
+	// assignedNames are the names assigned anywhere in the file, and
+	// closureAssigned those assigned inside a nested function or literal.
+	// Both are by name, so shadowing makes them conservative, never wrong.
+	assignedNames, closureAssigned map[string]bool
 
-	// per-function state
-	current   *FuncDecl
-	result    Type
-	scope     *scope
-	nextSlot  int
-	maxSlot   int
-	loopDepth int
+	fn    *fnState
+	scope *scope
+	// helpers indexes the synthesized array helpers by name.
+	helpers map[string]int
+
+	// named holds the interface and class types; ifaces and classes their
+	// declarations.
+	named   map[string]Type
+	ifaces  map[string]*InterfaceDecl
+	classes map[string]*classInfo
+	enums   map[string]*enumInfo
+	// missing remembers what a non-exhaustive switch left uncovered, per
+	// variable it narrowed, and switchMissing per switch, for diagnostics.
+	missing       map[*symbol]missingInfo
+	switchMissing map[*Switch]string
+	// userMethods names every method a class or interface declares, so a
+	// call through one is known to possibly run user code.
+	userMethods map[string]bool
+	// class is the class whose code is being checked, for access control;
+	// ctorOf is set while its constructor is checked; inStatic inside a
+	// static method.
+	class    *classInfo
+	ctorOf   *classInfo
+	inStatic bool
 }
 
 // Check resolves names and types for a parsed file. It returns the first error
@@ -130,13 +250,40 @@ func Check(f *File) (*Info, error) {
 			Refs:       map[Node]Ref{},
 			LocalCount: map[*FuncDecl]int{},
 			FuncIndex:  map[string]int{},
+			FuncOf:     map[*FuncDecl]int{},
+			Captures:   map[*FuncDecl][]Capture{},
+			FuncValues: map[Expr]int{},
+			ScopeSyms:  map[Node][]*symbol{},
+			OptTests:   map[Expr]bool{},
+			SelfRefs:   map[*FuncLit]*symbol{},
 			Module:     module,
+			LocalNames: map[*FuncDecl][]string{},
+			Lowered:    map[Expr]*Lowering{},
+			Access:     map[Expr]*Access{},
+			Bound:      map[*Member]*Bound{},
+			Shapes:     map[*ObjectLit]Type{},
+			InstanceOf: map[*Binary]Type{},
+			Casts:      map[*AsExpr]Type{},
+			ToStrings:  map[Expr]*Call{},
+			Exhaustive: map[*Switch]bool{},
+			TypeOfs:    map[*Binary]TypeOfTest{},
+			SwitchBase: map[*Switch]Type{},
+			CaseConsts: map[*Case]Type{},
 		},
 		funcs:     map[string]*FuncDecl{},
 		aliases:   map[string]*AliasDecl{},
 		resolving: map[string]bool{},
 		globals:   newScope(nil),
+		helpers:   map[string]int{},
+		named:     map[string]Type{},
+		ifaces:    map[string]*InterfaceDecl{},
+		classes:   map[string]*classInfo{},
+		enums:     map[string]*enumInfo{},
+		missing:   map[*symbol]missingInfo{},
+
+		switchMissing: map[*Switch]string{},
 	}
+	c.collectAssignments(f)
 
 	for _, a := range f.Aliases {
 		if _, isBuiltin := builtinTypes[a.Name]; isBuiltin {
@@ -147,20 +294,31 @@ func Check(f *File) (*Info, error) {
 		}
 		c.aliases[a.Name] = a
 	}
+	if err := c.declareTypes(f); err != nil {
+		return nil, err
+	}
+	if err := c.declareEnums(f); err != nil {
+		return nil, err
+	}
 	for _, a := range f.Aliases {
 		if _, err := c.resolveAlias(a); err != nil {
 			return nil, err
 		}
 	}
+	done := map[string]bool{}
+	for _, d := range f.Interfaces {
+		if err := c.resolveInterface(d, done); err != nil {
+			return nil, err
+		}
+	}
 
 	// The module function comes first, so the entry index is always 0.
-	c.info.FuncIndex[ModuleName] = 0
-	c.info.Sigs = append(c.info.Sigs, Signature{Name: ModuleName, Result: TypeVoid})
+	c.info.FuncIndex[ModuleName] = c.register(module, Signature{Name: ModuleName, Result: TypeVoid})
 
 	// Pass 1: collect signatures so functions can call each other in any
 	// order, including recursively.
 	for _, fn := range f.Funcs {
-		if _, isBuiltin := builtins[fn.Name]; isBuiltin {
+		if isGlobalName(fn.Name) {
 			return nil, c.errAt(fn.NamePos, "cannot redeclare the builtin function %q", fn.Name)
 		}
 		if prev, ok := c.funcs[fn.Name]; ok {
@@ -175,9 +333,24 @@ func Check(f *File) (*Info, error) {
 			return nil, err
 		}
 		c.funcs[fn.Name] = fn
-		c.info.FuncIndex[fn.Name] = len(c.info.Sigs)
-		c.info.Sigs = append(c.info.Sigs, sig)
+		c.info.FuncIndex[fn.Name] = c.register(fn, sig)
 	}
+	ordered, err := c.orderClasses(f)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range ordered {
+		if err := c.buildClass(k); err != nil {
+			return nil, err
+		}
+	}
+	for _, k := range ordered {
+		if err := c.checkImplements(k); err != nil {
+			return nil, err
+		}
+	}
+	c.info.Classes = ordered
+	c.info.Named = c.named
 
 	// Pass 2: the module body first, so its declarations exist as globals
 	// before any function body refers to them.
@@ -192,7 +365,61 @@ func Check(f *File) (*Info, error) {
 			return nil, err
 		}
 	}
+	for _, k := range ordered {
+		if err := c.checkClassBodies(k); err != nil {
+			return nil, err
+		}
+	}
 	return c.info, nil
+}
+
+// register appends a function to the table and returns its index.
+func (c *checker) register(fn *FuncDecl, sig Signature) int {
+	idx := len(c.info.Funcs)
+	c.info.Funcs = append(c.info.Funcs, fn)
+	c.info.FuncOf[fn] = idx
+	c.info.Sigs = append(c.info.Sigs, sig)
+	return idx
+}
+
+// collectAssignments fills assignedNames, closureAssigned and userMethods.
+func (c *checker) collectAssignments(f *File) {
+	c.userMethods = map[string]bool{}
+	nodes := []Node{&Block{Stmts: f.Stmts}}
+	for _, fn := range f.Funcs {
+		nodes = append(nodes, fn.Body)
+	}
+	for _, d := range f.Interfaces {
+		for _, p := range d.Props {
+			c.userMethods[p.Name] = c.userMethods[p.Name] || p.Method
+		}
+	}
+	for _, d := range f.Classes {
+		if d.Ctor != nil {
+			nodes = append(nodes, d.Ctor.Body)
+		}
+		for _, m := range d.Members {
+			switch {
+			case m.Fn != nil && m.Fn.Body != nil:
+				nodes = append(nodes, m.Fn.Body)
+				c.userMethods[m.Name] = true
+			case m.Fn != nil:
+				c.userMethods[m.Name] = true
+			case m.Value != nil:
+				nodes = append(nodes, m.Value)
+			}
+		}
+	}
+	c.assignedNames, _ = c.effectsOf(nodes...)
+	c.closureAssigned = map[string]bool{}
+	var inner []Node
+	walkFuncs(func(fn *FuncDecl) {
+		inner = append(inner, &FuncLit{Fn: fn})
+	}, nodes...)
+	names, _ := c.effectsOf(inner...)
+	for n := range names {
+		c.closureAssigned[n] = true
+	}
 }
 
 func (c *checker) errAt(p Pos, format string, args ...any) *Error {
@@ -201,49 +428,86 @@ func (c *checker) errAt(p Pos, format string, args ...any) *Error {
 
 // --- types ---
 
-// resolve turns a written type into a Type. The only union is `T | null`, in
-// either order and through aliases; `null | null` is just `null`.
+// resolve turns a written type into a Type. A union is flattened, through
+// aliases, so `null | null` is just `null`.
 func (c *checker) resolve(n *TypeNode) (Type, error) {
-	base, hasNull := TypeInvalid, false
-	for _, tn := range n.Names {
-		t, err := c.resolveName(tn)
+	switch {
+	case n.Known != TypeInvalid:
+		return n.Known, nil
+	case n.Literal != nil:
+		t, _ := literalNode(n.Literal)
+		return t, nil
+	case n.IsFunc:
+		return c.resolveFunc(n)
+	case n.IsObject:
+		return c.resolveObjectNode(n)
+	case n.Elem != nil:
+		elem, err := c.resolve(n.Elem)
 		if err != nil {
 			return TypeInvalid, err
 		}
-		if t == TypeVoid && len(n.Names) > 1 {
-			return TypeInvalid, c.errAt(tn.Pos, "'void' cannot be part of a union")
+		if elem == TypeVoid {
+			return TypeInvalid, c.errAt(n.Elem.Pos, "'void' cannot be an array element type")
 		}
-		if t == TypeNull || t.IsNullable() {
-			hasNull = true
-			t = t.NonNull()
-			if t == TypeNull {
-				continue
-			}
-		}
-		if base != TypeInvalid && base != t {
-			return TypeInvalid, c.errAt(n.Pos,
-				"union type '%s' is not supported; only 'T | null' is available yet", n)
-		}
-		base = t
+		return ArrayOf(elem), nil
+	case n.Members == nil:
+		return c.resolveName(n)
 	}
-	switch {
-	case base == TypeInvalid:
-		return TypeNull, nil
-	case hasNull:
-		return base.OrNull(), nil
-	default:
-		return base, nil
+	var ms []Type
+	for _, m := range n.Members {
+		t, err := c.resolve(m)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if t == TypeVoid {
+			return TypeInvalid, c.errAt(m.Pos, "'void' cannot be part of a union")
+		}
+		ms = append(ms, t)
 	}
+	u := UnionOf(ms)
+	if err := c.checkUnion(n, u); err != nil {
+		return TypeInvalid, err
+	}
+	return u, nil
 }
 
-func (c *checker) resolveName(tn TypeName) (Type, error) {
+// resolveFunc resolves `(a: A) => R`.
+func (c *checker) resolveFunc(n *TypeNode) (Type, error) {
+	params := make([]Type, len(n.Params))
+	for i, pn := range n.Params {
+		t, err := c.resolve(pn)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		params[i] = t
+	}
+	result, err := c.resolve(n.Result)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if len(params) > math.MaxUint8-1 {
+		return TypeInvalid, c.errAt(n.Pos, "a function type takes at most %d parameters", math.MaxUint8-1)
+	}
+	return FuncOf(params, result), nil
+}
+
+func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if t, ok := builtinTypes[tn.Name]; ok {
 		return t, nil
+	}
+	if t, ok := c.named[tn.Name]; ok {
+		return t, nil
+	}
+	if e, ok := c.enums[tn.Name]; ok {
+		return e.typ, nil
 	}
 	a, ok := c.aliases[tn.Name]
 	if !ok {
 		if _, banned := rejected[tn.Name]; banned {
 			return TypeInvalid, c.errAt(tn.Pos, "%s", rejected[tn.Name])
+		}
+		if tn.Name == "Array" {
+			return TypeInvalid, c.errAt(tn.Pos, "'Array' needs an element type, e.g. 'Array<number>'")
 		}
 		return TypeInvalid, c.errAt(tn.Pos, "unknown type %q", tn.Name)
 	}
@@ -292,59 +556,127 @@ func (c *checker) checkParamNames(fn *FuncDecl) error {
 	return nil
 }
 
+// checkFunc checks a top-level function or the module.
 func (c *checker) checkFunc(fn *FuncDecl) error {
-	sig := c.info.Sigs[c.info.FuncIndex[fn.Name]]
-	c.current = fn
-	c.result = sig.Result
-	c.nextSlot = 0
-	c.maxSlot = 0
-	c.loopDepth = 0
-
+	sig := c.info.Sigs[c.info.FuncOf[fn]]
+	c.fn = &fnState{decl: fn, result: sig.Result, upIndex: map[*symbol]int{}}
 	if fn == c.info.Module {
 		// The module's own top-level declarations live in the globals scope
 		// itself, so functions see them.
 		c.scope = c.globals
+		c.globals.fn = c.fn
 	} else {
 		c.scope = newScope(c.globals)
-		for i := range fn.Params {
-			p := &fn.Params[i]
-			c.declare(p, p.Name, sig.Params[i], false)
+		c.scope.fn = c.fn
+	}
+	return c.body(fn, sig)
+}
+
+// body checks a function's parameters and body in the current c.fn and
+// c.scope, and records its frame layout.
+func (c *checker) body(fn *FuncDecl, sig Signature) error {
+	for i := range fn.Params {
+		p := &fn.Params[i]
+		// A method's receiver is a typed, immutable parameter.
+		sym := c.declare(p, p.Name, sig.Params[i], fn.Method && i == 0)
+		sym.param = true
+	}
+	if fn.ExprBody != nil {
+		if err := c.exprBody(fn); err != nil {
+			return err
+		}
+	} else {
+		if err := c.checkStmts(fn.Body.Stmts); err != nil {
+			return err
+		}
+		// A non-void function must return on every path. The VM has no
+		// implicit return value, so this is a soundness requirement, not a
+		// style rule.
+		if result := c.fn.result; c.fn.inferred || !c.fn.infer {
+			if result != TypeVoid && !c.alwaysReturns(fn.Body) {
+				if err := c.notExhaustive(fn.Body); err != nil {
+					return err
+				}
+				return c.errAt(fn.NamePos, "%s must return a value of type %s on every path", fnLabel(fn), result)
+			}
 		}
 	}
-
-	if err := c.checkBlockBody(fn.Body); err != nil {
-		return err
+	if fn != c.info.Module {
+		c.info.ScopeSyms[fn] = c.scope.order
 	}
-
-	// A non-void function must return on every path. The VM has no implicit
-	// return value, so this is a soundness requirement, not a style rule.
-	if sig.Result != TypeVoid && !alwaysReturns(fn.Body) {
-		return c.errAt(fn.NamePos, "function %q must return a value of type %s on every path",
-			fn.Name, sig.Result)
-	}
-
-	c.info.LocalCount[fn] = c.maxSlot
+	c.info.LocalCount[fn] = c.fn.maxSlot
+	c.info.LocalNames[fn] = c.fn.localNames
+	c.info.Captures[fn] = c.fn.captures
 	return nil
+}
+
+// fnLabel names a function in a diagnostic.
+func fnLabel(fn *FuncDecl) string {
+	switch {
+	case fn.Arrow && fn.Name == anonymous:
+		return "the arrow function"
+	case fn.Arrow:
+		return fmt.Sprintf("arrow function %q", fn.Name)
+	case fn.Name == anonymous:
+		return "the function expression"
+	case fn.Method:
+		return fmt.Sprintf("method %q", fn.Name)
+	}
+	return fmt.Sprintf("function %q", fn.Name)
 }
 
 // declare binds a name in the current scope. Top-level declarations of the
 // module become globals; everything else gets a local slot.
 func (c *checker) declare(node Node, name string, t Type, isConst bool) *symbol {
-	sym := &symbol{Name: name, Type: t, IsConst: isConst}
+	sym := &symbol{Name: name, Type: t, IsConst: isConst, owner: c.fn, scope: c.scope, initialized: true,
+		assigned: c.assignedNames[name]}
 	if c.scope == c.globals {
 		sym.Global = true
 		sym.Slot = len(c.info.Globals)
 		c.info.Globals = append(c.info.Globals, name)
 	} else {
-		sym.Slot = c.nextSlot
-		c.nextSlot++
-		if c.nextSlot > c.maxSlot {
-			c.maxSlot = c.nextSlot
+		f := c.fn
+		sym.Slot = f.nextSlot
+		f.localNames = append(f.localNames, name)
+		f.nextSlot++
+		if f.nextSlot > f.maxSlot {
+			f.maxSlot = f.nextSlot
 		}
 	}
 	c.scope.names[name] = sym
-	c.info.Refs[node] = Ref{Slot: sym.Slot, Global: sym.Global}
+	c.scope.order = append(c.scope.order, sym)
+	c.info.Refs[node] = Ref{Slot: sym.Slot, Global: sym.Global, sym: sym}
 	return sym
+}
+
+// refTo resolves a use of sym from the current function. A local of an
+// enclosing function becomes an upvalue of every function in between.
+func (c *checker) refTo(sym *symbol) Ref {
+	if sym.Global || sym.owner == c.fn {
+		return Ref{Slot: sym.Slot, Global: sym.Global, sym: sym}
+	}
+	return Ref{Slot: c.capture(c.fn, sym), Upvalue: true, sym: sym}
+}
+
+// capture returns sym's upvalue index in f, adding it (and the upvalues
+// of the functions in between) on first use.
+func (c *checker) capture(f *fnState, sym *symbol) int {
+	if idx, ok := f.upIndex[sym]; ok {
+		return idx
+	}
+	sym.captured = true
+	cp := Capture{FromLocal: true, Index: sym.Slot, sym: sym}
+	if f.parent != sym.owner {
+		cp = Capture{Index: c.capture(f.parent, sym), sym: sym}
+	} else if !sym.initialized || (f.hoistedIn != nil && f.hoistedIn == sym.scope && !sym.param) {
+		// The closure is made before the variable holds its value: a copy
+		// would capture nothing, so share a cell that is filled later.
+		sym.forceCell = true
+	}
+	idx := len(f.captures)
+	f.captures = append(f.captures, cp)
+	f.upIndex[sym] = idx
+	return idx
 }
 
 // pushScope enters a nested scope. Slots are not reused when the scope ends:
@@ -354,6 +686,7 @@ func (c *checker) declare(node Node, name string, t Type, isConst bool) *symbol 
 // dozen locals and frame size starts to matter.
 func (c *checker) pushScope() func() {
 	c.scope = newScope(c.scope)
+	c.scope.fn = c.fn
 	return func() { c.scope = c.scope.parent }
 }
 
@@ -378,31 +711,39 @@ func (c *checker) invalidate(sym *symbol) {
 // invalidateEffects drops the refinements an AST region may break: every
 // variable it assigns and, if it calls a user function, every mutable global.
 func (c *checker) invalidateEffects(nodes ...Node) {
-	names, calls := effectsOf(nodes...)
+	names, calls := c.effectsOf(nodes...)
 	for name := range names {
 		if sym, ok := c.scope.lookup(name); ok {
 			c.invalidate(sym)
 		}
 	}
 	if calls {
-		c.invalidateGlobals()
+		c.invalidateCalls()
 	}
 }
 
-func (c *checker) invalidateGlobals() {
-	for _, sym := range c.globals.names {
-		if !sym.IsConst {
-			c.invalidate(sym)
+// invalidateCalls drops what a call to user code may break: the
+// refinements of mutable globals and of every variable some closure assigns.
+func (c *checker) invalidateCalls() {
+	for cur := c.scope; cur != nil; cur = cur.parent {
+		for sym := range cur.narrowed {
+			if c.callMayAssign(sym) {
+				cur.narrowed[sym] = sym.Type
+			}
 		}
 	}
 }
 
+func (c *checker) callMayAssign(sym *symbol) bool {
+	return (sym.Global && !sym.IsConst) || c.closureAssigned[sym.Name]
+}
+
 // survivors removes from refs what an AST region may break.
 func (c *checker) survivors(refs map[*symbol]Type, nodes ...Node) map[*symbol]Type {
-	names, calls := effectsOf(nodes...)
+	names, calls := c.effectsOf(nodes...)
 	out := map[*symbol]Type{}
 	for sym, t := range refs {
-		if names[sym.Name] || (calls && sym.Global && !sym.IsConst) {
+		if names[sym.Name] || (calls && c.callMayAssign(sym)) {
 			continue
 		}
 		out[sym] = t
@@ -410,12 +751,54 @@ func (c *checker) survivors(refs map[*symbol]Type, nodes ...Node) map[*symbol]Ty
 	return out
 }
 
-func (c *checker) checkBlockBody(b *Block) error {
-	for _, s := range b.Stmts {
-		if err := c.stmt(s); err != nil {
+// checkStmts checks a statement list in the current scope. Nested function
+// declarations are hoisted: their names are bound before the first
+// statement, so siblings can call each other in any order.
+func (c *checker) checkStmts(stmts []Stmt) error {
+	for _, s := range stmts {
+		fs, ok := s.(*FuncStmt)
+		if !ok {
+			continue
+		}
+		if err := c.hoist(fs.Fn); err != nil {
 			return err
 		}
 	}
+	for i, s := range stmts {
+		if err := c.stmt(s); err != nil {
+			return err
+		}
+		if c.exits(s) {
+			if next := nextStatement(stmts[i+1:]); next != nil {
+				return c.errAt(next.Position(), "unreachable code")
+			}
+		}
+	}
+	for _, s := range stmts {
+		if fs, ok := s.(*FuncStmt); ok {
+			if err := c.nested(fs.Fn, c.scope); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// hoist declares a nested function's name with its signature.
+func (c *checker) hoist(fn *FuncDecl) error {
+	if _, exists := c.scope.names[fn.Name]; exists {
+		return c.errAt(fn.NamePos, "%q is already declared in this scope", fn.Name)
+	}
+	if err := c.checkParamNames(fn); err != nil {
+		return err
+	}
+	sig, err := c.signature(fn)
+	if err != nil {
+		return err
+	}
+	c.register(fn, sig)
+	sym := c.declare(fn, fn.Name, FuncOf(sig.Params, sig.Result), true)
+	sym.hoisted = fn
 	return nil
 }
 
@@ -427,7 +810,21 @@ func (c *checker) stmt(s Stmt) error {
 	case *Block:
 		pop := c.pushScope()
 		defer pop()
-		return c.checkBlockBody(x)
+		if err := c.checkStmts(x.Stmts); err != nil {
+			return err
+		}
+		c.info.ScopeSyms[x] = c.scope.order
+		return nil
+
+	case *FuncStmt:
+		// Checked at the end of its block, once every sibling is declared.
+		return nil
+
+	case *ClassStmt:
+		return c.classStmt(x)
+
+	case *InitField:
+		return c.initFieldStmt(x)
 
 	case *If:
 		return c.ifStmt(x)
@@ -439,8 +836,8 @@ func (c *checker) stmt(s Stmt) error {
 		if err := c.condition(x.Cond, "while"); err != nil {
 			return err
 		}
-		c.loopDepth++
-		defer func() { c.loopDepth-- }()
+		c.fn.loopDepth++
+		defer func() { c.fn.loopDepth-- }()
 		return c.branch(x.Body, c.facts(x.Cond, true))
 
 	case *For:
@@ -460,8 +857,8 @@ func (c *checker) stmt(s Stmt) error {
 			}
 			whenTrue = c.facts(x.Cond, true)
 		}
-		c.loopDepth++
-		defer func() { c.loopDepth-- }()
+		c.fn.loopDepth++
+		defer func() { c.fn.loopDepth-- }()
 		if err := c.branch(x.Body, whenTrue); err != nil {
 			return err
 		}
@@ -470,19 +867,26 @@ func (c *checker) stmt(s Stmt) error {
 				return err
 			}
 		}
+		c.info.ScopeSyms[x] = c.scope.order
 		return nil
+
+	case *ForOf:
+		return c.forOf(x)
 
 	case *Return:
 		return c.returnStmt(x)
 
 	case *Break:
-		if c.loopDepth == 0 {
-			return c.errAt(x.Pos, "'break' outside of a loop")
+		if c.fn.loopDepth == 0 && c.fn.switchDepth == 0 {
+			return c.errAt(x.Pos, "'break' outside of a loop or switch")
 		}
 		return nil
 
+	case *Switch:
+		return c.switchStmt(x)
+
 	case *Continue:
-		if c.loopDepth == 0 {
+		if c.fn.loopDepth == 0 {
 			return c.errAt(x.Pos, "'continue' outside of a loop")
 		}
 		return nil
@@ -494,6 +898,29 @@ func (c *checker) stmt(s Stmt) error {
 	default:
 		return c.errAt(s.Position(), "internal error: unchecked statement %T", s)
 	}
+}
+
+// forOf checks `for (const x of xs)`. The element variable is scoped to the
+// loop, like the three-clause for's `let`.
+func (c *checker) forOf(x *ForOf) error {
+	pop := c.pushScope()
+	defer pop()
+	c.invalidateEffects(x.Body)
+	t, err := c.value(x.Iter, "'for...of'")
+	if err != nil {
+		return err
+	}
+	if !t.IsArray() {
+		return c.errAt(x.Iter.Position(), "'for...of' needs an array, found %s", t)
+	}
+	c.declare(x, x.Name, t.Elem(), x.IsConst)
+	c.fn.loopDepth++
+	defer func() { c.fn.loopDepth-- }()
+	if err := c.branch(x.Body, nil); err != nil {
+		return err
+	}
+	c.info.ScopeSyms[x] = c.scope.order
+	return nil
 }
 
 // ifStmt narrows each branch by what its condition proves. When one branch
@@ -513,9 +940,9 @@ func (c *checker) ifStmt(x *If) error {
 		}
 	}
 	switch {
-	case exits(x.Then) && (x.Else == nil || !exits(x.Else)):
+	case c.exits(x.Then) && (x.Else == nil || !c.exits(x.Else)):
 		c.narrow(c.survivors(whenFalse, x.Else))
-	case x.Else != nil && exits(x.Else) && !exits(x.Then):
+	case x.Else != nil && c.exits(x.Else) && !c.exits(x.Then):
 		c.narrow(c.survivors(whenTrue, x.Then))
 	}
 	return nil
@@ -525,8 +952,9 @@ func (c *checker) ifStmt(x *If) error {
 // refinements in force. A bare declaration there would be unreachable by any
 // later code, so it is rejected.
 func (c *checker) branch(s Stmt, refs map[*symbol]Type) error {
-	if d, ok := s.(*VarDecl); ok {
-		return c.errAt(d.Pos, "a declaration cannot be the body of 'if', 'while' or 'for'; use a block")
+	switch s.(type) {
+	case *VarDecl, *FuncStmt:
+		return c.errAt(s.Position(), "a declaration cannot be the body of 'if', 'while' or 'for'; use a block")
 	}
 	pop := c.pushScope()
 	defer pop()
@@ -556,7 +984,17 @@ func (c *checker) facts(e Expr, want bool) map[*symbol]Type {
 					out[k] = v
 				}
 			}
+		case KwInstanceof:
+			if id, ok := x.Left.(*Ident); ok {
+				if sym, found := c.scope.lookup(id.Name); found {
+					out[sym] = narrowInstance(c.flowType(sym), c.info.InstanceOf[x], want)
+				}
+			}
 		case PuncStrictEq, PuncStrictNe:
+			if sym, t, ok := c.unionFact(x, (x.Op == PuncStrictEq) == want); ok {
+				out[sym] = t
+				break
+			}
 			sym, ok := c.nullTest(x)
 			if !ok {
 				break
@@ -565,7 +1003,7 @@ func (c *checker) facts(e Expr, want bool) map[*symbol]Type {
 			if isNull {
 				out[sym] = TypeNull
 			} else {
-				out[sym] = c.scope.typeOf(sym).NonNull()
+				out[sym] = c.flowType(sym).NonNull()
 			}
 		}
 	}
@@ -583,7 +1021,7 @@ func (c *checker) nullTest(b *Binary) (*symbol, bool) {
 		}
 	}
 	sym, ok := c.scope.lookup(id.Name)
-	if !ok || !c.scope.typeOf(sym).IsNullable() {
+	if !ok || !c.flowType(sym).IsNullable() {
 		return nil, false
 	}
 	return sym, true
@@ -596,8 +1034,40 @@ func (c *checker) varDecl(d *VarDecl) error {
 	if _, isFunc := c.funcs[d.Name]; isFunc {
 		return c.errAt(d.NamePos, "%q is already declared as a function", d.Name)
 	}
+	if _, isClass := c.classes[d.Name]; isClass && c.scope == c.globals {
+		return c.errAt(d.NamePos, "%q is already declared as a class", d.Name)
+	}
+	if _, isEnum := c.enums[d.Name]; isEnum && c.scope == c.globals {
+		return c.errAt(d.NamePos, "%q is already declared as an enum", d.Name)
+	}
 
-	valueType, err := c.expr(d.Value)
+	var declared Type
+	if d.Declared != nil {
+		var err error
+		if declared, err = c.resolve(d.Declared); err != nil {
+			return err
+		}
+		if declared == TypeVoid {
+			return c.errAt(d.NamePos, "variable %q cannot have type 'void'", d.Name)
+		}
+	}
+	// An annotated function literal may call itself by the name it is being
+	// bound to, as in TypeScript; the name exists before the value does.
+	var early *symbol
+	if lit, isLit := d.Value.(*FuncLit); isLit {
+		t := declared
+		if d.Declared == nil {
+			t = c.literalType(lit)
+		}
+		if t.IsFunc() {
+			early = c.declare(d, d.Name, t, d.IsConst)
+			early.initialized = false
+		}
+	}
+	valueType, err := c.expect(d.Value, declared)
+	if early != nil {
+		early.initialized = true
+	}
 	if err != nil {
 		return err
 	}
@@ -605,26 +1075,28 @@ func (c *checker) varDecl(d *VarDecl) error {
 		return c.errAt(d.Value.Position(), "cannot initialize %q with a void value", d.Name)
 	}
 
-	declared := valueType // local inference: `let x = 5` is number
-	if d.Declared != nil {
-		if declared, err = c.resolve(d.Declared); err != nil {
-			return err
-		}
-		if declared == TypeVoid {
-			return c.errAt(d.NamePos, "variable %q cannot have type 'void'", d.Name)
+	switch {
+	case d.Declared != nil:
+		if declared == TypeNever && valueType != TypeNever {
+			return c.neverMismatch(d, valueType)
 		}
 		if !assignable(valueType, declared) {
 			return c.errAt(d.Value.Position(),
 				"cannot assign a value of type %s to %q of type %s", valueType, d.Name, declared)
 		}
-	} else if valueType == TypeNull && !d.IsConst {
+	case valueType == TypeNull && !d.IsConst:
 		// `let x = null` could never hold anything else, which is never what
 		// was meant. TypeScript widens it to any; there is no any here.
 		return c.errAt(d.NamePos, "cannot infer a type for %q from null alone; annotate it, e.g. 'let %s: string | null = null'",
 			d.Name, d.Name)
+	default:
+		declared = inferred(valueType) // local inference: `let x = 5` is number
 	}
 
-	sym := c.declare(d, d.Name, declared, d.IsConst)
+	sym := early
+	if sym == nil {
+		sym = c.declare(d, d.Name, declared, d.IsConst)
+	}
 	// `let x: string | null = "a"` is known non-null until reassigned.
 	if declared.IsNullable() && valueType != declared {
 		c.scope.narrowed[sym] = valueType
@@ -633,30 +1105,81 @@ func (c *checker) varDecl(d *VarDecl) error {
 }
 
 func (c *checker) returnStmt(r *Return) error {
-	if c.current == c.info.Module {
+	fn := c.fn.decl
+	if fn == c.info.Module {
 		return c.errAt(r.Pos, "'return' is only allowed inside a function")
 	}
-	want := c.result
+	if c.fn.infer {
+		return c.inferReturn(r)
+	}
+	want := c.fn.result
 	if r.Value == nil {
 		if want != TypeVoid {
-			return c.errAt(r.Pos, "function %q must return a value of type %s",
-				c.current.Name, want)
+			return c.errAt(r.Pos, "%s must return a value of type %s", fnLabel(fn), want)
 		}
 		return nil
 	}
-	got, err := c.expr(r.Value)
+	got, err := c.expect(r.Value, want)
 	if err != nil {
 		return err
 	}
 	if want == TypeVoid {
-		return c.errAt(r.Value.Position(), "function %q returns void and cannot return a value",
-			c.current.Name)
+		return c.errAt(r.Value.Position(), "%s returns void and cannot return a value", fnLabel(fn))
 	}
 	if !assignable(got, want) {
 		return c.errAt(r.Value.Position(),
-			"cannot return a value of type %s from function %q of type %s", got, c.current.Name, want)
+			"cannot return a value of type %s from %s of type %s", got, fnLabel(fn), want)
 	}
 	return nil
+}
+
+// inferReturn folds one `return` into an arrow's inferred return type. The
+// returns must agree, except that null widens the type to `T | null`.
+func (c *checker) inferReturn(r *Return) error {
+	got, pos := TypeVoid, r.Pos
+	if r.Value != nil {
+		var err error
+		if got, err = c.expect(r.Value, c.fn.hint); err != nil {
+			return err
+		}
+		pos = r.Value.Position()
+		if got == TypeVoid {
+			return c.errAt(pos, "%s cannot return a void value", fnLabel(c.fn.decl))
+		}
+	}
+	got = inferred(got)
+	if !c.fn.inferred {
+		c.fn.result, c.fn.inferred = got, true
+		return nil
+	}
+	if joined, ok := join(c.fn.result, got); ok && (got == TypeVoid) == (c.fn.result == TypeVoid) {
+		c.fn.result = joined
+		return nil
+	}
+	return c.errAt(pos, "%s returns %s here but %s earlier; annotate its return type",
+		fnLabel(c.fn.decl), got, c.fn.result)
+}
+
+// join is the common type of a and b: one of them, or `T | null` when the
+// other is null.
+func join(a, b Type) (Type, bool) {
+	switch {
+	case assignable(b, a):
+		return a, true
+	case assignable(a, b):
+		return b, true
+	case a == TypeNull:
+		return b.OrNull(), b != TypeVoid
+	case b == TypeNull:
+		return a.OrNull(), a != TypeVoid
+	case a.NonNull() == b.NonNull():
+		return a.OrNull(), true
+	case a.classy() && b.classy(), finite(a.NonNull()) && finite(b.NonNull()) && widen(a.NonNull()) == widen(b.NonNull()):
+		// Instances of different classes, or literals of one base, make a
+		// union, as in TypeScript.
+		return UnionOf([]Type{a, b}), true
+	}
+	return TypeInvalid, false
 }
 
 func (c *checker) condition(e Expr, kw string) error {
@@ -664,7 +1187,7 @@ func (c *checker) condition(e Expr, kw string) error {
 	if err != nil {
 		return err
 	}
-	if t != TypeBool {
+	if widen(t) != TypeBool {
 		// There is no truthiness, so this is an error rather than a coercion.
 		if t.IsNullable() {
 			return c.errAt(e.Position(),
@@ -697,7 +1220,72 @@ func (c *checker) value(e Expr, op string) (Type, error) {
 		return TypeInvalid, c.errAt(e.Position(), "%s is possibly null; check it with '!== null' or use '??' before %s",
 			describeExpr(e), op)
 	}
-	return t, nil
+	// An operator sees a literal type as its base: `k + "!"` on k: "a".
+	return widen(t), nil
+}
+
+// expect checks e where a value of type want is expected. The expectation
+// only matters to an array literal, which takes its element type from the
+// context, so `let xs: number[] = []` works and `[1]` fits `(number | null)[]`.
+// Pass TypeInvalid for no expectation.
+func (c *checker) expect(e Expr, want Type) (Type, error) {
+	if lt, ok := literalNode(e); ok && want != TypeInvalid {
+		if t, err := c.expr(e); err != nil {
+			return t, err
+		}
+		// A literal takes its literal type where the context lists it, as in
+		// TS: `let k: "a" | "b" = "a"`. Enum members never come from a plain
+		// literal; enums are nominal.
+		if containsType(want.parts(), lt) {
+			c.info.Types[e] = lt
+			return lt, nil
+		}
+		return c.info.Types[e], nil
+	}
+	if cond, isCond := e.(*Cond); isCond && want != TypeInvalid {
+		t, err := c.conditional(cond, want)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Types[e] = t
+		return t, nil
+	}
+	if ol, isObj := e.(*ObjectLit); isObj {
+		t, err := c.objectLit(ol, want)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Types[e] = t
+		return t, nil
+	}
+	if fl, isFunc := e.(*FuncLit); isFunc {
+		ctx := want.NonNull()
+		if !ctx.IsFunc() {
+			ctx = TypeInvalid
+		}
+		t, err := c.funcLit(fl, ctx)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Types[e] = t
+		return t, nil
+	}
+	lit, ok := e.(*ArrayLit)
+	if !ok || !want.NonNull().IsArray() {
+		return c.expr(e)
+	}
+	elem := want.NonNull().Elem()
+	for i, el := range lit.Elems {
+		got, err := c.expect(el, elem)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if !assignable(got, elem) {
+			return TypeInvalid, c.errAt(el.Position(), "array element %d expects %s, found %s", i+1, elem, got)
+		}
+	}
+	c.info.Types[e] = want.NonNull()
+	return want.NonNull(), nil
 }
 
 // describeExpr names an expression in a "possibly null" diagnostic.
@@ -706,10 +1294,20 @@ func describeExpr(e Expr) string {
 	case *Ident:
 		return "'" + x.Name + "'"
 	case *Call:
-		return "the result of '" + x.Callee.Name + "'"
-	default:
-		return "the value"
+		switch callee := x.Callee.(type) {
+		case *Ident:
+			return "the result of '" + callee.Name + "'"
+		case *Member:
+			return "the result of '" + callee.Name + "'"
+		}
+	case *Index:
+		return "the element"
+	case *OptChain:
+		return "the result of the '?.' chain"
+	case *Member:
+		return "'" + x.Name + "'"
 	}
+	return "the value"
 }
 
 func (c *checker) exprType(e Expr) (Type, error) {
@@ -726,41 +1324,187 @@ func (c *checker) exprType(e Expr) (Type, error) {
 	case *NullLit:
 		return TypeNull, nil
 	case *BigIntLit:
-		return TypeInvalid, c.errAt(x.Pos, "bigint is not available yet (stage 8)")
+		return TypeBigInt, nil
 	case *TemplateLit:
 		return c.template(x)
-
 	case *Ident:
-		sym, ok := c.scope.lookup(x.Name)
-		if !ok {
-			if _, isFunc := c.funcs[x.Name]; isFunc {
-				return TypeInvalid, c.errAt(x.Pos,
-					"%q is a function and cannot be used as a value", x.Name)
-			}
-			if _, isBuiltin := builtins[x.Name]; isBuiltin {
-				return TypeInvalid, c.errAt(x.Pos,
-					"%q is a builtin function and cannot be used as a value", x.Name)
-			}
-			return TypeInvalid, c.errAt(x.Pos, "undefined variable %q", x.Name)
-		}
-		c.info.Refs[x] = Ref{Slot: sym.Slot, Global: sym.Global}
-		return c.scope.typeOf(sym), nil
-
+		return c.ident(x)
 	case *Unary:
 		return c.unary(x)
 	case *Binary:
 		return c.binary(x)
 	case *Assign:
 		return c.assign(x)
+	case *Update:
+		return c.update(x)
 	case *Call:
 		return c.call(x)
-
+	case *Member:
+		return c.member(x)
+	case *Index:
+		return c.index(x)
+	case *ArrayLit:
+		return c.arrayLit(x)
+	case *Cond:
+		return c.conditional(x, TypeInvalid)
+	case *FuncLit:
+		return c.funcLit(x, TypeInvalid)
+	case *OptChain:
+		return c.optChain(x)
+	case *ObjectLit:
+		return c.objectLit(x, TypeInvalid)
+	case *ThisExpr:
+		return c.thisExpr(x)
+	case *SuperExpr:
+		return c.superExpr(x)
+	case *NewExpr:
+		return c.newExpr(x)
+	case *AsExpr:
+		return c.asExpr(x)
 	default:
 		return TypeInvalid, c.errAt(e.Position(), "internal error: unchecked expression %T", e)
 	}
 }
 
+func (c *checker) ident(x *Ident) (Type, error) {
+	sym, ok := c.scope.lookup(x.Name)
+	if ok {
+		c.info.Refs[x] = c.refTo(sym)
+		return c.flowType(sym), nil
+	}
+	if _, isEnum := c.enums[x.Name]; isEnum {
+		return TypeInvalid, c.errAt(x.Pos, "enum %q cannot be used as a value; use one of its members, e.g. '%s.%s'",
+			x.Name, x.Name, c.enums[x.Name].names[0])
+	}
+	if v, isConst := globalConsts[x.Name]; isConst {
+		c.lower(x, &Lowering{IsConst: true, Const: v})
+		return TypeNumber, nil
+	}
+	if _, isClass := c.classes[x.Name]; isClass {
+		return TypeInvalid, c.errAt(x.Pos, "class %q cannot be used as a value; create an instance with 'new'", x.Name)
+	}
+	if fn, isFunc := c.funcs[x.Name]; isFunc {
+		idx := c.info.FuncOf[fn]
+		sig := c.info.Sigs[idx]
+		c.info.FuncValues[x] = idx
+		return FuncOf(sig.Params, sig.Result), nil
+	}
+	if _, isNS := namespaces[x.Name]; isNS {
+		return TypeInvalid, c.errAt(x.Pos, "%q is a namespace and cannot be used as a value", x.Name)
+	}
+	if isGlobalName(x.Name) {
+		return TypeInvalid, c.errAt(x.Pos, "%q is a builtin function and cannot be used as a value", x.Name)
+	}
+	return TypeInvalid, c.errAt(x.Pos, "undefined variable %q", x.Name)
+}
+
+// index checks `a[i]` read on an array or a string. The index is a number,
+// like JavaScript; a fractional or out-of-range one traps at runtime.
+func (c *checker) index(x *Index) (Type, error) {
+	if e, ok := c.enumOf(x.Object); ok {
+		return TypeInvalid, c.errAt(x.Pos,
+			"enum %q has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist", e.name)
+	}
+	t, err := c.receiver(x.Object, x.Optional, x.Pos, "indexing")
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if !t.IsArray() && t != TypeString {
+		return TypeInvalid, c.errAt(x.Pos, "type %s cannot be indexed; only arrays and strings can", t)
+	}
+	it, err := c.value(x.Index, "indexing")
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if it != TypeNumber {
+		return TypeInvalid, c.errAt(x.Index.Position(), "an index must be number, found %s", it)
+	}
+	if t == TypeString {
+		c.lower(x, &Lowering{Operands: []Expr{x.Object, x.Index}, Native: "String.index"})
+		return TypeString, nil
+	}
+	return t.Elem(), nil
+}
+
+// arrayLit infers `T[]` from the elements: they share one type, and a null
+// element makes it `(T | null)[]`. An empty literal needs an annotation.
+func (c *checker) arrayLit(x *ArrayLit) (Type, error) {
+	if len(x.Elems) == 0 {
+		return TypeInvalid, c.errAt(x.Pos,
+			"cannot infer the element type of an empty array; annotate it, e.g. 'let xs: number[] = []'")
+	}
+	base, nullable := TypeInvalid, false
+	for _, el := range x.Elems {
+		t, err := c.expr(el)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		switch {
+		case t == TypeVoid:
+			return TypeInvalid, c.errAt(el.Position(), "a void value cannot be an array element")
+		case t == TypeNull:
+			nullable = true
+			continue
+		case t.IsNullable():
+			nullable = true
+		}
+		t = inferred(t)
+		if base == TypeInvalid {
+			base = t.NonNull()
+		} else if j, ok := join(base, t.NonNull()); ok && j.IsUnion() {
+			// Instances of different classes make a union, as in TypeScript.
+			base = j
+		} else if base != t.NonNull() {
+			return TypeInvalid, c.errAt(el.Position(),
+				"array elements must share one type: found %s after %s; annotate the array to mix them", t, base)
+		}
+	}
+	if base == TypeInvalid {
+		return TypeInvalid, c.errAt(x.Pos, "cannot infer the element type of an array of nulls; annotate it")
+	}
+	if nullable {
+		base = base.OrNull()
+	}
+	return ArrayOf(base), nil
+}
+
+// conditional checks `c ? a : b`. Each branch sees what the condition
+// proves, like `&&` and `||`, and the context want, if any. The branches
+// must agree, except that null on one side makes the result nullable.
+func (c *checker) conditional(x *Cond, want Type) (Type, error) {
+	if err := c.condition(x.Cond, "?:"); err != nil {
+		return TypeInvalid, err
+	}
+	branch := func(e Expr, which bool) (Type, error) {
+		pop := c.pushScope()
+		defer pop()
+		c.narrow(c.facts(x.Cond, which))
+		return c.expect(e, want)
+	}
+	a, err := branch(x.Then, true)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	b, err := branch(x.Else, false)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if a == TypeVoid || b == TypeVoid {
+		return TypeInvalid, c.errAt(x.Pos, "a branch of '?:' cannot be void")
+	}
+	if t, ok := join(a, b); ok {
+		return t, nil
+	}
+	if want != TypeInvalid && assignable(a, want) && assignable(b, want) {
+		return want, nil
+	}
+	return TypeInvalid, c.errAt(x.Pos, "the branches of '?:' must have one type, found %s and %s", a, b)
+}
+
 func (c *checker) unary(u *Unary) (Type, error) {
+	if u.Op == KwTypeof {
+		return TypeInvalid, c.errAt(u.Pos, "%s", typeofOnlyInComparison)
+	}
 	t, err := c.value(u.Operand, "'"+u.Op.String()+"'")
 	if err != nil {
 		return TypeInvalid, err
@@ -776,6 +1520,10 @@ func (c *checker) unary(u *Unary) (Type, error) {
 			return TypeInvalid, c.errAt(u.Pos,
 				"operator '%s' requires a numeric type, found %s", u.Op, t)
 		}
+		if u.Op == PuncPlus && t == TypeBigInt {
+			// As in JavaScript, where +1n throws: unary plus converts to number.
+			return TypeInvalid, c.errAt(u.Pos, "operator '+' cannot be applied to bigint; use Number(x)")
+		}
 		return t, nil
 	default:
 		return TypeInvalid, c.errAt(u.Pos, "internal error: unknown unary operator %s", u.Op)
@@ -790,6 +1538,8 @@ func (c *checker) binary(b *Binary) (Type, error) {
 		return c.equality(b)
 	case PuncAnd, PuncOr:
 		return c.logical(b)
+	case KwInstanceof:
+		return c.instanceOf(b)
 	}
 
 	op := b.Op.String()
@@ -804,6 +1554,11 @@ func (c *checker) binary(b *Binary) (Type, error) {
 
 	// No implicit conversion anywhere, so operands must match exactly. The
 	// message names both sides because that is the actual mistake.
+	for _, t := range []Type{left, right} {
+		if t.IsUnion() {
+			return TypeInvalid, c.errAt(b.Pos, "operator '%s' cannot be applied to the union %s; narrow it first", op, t)
+		}
+	}
 	if left != right {
 		return TypeInvalid, c.errAt(b.Pos,
 			"operator '%s' cannot be applied to %s and %s", op, left, right)
@@ -812,18 +1567,18 @@ func (c *checker) binary(b *Binary) (Type, error) {
 
 	switch b.Op {
 	case PuncStarStar:
-		// Only float64 has a power opcode; integer `**` would need overflow
-		// rules of its own.
-		if t != TypeNumber {
-			return TypeInvalid, c.errAt(b.Pos, "operator '**' requires number, found %s", t)
+		// float64 and bigint have power opcodes; fixed-width integer `**`
+		// would need overflow rules of its own.
+		if t != TypeNumber && t != TypeBigInt {
+			return TypeInvalid, c.errAt(b.Pos, "operator '**' requires number or bigint, found %s", t)
 		}
 		return t, nil
 
 	case PuncLt, PuncLe, PuncGt, PuncGe:
-		// String ordering lands with the string library (stage 8).
-		if !t.IsNumeric() {
+		// Strings order by UTF-16 code units, like JavaScript.
+		if !t.IsNumeric() && t != TypeString {
 			return TypeInvalid, c.errAt(b.Pos,
-				"operator '%s' requires a numeric type, found %s", op, t)
+				"operator '%s' requires a numeric type or string, found %s", op, t)
 		}
 		return TypeBool, nil
 
@@ -876,12 +1631,11 @@ func (c *checker) logical(b *Binary) (Type, error) {
 // nullable type; otherwise the two sides must have the same non-null type, or
 // one side may be the nullable version of the other.
 func (c *checker) equality(b *Binary) (Type, error) {
-	op := b.Op.String()
-	left, err := c.expr(b.Left)
-	if err != nil {
-		return TypeInvalid, err
+	if isTypeof(b.Left) || isTypeof(b.Right) {
+		return c.typeofTest(b)
 	}
-	right, err := c.expr(b.Right)
+	op := b.Op.String()
+	left, right, err := c.comparedSides(b)
 	if err != nil {
 		return TypeInvalid, err
 	}
@@ -909,13 +1663,16 @@ func (c *checker) equality(b *Binary) (Type, error) {
 		}
 		return TypeBool, nil
 	}
-	if left.NonNull() != right.NonNull() {
-		return TypeInvalid, c.errAt(b.Pos,
-			"operator '%s' cannot be applied to %s and %s", op, left, right)
+	if err := c.comparable(b.Pos, op, left, right); err != nil {
+		return TypeInvalid, err
 	}
-	// ponytail: comparing a nullable value with a value needs a null-aware
-	// equality opcode (EQ_REF, stage 9). Until then the value side is
-	// narrowed first, which is what most code does anyway.
+	// ponytail: comparing a nullable primitive with a value needs a
+	// null-aware equality opcode. Until then the value side is narrowed
+	// first, which is what most code does anyway.
+	if left.NonNull().isRef() {
+		// EQ_REF compares identities and treats null like any reference.
+		return TypeBool, nil
+	}
 	if left.IsNullable() || right.IsNullable() {
 		nullable := b.Left
 		if !left.IsNullable() {
@@ -938,7 +1695,7 @@ func (c *checker) nullish(b *Binary) (Type, error) {
 		return TypeInvalid, c.errAt(b.Pos,
 			"the left side of '??' has type %s, which is never null; '??' would never use its right side", left)
 	}
-	right, err := c.expr(b.Right)
+	right, err := c.expect(b.Right, left.NonNull())
 	if err != nil {
 		return TypeInvalid, err
 	}
@@ -970,23 +1727,46 @@ func (c *checker) template(x *TemplateLit) (Type, error) {
 		if t == TypeVoid {
 			return TypeInvalid, c.errAt(e.Position(), "a void value cannot be used in a template")
 		}
+		if t.NonNull().IsArray() {
+			return TypeInvalid, c.errAt(e.Position(),
+				"an array cannot be used in a template; convert it with '.join(\",\")'")
+		}
+		if t.NonNull().IsFunc() {
+			return TypeInvalid, c.errAt(e.Position(), "a function cannot be used in a template")
+		}
+		if t.IsUnion() && !t.isPrimitive() && !t.isObjectish() {
+			return TypeInvalid, c.errAt(e.Position(), "a value of the union %s cannot be used in a template; narrow it first", t)
+		}
+		if t.NonNull().isObjectish() {
+			call, err := c.toStringCall(e, t)
+			if err != nil {
+				return TypeInvalid, err
+			}
+			c.info.ToStrings[e] = call
+		}
 	}
 	return TypeString, nil
 }
 
 func (c *checker) assign(a *Assign) (Type, error) {
-	sym, ok := c.scope.lookup(a.Target.Name)
-	if !ok {
-		if _, isFunc := c.funcs[a.Target.Name]; isFunc {
-			return TypeInvalid, c.errAt(a.Target.Pos, "cannot assign to function %q", a.Target.Name)
-		}
-		return TypeInvalid, c.errAt(a.Target.Pos, "undefined variable %q", a.Target.Name)
+	if ix, isElem := a.Target.(*Index); isElem {
+		return c.assignElement(a, ix)
 	}
-	if sym.IsConst {
-		return TypeInvalid, c.errAt(a.Target.Pos, "cannot assign to constant %q", a.Target.Name)
+	if m, isProp := a.Target.(*Member); isProp {
+		return c.assignMember(a, m)
+	}
+	target := a.Target.(*Ident)
+	sym, err := c.assignable(target)
+	if err != nil {
+		return TypeInvalid, err
 	}
 
-	got, err := c.expr(a.Value)
+	var got Type
+	if a.Combined != nil {
+		got, err = c.expr(a.Combined)
+	} else {
+		got, err = c.expect(a.Value, sym.Type)
+	}
 	if err != nil {
 		return TypeInvalid, err
 	}
@@ -1002,86 +1782,173 @@ func (c *checker) assign(a *Assign) (Type, error) {
 	if sym.Type.IsNullable() {
 		c.scope.narrowed[sym] = got
 	}
-
-	c.info.Refs[a.Target] = Ref{Slot: sym.Slot, Global: sym.Global}
-	c.info.Types[a.Target] = sym.Type
+	c.info.Refs[target] = c.refTo(sym)
 	return got, nil
 }
 
-func (c *checker) call(call *Call) (Type, error) {
-	name := call.Callee.Name
-
-	if _, isBuiltin := builtins[name]; isBuiltin {
-		return c.builtinCall(call)
+// assignable resolves an assignment target variable.
+func (c *checker) assignable(target *Ident) (*symbol, error) {
+	sym, ok := c.scope.lookup(target.Name)
+	if !ok {
+		if _, isFunc := c.funcs[target.Name]; isFunc {
+			return nil, c.errAt(target.Pos, "cannot assign to function %q", target.Name)
+		}
+		return nil, c.errAt(target.Pos, "undefined variable %q", target.Name)
 	}
+	if sym.IsConst {
+		return nil, c.errAt(target.Pos, "cannot assign to constant %q", target.Name)
+	}
+	return sym, nil
+}
 
+// assignElement checks `a[i] = v` and `a[i] op= v`. Nothing is narrowed: an
+// element may be written through another reference to the same array.
+func (c *checker) assignElement(a *Assign, ix *Index) (Type, error) {
+	var got Type
+	var err error
+	if a.Combined != nil {
+		got, err = c.expr(a.Combined)
+	} else {
+		_, err = c.expr(ix)
+	}
+	if err != nil {
+		return TypeInvalid, err
+	}
+	elem, err := c.writableElement(ix)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if a.Combined == nil {
+		if got, err = c.expect(a.Value, elem); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	if !assignable(got, elem) {
+		return TypeInvalid, c.errAt(a.Value.Position(),
+			"cannot assign a value of type %s to an element of type %s", got, elem)
+	}
+	return got, nil
+}
+
+// writableElement rejects string targets, after ix has been checked.
+func (c *checker) writableElement(ix *Index) (Type, error) {
+	if c.info.Types[ix.Object] == TypeString {
+		return TypeInvalid, c.errAt(ix.Pos, "cannot assign to a character of a string; strings are immutable")
+	}
+	return c.info.Types[ix], nil
+}
+
+// update checks `++x`, `x--` and the element forms. The operand keeps its
+// type, which must be number, i32 or i64.
+func (c *checker) update(u *Update) (Type, error) {
+	op := "'" + u.Op.String() + "'"
+	var t Type
+	var err error
+	switch target := u.Target.(type) {
+	case *Ident:
+		if _, err := c.assignable(target); err != nil {
+			return TypeInvalid, err
+		}
+		t, err = c.value(target, op)
+	case *Index:
+		if t, err = c.value(target, op); err == nil {
+			_, err = c.writableElement(target)
+		}
+	case *Member:
+		if t, err = c.value(target, op); err == nil {
+			err = c.writableMember(target)
+		}
+	}
+	if err != nil {
+		return TypeInvalid, err
+	}
+	// The written-back value has the operand's own type, so a literal type
+	// (`0 | 1`) is refused: x++ could leave it.
+	if id, isVar := u.Target.(*Ident); isVar {
+		t = c.info.Types[id]
+	}
+	if t != TypeNumber && t != TypeI32 && t != TypeI64 {
+		return TypeInvalid, c.errAt(u.Pos, "operator %s requires number, i32 or i64, found %s", op, t)
+	}
+	return t, nil
+}
+
+func (c *checker) call(call *Call) (Type, error) {
+	if sx, isSuper := call.Callee.(*SuperExpr); isSuper {
+		return c.superCall(call, sx)
+	}
+	if m, isMember := call.Callee.(*Member); isMember {
+		if call.Optional {
+			return TypeInvalid, c.errAt(call.Pos, "method '%s' is never null; call it without '?.'", m.Name)
+		}
+		return c.memberCall(call, m)
+	}
+	if id, ok := call.Callee.(*Ident); ok {
+		if _, isVar := c.scope.lookup(id.Name); !isVar {
+			return c.namedCall(call, id)
+		}
+	}
+	return c.valueCall(call)
+}
+
+// namedCall checks a call to a declared top-level function, a library
+// function or a conversion, which compile to CALL or CALL_NATIVE.
+func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
+	name := callee.Name
+	if f, isHelper := helperNatives[name]; isHelper && c.fn.decl.Synthetic {
+		self, err := c.expr(call.Args[0])
+		if err != nil {
+			return TypeInvalid, err
+		}
+		return c.libCall(call, name, f, nil, self)
+	}
 	fn, ok := c.funcs[name]
 	if !ok {
-		if sym, isVar := c.scope.lookup(name); isVar {
-			return TypeInvalid, c.errAt(call.Callee.Pos,
-				"%q is a variable of type %s, not a function", name, sym.Type)
+		if f, isLib := globalFuncs[name]; isLib {
+			return c.libCall(call, name, f, nil, TypeInvalid)
 		}
-		return TypeInvalid, c.errAt(call.Callee.Pos, "undefined function %q", name)
+		if conversions[name] {
+			return c.conversion(call, name)
+		}
+		if _, isClass := c.classes[name]; isClass {
+			return TypeInvalid, c.errAt(callee.Pos, "class %q must be called with 'new'", name)
+		}
+		return TypeInvalid, c.errAt(callee.Pos, "undefined function %q", name)
 	}
-	sig := c.info.Sigs[c.info.FuncIndex[name]]
+	if call.Optional {
+		return TypeInvalid, c.errAt(call.Pos, "function %q is never null; call it without '?.'", name)
+	}
+	sig := c.info.Sigs[c.info.FuncOf[fn]]
 
 	if len(call.Args) != len(fn.Params) {
 		return TypeInvalid, c.errAt(call.Pos,
 			"function %q expects %d argument(s), found %d", name, len(fn.Params), len(call.Args))
 	}
 	for i, arg := range call.Args {
-		got, err := c.expr(arg)
-		if err != nil {
+		if err := c.argument(arg, sig.Params[i], i, name); err != nil {
 			return TypeInvalid, err
 		}
-		if !assignable(got, sig.Params[i]) {
-			return TypeInvalid, c.errAt(arg.Position(),
-				"argument %d of %q expects %s, found %s", i+1, name, sig.Params[i], got)
-		}
 	}
-	// The callee may assign any mutable global, so nothing known about one
-	// survives a call.
-	c.invalidateGlobals()
+	// The callee may assign any mutable global, or run a closure that
+	// assigns a local, so nothing known about those survives a call.
+	c.invalidateCalls()
 	return sig.Result, nil
-}
-
-// builtinCall checks a call to a standard-library builtin. The console
-// functions are variadic and accept any printable value; a void argument is
-// rejected because there is nothing to print.
-func (c *checker) builtinCall(call *Call) (Type, error) {
-	name := call.Callee.Name
-	if builtinVariadic[name] && len(call.Args) == 0 {
-		return TypeInvalid, c.errAt(call.Pos, "%q expects at least one argument", name)
-	}
-	for i, arg := range call.Args {
-		got, err := c.expr(arg)
-		if err != nil {
-			return TypeInvalid, err
-		}
-		if got == TypeVoid {
-			return TypeInvalid, c.errAt(arg.Position(),
-				"argument %d of %q is void and cannot be printed", i+1, name)
-		}
-	}
-	return TypeVoid, nil
 }
 
 // alwaysReturns reports whether every path through a statement returns. It is
 // deliberately syntactic: `while (true)` without a return is still an error,
-// because proving otherwise needs constant propagation.
-func alwaysReturns(s Stmt) bool {
+// because proving otherwise needs constant propagation. The one semantic
+// input is a switch's exhaustiveness, which the checker has proved.
+func (c *checker) alwaysReturns(s Stmt) bool {
 	switch x := s.(type) {
 	case *Return:
 		return true
 	case *Block:
-		for _, inner := range x.Stmts {
-			if alwaysReturns(inner) {
-				return true
-			}
-		}
-		return false
+		return c.someStmt(x.Stmts, c.alwaysReturns)
 	case *If:
-		return x.Else != nil && alwaysReturns(x.Then) && alwaysReturns(x.Else)
+		return x.Else != nil && c.alwaysReturns(x.Then) && c.alwaysReturns(x.Else)
+	case *Switch:
+		return c.switchEnds(x, c.alwaysReturns)
 	default:
 		return false
 	}
@@ -1089,78 +1956,455 @@ func alwaysReturns(s Stmt) bool {
 
 // exits reports whether control never falls through a statement: it always
 // returns, breaks or continues. Narrowing after an `if` relies on it.
-func exits(s Stmt) bool {
+func (c *checker) exits(s Stmt) bool {
 	switch x := s.(type) {
 	case *Return, *Break, *Continue:
 		return true
 	case *Block:
-		for _, inner := range x.Stmts {
-			if exits(inner) {
-				return true
-			}
-		}
-		return false
+		return c.someStmt(x.Stmts, c.exits)
 	case *If:
-		return x.Else != nil && exits(x.Then) && exits(x.Else)
+		return x.Else != nil && c.exits(x.Then) && c.exits(x.Else)
+	case *Switch:
+		return c.switchEnds(x, c.exits)
 	default:
 		return false
 	}
 }
 
-// effectsOf collects the variable names a region assigns and whether it calls
-// a user function. Names are not resolved: a shadowing inner declaration
-// makes the result conservative, never wrong.
-func effectsOf(nodes ...Node) (names map[string]bool, calls bool) {
+func (c *checker) someStmt(stmts []Stmt, f func(Stmt) bool) bool {
+	for _, s := range stmts {
+		if f(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// nextStatement is the first statement that runs code; a nested function
+// declaration is hoisted, so it is never unreachable.
+func nextStatement(stmts []Stmt) Stmt {
+	for _, s := range stmts {
+		if _, hoisted := s.(*FuncStmt); !hoisted {
+			return s
+		}
+	}
+	return nil
+}
+
+// effectsOf collects the variable names a region assigns, closures written
+// in it included, and whether it may run user code. Names are not resolved:
+// a shadowing inner declaration makes the result conservative, never wrong.
+func (c *checker) effectsOf(nodes ...Node) (names map[string]bool, calls bool) {
 	names = map[string]bool{}
 	var walk func(n Node)
 	walk = func(n Node) {
 		switch x := n.(type) {
-		case nil:
 		case *Assign:
-			names[x.Target.Name] = true
-			walk(x.Value)
+			if id, ok := x.Target.(*Ident); ok {
+				names[id.Name] = true
+			}
+		case *Update:
+			if id, ok := x.Target.(*Ident); ok {
+				names[id.Name] = true
+			}
 		case *Call:
-			if _, isBuiltin := builtins[x.Callee.Name]; !isBuiltin {
-				calls = true
-			}
-			for _, a := range x.Args {
-				walk(a)
-			}
-		case *Unary:
-			walk(x.Operand)
-		case *Binary:
-			walk(x.Left)
-			walk(x.Right)
-		case *TemplateLit:
-			for _, e := range x.Exprs {
-				walk(e)
-			}
-		case *VarDecl:
-			walk(x.Value)
-		case *Block:
-			for _, s := range x.Stmts {
-				walk(s)
-			}
-		case *If:
-			walk(x.Cond)
-			walk(x.Then)
-			walk(x.Else)
-		case *While:
-			walk(x.Cond)
-			walk(x.Body)
-		case *For:
-			walk(x.Init)
-			walk(x.Cond)
-			walk(x.Post)
-			walk(x.Body)
-		case *Return:
-			walk(x.Value)
-		case *ExprStmt:
-			walk(x.Expr)
+			calls = calls || c.runsUserCode(x)
+		case *NewExpr:
+			calls = true
+		}
+		for _, ch := range children(n) {
+			walk(ch)
 		}
 	}
 	for _, n := range nodes {
 		walk(n)
 	}
 	return names, calls
+}
+
+// runsUserCode reports a call that may run a user function: anything but a
+// library function, a conversion or a library method that takes no
+// callback. Any name a class or interface declares as a method counts as
+// user code, and so does a name that is no library method at all (a
+// property holding a function).
+func (c *checker) runsUserCode(call *Call) bool {
+	switch callee := call.Callee.(type) {
+	case *Ident:
+		return !isGlobalName(callee.Name)
+	case *Member:
+		if id, ok := callee.Object.(*Ident); ok {
+			if _, isNS := namespaces[id.Name]; isNS {
+				return false
+			}
+		}
+		if c.userMethods[callee.Name] {
+			return true
+		}
+		if _, takesCallback := callbackMethods[callee.Name]; takesCallback {
+			return callee.Name != "sort" || len(call.Args) > 0
+		}
+		_, isStr := stringMethods[callee.Name]
+		_, isArr := arrayMethods[callee.Name]
+		return !isStr && !isArr && callee.Name != "toString" && callee.Name != "toFixed"
+	}
+	return true
+}
+
+// walkFuncs calls f for every function literal and nested declaration in
+// nodes, at any depth.
+func walkFuncs(f func(*FuncDecl), nodes ...Node) {
+	for _, n := range nodes {
+		switch x := n.(type) {
+		case *FuncLit:
+			f(x.Fn)
+		case *FuncStmt:
+			f(x.Fn)
+		}
+		walkFuncs(f, children(n)...)
+	}
+}
+
+// children lists a node's direct sub-nodes, the body of a function literal
+// or nested declaration included.
+func children(n Node) []Node {
+	var out []Node
+	add := func(ns ...Node) {
+		for _, c := range ns {
+			if c != nil {
+				out = append(out, c)
+			}
+		}
+	}
+	exprs := func(es []Expr) {
+		for _, e := range es {
+			add(e)
+		}
+	}
+	fnBody := func(fn *FuncDecl) {
+		if fn.Body != nil {
+			add(fn.Body)
+		}
+		if fn.ExprBody != nil {
+			add(fn.ExprBody)
+		}
+	}
+	switch x := n.(type) {
+	case *Assign:
+		add(x.Target, x.Value)
+	case *Update:
+		add(x.Target)
+	case *Call:
+		add(x.Callee)
+		exprs(x.Args)
+	case *Member:
+		add(x.Object)
+	case *Index:
+		add(x.Object, x.Index)
+	case *OptChain:
+		add(x.Inner)
+	case *FuncLit:
+		fnBody(x.Fn)
+	case *FuncStmt:
+		fnBody(x.Fn)
+	case *ArrayLit:
+		exprs(x.Elems)
+	case *Cond:
+		add(x.Cond, x.Then, x.Else)
+	case *Unary:
+		add(x.Operand)
+	case *Binary:
+		add(x.Left, x.Right)
+	case *TemplateLit:
+		exprs(x.Exprs)
+	case *VarDecl:
+		add(x.Value)
+	case *Block:
+		for _, s := range x.Stmts {
+			add(s)
+		}
+	case *If:
+		add(x.Cond, x.Then)
+		if x.Else != nil {
+			add(x.Else)
+		}
+	case *While:
+		add(x.Cond, x.Body)
+	case *For:
+		if x.Init != nil {
+			add(x.Init)
+		}
+		if x.Cond != nil {
+			add(x.Cond)
+		}
+		if x.Post != nil {
+			add(x.Post)
+		}
+		add(x.Body)
+	case *ForOf:
+		add(x.Iter, x.Body)
+	case *Return:
+		if x.Value != nil {
+			add(x.Value)
+		}
+	case *ExprStmt:
+		add(x.Expr)
+	case *Switch:
+		add(x.Disc)
+		for _, cl := range x.Cases {
+			add(cl)
+		}
+	case *Case:
+		if x.Test != nil {
+			add(x.Test)
+		}
+		for _, st := range x.Body {
+			add(st)
+		}
+	case *ObjectLit:
+		for _, p := range x.Props {
+			add(p.Value)
+		}
+	case *NewExpr:
+		exprs(x.Args)
+	case *AsExpr:
+		add(x.Expr)
+	case *InitField:
+		add(x.Assign)
+	}
+	return out
+}
+
+// flowType is the symbol's type at this point in the flow, after
+// narrowing. Inside a closure, a refinement made outside it holds only for a
+// variable nothing ever assigns, since the closure may run after any
+// assignment; inside a hoisted function, which may run before the code that
+// proved it, no outside refinement holds.
+func (c *checker) flowType(sym *symbol) Type {
+	trust := true
+	for cur := c.scope; cur != nil; cur = cur.parent {
+		if trust {
+			if t, ok := cur.narrowed[sym]; ok {
+				return t
+			}
+		}
+		if cur.parent != nil && cur.parent.fn != cur.fn && cur.fn != nil {
+			if sym.assigned || cur.fn.hoistedIn != nil {
+				trust = false
+			}
+		}
+	}
+	return sym.Type
+}
+
+// literalType is the type of a fully annotated function literal, known
+// before its body is checked, or TypeInvalid.
+func (c *checker) literalType(lit *FuncLit) Type {
+	fn := lit.Fn
+	if fn.Result == nil {
+		return TypeInvalid
+	}
+	params := make([]Type, len(fn.Params))
+	for i, p := range fn.Params {
+		if p.Type == nil {
+			return TypeInvalid
+		}
+		t, err := c.resolve(p.Type)
+		if err != nil {
+			return TypeInvalid
+		}
+		params[i] = t
+	}
+	result, err := c.resolve(fn.Result)
+	if err != nil {
+		return TypeInvalid
+	}
+	return FuncOf(params, result)
+}
+
+// funcLit checks an arrow or a function expression. ctx is the function
+// type the context expects, or TypeInvalid: it gives unannotated parameters
+// their types and guides the inferred return type.
+func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
+	fn := lit.Fn
+	if err := c.checkParamNames(fn); err != nil {
+		return TypeInvalid, err
+	}
+	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params))}
+	for i, p := range fn.Params {
+		switch {
+		case p.Type != nil:
+			t, err := c.resolve(p.Type)
+			if err != nil {
+				return TypeInvalid, err
+			}
+			sig.Params[i] = t
+		case ctx != TypeInvalid && i < len(ctx.Params()):
+			sig.Params[i] = ctx.Params()[i]
+		default:
+			return TypeInvalid, c.errAt(p.Pos, "parameter %q needs a type annotation; nothing gives it one here", p.Name)
+		}
+	}
+	hint := TypeInvalid
+	if ctx != TypeInvalid {
+		hint = ctx.Result()
+	}
+	infer := fn.Result == nil
+	if !infer {
+		t, err := c.resolve(fn.Result)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		sig.Result = t
+	}
+	idx := c.register(fn, sig)
+	if lit.SelfName {
+		pop := c.pushScope()
+		defer pop()
+		self := c.declare(lit, fn.Name, FuncOf(sig.Params, sig.Result), true)
+		self.initialized = false
+		c.info.SelfRefs[lit] = self
+	}
+	result, err := c.inside(fn, sig, nil, infer, hint)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	sig.Result = result
+	c.info.Sigs[idx] = sig
+	c.info.FuncValues[lit] = idx
+	return FuncOf(sig.Params, sig.Result), nil
+}
+
+// nested checks a function declaration hoisted to scope.
+func (c *checker) nested(fn *FuncDecl, hoistedIn *scope) error {
+	sig := c.info.Sigs[c.info.FuncOf[fn]]
+	_, err := c.inside(fn, sig, hoistedIn, false, TypeInvalid)
+	return err
+}
+
+// inside checks a nested function's body in a fresh frame whose scope sees
+// the enclosing one, and returns its (possibly inferred) result type.
+func (c *checker) inside(fn *FuncDecl, sig Signature, hoistedIn *scope, infer bool, hint Type) (Type, error) {
+	outerFn, outerScope := c.fn, c.scope
+	defer func() { c.fn, c.scope = outerFn, outerScope }()
+	c.fn = &fnState{decl: fn, parent: outerFn, result: sig.Result, infer: infer,
+		upIndex: map[*symbol]int{}, hoistedIn: hoistedIn, hint: hint}
+	c.scope = newScope(outerScope)
+	c.scope.fn = c.fn
+	if err := c.body(fn, sig); err != nil {
+		return TypeInvalid, err
+	}
+	result := c.fn.result
+	if infer && fn.Body != nil && !c.fn.inferred {
+		result = TypeVoid
+	}
+	// A context's return type wins when the body's fits it, so
+	// `(x: number) => x` serves where `(x: number) => number | null` is
+	// expected.
+	if infer && hint != TypeInvalid && assignable(result, hint) {
+		result = hint
+	}
+	return result, nil
+}
+
+// exprBody checks an arrow's expression body. Where the context expects
+// void, the value is evaluated and discarded, as in `xs.forEach(x =>
+// out.push(x))`.
+func (c *checker) exprBody(fn *FuncDecl) error {
+	want := c.fn.hint
+	if !c.fn.infer {
+		want = c.fn.result
+	}
+	got, err := c.expect(fn.ExprBody, want)
+	if err != nil {
+		return err
+	}
+	switch {
+	case c.fn.infer && c.fn.hint == TypeVoid:
+		got = TypeVoid
+	case !c.fn.infer:
+		if !assignable(got, c.fn.result) {
+			return c.errAt(fn.ExprBody.Position(),
+				"cannot return a value of type %s from %s of type %s", got, fnLabel(fn), c.fn.result)
+		}
+		return nil
+	}
+	c.fn.result, c.fn.inferred = got, true
+	return nil
+}
+
+// valueCall checks a call through a function-typed value, which compiles to
+// CALL_CLOSURE.
+func (c *checker) valueCall(call *Call) (Type, error) {
+	t, err := c.receiver(call.Callee, call.Optional, call.Pos, "calling it")
+	if err != nil {
+		return TypeInvalid, err
+	}
+	return c.callValue(call, t)
+}
+
+// callValue checks the arguments of a call through a value of type t.
+func (c *checker) callValue(call *Call, t Type) (Type, error) {
+	if !t.IsFunc() {
+		if id, ok := call.Callee.(*Ident); ok {
+			return TypeInvalid, c.errAt(id.Pos, "%q is a variable of type %s, not a function", id.Name, t)
+		}
+		return TypeInvalid, c.errAt(call.Pos, "a value of type %s cannot be called", t)
+	}
+	name := "the function"
+	switch callee := call.Callee.(type) {
+	case *Ident:
+		name = callee.Name
+	case *Member:
+		name = callee.Name
+	}
+	params := t.Params()
+	if len(call.Args) != len(params) {
+		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", name, len(params), len(call.Args))
+	}
+	for i, arg := range call.Args {
+		if err := c.argument(arg, params[i], i, name); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	c.invalidateCalls()
+	return t.Result(), nil
+}
+
+// receiver checks the object of a member access, an index or a call. With
+// optional (`?.`) the object must be nullable, codegen tests it for null,
+// and the rest of the chain sees its non-null type.
+func (c *checker) receiver(e Expr, optional bool, at Pos, op string) (Type, error) {
+	if !optional {
+		return c.value(e, op)
+	}
+	t, err := c.expr(e)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	// As with `=== null`, a variable declared nullable may be tested where
+	// the flow already knows the answer; the declared type is then used.
+	if id, ok := e.(*Ident); ok && !t.IsNullable() {
+		if sym, found := c.scope.lookup(id.Name); found && sym.Type.IsNullable() {
+			t = sym.Type
+		}
+	}
+	if t == TypeNull {
+		return TypeInvalid, c.errAt(at, "the left side of '?.' is always null here, so the chain never runs")
+	}
+	if !t.IsNullable() {
+		return TypeInvalid, c.errAt(at,
+			"the left side of '?.' has type %s, which is never null; use '.' instead", t)
+	}
+	c.info.OptTests[e] = true
+	return t.NonNull(), nil
+}
+
+// optChain types `a?.b...`: the chain's type made nullable, since a null at
+// any '?.' makes the whole chain null.
+func (c *checker) optChain(x *OptChain) (Type, error) {
+	t, err := c.expr(x.Inner)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	return t.OrNull(), nil
 }

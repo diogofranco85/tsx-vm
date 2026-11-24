@@ -14,17 +14,18 @@ Diagnostics are always `file:line:column: message`, in English.
 | `i32`      | 32-bit two's complement | Opt-in. Wraps on overflow. |
 | `i64`      | 64-bit two's complement | Opt-in. Wraps on overflow. |
 | `bigint`   | arbitrary precision     | Literals end in `n`. |
-| `string`   | immutable UTF-8         | Indexing yields a one-character `string`. |
+| `string`   | immutable UTF-8         | `.length`, indices and ordering count UTF-16 code units, like JS; `s[i]` is a one-unit `string`. |
 | `boolean`  | `true` / `false`        | The only type a condition accepts. |
 | `null`     | the single empty value  | There is no `undefined`. |
 | `void`     | absence of a value      | Only valid as a return type. |
 | `never`    | the empty type          | Result of exhaustive narrowing; no value has it. |
-| `T[]`      | heap array of `T`       | Also spelled `Array<T>`. |
+| `T[]`      | heap array of `T`       | Also spelled `Array<T>`. A reference type; invariant (§9). |
 | `[A, B]`   | tuple                   | Fixed length, positional types. |
-| `A \| B`   | union                   | Tagged at runtime only where needed (§4). |
+| `"a"`, `1`, `true` | literal type    | Its base type at runtime (§4). |
+| `A \| B`   | union                   | Untagged: each member keeps its own representation (§4). |
 | `interface`| structural object type  | Fixed shape; no runtime property addition. |
 | `class`    | nominal object type     | Identity by declaration, not by shape. |
-| `enum`     | named constants         | Backed by `i32` or `string`. |
+| `enum`     | named constants         | Backed by `number` or `string`, as in TS (§4). |
 | `(A) => B` | function type           | Closures capture by upvalue (§7). |
 | `Promise<T>`| pending or settled value| See spec/concurrency.md. |
 
@@ -53,35 +54,107 @@ promotion, no string coercion, no truthiness.
 if (xs.length)   // error: 'if' condition must be boolean, found number
 ```
 
-Conversions are explicit function calls, and the lossy ones say so:
+Conversions are explicit function calls, and the lossy ones say so. Each
+compiles to the opcodes or native listed (*implemented in stage 8*):
 
-| Call | Meaning |
-|------|---------|
-| `Number(x)` | `i32`/`i64`/`bigint` → `number`; may lose precision above 2^53 |
-| `Math.trunc(x)` | `number` → `number`, integral |
-| `i32(x)`, `i64(x)` | `number` → integer, **traps** if `x` is not integral or out of range |
-| `BigInt(x)` | integer or integral `number` → `bigint` |
-| `String(x)` | any printable type → `string` |
-| `x.toString()` | same, as a method |
+| Call | From | Emits |
+|------|------|-------|
+| `Number(x)` | `number` | nothing |
+| | `i32` / `i64` | `I32_TO_NUM` / `I64_TO_NUM` (may lose precision above 2^53) |
+| | `bigint` | `Number.fromBigInt` (nearest float64) |
+| | `string` | `Number.fromString` (JS rules; invalid gives `NaN`) |
+| `String(x)`, `x.toString()` | any primitive, nullable included | `TO_STR` (nothing for `string`) |
+| `BigInt(x)` | `number` / `i32` / `i64` | `TO_BIG`, **traps** on a non-integral number |
+| | `string` | `BigInt.fromString`, **traps** on invalid input |
+| `i32(x)` | `number` | `NUM_TO_I32`, **traps** if not integral or out of range |
+| | `i64` | `I64_TO_I32`, traps when out of range |
+| | `bigint` | `BIG_TO_I64` `I64_TO_I32`, traps when out of range |
+| `i64(x)` | `number` / `i32` / `bigint` | `NUM_TO_I64` / `I32_TO_I64` / `BIG_TO_I64` |
+| `x.toFixed(d?)` | `number` | `Number.toFixed` |
+| `Math.trunc(x)` | `number` | `number`, integral |
+
+Every other pairing is an error (`cannot convert boolean to number with
+Number()`). Except for `String`, the argument may not be nullable. Arrays
+have no `String(x)`; `xs.toString()` and `xs.join(sep?)` are explicit.
+
+`parseInt`, `parseFloat`, `isNaN` and `isFinite` exist as globals and as
+`Number.*`, but take the declared type only: `isNaN("x")` is an error, not a
+coercion.
 
 **Template strings are the one exception.** A `${x}` substitution accepts any
-primitive (`string`, `number`, `i32`, `i64`, `boolean`, `null`; `bigint` once it
-lands) and converts it with `TO_STR`, printing exactly as `console.log` does.
-The conversion is visible in the syntax, so it cannot surprise anyone the way
-`"n = " + 1` would. `void` is rejected; objects and arrays are rejected until
-`toString` exists.
+primitive (`string`, `number`, `i32`, `i64`, `bigint`, `boolean`, `null`, and
+their nullable forms) and converts it with `TO_STR`, printing like JS
+`String(x)` (a bigint without its `n`). `void` and arrays are rejected; the
+message suggests `.join(",")`.
 
 `i32(x)` traps instead of truncating silently: a silent truncation is the class
 of bug this language exists to prevent.
+
+### Ordering and bigint
+
+`<`, `<=`, `>`, `>=` apply to `number`, `i32`, `i64`, `bigint` and `string`,
+with both sides of the same type. Strings compare by UTF-16 code units, like
+JavaScript (not by UTF-8 bytes), through `LT_STR`; `>` is `SWAP LT_STR` and
+`>=` is `LT_STR NOT`, exact because strings have no NaN. `bigint` has every
+arithmetic operator including `**`, no unary `+` (as in JS, where `+1n`
+throws), and never mixes with `number`. Division truncates toward zero and
+`/ 0n` traps.
+
+## 2a. Arrays
+
+*Implemented in stage 8.*
+
+- `T[]` and `Array<T>` are the same type, nest (`number[][]`), and combine
+  with `null` both ways: `(string | null)[]` holds nullable elements,
+  `number[] | null` is a nullable array.
+- Arrays are references. `===` and `!==` compare identity (`EQ_REF`), and an
+  array may be compared with `null` directly.
+- Element types are **invariant**: `string[]` is not assignable to
+  `(string | null)[]`, since writing a null through the second alias would
+  break the first.
+- A literal infers its type from its elements, which must share one type;
+  a `null` element makes it `(T | null)[]` (`[1, null]` is
+  `(number | null)[]`). An empty literal needs a context:
+  `const xs = []` is an error, `let xs: number[] = []` is fine. A context
+  also lets `[1, 2]` initialize a `(number | null)[]`.
+- `a[i]` takes a `number` index. A fractional or out-of-range index
+  **traps**; there is no `undefined`. `.length` is a `number`.
+- Narrowing applies to variables, never to elements: after
+  `if (xs[0] !== null)`, `xs[0]` is still `T | null`, because another
+  reference to the same array may have written it. Copy the element into a
+  `const` to narrow it.
+- `a[i] op= v`, `a[i]++` and `++a[i]` evaluate `a` and `i` once.
+- `for (const x of xs)` walks the array by index and re-reads `.length` on
+  every iteration.
+- Methods follow JS, with the return types made honest: `pop`, `shift` and
+  `at` return `T | null`; `push`/`unshift` return the new length; `slice`,
+  `concat`, `reverse`, `fill`, `indexOf`, `lastIndexOf`, `includes`,
+  `join(sep?)`. `sort()` without a comparator works on `number[]` (numeric
+  order) and `string[]` (UTF-16 order). `map`, `filter`, `reduce`,
+  `forEach`, `find`, `findIndex`, `some`, `every`, `sort(cmp)` and the other
+  callback methods are in §7.
+
+String methods: `at` and `codePointAt` return `T | null`; `charAt`,
+`charCodeAt`, `indexOf`, `lastIndexOf`, `includes`, `startsWith`,
+`endsWith`, `slice`, `substring`, `toUpperCase`, `toLowerCase`, `trim`,
+`trimStart`, `trimEnd`, `repeat`, `padStart`, `padEnd`, `split` (returns
+`string[]`), `replace` and `replaceAll` (string patterns only) keep their JS
+signatures. Optional parameters are omitted arguments, never `undefined`.
 
 ## 3. `null`, and nothing else
 
 *Implemented in stage 4:* `T | null` for every primitive `T`, `type` aliases,
 narrowing by `=== null` / `!== null` (also through `!`, `&&`, `||` and early
-exits), `??` and `??=`. General unions and literal types arrive with stage 9.
+exits), `??` and `??=`. General unions and literal types are in §4.
 A narrowing is dropped when the variable is assigned, at the head of a loop
 whose body assigns it, and, for mutable globals, at every call to a user
 function, since the callee may assign it.
+
+*Optional chaining (stage 9a):* `a?.b`, `a?.m(x)`, `a?.[i]` and `f?.(x)`
+need a nullable receiver (on any other type `?.` is an error that says so).
+A null short-circuits the whole chain, as in TS: `a?.b.c` reads `.c` only
+when `a` is not null. The chain's type is `T | null`, or `T` when `T` is
+already nullable; a chain ending in a void call is a statement-only `void`.
 
 There is no `undefined`. A type is nullable only if it says so:
 
@@ -89,7 +162,7 @@ There is no `undefined`. A type is nullable only if it says so:
 let a: string = null          // error: cannot assign null to string
 let b: string | null = null   // ok
 b.length                      // error: 'b' is possibly null
-b?.length                     // ok: string | null  (null short-circuits)
+b?.length                     // ok: number | null  (null short-circuits)
 (b ?? "").length              // ok: string
 if (b !== null) { b.length }  // ok: narrowed to string inside the branch
 ```
@@ -107,25 +180,85 @@ Consequences of having no `undefined`:
 
 ## 4. Unions and narrowing
 
-A union value carries a tag only when its members need distinguishing at
-runtime. `string | null` needs one bit; `A | B` over two classes uses the
-object's existing class pointer, so it costs nothing extra.
+*Implemented in stage 9c.*
 
-Narrowing is flow-sensitive and happens in these positions:
+**Literal types.** `"a"`, `-1`, `2.5`, `true` and `false` are types, usually
+in a union: `type State = "idle" | "running" | "done"`. A literal type is
+assignable to its base (`"a"` to `string`), never the reverse: assigning a
+`string` to a `"a" | "b"` is an error. A literal expression takes its
+literal type only where the context lists it (an annotation, a parameter,
+a return type, a `case`, the other side of `===`); otherwise it is its base,
+so `const x = 5` is `number`. An operator sees a literal type as its base:
+`k + "!"` is a string, and `x++` on a `0 | 1` is refused, since it could
+leave the type.
+
+**Unions.** `A | B` may combine any types but `void`: primitives, literals,
+arrays, functions, object types and classes, plus `null`. A union is
+flattened, deduplicated and printed in a fixed order; a literal next to its
+base is absorbed (`"a" | string` is `string`). A union may not mix `number`
+with `i32` or `i64`: typeof calls all three "number", so nothing could
+narrow them (`union type 'number | i32' is not supported`). A union value
+carries no tag: each member keeps its own runtime representation, which
+already tells the members apart (spec/bytecode.md, "Execution model").
+
+A union has no operators and no members until narrowed: `x + 1` on a
+`number | string` is `operator '+' cannot be applied to the union number |
+string; narrow it first`. The exceptions are `===`/`!==` between members
+of one primitive base (a literal union with a literal, say), identity
+between references, printing (`console.log`, and `${x}` or `String(x)` on
+a union of primitives), and reading a property every member of a union of
+objects has, typed as the union of the members' property types.
+
+**Narrowing** is flow-sensitive, of plain variables only, and happens in
+these positions:
 
 | Form | Narrows |
 |------|---------|
 | `x !== null`, `x === null` | removes or selects `null` |
-| `x === "a"` where `x: "a" \| "b"` | literal types |
-| `x instanceof C` | class types *[stage 9]* |
-| `switch` on a literal union | each case, plus exhaustiveness |
+| `typeof x === "string"` (and `!==`) | the members typeof gives that kind: `"string"`, `"number"`, `"bigint"`, `"boolean"`, `"object"` (arrays, objects and `null`), `"function"` |
+| `x === "a"` where `x: "a" \| "b"` | literal types, enum members |
+| `x instanceof C` | class types, also inside a mixed union |
+| `d.kind === "circle"` | the variable `d`, to the members whose literal-typed `kind` may equal it |
+| `switch (x)`, `switch (d.kind)` | each clause, as `===` would |
 | `if (...) return;` | the code after it |
-| `d.kind === "circle"` | discriminated unions, by a literal-typed field |
 
-A `switch` over a union that covers every member needs no `default`; the
-checker proves exhaustiveness and gives the scrutinee type `never` afterwards.
-A missing case is an error that lists what is missing, which is the whole point
-of having `never`.
+`!`, `&&`, `||` and `?:` compose them. A narrowing is dropped when the
+variable is assigned, at the head of a loop whose body assigns it, and,
+for mutable globals, at every call. A discriminant narrows the *variable*
+`d`, which is sound; `d.kind` itself, a property, is never narrowed.
+
+**`switch`** works on a number, string, boolean, enum or literal union (or
+`d.kind`), with `case` fallthrough, `break` and `default` as in JS. A
+`default` must be the last clause. Each clause is narrowed to the values
+that select it; a clause reached by falling through gets the union of the
+narrowings of the clauses that fall into it, unless one of their bodies may
+assign the variable, or one of their cases is not a constant. A case that
+can never match (`case "c"` on `"a" | "b"`, or a duplicate) is an error.
+
+**Exhaustiveness.** A switch over a finite type (a literal union, an enum,
+a boolean, or a discriminated union whose discriminants are literals)
+whose cases cover every member is exhaustive: it needs no `default`, code
+after it whose every clause returns is `unreachable code`, and a function
+ending in it returns on every path. A missing case is an error only when
+the code relies on exhaustiveness: a non-void function falling off the end
+(`switch is not exhaustive: missing "square"`), or a `never` check.
+
+**`never`** is the empty type, assignable to everything. A variable has it
+where it can have no value left: in the `default` of an exhaustive switch,
+or after a switch whose clauses all return. The classic check
+`const _exhaustive: never = s` compiles exactly when nothing is left; if a
+switch missed members it says which (`switch is not exhaustive: missing
+"square", "tri"`). A function returning `never` needs `throw` (stage 10).
+
+**`enum`.** `enum E { A, B = 5, C }` counts from 0 or from the member
+before; `enum C { R = "r" }` has string values, and a member after a string
+one needs its own initializer. Initializers are literals. `const enum` is
+the same. `E.A` is a constant whose type is that member; the enum's type is
+the union of its members, nominal per enum (`0` is not an `E`, and another
+enum's members are not either). At runtime a member is its value, a
+`number` or a `string`, and console.log prints that value, as in TS.
+`let d = E.A` infers `E`. There is no reverse mapping: `E[0]` is an error,
+and `E` is not a value.
 
 ## 5. Inference
 
@@ -136,22 +269,44 @@ boundaries.
 const x = 5             // number   (not the literal type 5)
 const s = "hi"          // string
 const xs = [1, 2, 3]    // number[]
-const t = [1, "a"]      // (number | string)[]  — a tuple needs an annotation
+const t = [1, "a"]      // error: elements must share one type; annotate (number | string)[]
+const e = []            // error: cannot infer the element type of an empty array
+const m = [1, null]     // (number | null)[]
 let n = null            // error: cannot infer a type from null alone
 ```
 
 What is **always** annotated, by design:
 
-- function parameters;
-- function return types;
+- the parameters and return type of a `function` declaration or expression;
 - class fields without an initializer.
 
 Inferring return types requires analysing a whole function before checking its
 callers, which breaks mutual recursion and makes error messages point at the
 wrong place. Writing the return type is cheap and documents intent.
 
-Literal types arise only from an explicit annotation (`const k: "a" = "a"`) or
-from a union of literals, so a plain `const` stays widened and assignable.
+**Arrow functions** are the exception, because they are checked where they
+are written (*stage 9a*):
+
+- An arrow's parameter types come from the function type the context expects
+  (*contextual typing*): `xs.map(x => x * 2)`,
+  `const f: (n: number) => number = n => n + 1`. An annotation wins over the
+  context. With no context, every parameter must be annotated:
+  `parameter "x" needs a type annotation; nothing gives it one here`.
+- An arrow's return type is inferred from its body, unless annotated
+  (`(x: number): string => ...`). An expression body gives the expression's
+  type. A block body gives the common type of its `return`s (they must
+  agree, except that a `null` makes the result `T | null`), or `void` if it
+  has none; a disagreement is an error asking for an annotation. When the
+  context expects `R` and the inferred type is assignable to `R`, the arrow
+  has type `... => R`, so `x => x` serves where `(x: number) => number | null`
+  is expected. Where the context expects `void`, an expression body's value is
+  discarded: `xs.forEach(x => out.push(x))`.
+- A callback may declare fewer parameters than the caller passes, as in JS
+  (`xs.map(x => ...)` ignores the index and the array). This is a property of
+  the callback methods, not general assignability, which stays exact (§7).
+
+Literal types arise only from a context that lists them (§4), so a plain
+`const` stays widened and assignable; an enum member widens to its enum.
 
 ## 6. Generics: monomorphization
 
@@ -183,10 +338,50 @@ always sees the whole program.
 ## 7. Functions and closures
 
 A function value is a pair of (code pointer, captured environment).
+*Implemented in stage 9a*, except `this`.
 
-- Captured variables become **upvalues**: a `let` that is captured and mutated
-  is boxed into a heap cell shared by every closure over it; a `const` or an
-  unmutated `let` is copied by value.
+- Function types are written `(a: number, b: string) => boolean`; the names
+  are documentation. They nest, combine with `null` (`((x: number) => number)
+  | null`) and form arrays (`((x: number) => number)[]`), which needs the
+  parentheses. The return type extends as far as a type can, as in TS:
+  `() => number | null` returns a nullable number.
+- Function values are arrow functions, `function` expressions (a named one
+  sees its own name), nested `function` declarations and top-level functions
+  named as values (`xs.map(double)`). A nested declaration is hoisted to the
+  start of its block, so siblings can call each other.
+- Captured variables become **upvalues**. A `let` or parameter that is
+  captured and assigned anywhere (inside or outside a closure) lives in a heap
+  cell shared by the frame and every closure over it; a `const`, or a `let`
+  that is never assigned, is copied by value. A hoisted function, and a
+  function literal that calls itself through the name being declared, also
+  captures through a cell, since the closure exists before the variable holds
+  its value.
+- A `for (let ...)` loop gives each iteration a fresh binding, as in JS: a
+  closure made in one iteration keeps that iteration's value. The same holds
+  for `for...of` and for every block.
+- A direct call of a top-level function compiles to `CALL`; any other call of
+  a function-typed value (a variable, an element, a call result) to
+  `CALL_CLOSURE`. The argument count and types are checked against the
+  function type. `f?.(x)` calls a nullable function.
+- `===` and `!==` compare function values by identity. A function value is not
+  printable by `${}`, `String()` or `toString()`; `console.log` shows it as
+  Node does, `[Function: name]` or `[Function (anonymous)]`.
+- Narrowing and closures: a refinement made outside a closure holds inside it
+  only for a variable nothing ever assigns, since the closure may run after any
+  assignment; inside a hoisted function no outside refinement holds. A call to
+  a closure, like a call to any user function, drops the refinements of every
+  variable some closure assigns and of every mutable global.
+- `map`, `filter`, `forEach`, `find`, `findIndex`, `findLast`,
+  `findLastIndex`, `some`, `every`, `reduce`, `reduceRight`, `flatMap` and
+  `sort(cmp)` take callbacks of `(value)`, `(value, index)` or
+  `(value, index, array)` (`(acc, value, index, array)` for the reduces,
+  `(a, b)` returning `number` for sort). `find` and `findLast` return
+  `T | null`; the predicates must return `boolean`, since there is no
+  truthiness. `reduce` without an initial value traps on an empty array
+  (`reduce of an empty array with no initial value`); its accumulator type is
+  the initial value's type, or the element type. `sort(cmp)` is in place,
+  stable and O(n log n). Like JavaScript, the loops never visit indices
+  appended during the call.
 - Arrow functions and `function` expressions differ only in syntax. There is no
   dynamic `this`: inside a method `this` is a typed, immutable parameter, so
   `self = this` and `.bind()` have no reason to exist.
@@ -197,19 +392,90 @@ A function value is a pair of (code pointer, captured environment).
 
 ## 8. Classes and interfaces
 
+*Implemented in stage 9b*, except getters and setters, which are refused
+(`getters and setters are not supported yet; use a method`).
+
 - `class` is **nominal**: two classes with identical fields are different
-  types. `interface` is **structural**: anything with the right shape conforms.
-- Single inheritance, multiple interface implementation.
-- An object's shape is fixed at `new`. There is no property addition or
-  deletion, which is what lets a field access compile to a constant offset
-  (`GET_FIELD`) instead of a hash lookup.
+  types. `interface`, an object type literal `{ x: number; m(): void }` and
+  `type P = { ... }` are **structural**: anything with the right members
+  conforms (§9).
+- Single inheritance, multiple interface implementation. `implements I` is
+  checked structurally against the class's public members. An interface may
+  `extend` interfaces.
+- An object's shape is fixed at `new` or at the literal. There is no property
+  addition or deletion, which is what lets a field access compile to a
+  constant offset (`GET_FIELD`) instead of a hash lookup. Through a
+  structural type the access goes through a per-(shape, view) table resolved
+  when the program loads, still constant time (spec/bytecode.md, "Why
+  views").
+- **Object literals.** `{ x: 1, y }` (shorthand included) infers an anonymous
+  object type from its entries, or is checked against the type the context
+  expects. Against an expected type an unknown property is an error (`object
+  literal may only specify known properties`), and so is a missing required
+  one, as in TS. An optional property `p?: T` has type `T | null` and may be
+  omitted, which stores `null`. A method member of an interface is given in
+  a literal as a property holding a function (`{ greet: n => "hi " + n }`);
+  method syntax inside a literal is refused. A literal never has a class
+  type: classes are nominal, so use `new`.
+- **Members.** `o.x` reads, `o.x = v`, `o.x op= v` and `o.x++` write, with
+  `o` evaluated once. `?.` works on nullable objects. A property is never
+  narrowed: after `if (o.x !== null)`, `o.x` is still `T | null`, since an
+  alias may write it; copy it into a `const`. A union of classes has no
+  members until narrowed with `instanceof`.
+- **Fields** have a type, an initializer or both. An unannotated field takes
+  its type from a literal or `new C(...)` initializer; anything else needs
+  the annotation. `field?: T` is `T | null` and starts as null. Parameter
+  properties (`constructor(private x: number)`) are fields. Field
+  initializers see `this` and the module scope, not the constructor's
+  parameters, and run right after `super(...)`, in field order.
+- **Constructors.** A derived class's constructor must start with
+  `super(...)`; a missing constructor is synthesized, passing its arguments
+  to the base constructor. `new C(args)` checks the arguments against the
+  constructor.
+- **Definite assignment.** A field without an initializer must be assigned
+  by a top-level `this.x = v` statement of the constructor before `this` is
+  used and before any `return`: reading it first is
+  `field 'x' is read before it is assigned`, and finishing without it is
+  `field 'x' has no initializer and is not definitely assigned in the
+  constructor`. Until every field is assigned, `this` may only appear as
+  `this.x` on an assigned field; using it any other way (a method call, a
+  closure, passing it along) is an error. It is also an error once a
+  subclass adds fields of its own, since those are assigned only after this
+  constructor returns. This is stricter than TS, which lets `this` escape.
+- **`this`** is a typed, immutable parameter of every method and of the
+  constructor; it does not exist outside a class or in a static method.
+  `super.m()` calls the base class's method directly; `super.x` is an
+  error (use `this.x`).
+- **Methods as values.** `obj.m` used as a value is a closure bound to
+  `obj`, evaluated once: `xs.map(p.format)` works and keeps `this`. There is
+  no dynamic `this`, ever, so `.bind()` has no reason to exist.
 - `private` and `protected` are enforced by the checker and have no runtime
-  representation.
-- `readonly` is enforced at every assignment site.
-- Methods are dispatched through a vtable (`INVOKE_VIRTUAL`); a method on a
-  `final`-shaped receiver is devirtualized to a direct `CALL`.
+  representation. A `protected` member is reachable only through an
+  instance of the accessing class or a subclass of it, as in TS.
+- `readonly` is enforced at every assignment site; the declaring class's
+  constructor may assign it through `this`.
+- **Statics.** `static x = v` is a module global named `C.x`, initialized
+  where the class is declared; `static m()` is a function. Both are reached
+  as `C.x` and `C.m()`. A static field needs an initializer.
+- **Overriding** keeps the method's exact type and visibility. Methods are
+  dispatched through a vtable (`INVOKE_VIRTUAL`); a method no subclass
+  overrides is devirtualized to a direct `CALL`.
 - An `abstract` class cannot be instantiated, and a concrete subclass must
-  implement every abstract member.
+  implement every abstract method.
+- **`instanceof C`** tests the class chain (`IS_TYPE`) and narrows the
+  variable on its left: to `C`, or to the members of a class union that are
+  `C` or extend it; the false branch removes them from a union. Like every
+  narrowing it is dropped when the variable is assigned. `x as C` is a
+  checked downcast (`CAST`, which traps on a wrong class) or a free upcast;
+  anything else is an error.
+- **Unions of classes** `A | B` come from an annotation or from an array
+  literal or `?:` mixing instances. General unions are in §4.
+- **Printing.** console.log prints `{ x: 1, y: 'a' }` and
+  `Point { x: 1, y: 2 }`, nested, with `[Circular]` for a cycle. A template
+  or `String(o)` calls `o.toString()` when the object's type declares
+  `toString(): string`, and is an error otherwise.
+- **Equality.** `===` on objects is identity (`EQ_REF`), between any two
+  object types where one is assignable to the other.
 
 ## 9. Assignability
 
@@ -217,8 +483,16 @@ A function value is a pair of (code pointer, captured environment).
 
 1. `S` and `D` are the same type; or
 2. `D` is a union and `S` is assignable to some member; or
-3. `S` is a class and `D` is a base class or an implemented interface; or
-4. `S` is an object type whose members structurally satisfy interface `D`; or
+3. `S` is a class and `D` is the same class or a base class; or
+4. `S` is a class or an object type and `D` is structural, and every member
+   of `D` exists in `S` (public members only, for a class) where: a mutable
+   property has an equivalent type and is not readonly in `S` (writes
+   through either type must be valid for both); a readonly property's type
+   is assignable; a method is a method or a function property of an
+   equivalent type; an optional member `p?: T` is present with type
+   `T | null` (an object type without `p` does not satisfy it, unlike TS,
+   so that every view of one object agrees on its members). Recursive
+   interfaces are checked coinductively; or
 5. `S` is a literal type and `D` is its base (`"a"` → `string`); or
 6. `S` is `never`.
 
@@ -238,7 +512,9 @@ when nothing throws.
 Checked statically:
 
 - every path of a non-`void` function returns;
-- a `switch` over a union is exhaustive or has a `default`;
+- a `switch` a function relies on (it ends the function, or a `never`
+  check follows it) covers every member of its finite type, or has a
+  `default`; the error lists the missing members;
 - no code is unreachable after `return`, `throw`, `break` or `continue`;
 - `break`/`continue` appear inside a loop (`break` also inside `switch`).
 
@@ -250,11 +526,12 @@ Checked statically:
 | `unknown` | needs runtime type tests | a tagged union |
 | `undefined` | two empty values is one too many | `null` |
 | `==` / `!=` | coercion | `===` / `!==` |
-| `typeof` | types are erased by design | a discriminant field |
+| `typeof` as a value | types are static | `typeof x === "string"`, allowed only as a narrowing comparison (§4) |
 | truthiness | `if (0)` is a bug magnet | an explicit comparison |
 | prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
+| getters and setters | deferred: the type table has no accessor slots yet | methods |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |
 | decorators | needs runtime metadata | plain functions |

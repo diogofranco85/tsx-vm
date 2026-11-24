@@ -1,0 +1,8 @@
+// bigint.d.tsv — declarations for the bigint natives.
+//
+// BigInt(x) for a number, i32 or i64 is the TO_BIG opcode; only the string
+// form is a native.
+
+declare namespace BigInt {
+  native "BigInt.fromString" function fromString(s: string): bigint;   // traps on invalid text
+}

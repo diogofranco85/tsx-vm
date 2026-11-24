@@ -1,0 +1,449 @@
+package compiler
+
+// Classes, interfaces, object types and object literals (stage 9b).
+
+// atModifier reports a contextual modifier keyword that a name follows, so
+// `private x` is a modifier but a member called `private` is not.
+func (p *parser) atModifier(words ...string) bool {
+	t, next := p.peek(), p.toks[p.i+1]
+	if t.Kind != TokIdent || next.Kind != TokIdent && next.Kind != PuncLBracket && !isNameToken(next) {
+		return false
+	}
+	for _, w := range words {
+		if t.Str == w {
+			return true
+		}
+	}
+	return false
+}
+
+// isNameToken reports a token usable as a property name: an identifier or
+// any keyword, as in TypeScript (`o.new`, `{ class: 1 }`).
+func isNameToken(t Token) bool {
+	if t.Kind == TokIdent {
+		return true
+	}
+	_, isKw := kindNames[t.Kind]
+	return isKw && t.Kind >= KwLet && t.Kind <= KwInstanceof
+}
+
+// propName consumes a property name.
+func (p *parser) propName() (Token, error) {
+	t := p.peek()
+	if isNameToken(t) {
+		p.advance()
+		if t.Kind != TokIdent {
+			t.Str = t.Text
+		}
+		return t, nil
+	}
+	return Token{}, p.errorAt(t, "expected a property name, found %s", describe(t))
+}
+
+// atClass recognizes `class` and `abstract class`.
+func (p *parser) atClass() bool {
+	t := p.peek()
+	return t.Kind == KwClass || (t.Kind == TokIdent && t.Str == "abstract" && p.toks[p.i+1].Kind == KwClass)
+}
+
+// typeRefs parses `A, B, C` after `extends` or `implements`.
+func (p *parser) typeRefs() ([]*TypeNode, error) {
+	var out []*TypeNode
+	for {
+		name, err := p.expect(TokIdent)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &TypeNode{Pos: posOf(name), Name: name.Str})
+		if !p.accept(PuncComma) {
+			return out, nil
+		}
+	}
+}
+
+func (p *parser) interfaceDecl() (*InterfaceDecl, error) {
+	kw := p.advance()
+	name, err := p.expect(TokIdent)
+	if err != nil {
+		return nil, err
+	}
+	d := &InterfaceDecl{Pos: posOf(kw), Name: name.Str, NamePos: posOf(name)}
+	if p.accept(KwExtends) {
+		if d.Extends, err = p.typeRefs(); err != nil {
+			return nil, err
+		}
+	}
+	if !p.at(PuncLBrace) {
+		return nil, p.errorAt(p.peek(), "expected '{' to open the interface body, found %s", describe(p.peek()))
+	}
+	d.Props, err = p.typeMembers()
+	return d, err
+}
+
+// typeMembers parses `{ member; member }`: `[readonly] name[?]: T` or
+// `name(params): T`, separated by ';', ',' or a line break.
+func (p *parser) typeMembers() ([]*PropSig, error) {
+	p.advance() // '{'
+	var out []*PropSig
+	for !p.accept(PuncRBrace) {
+		sig := &PropSig{}
+		if p.atModifier("readonly") {
+			p.advance()
+			sig.Readonly = true
+		}
+		name, err := p.keyName()
+		if err != nil {
+			return nil, err
+		}
+		sig.Pos, sig.Name = posOf(name), name.Str
+		if p.at(PuncLParen) {
+			if sig.Readonly {
+				return nil, p.errorAt(name, "a method cannot be 'readonly'")
+			}
+			open := p.advance()
+			params, err := p.params(true)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(PuncColon); err != nil {
+				return nil, err
+			}
+			result, err := p.typeAnnotation()
+			if err != nil {
+				return nil, err
+			}
+			fnType := &TypeNode{Pos: posOf(open), IsFunc: true, Result: result}
+			for _, prm := range params {
+				fnType.Params = append(fnType.Params, prm.Type)
+			}
+			sig.Type, sig.Method = fnType, true
+		} else {
+			sig.Optional = p.accept(PuncQuestion)
+			if _, err := p.expect(PuncColon); err != nil {
+				return nil, err
+			}
+			if sig.Type, err = p.typeAnnotation(); err != nil {
+				return nil, err
+			}
+			if sig.Type.isVoid() {
+				return nil, p.errorAt(name, "property %s cannot have type 'void'", strQuote(name.Str))
+			}
+		}
+		out = append(out, sig)
+		if !p.accept(PuncSemi) && !p.accept(PuncComma) && !p.at(PuncRBrace) && !p.peek().NewlineBefore {
+			return nil, p.errorAt(p.peek(), "expected ';' or '}' after a member, found %s", describe(p.peek()))
+		}
+	}
+	return out, nil
+}
+
+func (p *parser) classDecl() (*ClassDecl, error) {
+	d := &ClassDecl{Pos: posOf(p.peek())}
+	if p.peek().Kind == TokIdent {
+		p.advance() // 'abstract'
+		d.Abstract = true
+	}
+	p.advance() // 'class'
+	name, err := p.expect(TokIdent)
+	if err != nil {
+		return nil, err
+	}
+	d.Name, d.NamePos = name.Str, posOf(name)
+	if p.accept(KwExtends) {
+		base, err := p.expect(TokIdent)
+		if err != nil {
+			return nil, err
+		}
+		d.Extends = &TypeNode{Pos: posOf(base), Name: base.Str}
+	}
+	if t := p.peek(); t.Kind == TokIdent && t.Str == "implements" {
+		p.advance()
+		if d.Implements, err = p.typeRefs(); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := p.expect(PuncLBrace); err != nil {
+		return nil, err
+	}
+	for !p.accept(PuncRBrace) {
+		if p.at(TokEOF) {
+			return nil, p.errorAt(p.peek(), "unterminated class body, missing '}'")
+		}
+		if p.accept(PuncSemi) {
+			continue
+		}
+		if err := p.classMember(d); err != nil {
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+// classMember parses one field, method or constructor into d.
+func (p *parser) classMember(d *ClassDecl) error {
+	start := p.peek()
+	m := &ClassMember{Pos: posOf(start)}
+	for p.atModifier("static", "public", "private", "protected", "abstract", "readonly", "get", "set") {
+		t := p.advance()
+		switch t.Str {
+		case "static":
+			m.Static = true
+		case "abstract":
+			m.Abstract = true
+		case "readonly":
+			m.Readonly = true
+		case "get", "set":
+			return p.errorAt(t, "getters and setters are not supported yet; use a method")
+		case "public":
+		default:
+			m.Access = t.Str
+		}
+	}
+	name, err := p.propName()
+	if err != nil {
+		return err
+	}
+	m.Name, m.NamePos = name.Str, posOf(name)
+
+	if name.Kind == TokIdent && name.Str == "constructor" && p.at(PuncLParen) {
+		if m.Static || m.Abstract || m.Readonly || m.Access != "" {
+			return p.errorAt(start, "a constructor takes no modifiers")
+		}
+		if d.Ctor != nil {
+			return p.errorAt(name, "a class may have only one constructor")
+		}
+		p.advance()
+		params, err := p.paramList(true, true)
+		if err != nil {
+			return err
+		}
+		ctor := &FuncDecl{Pos: posOf(name), Name: "constructor", NamePos: posOf(name), Params: params,
+			Result: &TypeNode{Pos: posOf(name), Name: "void"}, Method: true}
+		if !p.at(PuncLBrace) {
+			return p.errorAt(p.peek(), "expected '{' to open the constructor body, found %s", describe(p.peek()))
+		}
+		if ctor.Body, err = p.block(); err != nil {
+			return err
+		}
+		d.Ctor = ctor
+		return nil
+	}
+
+	if p.at(PuncLParen) {
+		return p.method(d, m, name)
+	}
+	if m.Abstract {
+		return p.errorAt(start, "a field cannot be 'abstract'")
+	}
+	m.Optional = p.accept(PuncQuestion)
+	if p.accept(PuncColon) {
+		if m.Type, err = p.typeAnnotation(); err != nil {
+			return err
+		}
+		if m.Type.isVoid() {
+			return p.errorAt(name, "field %s cannot have type 'void'", strQuote(name.Str))
+		}
+	}
+	if p.accept(PuncAssign) {
+		if m.Value, err = p.expression(); err != nil {
+			return err
+		}
+		nameLiteral(m.Value, m.Name)
+	}
+	if m.Type == nil && m.Value == nil {
+		return p.errorAt(name, "field %s needs a type annotation or an initializer", strQuote(name.Str))
+	}
+	d.Members = append(d.Members, m)
+	return p.endStmt()
+}
+
+// method parses `name(params): T { body }`, or `name(params): T;` when
+// abstract.
+func (p *parser) method(d *ClassDecl, m *ClassMember, name Token) error {
+	if m.Readonly {
+		return p.errorAt(name, "a method cannot be 'readonly'")
+	}
+	p.advance() // '('
+	params, err := p.params(true)
+	if err != nil {
+		return err
+	}
+	if _, err := p.expect(PuncColon); err != nil {
+		return err
+	}
+	result, err := p.typeAnnotation()
+	if err != nil {
+		return err
+	}
+	fn := &FuncDecl{Pos: posOf(name), Name: name.Str, NamePos: posOf(name), Params: params, Result: result,
+		Method: !m.Static}
+	if m.Abstract {
+		if p.at(PuncLBrace) {
+			return p.errorAt(name, "abstract method %s cannot have a body", strQuote(name.Str))
+		}
+		if err := p.endStmt(); err != nil {
+			return err
+		}
+	} else {
+		if !p.at(PuncLBrace) {
+			return p.errorAt(p.peek(), "expected '{' to open the method body, found %s", describe(p.peek()))
+		}
+		if fn.Body, err = p.block(); err != nil {
+			return err
+		}
+	}
+	m.Fn = fn
+	d.Members = append(d.Members, m)
+	return nil
+}
+
+// newExpr parses `new C(args)`.
+func (p *parser) newExpr() (Expr, error) {
+	kw := p.advance()
+	name, err := p.expect(TokIdent)
+	if err != nil {
+		return nil, err
+	}
+	if !p.at(PuncLParen) {
+		return nil, p.errorAt(p.peek(), "expected '(' after 'new %s', found %s", name.Str, describe(p.peek()))
+	}
+	p.advance()
+	args, err := p.list(PuncRParen)
+	if err != nil {
+		return nil, err
+	}
+	return &NewExpr{Pos: posOf(kw), Class: name.Str, ClassPos: posOf(name), Args: args}, nil
+}
+
+// keyName consumes a property name in a literal or a type: a name, or a
+// string literal (`{ "a b": 1 }`).
+func (p *parser) keyName() (Token, error) {
+	if p.at(TokString) {
+		return p.advance(), nil
+	}
+	return p.propName()
+}
+
+// objectLit parses `{ a: 1, b, }`.
+func (p *parser) objectLit() (Expr, error) {
+	open := p.advance()
+	lit := &ObjectLit{Pos: posOf(open)}
+	for !p.accept(PuncRBrace) {
+		if p.at(TokEOF) {
+			return nil, newError(p.file, open.Line, open.Col, "unterminated object literal, missing '}'")
+		}
+		name, err := p.keyName()
+		if err != nil {
+			return nil, err
+		}
+		prop := ObjProp{Name: name.Str, NamePos: posOf(name)}
+		switch {
+		case p.accept(PuncColon):
+			if prop.Value, err = p.expression(); err != nil {
+				return nil, err
+			}
+			nameLiteral(prop.Value, prop.Name)
+		case p.at(PuncLParen):
+			return nil, p.errorAt(p.peek(), "methods in object literals are not supported; use an arrow function property")
+		case name.Kind == TokIdent:
+			prop.Value = &Ident{Pos: posOf(name), Name: name.Str}
+		default:
+			return nil, p.errorAt(p.peek(), "expected ':' after property %s, found %s", strQuote(name.Str), describe(p.peek()))
+		}
+		lit.Props = append(lit.Props, prop)
+		if !p.accept(PuncComma) && !p.at(PuncRBrace) {
+			return nil, p.errorAt(p.peek(), "expected ',' or '}' in the object literal, found %s", describe(p.peek()))
+		}
+	}
+	return lit, nil
+}
+
+// atEnum recognizes `enum` and `const enum`.
+func (p *parser) atEnum() bool {
+	return p.at(KwEnum) || (p.at(KwConst) && p.toks[p.i+1].Kind == KwEnum)
+}
+
+// enumDecl parses `[const] enum Name { A, B = expr, }`.
+func (p *parser) enumDecl() (*EnumDecl, error) {
+	start := p.peek()
+	d := &EnumDecl{Pos: posOf(start), Const: p.accept(KwConst)}
+	p.advance() // 'enum'
+	name, err := p.expect(TokIdent)
+	if err != nil {
+		return nil, err
+	}
+	d.Name, d.NamePos = name.Str, posOf(name)
+	if _, err := p.expect(PuncLBrace); err != nil {
+		return nil, err
+	}
+	for !p.at(PuncRBrace) {
+		t := p.peek()
+		var mname Token
+		if t.Kind == TokString {
+			mname = p.advance()
+		} else if mname, err = p.propName(); err != nil {
+			return nil, err
+		}
+		m := &EnumMember{Pos: posOf(mname), Name: mname.Str}
+		if p.accept(PuncAssign) {
+			if m.Value, err = p.assignment(); err != nil {
+				return nil, err
+			}
+		}
+		d.Members = append(d.Members, m)
+		if !p.accept(PuncComma) {
+			break
+		}
+	}
+	if _, err := p.expect(PuncRBrace); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+// switchStmt parses `switch (e) { case x: ... default: ... }`. A default
+// must come last, so that a clause's position says where it falls through.
+func (p *parser) switchStmt() (Stmt, error) {
+	kw := p.advance()
+	disc, err := p.parenExpr()
+	if err != nil {
+		return nil, err
+	}
+	open, err := p.expect(PuncLBrace)
+	if err != nil {
+		return nil, err
+	}
+	sw := &Switch{Pos: posOf(kw), Disc: disc}
+	for !p.accept(PuncRBrace) {
+		t := p.peek()
+		c := &Case{Pos: posOf(t)}
+		switch t.Kind {
+		case KwCase:
+			p.advance()
+			if c.Test, err = p.expression(); err != nil {
+				return nil, err
+			}
+		case KwDefault:
+			p.advance()
+		case TokEOF:
+			return nil, p.errorAt(open, "unterminated switch, missing %s", strQuote("}"))
+		default:
+			return nil, p.errorAt(t, "expected 'case' or 'default', found %s", describe(t))
+		}
+		if n := len(sw.Cases); n > 0 && sw.Cases[n-1].Test == nil {
+			return nil, p.errorAt(t, "'default' must be the last clause of a switch")
+		}
+		if _, err := p.expect(PuncColon); err != nil {
+			return nil, err
+		}
+		for !p.at(KwCase) && !p.at(KwDefault) && !p.at(PuncRBrace) && !p.at(TokEOF) {
+			s, err := p.statement()
+			if err != nil {
+				return nil, err
+			}
+			c.Body = append(c.Body, s)
+		}
+		sw.Cases = append(sw.Cases, c)
+	}
+	return sw, nil
+}

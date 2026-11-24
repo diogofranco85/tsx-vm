@@ -15,8 +15,8 @@ Versão **3**, little-endian. Inteiros com sinal são em complemento de dois.
 ```text
 Header          magic "TSV\0", versão, flags, índice da entrada, nomes das globais
 ConstantPool    number | i32 | i64 | string | bigint
-TypeTable       classes e interfaces (índice 0 reservado)
-FunctionTable   params, locais, pilha máxima, código, handlers, linhas
+TypeTable       classes, interfaces e formas de objeto (índice 0 reservado)
+FunctionTable   params, locais, pilha máxima, código, handlers, linhas, nomes dos locais
 NativeTable     nome, aridade e async de cada nativo usado
 ```
 
@@ -25,6 +25,33 @@ sintetizada `<module>`, com as instruções do topo do arquivo. As globais come�
 inicializadas: ler uma antes da declaração é um trap.
 
 A VM recusa imagens das versões 1 e 2 em vez de tentar reinterpretá-las.
+
+## Emendas da versão 3
+
+A versão 3 foi emendada no lugar antes de ser publicada (nenhuma imagem do rascunho anterior
+saiu):
+
+- cada função ganha `localNames` depois da tabela de linhas: o nome de cada slot local, na
+  ordem dos slots e com os parâmetros primeiro. É informação de depuração, usada pelo
+  `disasm` (`; local total`, `; param xs`); pode vir vazia ou mais curta que `localCount`
+  (slots sintetizados pelo compilador ficam sem nome), e o loader recusa se vier mais longa;
+- constantes bigint são validadas no carregamento;
+- todo opcode da etapa 8 é executável: aritmética e comparação de bigint, `LT_STR`,
+  `TO_BIG`, `BIG_TO_I64` e os de array. `ARRAY_LEN` e `ARRAY_PUSH` empilham um `number`, e
+  índices de array são `number`;
+- `EQ_REF`/`NE_REF` passam da etapa 9 para a 8, para a identidade de arrays;
+- nativos recebem o receptor como primeiro argumento e podem devolver `null`;
+- closures (etapa 9a): `MAKE_CLOSURE`, `CALL_CLOSURE`, `LOAD_UPVALUE` e `STORE_UPVALUE`
+  passam a executar; `NEW_CELL` (0x16), `LOAD_CELL` (0x17) e `STORE_CELL` (0x18) são novos,
+  e o descritor de upvalue ganha o byte `cell`;
+- objetos (etapa 9b): `NEW`, `GET_FIELD`, `SET_FIELD`, `IS_TYPE`, `CAST`, `INVOKE_VIRTUAL` e
+  `INVOKE_INTERFACE` passam a executar; a tabela de tipos ganha o kind `2` (forma de
+  objeto); `GET_FIELD`/`SET_FIELD` e `INVOKE_VIRTUAL` levam o índice do tipo antes do slot;
+  `GET_PROP` (0xB5) e `SET_PROP` (0xB6) são novos;
+- unions e `switch` (etapa 9c): `SWITCH_I32` e `SWITCH_STR` passam a executar, e
+  `TYPEOF_IS` (0xB7) é novo. Nenhum opcode da etapa 9 fica pendente;
+- os métodos de array com callback são funções de bytecode geradas pelo compilador,
+  chamadas `<Array.método:tipo>`, sem tabela de linhas própria.
 
 ## Constant pool
 
@@ -43,22 +70,155 @@ As constantes são deduplicadas por (tag, valor). Um float é comparado pelo pad
 | Faixa | Família | Exemplos |
 |---|---|---|
 | `0x00–0x0F` | pilha e constantes | `PUSH_CONST`, `POP`, `DUP`, `PUSH_NULL` |
-| `0x10–0x1F` | locais, upvalues e globais | `LOAD_LOCAL`, `STORE_LOCAL`, `LOAD_GLOBAL` |
+| `0x10–0x1F` | locais, upvalues, globais e células | `LOAD_LOCAL`, `LOAD_UPVALUE`, `LOAD_GLOBAL`, `NEW_CELL`, `LOAD_CELL` |
 | `0x20–0x4F` | aritmética tipada | `ADD_NUM`, `POW_NUM`, `DIV_I32`, `ADD_BIG`, `CONCAT_STR` |
-| `0x50–0x6F` | comparação tipada | `LT_NUM`, `EQ_STR`, `EQ_NULL` |
+| `0x50–0x6F` | comparação tipada | `LT_NUM`, `LT_STR`, `EQ_STR`, `EQ_NULL`, `EQ_REF` |
 | `0x70–0x7F` | lógica e bits | `NOT`, `BIT_AND`, `SHL` |
-| `0x80–0x8F` | conversões | `NUM_TO_I32`, `TO_STR` |
-| `0x90–0x9F` | controle de fluxo | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_NULL` |
-| `0xA0–0xAF` | chamadas | `CALL`, `CALL_NATIVE`, `RET`, `RET_VAL` |
-| `0xB0–0xBF` | objetos | `NEW`, `GET_FIELD` *(etapa 9)* |
-| `0xC0–0xCF` | arrays | `ARRAY_GET`, `ARRAY_PUSH` *(etapa 8)* |
+| `0x80–0x8F` | conversões | `NUM_TO_I32`, `I64_TO_NUM`, `TO_BIG`, `BIG_TO_I64`, `TO_STR` |
+| `0x90–0x9F` | controle de fluxo | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_NULL`, `SWITCH_I32`, `SWITCH_STR` |
+| `0xA0–0xAF` | chamadas | `CALL`, `CALL_CLOSURE`, `INVOKE_VIRTUAL`, `INVOKE_INTERFACE`, `CALL_NATIVE`, `MAKE_CLOSURE`, `RET` |
+| `0xB0–0xBF` | objetos | `NEW`, `GET_FIELD`, `GET_PROP`, `IS_TYPE`, `CAST`, `TYPEOF_IS` |
+| `0xC0–0xCF` | arrays | `NEW_ARRAY`, `ARRAY_LIT`, `ARRAY_GET`, `ARRAY_SET`, `ARRAY_LEN`, `ARRAY_PUSH` |
 | `0xD0–0xDF` | exceções | `THROW`, `END_TRY` *(etapa 10)* |
 | `0xE0–0xEF` | concorrência | `AWAIT`, `SPAWN`, `YIELD` *(etapa 12)* |
+
+## Arrays
+
+| Opcode | Pilha | Observação |
+|---|---|---|
+| `NEW_ARRAY repr` | `len` → `arr` | elementos `null`; trap se `len` não for inteiro não negativo |
+| `ARRAY_LIT repr, n` | `e1..eN` → `arr` | os `n` valores, em ordem |
+| `ARRAY_GET` | `arr idx` → `v` | trap se `idx` não for inteiro na faixa |
+| `ARRAY_SET` | `arr idx v` → — | mesmos traps; nunca cresce o array |
+| `ARRAY_LEN` | `arr` → `number` | |
+| `ARRAY_PUSH` | `arr v` → `number` | devolve o novo tamanho |
+
+O byte `repr` (`0` valor, `1` ponteiro) existe para o futuro coletor de lixo saber quais
+slots seguir; o loader recusa qualquer outro valor. O `disasm` mostra como `value` ou
+`ptr` (`ARRAY_LIT        ptr, 1` para um `string[]`). Um trecho de uma função que soma um
+`number[]` com `for...of`:
+
+```text
+function soma/1  locals=5 maxStack=2
+  0000  line 2    PUSH_CONST       #3         ; number 0
+  0005  line 2    STORE_LOCAL      1          ; local total
+  0008  line 3    LOAD_LOCAL       0          ; param xs
+  ...
+  0028  line 3    ARRAY_LEN
+  0029  line 3    LT_NUM
+  ...
+  0041  line 3    ARRAY_GET
+  0042  line 3    STORE_LOCAL      2          ; local x
+```
+
+## Closures e células
+
+Um valor de função é uma closure: o índice da função mais os upvalues capturados.
+`MAKE_CLOSURE func` cria a closure conforme a tabela de upvalues da função, e
+`CALL_CLOSURE argc` a chama com os argumentos. Uma chamada direta a uma função do topo
+continua sendo `CALL`.
+
+Uma variável capturada **e** atribuída vive numa célula (*cell*) na heap, compartilhada pelo
+frame e por todas as closures: `NEW_CELL slot` cria a célula, e o acesso é
+`LOAD_LOCAL slot LOAD_CELL` ou `LOAD_UPVALUE idx LOAD_CELL` (a escrita usa `STORE_CELL`). Um
+`for (let ...)` emite `NEW_CELL` de novo a cada volta, copiando o valor, e é isso que dá a
+cada iteração a própria variável. Uma `const`, ou um `let` nunca atribuído, é copiado por
+valor. O contador de [Funções como valores](/language/closures#closures):
+
+```text
+function mk/0  locals=1 maxStack=2
+  0000  line 17   NEW_CELL         0          ; cell for n
+  0003  line 18   PUSH_CONST       #5         ; number 0
+  0008  line 18   LOAD_LOCAL       0          ; local n
+  0011  line 18   STORE_CELL
+  0012  line 19   MAKE_CLOSURE     5          ; <anonymous>; captures local 0 (cell)
+  0017  line 19   RET_VAL
+
+function <anonymous>/0  locals=0 maxStack=3 upvalues=1
+  0000  line 19   LOAD_UPVALUE     0          ; captures local 0 (cell)
+  0003  line 19   LOAD_CELL
+  0004  line 19   DUP
+  0005  line 19   PUSH_CONST       #0         ; number 1
+  0010  line 19   ADD_NUM
+  0011  line 19   LOAD_UPVALUE     0          ; captures local 0 (cell)
+  0014  line 19   STORE_CELL
+  0015  line 19   RET_VAL
+```
+
+Um método usado como valor vira uma closure sintetizada com o receptor como único upvalue,
+por isso continua ligado ao objeto.
+
+## Tabela de tipos e objetos
+
+Cada entrada tem um `kind`:
+
+| kind | Tipo | Uso |
+|---|---|---|
+| `0` | classe | nominal; `NEW`, `GET_FIELD`, `SET_FIELD`, `INVOKE_VIRTUAL`, `IS_TYPE` e `CAST` a nomeiam |
+| `1` | interface | uma **visão** estrutural, nunca instanciada; endereçada por `GET_PROP`, `SET_PROP` e `INVOKE_INTERFACE` |
+| `2` | forma de objeto | o layout de um literal de objeto (um por conjunto de nomes e tipos); `NEW` a cria, e também pode servir de visão |
+
+Uma classe lista o layout inteiro (campos herdados primeiro) e a vtable inteira; uma
+subclasse reaproveita os slots da base. Cada campo traz o byte `repr` para o futuro coletor.
+
+| Opcode | Pilha | Observação |
+|---|---|---|
+| `NEW type` | — → `obj` | campos começam `null`; o construtor é um `CALL` |
+| `GET_FIELD type, slot` / `SET_FIELD` | `obj` → `v` / `obj v` → — | deslocamento constante numa classe ou forma |
+| `GET_PROP view, slot` / `SET_PROP` | `obj` → `v` / `obj v` → — | propriedade de uma visão, pela itable |
+| `INVOKE_VIRTUAL class, slot, argc` | `recv args` → `ret?` | pela vtable; um método que nenhuma subclasse sobrescreve vira `CALL` |
+| `INVOKE_INTERFACE view, slot, argc` | `recv args` → `ret?` | pela itable |
+| `IS_TYPE class` | `v` → `bool` | `instanceof`; `null` dá `false` |
+| `CAST class` | `v` → `v` | `as`; trap `cannot convert an instance of A to B` |
+| `TYPEOF_IS kind` | `v` → `bool` | `typeof v === kind`, pela representação: `0` string, `1` number, `2` bigint, `3` boolean, `4` object, `5` function |
+
+### Visões e itables
+
+Um valor de tipo interface pode ser qualquer instância ou literal com os membros, em
+qualquer ordem de campos, então a interface não fixa um slot. Copiar o objeto para o layout
+da interface seria incorreto, porque objetos são mutáveis e compartilhados. Em vez disso, a
+VM resolve **no carregamento** uma *itable* para cada par (tipo concreto, visão): o slot de
+cada propriedade e a função (ou o campo com a closure) de cada método. `GET_PROP` são então
+dois acessos indexados, sem busca por nome. O compilador só emite os opcodes de visão onde o
+tipo estático é estrutural; um receptor de tipo classe usa os slots da própria classe.
+
+```text
+types:
+  @1   object shape { x: number }  fields=[x:0 value]  vtable=0
+  @2   interface P  fields=[x:0 value]  vtable=0
+...
+  0003  line 15   GET_PROP         @2, 0      ; P.x
+```
+
+Unions não têm etiqueta: cada valor já tem uma representação distinguível, e só `TYPEOF_IS`
+e `IS_TYPE` olham para ela.
+
+## `switch`
+
+`SWITCH_STR` e `SWITCH_I32` levam uma tabela: `u32 count`, `count` pares (chave, alvo `u32`)
+e o alvo `default`. A VM faz busca binária nas chaves, que o loader exige estritamente
+crescentes. O compilador usa `SWITCH_STR` quando todos os `case` são strings constantes,
+`NUM_TO_I32 SWITCH_I32` quando o valor é um conjunto finito de inteiros na faixa de `i32` (um
+enum numérico, `0 | 1 | 2`), e uma cadeia de comparações nos outros casos. O `disasm`
+imprime cada entrada:
+
+```text
+  0003  line 6    SWITCH_STR       2 cases
+          case "a"        -> 0028
+          case "b"        -> 0034
+          default        -> 0040
+```
 
 ## Verificação no carregamento
 
 Antes de executar, o loader confere o magic e a versão, se cada opcode é conhecido e cabe no
-código, se cada índice (constante, tipo, função, nativo) é válido e se cada salto cai no
-início de uma instrução. Por isso o loop do interpretador não faz checagem de limites.
+código, se cada índice (constante, tipo, função, nativo) é válido, se cada salto cai no
+início de uma instrução, se `localNames` não passa de `localCount`, se cada constante bigint
+é bem formada, se cada byte `repr` é `0` ou `1`, se cada opcode pertence a uma etapa que a VM
+implementa (hoje, até a 9), se cada tabela de `switch` tem chaves crescentes, se cada kind de
+`TYPEOF_IS` vai de `0` a `5`, se cada entrada da tabela de tipos é coerente (kind, slots,
+herança sem ciclo, vtable), se cada opcode de objeto nomeia um tipo do kind certo e um slot
+que existe, e se as capturas de cada `MAKE_CLOSURE` existem (um `CALL` nunca mira uma função
+com upvalues). Por isso o loop do interpretador não faz checagem de limites.
 Profundidade de pilha e consistência de tipos **não** são verificadas, porque o compilador é
 o único produtor de bytecode.

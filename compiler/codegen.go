@@ -19,11 +19,17 @@ func Compile(f *File, info *Info) (*vm.Program, error) {
 		funcs:      info.FuncIndex,
 		// Index 0 of the type table is the reserved "no type", so a zero type
 		// index can mean absent.
-		types: []vm.TypeInfo{{Name: "<none>"}},
+		types:   []vm.TypeInfo{{Name: "<none>"}},
+		typeIdx: map[Type]int{},
 	}
-	// The function table follows FuncIndex: the module first, then the
-	// declarations in source order.
-	for _, fn := range append([]*FuncDecl{info.Module}, f.Funcs...) {
+	// Classes come first, bases before subclasses, so a disassembly lists
+	// them in declaration order; views and shapes follow as they are used.
+	for _, k := range info.Classes {
+		g.typeIndex(k.typ)
+	}
+	// The function table follows the checker's order: the module, the
+	// top-level declarations, then nested functions, literals and helpers.
+	for _, fn := range info.Funcs {
 		out, err := g.function(fn)
 		if err != nil {
 			return nil, err
@@ -55,6 +61,7 @@ type gen struct {
 	natives    []vm.NativeRef
 	nativePool map[string]int
 	types      []vm.TypeInfo
+	typeIdx    map[Type]int
 	funcs      map[string]int
 
 	// per-function emit state
@@ -66,13 +73,35 @@ type gen struct {
 
 	// jump fixups for the loop being generated
 	loops []*loopCtx
+	// locals is the frame size so far: the checker's slots plus the scratch
+	// slots codegen adds for element updates and for-of.
+	locals int
+	// reloads re-emits an already evaluated element read, so a compound
+	// element assignment evaluates its array and index once.
+	reloads map[Expr]func() error
+	// chains holds, per enclosing `?.` chain, the jumps taken on null.
+	chains [][]int
+	// synthetic suppresses the line table of a compiler-generated helper,
+	// which has no source lines of its own.
+	synthetic bool
 }
 
 // loopCtx collects the jumps that break and continue must patch once the loop
-// shape is known.
+// shape is known. A switch has one too, for its breaks; a continue inside
+// it belongs to the enclosing loop.
 type loopCtx struct {
 	breaks    []int
 	continues []int
+	isSwitch  bool
+}
+
+// innerLoop is the nearest enclosing loop, skipping switches.
+func (g *gen) innerLoop() *loopCtx {
+	for i := len(g.loops) - 1; ; i-- {
+		if !g.loops[i].isSwitch {
+			return g.loops[i]
+		}
+	}
 }
 
 func (g *gen) errAt(p Pos, format string, args ...any) error {
@@ -98,6 +127,10 @@ func (g *gen) constI64(v int64) (int, error) {
 		vm.Constant{Kind: vm.ConstI64, I64: v})
 }
 
+func (g *gen) constBigInt(digits string) (int, error) {
+	return g.intern(poolKey{kind: vm.ConstBigint, str: digits}, vm.Constant{Kind: vm.ConstBigint, Str: digits})
+}
+
 func (g *gen) constString(v string) (int, error) {
 	return g.intern(poolKey{kind: vm.ConstString, str: v}, vm.Constant{Kind: vm.ConstString, Str: v})
 }
@@ -120,7 +153,7 @@ func (g *gen) intern(k poolKey, c vm.Constant) (int, error) {
 // mark records the source line for the next instruction, skipping duplicates
 // so the line table stays small.
 func (g *gen) mark(p Pos) {
-	if p.Line == 0 || p.Line == g.lastLine {
+	if g.synthetic || p.Line == 0 || p.Line == g.lastLine {
 		return
 	}
 	g.lines = append(g.lines, vm.Line{Offset: uint32(len(g.code)), Line: uint32(p.Line)})
@@ -185,29 +218,111 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	g.stack = 0
 	g.maxStack = 0
 	g.loops = nil
+	g.chains = nil
+	g.locals = g.info.LocalCount[fn]
+	g.reloads = map[Expr]func() error{}
+	g.synthetic = fn.Synthetic
 
-	if err := g.block(fn.Body); err != nil {
+	g.mark(fn.Pos)
+	if err := g.enterScope(fn); err != nil {
 		return nil, err
 	}
+	if fn.ExprBody != nil {
+		if err := g.exprBody(fn); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := g.block(fn.Body); err != nil {
+			return nil, err
+		}
+		// A void function may fall off the end; the checker proved a
+		// non-void one cannot, so the trailing RET is only reachable for void.
+		g.mark(Pos{Line: lastLine(fn)})
+		g.emit(vm.OpRet)
+	}
 
-	// A void function may fall off the end; the checker proved a non-void one
-	// cannot, so the trailing RET is only reachable for void.
-	g.mark(Pos{Line: lastLine(fn)})
-	g.emit(vm.OpRet)
-
-	locals := g.info.LocalCount[fn]
+	locals := g.locals
 	if locals > math.MaxUint16 {
 		return nil, g.errAt(fn.NamePos, "function %q needs too many locals (%d)", fn.Name, locals)
 	}
 
+	var ups []vm.Upvalue
+	for _, c := range g.info.Captures[fn] {
+		ups = append(ups, vm.Upvalue{FromLocal: c.FromLocal, Index: uint16(c.Index), Cell: c.Cell()})
+	}
 	return &vm.Function{
 		Name:       fn.Name,
 		ParamCount: uint16(len(fn.Params)),
 		LocalCount: uint16(locals),
 		MaxStack:   uint16(g.maxStack),
+		Upvalues:   ups,
 		Code:       g.code,
 		Lines:      g.lines,
+		LocalNames: g.info.LocalNames[fn],
 	}, nil
+}
+
+// exprBody emits an arrow's expression body: its value is the return value,
+// or is discarded when the arrow returns void.
+func (g *gen) exprBody(fn *FuncDecl) error {
+	if g.info.Sigs[g.info.FuncOf[fn]].Result == TypeVoid {
+		if err := g.discard(fn.ExprBody); err != nil {
+			return err
+		}
+		g.emit(vm.OpRet)
+		return nil
+	}
+	if err := g.expr(fn.ExprBody); err != nil {
+		return err
+	}
+	g.emit(vm.OpRetVal)
+	g.pop(1)
+	return nil
+}
+
+// enterScope runs when a function body, a block or a loop scope starts: it
+// gives every variable that lives in a cell a fresh one (a parameter's cell
+// takes the argument), then creates the scope's hoisted functions, so they
+// can call each other and anything declared after them.
+func (g *gen) enterScope(n Node) error {
+	syms := g.info.ScopeSyms[n]
+	for _, sym := range syms {
+		if !sym.isCell() {
+			continue
+		}
+		if sym.param {
+			g.emitU16(vm.OpLoadLocal, sym.Slot)
+			g.push(1)
+		}
+		g.emitU16(vm.OpNewCell, sym.Slot)
+		if sym.param {
+			g.store(Ref{Slot: sym.Slot, sym: sym})
+		}
+	}
+	for _, sym := range syms {
+		if sym.hoisted == nil {
+			continue
+		}
+		g.emitU32(vm.OpMakeClosure, g.info.FuncOf[sym.hoisted])
+		g.push(1)
+		g.store(Ref{Slot: sym.Slot, sym: sym})
+	}
+	return nil
+}
+
+// renewCells gives each cell variable of a loop scope a fresh cell holding
+// its current value, so a closure made in one iteration keeps that
+// iteration's binding, as with JavaScript's `let`.
+func (g *gen) renewCells(n Node) {
+	for _, sym := range g.info.ScopeSyms[n] {
+		if !sym.isCell() {
+			continue
+		}
+		ref := Ref{Slot: sym.Slot, sym: sym}
+		g.load(ref)
+		g.emitU16(vm.OpNewCell, sym.Slot)
+		g.store(ref)
+	}
 }
 
 // lastLine approximates the closing brace line, so a fall-through RET is
@@ -242,7 +357,21 @@ func (g *gen) stmt(s Stmt) error {
 		return nil
 
 	case *Block:
+		if err := g.enterScope(x); err != nil {
+			return err
+		}
 		return g.block(x)
+
+	case *FuncStmt:
+		// Created when its block starts; see enterScope.
+		return nil
+
+	case *ClassStmt:
+		return g.classStmt(x)
+
+	case *InitField:
+		g.mark(x.Pos)
+		return g.discard(x.Assign)
 
 	case *ExprStmt:
 		g.mark(x.Pos)
@@ -254,6 +383,8 @@ func (g *gen) stmt(s Stmt) error {
 		return g.whileStmt(x)
 	case *For:
 		return g.forStmt(x)
+	case *ForOf:
+		return g.forOf(x)
 	case *Return:
 		return g.returnStmt(x)
 
@@ -263,9 +394,12 @@ func (g *gen) stmt(s Stmt) error {
 		loop.breaks = append(loop.breaks, g.emitJump(vm.OpJump))
 		return nil
 
+	case *Switch:
+		return g.switchStmt(x)
+
 	case *Continue:
 		g.mark(x.Pos)
-		loop := g.loops[len(g.loops)-1]
+		loop := g.innerLoop()
 		loop.continues = append(loop.continues, g.emitJump(vm.OpJump))
 		return nil
 
@@ -328,6 +462,9 @@ func (g *gen) whileStmt(x *While) error {
 }
 
 func (g *gen) forStmt(x *For) error {
+	if err := g.enterScope(x); err != nil {
+		return err
+	}
 	if x.Init != nil {
 		if err := g.stmt(x.Init); err != nil {
 			return err
@@ -357,6 +494,7 @@ func (g *gen) forStmt(x *For) error {
 	for _, at := range loop.continues {
 		g.patchTo(at, postAt)
 	}
+	g.renewCells(x)
 	if x.Post != nil {
 		g.mark(x.Post.Position())
 		if err := g.discard(x.Post); err != nil {
@@ -371,6 +509,81 @@ func (g *gen) forStmt(x *For) error {
 	for _, at := range loop.breaks {
 		g.patch(at)
 	}
+	return nil
+}
+
+// temp allocates a scratch local slot.
+//
+// ponytail: scratch slots are never reused, so each element update costs
+// up to three slots. Reuse them per statement if frames grow too large.
+func (g *gen) temp() int {
+	g.locals++
+	return g.locals - 1
+}
+
+// forOf walks the array by index, re-reading the length every iteration, so
+// a body that shrinks the array stops the loop instead of trapping.
+func (g *gen) forOf(x *ForOf) error {
+	g.mark(x.Pos)
+	if err := g.expr(x.Iter); err != nil {
+		return err
+	}
+	arr, idx := Ref{Slot: g.temp()}, Ref{Slot: g.temp()}
+	g.store(arr)
+	if err := g.pushNumber(0); err != nil {
+		return err
+	}
+	g.store(idx)
+
+	top := len(g.code)
+	g.load(idx)
+	g.load(arr)
+	g.emit(vm.OpArrayLen)
+	g.emit(vm.OpLtNum)
+	g.pop(1)
+	exit := g.emitJump(vm.OpJumpIfFalse)
+	g.pop(1)
+	g.load(arr)
+	g.load(idx)
+	g.emit(vm.OpArrayGet)
+	g.pop(1)
+	if err := g.enterScope(x); err != nil {
+		return err
+	}
+	g.store(g.info.Refs[x])
+
+	loop := &loopCtx{}
+	g.loops = append(g.loops, loop)
+	if err := g.stmt(x.Body); err != nil {
+		return err
+	}
+	g.loops = g.loops[:len(g.loops)-1]
+
+	for _, at := range loop.continues {
+		g.patch(at)
+	}
+	g.load(idx)
+	if err := g.pushNumber(1); err != nil {
+		return err
+	}
+	g.emit(vm.OpAddNum)
+	g.pop(1)
+	g.store(idx)
+	g.patchTo(g.emitJump(vm.OpJump), top)
+	g.patch(exit)
+	for _, at := range loop.breaks {
+		g.patch(at)
+	}
+	return nil
+}
+
+func (g *gen) pushNumber(v float64) error {
+	idx, err := g.constNumber(v)
+	if err != nil {
+		return err
+	}
+	g.emitU32(vm.OpPushConst, idx)
+	g.push(1)
 	return nil
 }
 
@@ -391,17 +604,15 @@ func (g *gen) returnStmt(x *Return) error {
 // discard evaluates an expression used as a statement, dropping any value it
 // leaves on the stack.
 func (g *gen) discard(e Expr) error {
-	// An assignment statement does not need its own value, so skip the reload
-	// that makes assignment usable as an expression. This matters: `i = i + 1`
-	// is the post expression of every for loop.
-	if a, ok := e.(*Assign); ok {
-		if err := g.expr(a.Value); err != nil {
-			return err
-		}
-		g.store(g.info.Refs[a.Target])
-		return nil
+	// An assignment or update statement does not need its own value, so skip
+	// the reload that makes it usable as an expression. This matters: `i++`
+	// is the post expression of most for loops.
+	switch x := e.(type) {
+	case *Assign:
+		return g.assign(x, false)
+	case *Update:
+		return g.update(x, false)
 	}
-
 	if err := g.expr(e); err != nil {
 		return err
 	}
@@ -414,7 +625,29 @@ func (g *gen) discard(e Expr) error {
 
 // --- expressions ---
 
+// expr emits e. A receiver of `?.` is then tested: on null the rest of the
+// chain is skipped, leaving that null as the chain's value.
 func (g *gen) expr(e Expr) error {
+	if err := g.value(e); err != nil {
+		return err
+	}
+	if g.info.OptTests[e] {
+		g.emit(vm.OpDup)
+		g.push(1)
+		top := len(g.chains) - 1
+		g.chains[top] = append(g.chains[top], g.emitJump(vm.OpJumpIfNull))
+		g.pop(1)
+	}
+	return nil
+}
+
+func (g *gen) value(e Expr) error {
+	if reload, ok := g.reloads[e]; ok {
+		return reload()
+	}
+	if l, ok := g.info.Lowered[e]; ok {
+		return g.lowered(e, l)
+	}
 	switch x := e.(type) {
 	case *NumberLit:
 		idx, err := g.constNumber(x.Value)
@@ -448,21 +681,92 @@ func (g *gen) expr(e Expr) error {
 		g.push(1)
 		return nil
 
+	case *BigIntLit:
+		idx, err := g.constBigInt(x.Value)
+		if err != nil {
+			return err
+		}
+		g.emitU32(vm.OpPushConst, idx)
+		g.push(1)
+		return nil
+
 	case *TemplateLit:
 		return g.template(x)
 
+	case *ArrayLit:
+		return g.arrayLit(x)
+
+	case *Index:
+		if err := g.expr(x.Object); err != nil {
+			return err
+		}
+		if err := g.expr(x.Index); err != nil {
+			return err
+		}
+		g.emit(vm.OpArrayGet)
+		g.pop(1)
+		return nil
+
+	case *Cond:
+		return g.conditional(x)
+
+	case *Update:
+		return g.update(x, true)
+
 	case *Ident:
+		if idx, isFunc := g.info.FuncValues[x]; isFunc {
+			g.emitU32(vm.OpMakeClosure, idx)
+			g.push(1)
+			return nil
+		}
 		g.load(g.info.Refs[x])
 		return nil
+
+	case *FuncLit:
+		self := g.info.SelfRefs[x]
+		if self.isCell() {
+			g.emitU16(vm.OpNewCell, self.Slot)
+		}
+		g.emitU32(vm.OpMakeClosure, g.info.FuncValues[x])
+		g.push(1)
+		if self.isCell() {
+			g.emit(vm.OpDup)
+			g.push(1)
+			g.store(Ref{Slot: self.Slot, sym: self})
+		}
+		return nil
+
+	case *OptChain:
+		return g.optChain(x)
 
 	case *Unary:
 		return g.unary(x)
 	case *Binary:
 		return g.binary(x)
 	case *Assign:
-		return g.assign(x)
+		return g.assign(x, true)
 	case *Call:
 		return g.call(x)
+	case *Member:
+		return g.member(x)
+	case *ThisExpr:
+		g.load(g.info.Refs[x])
+		return nil
+	case *SuperExpr:
+		g.load(g.info.Refs[x])
+		return nil
+	case *NewExpr:
+		return g.newExpr(x)
+	case *ObjectLit:
+		return g.objectLit(x)
+	case *AsExpr:
+		if err := g.expr(x.Expr); err != nil {
+			return err
+		}
+		if t, ok := g.info.Casts[x]; ok {
+			g.emitU32(vm.OpCast, g.typeIndex(t))
+		}
+		return nil
 
 	default:
 		return g.errAt(e.Position(), "internal error: cannot generate code for %T", e)
@@ -500,17 +804,128 @@ func (g *gen) template(x *TemplateLit) error {
 			break
 		}
 		e := x.Exprs[i]
-		if err := g.expr(e); err != nil {
-			return err
-		}
-		if g.info.Types[e] != TypeString {
-			g.emit(vm.OpToStr)
+		if call, ok := g.info.ToStrings[e]; ok {
+			if err := g.expr(call); err != nil {
+				return err
+			}
+		} else {
+			if err := g.expr(e); err != nil {
+				return err
+			}
+			if g.info.Types[e] != TypeString {
+				g.emit(vm.OpToStr)
+			}
 		}
 		appendPiece()
 	}
 	if pieces == 0 {
 		return pushText("")
 	}
+	return nil
+}
+
+// optChain emits a `?.` chain. Every null test in it jumps to the end with
+// the null on the stack, which is the chain's value; a void chain drops it.
+func (g *gen) optChain(x *OptChain) error {
+	g.chains = append(g.chains, nil)
+	if err := g.expr(x.Inner); err != nil {
+		return err
+	}
+	exits := g.chains[len(g.chains)-1]
+	g.chains = g.chains[:len(g.chains)-1]
+	if g.info.Types[x.Inner] != TypeVoid {
+		for _, at := range exits {
+			g.patch(at)
+		}
+		return nil
+	}
+	end := g.emitJump(vm.OpJump)
+	for _, at := range exits {
+		g.patch(at)
+	}
+	g.emit(vm.OpPop)
+	g.patch(end)
+	return nil
+}
+
+// lowered emits a library call, property or constant the checker resolved.
+func (g *gen) lowered(e Expr, l *Lowering) error {
+	if l.IsConst {
+		return g.pushNumber(l.Const)
+	}
+	if l.Lit != TypeInvalid {
+		return g.pushLiteral(l.Lit)
+	}
+	for _, op := range l.Operands {
+		if err := g.expr(op); err != nil {
+			return err
+		}
+	}
+	n := len(l.Operands)
+	switch {
+	case l.IsCall:
+		g.emitCall(vm.OpCall, l.Func, n)
+	case l.Native != "":
+		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n), n)
+	}
+	for _, op := range l.Ops {
+		g.emit(op)
+	}
+	g.pop(n)
+	if g.info.Types[e] != TypeVoid {
+		g.push(1)
+	}
+	return nil
+}
+
+// repr tells the future GC whether array slots hold pointers. A union
+// mixing values and pointers is a pointer slot.
+//
+// ponytail: a `number | string` slot holds a float64 in a pointer slot;
+// the stage-11 collector must check the dynamic type of such a slot, or the
+// union gets a boxed representation then.
+func repr(elem Type) byte {
+	if elem.every(func(p Type) bool {
+		switch widen(p) {
+		case TypeNumber, TypeI32, TypeI64, TypeBool:
+			return true
+		}
+		return false
+	}) && !elem.IsNullable() {
+		return byte(vm.ReprValue)
+	}
+	return byte(vm.ReprPtr)
+}
+
+func (g *gen) arrayLit(x *ArrayLit) error {
+	for _, el := range x.Elems {
+		if err := g.expr(el); err != nil {
+			return err
+		}
+	}
+	g.code = append(g.code, byte(vm.OpArrayLit), repr(g.info.Types[x].Elem()))
+	g.code = binary.LittleEndian.AppendUint32(g.code, uint32(len(x.Elems)))
+	g.pop(len(x.Elems))
+	g.push(1)
+	return nil
+}
+
+func (g *gen) conditional(x *Cond) error {
+	if err := g.expr(x.Cond); err != nil {
+		return err
+	}
+	toElse := g.emitJump(vm.OpJumpIfFalse)
+	g.pop(1)
+	if err := g.expr(x.Then); err != nil {
+		return err
+	}
+	toEnd := g.emitJump(vm.OpJump)
+	g.pop(1) // only one branch's value is ever on the stack
+	g.patch(toElse)
+	if err := g.expr(x.Else); err != nil {
+		return err
+	}
+	g.patch(toEnd)
 	return nil
 }
 
@@ -544,6 +959,8 @@ func negateOp(t Type) (vm.Opcode, bool) {
 		return vm.OpNegI32, true
 	case TypeI64:
 		return vm.OpNegI64, true
+	case TypeBigInt:
+		return vm.OpNegBig, true
 	}
 	return 0, false
 }
@@ -555,6 +972,23 @@ func (g *gen) binary(x *Binary) error {
 	}
 	if x.Op == PuncNullish {
 		return g.nullish(x)
+	}
+	if tt, ok := g.info.TypeOfs[x]; ok {
+		if err := g.expr(tt.Operand); err != nil {
+			return err
+		}
+		g.emitU8(vm.OpTypeofIs, byte(tt.Kind))
+		if x.Op == PuncStrictNe {
+			g.emit(vm.OpNot)
+		}
+		return nil
+	}
+	if x.Op == KwInstanceof {
+		if err := g.expr(x.Left); err != nil {
+			return err
+		}
+		g.emitU32(vm.OpIsType, g.typeIndex(g.info.InstanceOf[x]))
+		return nil
 	}
 
 	// Comparing against `null` is one instruction taking one operand, because
@@ -575,12 +1009,18 @@ func (g *gen) binary(x *Binary) error {
 		return err
 	}
 
-	op, ok := typedOp(x.Op, g.info.Types[x.Left])
+	return g.operator(x.Pos, x.Op, g.info.Types[x.Left])
+}
+
+// operator emits a binary operator on two operands of type t.
+func (g *gen) operator(p Pos, op TokenKind, t Type) error {
+	ops, ok := typedOps(op, t)
 	if !ok {
-		return g.errAt(x.Pos, "internal error: no opcode for '%s' on %s",
-			x.Op, g.info.Types[x.Left])
+		return g.errAt(p, "internal error: no opcode for '%s' on %s", op, t)
 	}
-	g.emit(op)
+	for _, o := range ops {
+		g.emit(o)
+	}
 	g.pop(1) // two operands in, one result out
 	return nil
 }
@@ -658,63 +1098,284 @@ func (g *gen) nullish(x *Binary) error {
 	return nil
 }
 
-func (g *gen) assign(x *Assign) error {
-	if err := g.expr(x.Value); err != nil {
+// assign emits an assignment, leaving its value on the stack when keep is
+// set. A compound element assignment evaluates the array and the index once:
+// they stay on the stack under the new value, and the read of the old
+// element is a reload of them (see once).
+func (g *gen) assign(x *Assign, keep bool) error {
+	value := x.Value
+	if x.Combined != nil {
+		value = x.Combined
+	}
+	if m, isProp := x.Target.(*Member); isProp {
+		return g.assignMember(x, m, keep)
+	}
+	ix, isElem := x.Target.(*Index)
+	if !isElem {
+		if err := g.expr(value); err != nil {
+			return err
+		}
+		ref := g.info.Refs[x.Target]
+		g.store(ref)
+		if keep {
+			g.load(ref)
+		}
+		return nil
+	}
+	if x.Combined == nil {
+		if err := g.expr(ix.Object); err != nil {
+			return err
+		}
+		if err := g.expr(ix.Index); err != nil {
+			return err
+		}
+	} else {
+		reload, err := g.element(ix)
+		if err != nil {
+			return err
+		}
+		g.reloads[ix] = func() error {
+			reload()
+			g.emit(vm.OpArrayGet)
+			g.pop(1)
+			return nil
+		}
+		defer delete(g.reloads, ix)
+	}
+	if err := g.expr(value); err != nil {
 		return err
 	}
-	g.store(g.info.Refs[x.Target])
+	return g.setElement(keep)
+}
 
-	// Assignment is an expression, so reload the stored value. An ExprStmt
-	// pops it right away; nested uses need it on the stack.
-	g.load(g.info.Refs[x.Target])
+// setElement emits ARRAY_SET for `arr idx v` on the stack, keeping a copy
+// of v in a scratch slot when the expression's value is needed.
+func (g *gen) setElement(keep bool) error {
+	var saved Ref
+	if keep {
+		saved = Ref{Slot: g.temp()}
+		g.emit(vm.OpDup)
+		g.push(1)
+		g.store(saved)
+	}
+	g.emit(vm.OpArraySet)
+	g.pop(3)
+	if keep {
+		g.load(saved)
+	}
 	return nil
 }
 
-// load and store address a variable wherever the checker placed it.
+// element evaluates an element target's array and index once and returns a
+// function that pushes both again. Callers reload right away, before
+// evaluating anything else, so a variable or literal is simply re-read when
+// the index cannot run code that reassigns it; anything else is kept in a
+// scratch slot.
+func (g *gen) element(ix *Index) (func(), error) {
+	reloadArr, err := g.once(ix.Object, isPure(g.info, ix.Index))
+	if err != nil {
+		return nil, err
+	}
+	reloadIdx, err := g.once(ix.Index, true)
+	if err != nil {
+		return nil, err
+	}
+	return func() { reloadArr(); reloadIdx() }, nil
+}
+
+func (g *gen) once(e Expr, rereadable bool) (func(), error) {
+	if err := g.expr(e); err != nil {
+		return nil, err
+	}
+	if rereadable && isPure(g.info, e) {
+		switch x := e.(type) {
+		case *Ident:
+			ref := g.info.Refs[x]
+			return func() { g.load(ref) }, nil
+		case *NumberLit:
+			return func() { _ = g.pushNumber(x.Value) }, nil
+		}
+	}
+	tmp := Ref{Slot: g.temp()}
+	g.emit(vm.OpDup)
+	g.push(1)
+	g.store(tmp)
+	return func() { g.load(tmp) }, nil
+}
+
+// isPure reports a variable read or a number literal: evaluating it runs no
+// code and re-reading it gives the same value.
+func isPure(info *Info, e Expr) bool {
+	switch x := e.(type) {
+	case *NumberLit:
+		return true
+	case *Ident:
+		_, isLibConst := info.Lowered[x]
+		return !isLibConst
+	}
+	return false
+}
+
+// update emits `++x`, `x--` and the element forms: read, add or subtract
+// one of the operand's own type, write back. keep leaves the old (postfix)
+// or new (prefix) value on the stack.
+func (g *gen) update(x *Update, keep bool) error {
+	t := g.info.Types[x]
+	op := PuncPlus
+	if x.Op == PuncMinusMinus {
+		op = PuncMinus
+	}
+	step := func() error {
+		switch t {
+		case TypeI32:
+			g.emit(vm.OpPushI32_1)
+			g.push(1)
+		case TypeI64:
+			idx, err := g.constI64(1)
+			if err != nil {
+				return err
+			}
+			g.emitU32(vm.OpPushConst, idx)
+			g.push(1)
+		default:
+			if err := g.pushNumber(1); err != nil {
+				return err
+			}
+		}
+		return g.operator(x.Pos, op, t)
+	}
+
+	if id, isVar := x.Target.(*Ident); isVar {
+		ref := g.info.Refs[id]
+		g.load(ref)
+		if keep && !x.Prefix {
+			g.emit(vm.OpDup)
+			g.push(1)
+		}
+		if err := step(); err != nil {
+			return err
+		}
+		if keep && x.Prefix {
+			g.emit(vm.OpDup)
+			g.push(1)
+		}
+		g.store(ref)
+		return nil
+	}
+
+	if m, isProp := x.Target.(*Member); isProp {
+		return g.updateMember(x, m, keep, step)
+	}
+	reload, err := g.element(x.Target.(*Index))
+	if err != nil {
+		return err
+	}
+	reload()
+	g.emit(vm.OpArrayGet)
+	g.pop(1)
+	if !keep || x.Prefix {
+		if err := step(); err != nil {
+			return err
+		}
+		return g.setElement(keep)
+	}
+	// Postfix: the expression's value is the old element.
+	old := Ref{Slot: g.temp()}
+	g.emit(vm.OpDup)
+	g.push(1)
+	g.store(old)
+	if err := step(); err != nil {
+		return err
+	}
+	if err := g.setElement(false); err != nil {
+		return err
+	}
+	g.load(old)
+	return nil
+}
+
+// load and store address a variable wherever the checker placed it: a
+// global, a local or an upvalue, the last two possibly through a cell.
 func (g *gen) load(r Ref) {
-	if r.Global {
+	g.slot(r, false)
+	if r.Cell() {
+		g.emit(vm.OpLoadCell)
+	}
+}
+
+// store pops the value on top of the stack into r.
+func (g *gen) store(r Ref) {
+	if r.Cell() {
+		g.slot(r, false)
+		g.emit(vm.OpStoreCell)
+		g.pop(2)
+		return
+	}
+	g.slot(r, true)
+}
+
+// slot emits the load or store of r's slot itself (the cell, for a cell).
+func (g *gen) slot(r Ref, store bool) {
+	switch {
+	case r.Global && store:
+		g.emitU32(vm.OpStoreGlobal, r.Slot)
+	case r.Global:
 		g.emitU32(vm.OpLoadGlobal, r.Slot)
-	} else {
+	case r.Upvalue && store:
+		g.emitU16(vm.OpStoreUpvalue, r.Slot)
+	case r.Upvalue:
+		g.emitU16(vm.OpLoadUpvalue, r.Slot)
+	case store:
+		g.emitU16(vm.OpStoreLocal, r.Slot)
+	default:
 		g.emitU16(vm.OpLoadLocal, r.Slot)
 	}
-	g.push(1)
-}
-
-func (g *gen) store(r Ref) {
-	if r.Global {
-		g.emitU32(vm.OpStoreGlobal, r.Slot)
+	if store {
+		g.pop(1)
 	} else {
-		g.emitU16(vm.OpStoreLocal, r.Slot)
+		g.push(1)
 	}
-	g.pop(1)
 }
 
+// call emits a call of a top-level function by name (CALL) or of a function
+// value (CALL_CLOSURE); library calls are lowered (see lowered).
 func (g *gen) call(x *Call) error {
+	if done, err := g.methodCall(x); done || err != nil {
+		return err
+	}
+	callee, isName := x.Callee.(*Ident)
+	if _, isVar := g.info.Refs[x.Callee]; !isName || isVar {
+		return g.closureCall(x)
+	}
 	for _, arg := range x.Args {
 		if err := g.expr(arg); err != nil {
 			return err
 		}
 	}
-
-	// A builtin compiles to CALL_NATIVE through the module's native table, so
-	// the host can grow its registry without renumbering anything.
-	if native, isNative := builtins[x.Callee.Name]; isNative {
-		if len(x.Args) > math.MaxUint8 {
-			return g.errAt(x.Pos, "%q accepts at most %d arguments", x.Callee.Name, math.MaxUint8)
-		}
-		idx := g.nativeIndex(native, len(x.Args))
-		g.emitCall(vm.OpCallNative, idx, len(x.Args))
-		g.pop(len(x.Args))
-		return nil
-	}
-
-	idx, ok := g.funcs[x.Callee.Name]
+	idx, ok := g.funcs[callee.Name]
 	if !ok {
-		return g.errAt(x.Callee.Pos, "internal error: unresolved function %q", x.Callee.Name)
+		return g.errAt(callee.Pos, "internal error: unresolved function %q", callee.Name)
 	}
 	g.emitCall(vm.OpCall, idx, len(x.Args))
 	g.pop(len(x.Args))
 	if g.info.Sigs[idx].Result != TypeVoid {
+		g.push(1)
+	}
+	return nil
+}
+
+func (g *gen) closureCall(x *Call) error {
+	if err := g.expr(x.Callee); err != nil {
+		return err
+	}
+	for _, arg := range x.Args {
+		if err := g.expr(arg); err != nil {
+			return err
+		}
+	}
+	g.emitU8(vm.OpCallClosure, byte(len(x.Args)))
+	g.pop(len(x.Args) + 1)
+	if g.info.Types[x] != TypeVoid {
 		g.push(1)
 	}
 	return nil
@@ -733,115 +1394,65 @@ func (g *gen) nativeIndex(name string, argc int) int {
 	return idx
 }
 
-// typedOp picks the typed opcode for an operator and operand type. Because the
-// bytecode is typed, this is the one place where a static type decides which
-// instruction runs; the VM then never inspects a type.
-func typedOp(op TokenKind, t Type) (vm.Opcode, bool) {
-	switch t {
-	case TypeNumber:
-		switch op {
-		case PuncPlus:
-			return vm.OpAddNum, true
-		case PuncMinus:
-			return vm.OpSubNum, true
-		case PuncStar:
-			return vm.OpMulNum, true
-		case PuncSlash:
-			return vm.OpDivNum, true
-		case PuncPercent:
-			return vm.OpRemNum, true
-		case PuncStarStar:
-			return vm.OpPowNum, true
-		case PuncStrictEq:
-			return vm.OpEqNum, true
-		case PuncStrictNe:
-			return vm.OpNeNum, true
-		case PuncLt:
-			return vm.OpLtNum, true
-		case PuncLe:
-			return vm.OpLeNum, true
-		case PuncGt:
-			return vm.OpGtNum, true
-		case PuncGe:
-			return vm.OpGeNum, true
-		}
-	case TypeI32:
-		switch op {
-		case PuncPlus:
-			return vm.OpAddI32, true
-		case PuncMinus:
-			return vm.OpSubI32, true
-		case PuncStar:
-			return vm.OpMulI32, true
-		case PuncSlash:
-			return vm.OpDivI32, true
-		case PuncPercent:
-			return vm.OpRemI32, true
-		case PuncStrictEq:
-			return vm.OpEqI32, true
-		case PuncStrictNe:
-			return vm.OpNeI32, true
-		case PuncLt:
-			return vm.OpLtI32, true
-		case PuncLe:
-			return vm.OpLeI32, true
-		case PuncGt:
-			return vm.OpGtI32, true
-		case PuncGe:
-			return vm.OpGeI32, true
-		}
-	case TypeI64:
-		switch op {
-		case PuncPlus:
-			return vm.OpAddI64, true
-		case PuncMinus:
-			return vm.OpSubI64, true
-		case PuncStar:
-			return vm.OpMulI64, true
-		case PuncSlash:
-			return vm.OpDivI64, true
-		case PuncPercent:
-			return vm.OpRemI64, true
-		case PuncStrictEq:
-			return vm.OpEqI64, true
-		case PuncStrictNe:
-			return vm.OpNeI64, true
-		case PuncLt:
-			return vm.OpLtI64, true
-		case PuncLe:
-			return vm.OpLeI64, true
-		case PuncGt:
-			return vm.OpGtI64, true
-		case PuncGe:
-			return vm.OpGeI64, true
-		}
-	case TypeBool:
-		switch op {
-		case PuncStrictEq:
-			return vm.OpEqBool, true
-		case PuncStrictNe:
-			return vm.OpNeBool, true
-		}
-	case TypeString:
-		switch op {
-		case PuncPlus:
-			return vm.OpConcatStr, true
-		case PuncStrictEq:
-			return vm.OpEqStr, true
-		case PuncStrictNe:
-			return vm.OpNeStr, true
-		case PuncLt:
-			return vm.OpLtStr, true
-		}
-	case TypeNull:
-		switch op {
-		case PuncStrictEq:
-			return vm.OpEqNull, true
-		case PuncStrictNe:
-			return vm.OpNeNull, true
-		}
+// typedOps picks the typed opcodes for an operator and operand type. Because
+// the bytecode is typed, this is the one place where a static type decides
+// which instruction runs; the VM then never inspects a type. Orderings the
+// bytecode lacks are synthesized: `a > b` is `b < a` by SWAP, and `a >= b`
+// on strings is `!(a < b)`, exact because strings have no NaN.
+func typedOps(op TokenKind, t Type) ([]vm.Opcode, bool) {
+	if t.NonNull().isRef() {
+		t = typeArray
 	}
-	return 0, false
+	ops, ok := opTable[opKey{op, widen(t)}]
+	return ops, ok
+}
+
+type opKey struct {
+	op TokenKind
+	t  Type
+}
+
+func one(op vm.Opcode) []vm.Opcode { return []vm.Opcode{op} }
+
+var opTable = map[opKey][]vm.Opcode{
+	{PuncPlus, TypeNumber}: one(vm.OpAddNum), {PuncMinus, TypeNumber}: one(vm.OpSubNum),
+	{PuncStar, TypeNumber}: one(vm.OpMulNum), {PuncSlash, TypeNumber}: one(vm.OpDivNum),
+	{PuncPercent, TypeNumber}: one(vm.OpRemNum), {PuncStarStar, TypeNumber}: one(vm.OpPowNum),
+	{PuncStrictEq, TypeNumber}: one(vm.OpEqNum), {PuncStrictNe, TypeNumber}: one(vm.OpNeNum),
+	{PuncLt, TypeNumber}: one(vm.OpLtNum), {PuncLe, TypeNumber}: one(vm.OpLeNum),
+	{PuncGt, TypeNumber}: one(vm.OpGtNum), {PuncGe, TypeNumber}: one(vm.OpGeNum),
+
+	{PuncPlus, TypeI32}: one(vm.OpAddI32), {PuncMinus, TypeI32}: one(vm.OpSubI32),
+	{PuncStar, TypeI32}: one(vm.OpMulI32), {PuncSlash, TypeI32}: one(vm.OpDivI32),
+	{PuncPercent, TypeI32}:  one(vm.OpRemI32),
+	{PuncStrictEq, TypeI32}: one(vm.OpEqI32), {PuncStrictNe, TypeI32}: one(vm.OpNeI32),
+	{PuncLt, TypeI32}: one(vm.OpLtI32), {PuncLe, TypeI32}: one(vm.OpLeI32),
+	{PuncGt, TypeI32}: one(vm.OpGtI32), {PuncGe, TypeI32}: one(vm.OpGeI32),
+
+	{PuncPlus, TypeI64}: one(vm.OpAddI64), {PuncMinus, TypeI64}: one(vm.OpSubI64),
+	{PuncStar, TypeI64}: one(vm.OpMulI64), {PuncSlash, TypeI64}: one(vm.OpDivI64),
+	{PuncPercent, TypeI64}:  one(vm.OpRemI64),
+	{PuncStrictEq, TypeI64}: one(vm.OpEqI64), {PuncStrictNe, TypeI64}: one(vm.OpNeI64),
+	{PuncLt, TypeI64}: one(vm.OpLtI64), {PuncLe, TypeI64}: one(vm.OpLeI64),
+	{PuncGt, TypeI64}: one(vm.OpGtI64), {PuncGe, TypeI64}: one(vm.OpGeI64),
+
+	{PuncPlus, TypeBigInt}: one(vm.OpAddBig), {PuncMinus, TypeBigInt}: one(vm.OpSubBig),
+	{PuncStar, TypeBigInt}: one(vm.OpMulBig), {PuncSlash, TypeBigInt}: one(vm.OpDivBig),
+	{PuncPercent, TypeBigInt}: one(vm.OpRemBig), {PuncStarStar, TypeBigInt}: one(vm.OpPowBig),
+	{PuncStrictEq, TypeBigInt}: one(vm.OpEqBig), {PuncStrictNe, TypeBigInt}: one(vm.OpNeBig),
+	{PuncLt, TypeBigInt}: one(vm.OpLtBig), {PuncLe, TypeBigInt}: one(vm.OpLeBig),
+	{PuncGt, TypeBigInt}: {vm.OpSwap, vm.OpLtBig}, {PuncGe, TypeBigInt}: {vm.OpSwap, vm.OpLeBig},
+
+	{PuncStrictEq, TypeBool}: one(vm.OpEqBool), {PuncStrictNe, TypeBool}: one(vm.OpNeBool),
+
+	{PuncPlus, TypeString}:     one(vm.OpConcatStr),
+	{PuncStrictEq, TypeString}: one(vm.OpEqStr), {PuncStrictNe, TypeString}: one(vm.OpNeStr),
+	{PuncLt, TypeString}: one(vm.OpLtStr), {PuncGt, TypeString}: {vm.OpSwap, vm.OpLtStr},
+	{PuncLe, TypeString}: {vm.OpSwap, vm.OpLtStr, vm.OpNot}, {PuncGe, TypeString}: {vm.OpLtStr, vm.OpNot},
+
+	{PuncStrictEq, TypeNull}: one(vm.OpEqNull), {PuncStrictNe, TypeNull}: one(vm.OpNeNull),
+
+	{PuncStrictEq, typeArray}: one(vm.OpEqRef), {PuncStrictNe, typeArray}: one(vm.OpNeRef),
 }
 
 // Build is the whole front end: parse, check, generate.

@@ -1,0 +1,1392 @@
+package compiler
+
+import (
+	"fmt"
+	"math"
+)
+
+// Object types, interfaces and classes (stage 9b). See spec/types.md §8.
+
+// classInfo is a checked class.
+type classInfo struct {
+	decl *ClassDecl
+	name string
+	typ  Type
+	base *classInfo
+	subs []*classInfo
+	// fields holds every instance field, inherited ones first; a field's
+	// index is its slot. vtable holds every method slot the same way.
+	fields []*fieldInfo
+	vtable []*methodInfo
+	// statics are the static fields, as globals named "C.x", in declaration
+	// order; smethods the static methods.
+	statics  []*staticField
+	smethods map[string]*FuncDecl
+	ctor     *FuncDecl
+	ctorSig  Signature
+}
+
+type fieldInfo struct {
+	name     string
+	typ      Type
+	slot     int
+	access   string
+	readonly bool
+	optional bool
+	owner    *classInfo
+	pos      Pos
+	// assigned: an optional field, which holds null until it is assigned.
+	assigned bool
+}
+
+type methodInfo struct {
+	name   string
+	typ    Type // the function type, without the receiver
+	slot   int
+	access string
+	owner  *classInfo
+	fn     *FuncDecl // nil when abstract
+}
+
+type staticField struct {
+	member *ClassMember
+	sym    *symbol
+	access string
+}
+
+func (k *classInfo) extends(b *classInfo) bool {
+	for cur := k; cur != nil; cur = cur.base {
+		if cur == b {
+			return true
+		}
+	}
+	return false
+}
+
+func (k *classInfo) field(name string) *fieldInfo {
+	for _, f := range k.fields {
+		if f.name == name {
+			return f
+		}
+	}
+	return nil
+}
+
+func (k *classInfo) method(name string) *methodInfo {
+	for _, m := range k.vtable {
+		if m.name == name {
+			return m
+		}
+	}
+	return nil
+}
+
+func (k *classInfo) static(name string) *staticField {
+	for _, s := range k.statics {
+		if s.member.Name == name {
+			return s
+		}
+	}
+	return nil
+}
+
+// overridden reports whether some subclass replaces the method in slot.
+func (k *classInfo) overridden(slot int) bool {
+	for _, s := range k.subs {
+		if s.vtable[slot] != k.vtable[slot] || s.overridden(slot) {
+			return true
+		}
+	}
+	return false
+}
+
+// fieldAdder returns a subclass, at any depth, that declares fields of its
+// own, or nil. Such fields are assigned after this class's constructor
+// runs, so `this` must not escape it.
+func (k *classInfo) fieldAdder() *classInfo {
+	for _, s := range k.subs {
+		if len(s.fields) > len(k.fields) {
+			return s
+		}
+		if a := s.fieldAdder(); a != nil {
+			return a
+		}
+	}
+	return nil
+}
+
+// AccessKind says how a property read, a write or a method call compiles.
+type AccessKind int
+
+const (
+	// AccField is GET_FIELD/SET_FIELD at a constant slot of a class.
+	AccField AccessKind = iota
+	// AccProp is GET_PROP/SET_PROP through a structural view.
+	AccProp
+	// AccVirtual is INVOKE_VIRTUAL through the receiver's vtable.
+	AccVirtual
+	// AccDirect is a CALL of a known method with the receiver first.
+	AccDirect
+	// AccInterface is INVOKE_INTERFACE through a structural view.
+	AccInterface
+)
+
+// Access is a resolved member access: the static type whose layout or view
+// it uses, the slot (field, vtable or view member), and for AccDirect the
+// function called.
+type Access struct {
+	Kind AccessKind
+	Type Type
+	Slot int
+	Func int
+}
+
+// Bound is a method used as a value: Recv holds the receiver, which the
+// synthesized Lit captures (spec/types.md §8).
+type Bound struct {
+	Lit  *FuncLit
+	Recv *symbol
+}
+
+// --- declarations ---
+
+// declareTypes creates the named types of interfaces and classes, so that
+// any annotation can refer to them before their members are known.
+func (c *checker) declareTypes(f *File) error {
+	seen := map[string]Pos{}
+	for _, a := range f.Aliases {
+		seen[a.Name] = a.NamePos
+	}
+	claim := func(name string, at Pos) error {
+		if _, isBuiltin := builtinTypes[name]; isBuiltin {
+			return c.errAt(at, "cannot redeclare the built-in type %q", name)
+		}
+		if prev, ok := seen[name]; ok {
+			return c.errAt(at, "type %q is already declared at line %d", name, prev.Line)
+		}
+		seen[name] = at
+		return nil
+	}
+	for _, d := range f.Interfaces {
+		if err := claim(d.Name, d.NamePos); err != nil {
+			return err
+		}
+		c.named[d.Name] = newObjectType(typeObject, &objInfo{name: d.Name})
+		c.ifaces[d.Name] = d
+	}
+	for _, d := range f.Classes {
+		if err := claim(d.Name, d.NamePos); err != nil {
+			return err
+		}
+		if isGlobalName(d.Name) {
+			return c.errAt(d.NamePos, "cannot redeclare the builtin %q", d.Name)
+		}
+		k := &classInfo{decl: d, name: d.Name, smethods: map[string]*FuncDecl{}}
+		k.typ = newObjectType(typeClass, &objInfo{name: d.Name, class: k})
+		c.named[d.Name] = k.typ
+		c.classes[d.Name] = k
+	}
+	for _, fn := range f.Funcs {
+		if _, isClass := c.classes[fn.Name]; isClass {
+			return c.errAt(fn.NamePos, "%q is already declared as a class", fn.Name)
+		}
+	}
+	return nil
+}
+
+// resolveObjectNode resolves an object type literal.
+func (c *checker) resolveObjectNode(n *TypeNode) (Type, error) {
+	ms, err := c.members(n.Props, nil)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	return ObjectOf(ms), nil
+}
+
+// members resolves member signatures, appended to inherited ones.
+func (c *checker) members(props []*PropSig, inherited []member) ([]member, error) {
+	out := append([]member{}, inherited...)
+	own := map[string]bool{}
+	for _, p := range props {
+		if own[p.Name] {
+			return nil, c.errAt(p.Pos, "duplicate member %q", p.Name)
+		}
+		own[p.Name] = true
+		t, err := c.resolve(p.Type)
+		if err != nil {
+			return nil, err
+		}
+		m := member{Name: p.Name, Type: t, Optional: p.Optional, Readonly: p.Readonly, Method: p.Method}
+		if p.Optional {
+			m.Type = t.OrNull()
+		}
+		replaced := false
+		for i, prev := range out {
+			if prev.Name == p.Name {
+				if !equivalent(prev.Type, m.Type) || prev.Method != m.Method {
+					return nil, c.errAt(p.Pos, "member %q has type %s here but %s in a base interface", p.Name, m.Type, prev.Type)
+				}
+				out[i], replaced = m, true
+			}
+		}
+		if !replaced {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// resolveInterface fills an interface's members, its bases' first.
+func (c *checker) resolveInterface(d *InterfaceDecl, done map[string]bool) error {
+	if done[d.Name] {
+		return nil
+	}
+	if c.resolving[d.Name] {
+		return c.errAt(d.NamePos, "interface %q extends itself", d.Name)
+	}
+	c.resolving[d.Name] = true
+	defer delete(c.resolving, d.Name)
+	var inherited []member
+	for _, e := range d.Extends {
+		base, ok := c.ifaces[e.Name]
+		if !ok {
+			return c.errAt(e.Pos, "an interface can only extend an interface; %q is not one", e.Name)
+		}
+		if err := c.resolveInterface(base, done); err != nil {
+			return err
+		}
+		for _, m := range c.named[base.Name].obj().members {
+			for _, prev := range inherited {
+				if prev.Name == m.Name && !equivalent(prev.Type, m.Type) {
+					return c.errAt(e.Pos, "member %q has different types in the base interfaces of %q", m.Name, d.Name)
+				}
+			}
+			inherited = append(inherited, m)
+		}
+	}
+	ms, err := c.members(d.Props, inherited)
+	if err != nil {
+		return err
+	}
+	c.named[d.Name].obj().members = ms
+	done[d.Name] = true
+	return nil
+}
+
+// orderClasses links each class to its base and returns them bases first.
+func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
+	for _, d := range f.Classes {
+		if d.Extends == nil {
+			continue
+		}
+		k := c.classes[d.Name]
+		base, ok := c.classes[d.Extends.Name]
+		if !ok {
+			return nil, c.errAt(d.Extends.Pos, "a class can only extend a class; %q is not one", d.Extends.Name)
+		}
+		k.base = base
+		base.subs = append(base.subs, k)
+	}
+	var out []*classInfo
+	state := map[*classInfo]int{} // 1 visiting, 2 done
+	var visit func(k *classInfo) error
+	visit = func(k *classInfo) error {
+		switch state[k] {
+		case 1:
+			return c.errAt(k.decl.NamePos, "class %q extends itself", k.name)
+		case 2:
+			return nil
+		}
+		state[k] = 1
+		if k.base != nil {
+			if err := visit(k.base); err != nil {
+				return err
+			}
+		}
+		state[k] = 2
+		out = append(out, k)
+		return nil
+	}
+	for _, d := range f.Classes {
+		if err := visit(c.classes[d.Name]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// literalFieldType gives an unannotated field its type from a literal or a
+// `new C(...)` initializer, the forms whose type is known without checking.
+//
+// ponytail: full inference of field initializers needs them checked before
+// method bodies; annotate the field when the initializer is anything else.
+func (c *checker) literalFieldType(m *ClassMember) (Type, error) {
+	switch v := m.Value.(type) {
+	case *NumberLit:
+		return TypeNumber, nil
+	case *StringLit:
+		return TypeString, nil
+	case *TemplateLit:
+		return TypeString, nil
+	case *BoolLit:
+		return TypeBool, nil
+	case *BigIntLit:
+		return TypeBigInt, nil
+	case *NewExpr:
+		if k, ok := c.classes[v.Class]; ok {
+			return k.typ, nil
+		}
+	}
+	return TypeInvalid, c.errAt(m.NamePos,
+		"field %q needs a type annotation; only a literal or 'new C(...)' initializer gives its type", m.Name)
+}
+
+func (c *checker) memberType(m *ClassMember) (Type, error) {
+	var t Type
+	var err error
+	if m.Type != nil {
+		t, err = c.resolve(m.Type)
+	} else {
+		t, err = c.literalFieldType(m)
+	}
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if m.Optional {
+		t = t.OrNull()
+	}
+	return t, nil
+}
+
+// buildClass lays out a class: fields, vtable, statics and constructor. Its
+// base is already built.
+func (c *checker) buildClass(k *classInfo) error {
+	d := k.decl
+	if k.base != nil {
+		k.fields = append([]*fieldInfo{}, k.base.fields...)
+		k.vtable = append([]*methodInfo{}, k.base.vtable...)
+	}
+	own := map[string]Pos{}
+	claim := func(name string, at Pos, static bool) error {
+		if prev, ok := own[name]; ok {
+			return c.errAt(at, "member %q is already declared at line %d", name, prev.Line)
+		}
+		own[name] = at
+		if !static && k.base != nil && k.base.field(name) != nil {
+			return c.errAt(at, "field %q is already declared in base class %q", name, k.base.field(name).owner.name)
+		}
+		return nil
+	}
+	addField := func(f *fieldInfo) error {
+		if err := claim(f.name, f.pos, false); err != nil {
+			return err
+		}
+		if k.base != nil && k.base.method(f.name) != nil {
+			return c.errAt(f.pos, "field %q conflicts with a method of base class %q", f.name, k.base.name)
+		}
+		f.slot, f.owner = len(k.fields), k
+		k.fields = append(k.fields, f)
+		return nil
+	}
+	if d.Ctor != nil {
+		for _, p := range d.Ctor.Params {
+			if !p.Property {
+				continue
+			}
+			t, err := c.resolve(p.Type)
+			if err != nil {
+				return err
+			}
+			if err := addField(&fieldInfo{name: p.Name, typ: t, access: p.Access, readonly: p.Readonly,
+				pos: p.Pos}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, m := range d.Members {
+		switch {
+		case m.Fn != nil:
+			if err := c.addMethod(k, m, claim); err != nil {
+				return err
+			}
+		case m.Static:
+			if err := c.addStatic(k, m, claim); err != nil {
+				return err
+			}
+		default:
+			t, err := c.memberType(m)
+			if err != nil {
+				return err
+			}
+			if err := addField(&fieldInfo{name: m.Name, typ: t, access: m.Access, readonly: m.Readonly,
+				optional: m.Optional, pos: m.NamePos, assigned: m.Optional}); err != nil {
+				return err
+			}
+		}
+	}
+	if !d.Abstract {
+		for _, mi := range k.vtable {
+			if mi.fn == nil {
+				return c.errAt(d.NamePos, "class %q must implement the abstract method %q of %q", k.name, mi.name, mi.owner.name)
+			}
+		}
+	}
+	k.typ.obj().members = publicMembers(k)
+	return c.buildCtor(k)
+}
+
+// publicMembers is the class as a structural type sees it.
+func publicMembers(k *classInfo) []member {
+	var out []member
+	for _, f := range k.fields {
+		if f.access == "" {
+			out = append(out, member{Name: f.name, Type: f.typ, Optional: f.optional, Readonly: f.readonly})
+		}
+	}
+	for _, m := range k.vtable {
+		if m.access == "" {
+			out = append(out, member{Name: m.name, Type: m.typ, Method: true})
+		}
+	}
+	return out
+}
+
+// methodSig resolves a method's signature without the receiver.
+func (c *checker) methodSig(fn *FuncDecl) (Signature, error) {
+	if err := c.checkParamNames(fn); err != nil {
+		return Signature{}, err
+	}
+	return c.signature(fn)
+}
+
+func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos, bool) error) error {
+	fn := m.Fn
+	if err := claim(m.Name, m.NamePos, m.Static); err != nil {
+		return err
+	}
+	if m.Abstract && !k.decl.Abstract {
+		return c.errAt(m.NamePos, "abstract method %q can only be declared in an abstract class", m.Name)
+	}
+	if m.Abstract && m.Static {
+		return c.errAt(m.NamePos, "a static method cannot be abstract")
+	}
+	if m.Name == "constructor" {
+		return c.errAt(m.NamePos, "'constructor' cannot be a method name")
+	}
+	sig, err := c.methodSig(fn)
+	if err != nil {
+		return err
+	}
+	fn.Name = k.name + "." + m.Name
+	if m.Static {
+		k.smethods[m.Name] = fn
+		c.register(fn, sig)
+		return nil
+	}
+	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, owner: k}
+	if !m.Abstract {
+		mi.fn = fn
+		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
+		full := Signature{Name: fn.Name, Params: append([]Type{k.typ}, sig.Params...), Result: sig.Result}
+		c.register(fn, full)
+	}
+	if len(fn.Params) > math.MaxUint8-1 {
+		return c.errAt(m.NamePos, "a method takes at most %d parameters", math.MaxUint8-2)
+	}
+	if prev := k.method(m.Name); prev != nil {
+		if !equivalent(prev.typ, mi.typ) {
+			return c.errAt(m.NamePos, "method %q must have the type %s it has in %q, found %s",
+				m.Name, prev.typ, prev.owner.name, mi.typ)
+		}
+		if prev.access != mi.access {
+			return c.errAt(m.NamePos, "method %q must keep the visibility it has in %q", m.Name, prev.owner.name)
+		}
+		if mi.fn == nil {
+			return c.errAt(m.NamePos, "abstract method %q cannot override a method of %q", m.Name, prev.owner.name)
+		}
+		mi.slot = prev.slot
+		k.vtable[prev.slot] = mi
+		return nil
+	}
+	if k.base != nil && k.base.field(m.Name) != nil {
+		return c.errAt(m.NamePos, "method %q conflicts with a field of base class %q", m.Name, k.base.name)
+	}
+	mi.slot = len(k.vtable)
+	k.vtable = append(k.vtable, mi)
+	return nil
+}
+
+// addStatic declares a static field as a global named "C.x".
+func (c *checker) addStatic(k *classInfo, m *ClassMember, claim func(string, Pos, bool) error) error {
+	if err := claim(m.Name, m.NamePos, true); err != nil {
+		return err
+	}
+	if m.Value == nil && !m.Optional {
+		return c.errAt(m.NamePos, "static field %q needs an initializer", m.Name)
+	}
+	t, err := c.memberType(m)
+	if err != nil {
+		return err
+	}
+	saved := c.scope
+	c.scope = c.globals
+	sym := c.declare(m, k.name+"."+m.Name, t, m.Readonly)
+	c.scope = saved
+	k.statics = append(k.statics, &staticField{member: m, sym: sym, access: m.Access})
+	return nil
+}
+
+// buildCtor completes the constructor: it synthesizes one when none is
+// written, prepends the receiver, and stores parameter properties and field
+// initializers into `this` right after `super(...)` (or first, in a root
+// class), in field order.
+func (c *checker) buildCtor(k *classInfo) error {
+	d := k.decl
+	ctor := d.Ctor
+	if ctor == nil {
+		ctor = &FuncDecl{Pos: d.NamePos, NamePos: d.NamePos, Result: &TypeNode{Name: "void"}, Body: &Block{Pos: d.NamePos},
+			Method: true}
+		if k.base != nil {
+			// As in TypeScript, an implicit constructor passes its
+			// arguments to the base constructor.
+			call := &Call{Pos: d.NamePos, Callee: &SuperExpr{Pos: d.NamePos}}
+			for i, t := range k.base.ctorSig.Params[1:] {
+				name := fmt.Sprintf("<arg%d>", i)
+				ctor.Params = append(ctor.Params, Param{Pos: d.NamePos, Name: name, Type: &TypeNode{Known: t}})
+				call.Args = append(call.Args, &Ident{Pos: d.NamePos, Name: name})
+			}
+			ctor.Body.Stmts = []Stmt{&ExprStmt{Pos: d.NamePos, Expr: call}}
+		}
+		d.Ctor = ctor
+	}
+	ctor.Name = k.name + ".constructor"
+	if err := c.checkParamNames(ctor); err != nil {
+		return err
+	}
+	sig, err := c.signature(ctor)
+	if err != nil {
+		return err
+	}
+	ctor.Params = append([]Param{{Pos: ctor.Pos, Name: "this"}}, ctor.Params...)
+	k.ctorSig = Signature{Name: ctor.Name, Params: append([]Type{k.typ}, sig.Params...), Result: TypeVoid}
+	k.ctor = ctor
+	c.register(ctor, k.ctorSig)
+
+	var inits []Stmt
+	for _, p := range ctor.Params[1:] {
+		if p.Property {
+			inits = append(inits, initField(p.Pos, p.Name, &Ident{Pos: p.Pos, Name: p.Name}, false))
+		}
+	}
+	for _, m := range d.Members {
+		if m.Fn == nil && !m.Static && m.Value != nil {
+			inits = append(inits, initField(m.NamePos, m.Name, m.Value, true))
+		}
+	}
+	stmts := ctor.Body.Stmts
+	if k.base != nil {
+		if len(stmts) == 0 || !isSuperCall(stmts[0]) {
+			return c.errAt(ctor.NamePos, "the constructor of %q must call super(...) as its first statement", k.name)
+		}
+		ctor.Body.Stmts = append(append([]Stmt{stmts[0]}, inits...), stmts[1:]...)
+	} else {
+		ctor.Body.Stmts = append(inits, stmts...)
+	}
+	return nil
+}
+
+func initField(at Pos, name string, value Expr, isolated bool) *InitField {
+	target := &Member{Pos: at, Object: &ThisExpr{Pos: at}, Name: name, NamePos: at}
+	return &InitField{Pos: at, Assign: &Assign{Pos: at, Target: target, Value: value}, Isolated: isolated}
+}
+
+func isSuperCall(s Stmt) bool {
+	es, ok := s.(*ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := es.Expr.(*Call)
+	if !ok {
+		return false
+	}
+	_, ok = call.Callee.(*SuperExpr)
+	return ok
+}
+
+// checkImplements checks every `implements` clause, once all classes are
+// built.
+func (c *checker) checkImplements(k *classInfo) error {
+	for _, i := range k.decl.Implements {
+		t, ok := c.named[i.Name]
+		if !ok || !t.IsObject() {
+			return c.errAt(i.Pos, "a class can only implement an interface; %q is not one", i.Name)
+		}
+		if why := structuralMismatch(k.typ, t, map[typePair]bool{}); why != "" {
+			return c.errAt(i.Pos, "class %q does not implement %q: %s", k.name, i.Name, why)
+		}
+	}
+	return nil
+}
+
+// --- bodies ---
+
+// checkClassBodies checks constructors and methods with the class as the
+// access context.
+func (c *checker) checkClassBodies(k *classInfo) error {
+	c.class = k
+	defer func() { c.class, c.ctorOf, c.inStatic = nil, nil, false }()
+	c.ctorOf = k
+	if err := c.definiteAssignment(k); err != nil {
+		return err
+	}
+	if err := c.checkFunc(k.ctor); err != nil {
+		return err
+	}
+	c.ctorOf = nil
+	for _, m := range k.decl.Members {
+		if m.Fn == nil || m.Fn.Body == nil {
+			continue
+		}
+		c.inStatic = m.Static
+		if err := c.checkFunc(m.Fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// classStmt checks a class's static field initializers where the class
+// stands in the module.
+func (c *checker) classStmt(s *ClassStmt) error {
+	k := c.classes[s.Decl.Name]
+	c.class = k
+	defer func() { c.class = nil }()
+	for _, st := range k.statics {
+		if st.member.Value == nil {
+			continue
+		}
+		got, err := c.expect(st.member.Value, st.sym.Type)
+		if err != nil {
+			return err
+		}
+		if !assignable(got, st.sym.Type) {
+			return c.errAt(st.member.Value.Position(), "cannot assign a value of type %s to %q of type %s",
+				got, st.sym.Name, st.sym.Type)
+		}
+	}
+	return nil
+}
+
+// initFieldStmt checks a field initializer or parameter property store. A
+// field initializer sees `this` and the module, not the constructor's
+// parameters, as in TypeScript.
+func (c *checker) initFieldStmt(s *InitField) error {
+	if !s.Isolated {
+		_, err := c.assign(s.Assign)
+		return err
+	}
+	this, _ := c.scope.lookup("this")
+	saved := c.scope
+	c.scope = newScope(c.globals)
+	c.scope.fn = c.fn
+	c.scope.names["this"] = this
+	defer func() { c.scope = saved }()
+	_, err := c.assign(s.Assign)
+	return err
+}
+
+// thisExpr resolves `this`, the receiver parameter of the enclosing method.
+func (c *checker) thisExpr(x *ThisExpr) (Type, error) {
+	sym, ok := c.scope.lookup("this")
+	if !ok {
+		if c.inStatic {
+			return TypeInvalid, c.errAt(x.Pos, "'this' is not available in a static method")
+		}
+		return TypeInvalid, c.errAt(x.Pos, "'this' is only available inside a class")
+	}
+	c.info.Refs[x] = c.refTo(sym)
+	return sym.Type, nil
+}
+
+// newExpr checks `new C(args)`.
+func (c *checker) newExpr(x *NewExpr) (Type, error) {
+	k, ok := c.classes[x.Class]
+	if !ok {
+		return TypeInvalid, c.errAt(x.ClassPos, "%q is not a class", x.Class)
+	}
+	if k.decl.Abstract {
+		return TypeInvalid, c.errAt(x.Pos, "cannot create an instance of the abstract class %q", k.name)
+	}
+	params := k.ctorSig.Params[1:]
+	if len(x.Args) != len(params) {
+		return TypeInvalid, c.errAt(x.Pos, "the constructor of %q expects %d argument(s), found %d", k.name, len(params), len(x.Args))
+	}
+	for i, arg := range x.Args {
+		if err := c.argument(arg, params[i], i, k.name); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	c.info.Access[x] = &Access{Kind: AccDirect, Type: k.typ, Func: c.info.FuncOf[k.ctor]}
+	c.invalidateCalls()
+	return k.typ, nil
+}
+
+// superCall checks `super(args)`.
+func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
+	k := c.ctorOf
+	if k == nil || k.base == nil || c.fn.decl != k.ctor {
+		return TypeInvalid, c.errAt(sx.Pos, "'super(...)' is only allowed as the first statement of a derived class constructor")
+	}
+	if _, err := c.superExpr(sx); err != nil {
+		return TypeInvalid, err
+	}
+	base := k.base
+	params := base.ctorSig.Params[1:]
+	if len(call.Args) != len(params) {
+		return TypeInvalid, c.errAt(call.Pos, "the constructor of %q expects %d argument(s), found %d", base.name, len(params), len(call.Args))
+	}
+	for i, arg := range call.Args {
+		if err := c.argument(arg, params[i], i, base.name); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	c.info.Access[call] = &Access{Kind: AccDirect, Type: base.typ, Func: c.info.FuncOf[base.ctor]}
+	c.invalidateCalls()
+	return TypeVoid, nil
+}
+
+// superExpr resolves `super` to the receiver, typed as the base class.
+func (c *checker) superExpr(x *SuperExpr) (Type, error) {
+	sym, ok := c.scope.lookup("this")
+	if !ok || c.class == nil || c.class.base == nil {
+		return TypeInvalid, c.errAt(x.Pos, "'super' is only available in a class that extends another")
+	}
+	c.info.Refs[x] = c.refTo(sym)
+	return c.class.base.typ, nil
+}
+
+// classOf resolves an identifier naming a class, unless a variable shadows
+// it.
+func (c *checker) classOf(e Expr) (*classInfo, bool) {
+	id, ok := e.(*Ident)
+	if !ok {
+		return nil, false
+	}
+	if _, isVar := c.scope.lookup(id.Name); isVar {
+		return nil, false
+	}
+	k, ok := c.classes[id.Name]
+	return k, ok
+}
+
+// checkAccess enforces private and protected, which exist only here.
+func (c *checker) checkAccess(at Pos, name, access string, owner *classInfo, recv Type) error {
+	switch access {
+	case "private":
+		if c.class != owner {
+			return c.errAt(at, "property '%s' is private and only accessible within class '%s'", name, owner.name)
+		}
+	case "protected":
+		if c.class == nil || !c.class.extends(owner) {
+			return c.errAt(at, "property '%s' is protected and only accessible within class '%s' and its subclasses",
+				name, owner.name)
+		}
+		if recv != TypeInvalid && (!recv.IsClass() || !recv.obj().class.extends(c.class)) {
+			return c.errAt(at, "property '%s' is protected and only accessible through an instance of class '%s'",
+				name, c.class.name)
+		}
+	}
+	return nil
+}
+
+// staticMember resolves `C.x` and `C.m` as a value.
+func (c *checker) staticMember(m *Member, k *classInfo) (Type, error) {
+	if st := k.static(m.Name); st != nil {
+		if err := c.checkAccess(m.NamePos, m.Name, st.access, k, TypeInvalid); err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Refs[m] = c.refTo(st.sym)
+		return st.sym.Type, nil
+	}
+	if fn, ok := k.smethods[m.Name]; ok {
+		idx := c.info.FuncOf[fn]
+		sig := c.info.Sigs[idx]
+		c.info.FuncValues[m] = idx
+		return FuncOf(sig.Params, sig.Result), nil
+	}
+	return TypeInvalid, c.noProperty(m, "class '"+k.name+"'")
+}
+
+// viewSlot finds a member of a structural type: its index among the
+// properties, or among the methods.
+func viewSlot(t Type, name string) (member, int, bool) {
+	props, methods := 0, 0
+	for _, m := range t.obj().members {
+		if m.Name == name {
+			if m.Method {
+				return m, methods, true
+			}
+			return m, props, true
+		}
+		if m.Method {
+			methods++
+		} else {
+			props++
+		}
+	}
+	return member{}, 0, false
+}
+
+// objectMember checks a property read on an object, or a method used as a
+// value, which becomes a closure bound to the receiver.
+func (c *checker) objectMember(m *Member, t Type) (Type, error) {
+	switch {
+	case t.IsUnion():
+		return c.unionMember(m, t)
+	case t.IsClass():
+		k := t.obj().class
+		if f := k.field(m.Name); f != nil {
+			if _, isSuper := m.Object.(*SuperExpr); isSuper {
+				return TypeInvalid, c.errAt(m.NamePos, "only methods of the base class are accessible through 'super'; use 'this.%s'", m.Name)
+			}
+			if err := c.checkAccess(m.NamePos, m.Name, f.access, f.owner, t); err != nil {
+				return TypeInvalid, err
+			}
+			c.info.Access[m] = &Access{Kind: AccField, Type: t, Slot: f.slot}
+			return f.typ, nil
+		}
+		if mi := k.method(m.Name); mi != nil {
+			if err := c.checkAccess(m.NamePos, m.Name, mi.access, mi.owner, t); err != nil {
+				return TypeInvalid, err
+			}
+			if _, isSuper := m.Object.(*SuperExpr); isSuper {
+				return TypeInvalid, c.errAt(m.NamePos, "'super.%s' must be called", m.Name)
+			}
+			return c.bindMethod(m, t, mi.typ)
+		}
+		return TypeInvalid, c.noProperty(m, "class '"+k.name+"'")
+	}
+	mem, slot, ok := viewSlot(t, m.Name)
+	if !ok {
+		return TypeInvalid, c.noProperty(m, "type "+t.String())
+	}
+	if mem.Method {
+		return c.bindMethod(m, t, mem.Type)
+	}
+	c.info.Access[m] = &Access{Kind: AccProp, Type: t, Slot: slot}
+	return mem.Type, nil
+}
+
+// bindMethod turns `obj.m` used as a value into `(args) => recv.m(args)`,
+// where recv is a hidden local holding obj, evaluated once. The closure
+// machinery of stage 9a captures it: there is no dynamic `this`.
+func (c *checker) bindMethod(m *Member, recvType, fnType Type) (Type, error) {
+	pop := c.pushScope()
+	defer pop()
+	recv := c.declare(&Ident{Pos: m.Pos, Name: "<recv>"}, "<recv>", recvType, true)
+	call := &Call{Pos: m.Pos, Callee: &Member{Pos: m.Pos, Object: &Ident{Pos: m.Pos, Name: "<recv>"}, Name: m.Name,
+		NamePos: m.NamePos}}
+	fn := &FuncDecl{Pos: m.Pos, Name: "bound " + m.Name, NamePos: m.NamePos, Arrow: true, ExprBody: call,
+		Result: &TypeNode{Known: fnType.Result()}}
+	for i, p := range fnType.Params() {
+		name := fmt.Sprintf("<arg%d>", i)
+		fn.Params = append(fn.Params, Param{Pos: m.Pos, Name: name, Type: &TypeNode{Known: p}})
+		call.Args = append(call.Args, &Ident{Pos: m.Pos, Name: name})
+	}
+	lit := &FuncLit{Pos: m.Pos, Fn: fn}
+	if _, err := c.expect(lit, TypeInvalid); err != nil {
+		return TypeInvalid, err
+	}
+	c.info.Bound[m] = &Bound{Lit: lit, Recv: recv}
+	return FuncOf(fnType.Params(), fnType.Result()), nil
+}
+
+// objectMethodCall checks `obj.m(args)` on an object whose type t is
+// already checked. A property holding a function is called as a value.
+func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) {
+	var fnType Type
+	var acc *Access
+	switch {
+	case t.IsUnion():
+		return TypeInvalid, c.errAt(m.NamePos,
+			"cannot call '%s' on the union %s; narrow it with 'instanceof' or a discriminant first", m.Name, t)
+	case t.IsClass():
+		k := t.obj().class
+		mi := k.method(m.Name)
+		if mi == nil {
+			return c.propertyCall(call, m, t)
+		}
+		_, isSuper := m.Object.(*SuperExpr)
+		recv := t
+		if isSuper {
+			recv = TypeInvalid
+		}
+		if err := c.checkAccess(m.NamePos, m.Name, mi.access, mi.owner, recv); err != nil {
+			return TypeInvalid, err
+		}
+		fnType = mi.typ
+		switch {
+		case isSuper && mi.fn == nil:
+			return TypeInvalid, c.errAt(m.NamePos, "abstract method '%s' cannot be called through 'super'", m.Name)
+		case isSuper || (!k.overridden(mi.slot) && k.vtable[mi.slot].fn != nil):
+			acc = &Access{Kind: AccDirect, Type: t, Slot: mi.slot, Func: c.info.FuncOf[k.vtable[mi.slot].fn]}
+		default:
+			acc = &Access{Kind: AccVirtual, Type: t, Slot: mi.slot}
+		}
+	default:
+		mem, slot, ok := viewSlot(t, m.Name)
+		if !ok || !mem.Method {
+			if !ok {
+				return TypeInvalid, c.noProperty(m, "type "+t.String())
+			}
+			return c.propertyCall(call, m, t)
+		}
+		fnType = mem.Type
+		acc = &Access{Kind: AccInterface, Type: t, Slot: slot}
+	}
+	params := fnType.Params()
+	if len(call.Args) != len(params) {
+		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", m.Name, len(params), len(call.Args))
+	}
+	for i, arg := range call.Args {
+		if err := c.argument(arg, params[i], i, m.Name); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	c.info.Access[call] = acc
+	c.invalidateCalls()
+	return fnType.Result(), nil
+}
+
+// propertyCall checks a call of a property that holds a function, on a
+// receiver of type t that is already checked.
+func (c *checker) propertyCall(call *Call, m *Member, t Type) (Type, error) {
+	ft, err := c.objectMember(m, t)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	c.info.Types[m] = ft
+	return c.callValue(call, ft)
+}
+
+// staticCall checks `C.m(args)`.
+func (c *checker) staticCall(call *Call, m *Member, k *classInfo) (Type, error) {
+	fn, ok := k.smethods[m.Name]
+	if !ok {
+		if k.static(m.Name) != nil {
+			return c.valueCall(call)
+		}
+		return TypeInvalid, c.noProperty(m, "class '"+k.name+"'")
+	}
+	idx := c.info.FuncOf[fn]
+	sig := c.info.Sigs[idx]
+	if len(call.Args) != len(sig.Params) {
+		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", fn.Name, len(sig.Params), len(call.Args))
+	}
+	for i, arg := range call.Args {
+		if err := c.argument(arg, sig.Params[i], i, fn.Name); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	c.lower(call, &Lowering{Operands: call.Args, IsCall: true, Func: idx})
+	c.invalidateCalls()
+	return sig.Result, nil
+}
+
+// writableMember checks that a property may be assigned, once m is checked.
+func (c *checker) writableMember(m *Member) error {
+	if m.Optional {
+		return c.errAt(m.Pos, "cannot assign through '?.'")
+	}
+	if ref, ok := c.info.Refs[m]; ok {
+		if ref.sym.IsConst {
+			return c.errAt(m.NamePos, "cannot assign to '%s' because it is a read-only property", m.Name)
+		}
+		return nil
+	}
+	_, isStaticMethod := c.info.FuncValues[m]
+	if _, isBound := c.info.Bound[m]; isBound || isStaticMethod {
+		return c.errAt(m.NamePos, "cannot assign to method '%s'", m.Name)
+	}
+	t := c.info.Types[m.Object].NonNull()
+	readonly := false
+	if t.IsClass() {
+		f := t.obj().class.field(m.Name)
+		_, onThis := m.Object.(*ThisExpr)
+		readonly = f.readonly && !(onThis && c.ctorOf == f.owner && c.fn.decl == f.owner.ctor)
+	} else {
+		mem, _, _ := viewSlot(t, m.Name)
+		readonly = mem.Readonly
+	}
+	if readonly {
+		return c.errAt(m.NamePos, "cannot assign to '%s' because it is a read-only property", m.Name)
+	}
+	return nil
+}
+
+// assignMember checks `o.x = v` and `o.x op= v`. Nothing is narrowed: the
+// object may be written through another reference.
+func (c *checker) assignMember(a *Assign, m *Member) (Type, error) {
+	var got Type
+	var err error
+	if a.Combined != nil {
+		got, err = c.expr(a.Combined)
+	} else {
+		_, err = c.expr(m)
+	}
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if err := c.writableMember(m); err != nil {
+		return TypeInvalid, err
+	}
+	want := c.info.Types[m]
+	if a.Combined == nil {
+		if got, err = c.expect(a.Value, want); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	if !assignable(got, want) {
+		return TypeInvalid, c.errAt(a.Value.Position(), "cannot assign a value of type %s to property '%s' of type %s",
+			got, m.Name, want)
+	}
+	return got, nil
+}
+
+// --- object literals ---
+
+// objectLit checks an object literal. With an expected structural type the
+// literal must have exactly its members (a missing optional one is null);
+// without one it infers an anonymous type from its entries.
+func (c *checker) objectLit(x *ObjectLit, want Type) (Type, error) {
+	seen := map[string]bool{}
+	for _, p := range x.Props {
+		if seen[p.Name] {
+			return TypeInvalid, c.errAt(p.NamePos, "duplicate property %q in the object literal", p.Name)
+		}
+		seen[p.Name] = true
+	}
+	want = want.NonNull()
+	if want.IsUnion() {
+		if m, ok := c.pickMember(x, want); ok {
+			want = m
+		}
+	}
+	if want.classy() {
+		return TypeInvalid, c.errAt(x.Pos, "an object literal cannot have the class type %s; classes are nominal, use 'new'", want)
+	}
+	if !want.IsObject() {
+		var ms []member
+		for _, p := range x.Props {
+			t, err := c.expr(p.Value)
+			if err != nil {
+				return TypeInvalid, err
+			}
+			switch t {
+			case TypeVoid:
+				return TypeInvalid, c.errAt(p.Value.Position(), "property %q cannot be void", p.Name)
+			case TypeNull:
+				return TypeInvalid, c.errAt(p.Value.Position(),
+					"cannot infer the type of property %q from null alone; annotate the object", p.Name)
+			}
+			ms = append(ms, member{Name: p.Name, Type: t})
+		}
+		t := ObjectOf(ms)
+		c.info.Shapes[x] = t
+		return t, nil
+	}
+	for _, p := range x.Props {
+		mem, ok := want.obj().member(p.Name)
+		if !ok {
+			return TypeInvalid, c.errAt(p.NamePos,
+				"object literal may only specify known properties: '%s' does not exist in type %s", p.Name, want)
+		}
+		got, err := c.expect(p.Value, mem.Type)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if !assignable(got, mem.Type) {
+			return TypeInvalid, c.errAt(p.Value.Position(), "property '%s' expects %s, found %s", p.Name, mem.Type, got)
+		}
+	}
+	for _, mem := range want.obj().members {
+		if mem.Method && seen[mem.Name] {
+			continue
+		}
+		if !seen[mem.Name] && !mem.Optional {
+			return TypeInvalid, c.errAt(x.Pos, "property '%s' is missing in the object literal; type %s requires it",
+				mem.Name, want)
+		}
+	}
+	// The runtime shape stores every member as a field, a method member
+	// included: the literal gives it as a property holding a function.
+	var fields []member
+	for _, mem := range want.obj().members {
+		fields = append(fields, member{Name: mem.Name, Type: mem.Type})
+	}
+	c.info.Shapes[x] = ObjectOf(fields)
+	return want, nil
+}
+
+// --- instanceof and as ---
+
+// instanceOf checks `x instanceof C`.
+func (c *checker) instanceOf(b *Binary) (Type, error) {
+	t, err := c.expr(b.Left)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	k, ok := c.classOf(b.Right)
+	if !ok {
+		return TypeInvalid, c.errAt(b.Right.Position(), "the right side of 'instanceof' must be a class name")
+	}
+	objectPart := false
+	for _, p := range t.parts() {
+		objectPart = objectPart || p.isObjectish()
+	}
+	if !objectPart {
+		return TypeInvalid, c.errAt(b.Pos, "the left side of 'instanceof' must be an object, found %s", t)
+	}
+	if !assignable(k.typ, t.NonNull()) && !assignable(t.NonNull(), k.typ) {
+		return TypeInvalid, c.errAt(b.Pos, "a value of type %s is never an instance of %q", t, k.name)
+	}
+	c.info.InstanceOf[b] = k.typ
+	return TypeBool, nil
+}
+
+// narrowInstance is what `instanceof C` proves about a value of type t:
+// when true, the parts that are C or extend it, or C itself for a part C
+// extends; when false, every part but those that are C or extend it.
+func narrowInstance(t, class Type, want bool) Type {
+	var kept []Type
+	for _, p := range t.parts() {
+		switch {
+		case assignable(p, class) && p != TypeNull:
+			if want {
+				kept = append(kept, p)
+			}
+		case !want:
+			kept = append(kept, p)
+		case p.IsClass() && assignable(class, p):
+			kept = append(kept, class)
+		}
+	}
+	return UnionOf(kept)
+}
+
+// asExpr checks `e as T`: an upcast is free; a downcast to a class is
+// checked at runtime by CAST.
+func (c *checker) asExpr(x *AsExpr) (Type, error) {
+	from, err := c.expr(x.Expr)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	to, err := c.resolve(x.Type)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	switch {
+	case assignable(from, to):
+		return to, nil
+	case from.IsNullable() && !to.IsNullable() && to.NonNull().IsClass():
+		return TypeInvalid, c.errAt(x.Pos, "%s is possibly null; check it with '!== null' before 'as %s'",
+			describeExpr(x.Expr), to)
+	case to.NonNull().IsClass() && assignable(to, from.OrNull()):
+		c.info.Casts[x] = to
+		return to, nil
+	}
+	return TypeInvalid, c.errAt(x.Pos, "cannot convert %s to %s with 'as'; 'as' only narrows to a subclass", from, to)
+}
+
+// toStringCall builds `e.toString()` for an object e already checked, so a
+// template or String() can print it.
+func (c *checker) toStringCall(e Expr, t Type) (*Call, error) {
+	if t.IsNullable() {
+		return nil, c.errAt(e.Position(), "%s is possibly null; check it with '!== null' before converting it to a string",
+			describeExpr(e))
+	}
+	m := &Member{Pos: e.Position(), Object: e, Name: "toString", NamePos: e.Position()}
+	call := &Call{Pos: e.Position(), Callee: m}
+	if !hasToString(t) {
+		return nil, c.errAt(e.Position(),
+			"a value of type %s cannot be converted to a string; give it a 'toString(): string' method", t)
+	}
+	got, err := c.objectMethodCall(call, m, t)
+	if err != nil {
+		return nil, err
+	}
+	c.info.Types[m.Object] = t
+	c.info.Types[call] = got
+	return call, nil
+}
+
+func hasToString(t Type) bool {
+	var mt Type
+	switch {
+	case t.IsClass():
+		mi := t.obj().class.method("toString")
+		if mi == nil {
+			return false
+		}
+		mt = mi.typ
+	case t.IsObject():
+		mem, _, ok := viewSlot(t, "toString")
+		if !ok || !mem.Method {
+			return false
+		}
+		mt = mem.Type
+	default:
+		return false
+	}
+	return len(mt.Params()) == 0 && mt.Result() == TypeString
+}
+
+// --- definite assignment ---
+
+// definiteAssignment proves that every field without an initializer is
+// assigned in the constructor before `this` is used or the constructor
+// returns. It reads the body's top-level statements in order: only an
+// assignment statement `this.x = v` there counts, and only a plain read of
+// an assigned field `this.x` may appear before all are assigned. `this`
+// may escape (a method call, a closure, passing it) only once every field
+// is assigned, and only when no subclass adds fields, since those are
+// assigned after this constructor returns.
+func (c *checker) definiteAssignment(k *classInfo) error {
+	assigned := map[string]bool{}
+	for _, f := range k.fields {
+		if f.owner != k || f.assigned {
+			assigned[f.name] = true
+		}
+	}
+	missing := func() *fieldInfo {
+		for _, f := range k.fields {
+			if !assigned[f.name] {
+				return f
+			}
+		}
+		return nil
+	}
+	da := &daCheck{c: c, k: k, assigned: assigned, missing: missing}
+	for i, s := range k.ctor.Body.Stmts {
+		if i == 0 && k.base != nil {
+			// super(...) itself; `this` is unusable in its arguments.
+			if pos, ok := firstThis(s); ok {
+				return c.errAt(pos, "'this' cannot be used before 'super(...)' returns")
+			}
+			continue
+		}
+		if err := da.stmt(s); err != nil {
+			return err
+		}
+	}
+	if f := missing(); f != nil {
+		return c.errAt(f.pos, "field '%s' has no initializer and is not definitely assigned in the constructor", f.name)
+	}
+	return nil
+}
+
+type daCheck struct {
+	c        *checker
+	k        *classInfo
+	assigned map[string]bool
+	missing  func() *fieldInfo
+}
+
+func (d *daCheck) stmt(s Stmt) error {
+	if init, ok := s.(*InitField); ok {
+		s = &ExprStmt{Pos: init.Pos, Expr: init.Assign}
+	}
+	if es, ok := s.(*ExprStmt); ok {
+		if a, ok := es.Expr.(*Assign); ok && a.Combined == nil {
+			if m, ok := a.Target.(*Member); ok {
+				if _, onThis := m.Object.(*ThisExpr); onThis && d.k.field(m.Name) != nil {
+					if err := d.uses(a.Value); err != nil {
+						return err
+					}
+					d.assigned[m.Name] = true
+					return nil
+				}
+			}
+		}
+	}
+	if f := d.missing(); f != nil {
+		if pos, ok := firstReturn(s); ok {
+			return d.c.errAt(pos, "the constructor returns before field '%s' is assigned", f.name)
+		}
+	}
+	return d.uses(s)
+}
+
+// uses checks every use of `this` in n.
+func (d *daCheck) uses(n Node) error {
+	switch x := n.(type) {
+	case *Member:
+		if _, onThis := x.Object.(*ThisExpr); onThis {
+			if f := d.k.field(x.Name); f != nil {
+				if !d.assigned[x.Name] {
+					return d.c.errAt(x.NamePos, "field '%s' is read before it is assigned", x.Name)
+				}
+				return nil
+			}
+		}
+	case *Assign:
+		if m, ok := x.Target.(*Member); ok && x.Combined == nil {
+			if _, onThis := m.Object.(*ThisExpr); onThis && d.k.field(m.Name) != nil {
+				return d.uses(x.Value)
+			}
+		}
+	case *ThisExpr:
+		return d.escape(x.Pos)
+	case *FuncLit:
+		if pos, ok := firstThis(x); ok {
+			return d.escape(pos)
+		}
+		return nil
+	}
+	for _, ch := range children(n) {
+		if err := d.uses(ch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *daCheck) escape(at Pos) error {
+	if f := d.missing(); f != nil {
+		return d.c.errAt(at, "'this' cannot be used before field '%s' is assigned", f.name)
+	}
+	if sub := d.k.fieldAdder(); sub != nil {
+		return d.c.errAt(at, "'this' cannot escape the constructor of '%s': subclass '%s' adds fields that are assigned after it",
+			d.k.name, sub.name)
+	}
+	return nil
+}
+
+// firstThis finds a `this` in n, closures included.
+func firstThis(n Node) (Pos, bool) {
+	if t, ok := n.(*ThisExpr); ok {
+		return t.Pos, true
+	}
+	for _, ch := range children(n) {
+		if p, ok := firstThis(ch); ok {
+			return p, true
+		}
+	}
+	return Pos{}, false
+}
+
+// firstReturn finds a `return` in s, outside nested functions.
+func firstReturn(n Node) (Pos, bool) {
+	switch x := n.(type) {
+	case *Return:
+		return x.Pos, true
+	case *FuncLit, *FuncStmt:
+		return Pos{}, false
+	}
+	for _, ch := range children(n) {
+		if p, ok := firstReturn(ch); ok {
+			return p, true
+		}
+	}
+	return Pos{}, false
+}

@@ -2,6 +2,14 @@ package vm
 
 import "strings"
 
+// native is one registry entry. returns is false for a void native, whose
+// result is discarded; it cannot be inferred from a nil result, because nil is
+// also how a native returns null.
+type native struct {
+	fn      NativeFunc
+	returns bool
+}
+
 // builtinNatives is the host side of the standard library. A native is
 // addressed by name in the bytecode and resolved here at load time, so adding
 // a native never renumbers an existing one and a missing native is reported
@@ -9,18 +17,31 @@ import "strings"
 //
 // Signatures for the type checker live in stdlib/*.d.tsv; this table and those
 // declarations must agree, which stdlib_test.go verifies.
-var builtinNatives = map[string]NativeFunc{
-	"console.log":   consoleLog,
-	"console.error": consoleError,
-	"console.warn":  consoleError,
+var builtinNatives = map[string]native{}
+
+func init() {
+	register(map[string]NativeFunc{
+		"console.log":   consoleLog,
+		"console.error": consoleError,
+		"console.warn":  consoleError,
+	}, false)
+	for _, table := range []map[string]NativeFunc{stringNatives, arrayNatives, mathNatives, numberNatives} {
+		register(table, true)
+	}
 }
 
-// joinArgs formats arguments the way console.log does: space separated, with
-// JavaScript's value-to-string rules.
+func register(table map[string]NativeFunc, returns bool) {
+	for name, fn := range table {
+		builtinNatives[name] = native{fn: fn, returns: returns}
+	}
+}
+
+// joinArgs formats arguments the way console.log does: space separated, each
+// rendered by Inspect.
 func joinArgs(args []Value) string {
 	parts := make([]string, len(args))
 	for i, a := range args {
-		parts[i] = Format(a)
+		parts[i] = Inspect(a)
 	}
 	return strings.Join(parts, " ")
 }
@@ -33,6 +54,15 @@ func consoleLog(m *Machine, args []Value) (Value, error) {
 func consoleError(m *Machine, args []Value) (Value, error) {
 	m.PrintErr(joinArgs(args) + "\n")
 	return nil, nil
+}
+
+// optNum returns the optional number argument at i, or def when it was
+// omitted.
+func optNum(args []Value, i int, def float64) float64 {
+	if i < len(args) {
+		return args[i].(float64)
+	}
+	return def
 }
 
 // NativeNames returns every native this VM provides. The compiler uses it to

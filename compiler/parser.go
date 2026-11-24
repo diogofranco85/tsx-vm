@@ -15,6 +15,8 @@ var precedence = map[TokenKind]int{
 	PuncLe: 5,
 	PuncGt: 5,
 	PuncGe: 5,
+	// instanceof binds like the relational operators, as in JavaScript.
+	KwInstanceof: 5,
 
 	PuncPlus:  6,
 	PuncMinus: 6,
@@ -64,6 +66,27 @@ func Parse(source, file string) (*File, error) {
 				return nil, err
 			}
 			out.Aliases = append(out.Aliases, a)
+		case p.at(KwInterface):
+			d, err := p.interfaceDecl()
+			if err != nil {
+				return nil, err
+			}
+			out.Interfaces = append(out.Interfaces, d)
+		case p.atEnum():
+			d, err := p.enumDecl()
+			if err != nil {
+				return nil, err
+			}
+			out.Enums = append(out.Enums, d)
+		case p.atClass():
+			d, err := p.classDecl()
+			if err != nil {
+				return nil, err
+			}
+			out.Classes = append(out.Classes, d)
+			// The class stands among the statements where its static fields
+			// are initialized.
+			out.Stmts = append(out.Stmts, &ClassStmt{Decl: d})
 		default:
 			s, err := p.statement()
 			if err != nil {
@@ -169,51 +192,36 @@ func (p *parser) canOmitSemi() bool {
 
 // --- declarations ---
 
-func (p *parser) funcDecl() (*FuncDecl, error) {
-	kw := p.advance() // 'function'
+func (p *parser) funcDecl() (*FuncDecl, error) { return p.function(true) }
 
-	name, err := p.expect(TokIdent)
-	if err != nil {
-		return nil, err
+// function parses `function name(params): T { ... }`. A declaration needs the
+// name and annotated parameters; an expression may omit both, its parameters
+// then taking their types from the context.
+func (p *parser) function(isDecl bool) (*FuncDecl, error) {
+	kw := p.advance() // 'function'
+	fn := &FuncDecl{Pos: posOf(kw), Name: anonymous, NamePos: posOf(kw)}
+	if isDecl || p.at(TokIdent) {
+		name, err := p.expect(TokIdent)
+		if err != nil {
+			return nil, err
+		}
+		fn.Name, fn.NamePos = name.Str, posOf(name)
 	}
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
-
-	var params []Param
-	if !p.at(PuncRParen) {
-		for {
-			pname, err := p.expect(TokIdent)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := p.expect(PuncColon); err != nil {
-				return nil, err
-			}
-			ptype, err := p.typeAnnotation()
-			if err != nil {
-				return nil, err
-			}
-			if ptype.isVoid() {
-				return nil, p.errorAt(pname, "parameter %s cannot have type 'void'", strQuote(pname.Str))
-			}
-			params = append(params, Param{Pos: posOf(pname), Name: pname.Str, Type: ptype})
-			if !p.accept(PuncComma) {
-				break
-			}
-		}
-	}
-	if _, err := p.expect(PuncRParen); err != nil {
+	params, err := p.params(isDecl)
+	if err != nil {
 		return nil, err
 	}
+	fn.Params = params
 
 	// The return type is mandatory: inferring it would require whole-function
-	// analysis before the checker runs.
+	// analysis before the checker runs. Only arrows infer theirs.
 	if _, err := p.expect(PuncColon); err != nil {
 		return nil, err
 	}
-	result, err := p.typeAnnotation()
-	if err != nil {
+	if fn.Result, err = p.typeAnnotation(); err != nil {
 		return nil, err
 	}
 
@@ -222,15 +230,108 @@ func (p *parser) funcDecl() (*FuncDecl, error) {
 		return nil, p.errorAt(t, "expected %s to open the function body, found %s",
 			strQuote("{"), describe(t))
 	}
-	body, err := p.block()
-	if err != nil {
+	if fn.Body, err = p.block(); err != nil {
 		return nil, err
 	}
+	return fn, nil
+}
 
-	return &FuncDecl{
-		Pos: posOf(kw), Name: name.Str, NamePos: posOf(name),
-		Params: params, Result: result, Body: body,
-	}, nil
+// anonymous names a function literal that is not bound to a name. Names in
+// angle brackets never collide with a source identifier.
+const anonymous = "<anonymous>"
+
+// params parses a parameter list after its '(' up to and including the ')'.
+// typed requires an annotation on every parameter.
+func (p *parser) params(typed bool) ([]Param, error) { return p.paramList(typed, false) }
+
+// paramList is params; ctor also accepts the modifiers that make a
+// constructor parameter a property (`private x: number`).
+func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
+	var params []Param
+	if !p.at(PuncRParen) {
+		for {
+			var param Param
+			for ctor && p.atModifier("public", "private", "protected", "readonly") {
+				m := p.advance()
+				param.Property = true
+				if m.Str == "readonly" {
+					param.Readonly = true
+				} else if m.Str != "public" {
+					param.Access = m.Str
+				}
+			}
+			pname, err := p.expect(TokIdent)
+			if err != nil {
+				return nil, err
+			}
+			param.Pos, param.Name = posOf(pname), pname.Str
+			if typed || p.at(PuncColon) {
+				if _, err := p.expect(PuncColon); err != nil {
+					return nil, err
+				}
+				if param.Type, err = p.typeAnnotation(); err != nil {
+					return nil, err
+				}
+				if param.Type.isVoid() {
+					return nil, p.errorAt(pname, "parameter %s cannot have type 'void'", strQuote(pname.Str))
+				}
+			}
+			params = append(params, param)
+			if !p.accept(PuncComma) {
+				break
+			}
+		}
+	}
+	if _, err := p.expect(PuncRParen); err != nil {
+		return nil, err
+	}
+	return params, nil
+}
+
+// tryArrow parses an arrow function if one starts here. `(a, b)` is only an
+// arrow's parameter list when `=>` follows, so the parenthesized form is
+// parsed speculatively and abandoned, without an error, when it is not one.
+func (p *parser) tryArrow() (Expr, bool, error) {
+	start := p.peek()
+	fn := &FuncDecl{Pos: posOf(start), Name: anonymous, NamePos: posOf(start), Arrow: true}
+	switch {
+	case start.Kind == TokIdent && p.toks[p.i+1].Kind == PuncArrow:
+		p.advance()
+		fn.Params = []Param{{Pos: posOf(start), Name: start.Str}}
+	case start.Kind == PuncLParen:
+		save := p.i
+		p.advance()
+		params, err := p.params(false)
+		if err == nil && p.accept(PuncColon) {
+			fn.Result, err = p.typeAnnotation()
+		}
+		if err != nil || !p.at(PuncArrow) {
+			p.i = save
+			return nil, false, nil
+		}
+		fn.Params = params
+	default:
+		return nil, false, nil
+	}
+	p.advance() // '=>'
+	var err error
+	if p.at(PuncLBrace) {
+		fn.Body, err = p.block()
+	} else {
+		fn.ExprBody, err = p.assignment()
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	return &FuncLit{Pos: fn.Pos, Fn: fn}, true, nil
+}
+
+// nameLiteral gives an anonymous function literal the name it is bound to,
+// as JavaScript does for `const f = () => 1`.
+func nameLiteral(e Expr, name string) {
+	if lit, ok := e.(*FuncLit); ok && lit.Fn.Name == anonymous {
+		lit.Fn.Name = name
+	}
 }
 
 // typeKeywords are the built-in type names that the lexer makes keywords.
@@ -239,25 +340,136 @@ var typeKeywords = map[TokenKind]bool{
 	KwString: true, KwNull: true, KwVoid: true,
 }
 
-// typeAnnotation parses `Name { "|" Name }`. Names are resolved by the
-// checker, since an alias may be declared after its first use.
+// typeAnnotation parses `T { "|" T }`. Names are resolved by the checker,
+// since an alias may be declared after its first use.
 func (p *parser) typeAnnotation() (*TypeNode, error) {
-	node := &TypeNode{Pos: posOf(p.peek())}
-	for {
-		t := p.peek()
-		switch {
-		case typeKeywords[t.Kind]:
-			node.Names = append(node.Names, TypeName{Pos: posOf(t), Name: t.Text})
-		case t.Kind == TokIdent:
-			node.Names = append(node.Names, TypeName{Pos: posOf(t), Name: t.Str})
-		default:
-			return nil, p.errorAt(t, "expected a type, found %s", describe(t))
-		}
-		p.advance()
-		if !p.accept(PuncPipe) {
-			return node, nil
-		}
+	first, err := p.postfixType()
+	if err != nil {
+		return nil, err
 	}
+	if !p.at(PuncPipe) {
+		return first, nil
+	}
+	node := &TypeNode{Pos: first.Pos, Members: []*TypeNode{first}}
+	for p.accept(PuncPipe) {
+		m, err := p.postfixType()
+		if err != nil {
+			return nil, err
+		}
+		node.Members = append(node.Members, m)
+	}
+	return node, nil
+}
+
+// postfixType parses `primaryType { "[" "]" }`.
+func (p *parser) postfixType() (*TypeNode, error) {
+	t, err := p.primaryType()
+	if err != nil {
+		return nil, err
+	}
+	for p.at(PuncLBracket) && p.toks[p.i+1].Kind == PuncRBracket {
+		p.i += 2
+		t = &TypeNode{Pos: t.Pos, Elem: t}
+	}
+	return t, nil
+}
+
+// primaryType parses a name, `Array<T>` or a parenthesized type.
+func (p *parser) primaryType() (*TypeNode, error) {
+	t := p.peek()
+	switch {
+	case t.Kind == PuncLParen && p.atFuncType():
+		return p.funcType()
+	case t.Kind == PuncLParen:
+		p.advance()
+		inner, err := p.typeAnnotation()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(PuncRParen); err != nil {
+			return nil, err
+		}
+		return inner, nil
+	case t.Kind == TokIdent && t.Str == "Array" && p.toks[p.i+1].Kind == PuncLt:
+		p.i += 2
+		elem, err := p.typeAnnotation()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(PuncGt); err != nil {
+			return nil, err
+		}
+		return &TypeNode{Pos: posOf(t), Elem: elem}, nil
+	case t.Kind == PuncLBrace:
+		props, err := p.typeMembers()
+		if err != nil {
+			return nil, err
+		}
+		return &TypeNode{Pos: posOf(t), IsObject: true, Props: props}, nil
+	case t.Kind == TokString || t.Kind == TokNumber || t.Kind == KwTrue || t.Kind == KwFalse ||
+		(t.Kind == PuncMinus && p.toks[p.i+1].Kind == TokNumber):
+		return &TypeNode{Pos: posOf(t), Literal: p.literalTypeExpr()}, nil
+	case typeKeywords[t.Kind]:
+		p.advance()
+		return &TypeNode{Pos: posOf(t), Name: t.Text}, nil
+	case t.Kind == TokIdent:
+		p.advance()
+		return &TypeNode{Pos: posOf(t), Name: t.Str}, nil
+	default:
+		return nil, p.errorAt(t, "expected a type, found %s", describe(t))
+	}
+}
+
+// literalTypeExpr consumes the literal of a literal type: a string, a
+// number (possibly negative), true or false.
+func (p *parser) literalTypeExpr() Expr {
+	t := p.advance()
+	switch t.Kind {
+	case TokString:
+		return &StringLit{Pos: posOf(t), Value: t.Str}
+	case KwTrue, KwFalse:
+		return &BoolLit{Pos: posOf(t), Value: t.Kind == KwTrue}
+	case PuncMinus:
+		return &NumberLit{Pos: posOf(t), Value: -p.advance().Num}
+	}
+	return &NumberLit{Pos: posOf(t), Value: t.Num}
+}
+
+// atFuncType recognizes the start of `() => T` or `(name: T, ...) => T`,
+// and the TypeScript mistake `(x) => T`, so funcType can say that a name
+// needs its type.
+func (p *parser) atFuncType() bool {
+	next, after := p.toks[p.i+1], p.toks[p.i+2]
+	if next.Kind == PuncRParen {
+		return true
+	}
+	if next.Kind != TokIdent {
+		return false
+	}
+	return after.Kind == PuncColon || after.Kind == PuncComma ||
+		(after.Kind == PuncRParen && p.toks[p.i+3].Kind == PuncArrow)
+}
+
+// funcType parses `(a: A, b: B) => R`. The names document the parameters and
+// are otherwise ignored. R extends as far as a type can, as in TypeScript, so
+// `() => number | null` returns a nullable number.
+func (p *parser) funcType() (*TypeNode, error) {
+	open := p.advance() // '('
+	node := &TypeNode{Pos: posOf(open), IsFunc: true}
+	params, err := p.params(true)
+	if err != nil {
+		return nil, err
+	}
+	for _, prm := range params {
+		node.Params = append(node.Params, prm.Type)
+	}
+	if _, err := p.expect(PuncArrow); err != nil {
+		return nil, err
+	}
+	if node.Result, err = p.typeAnnotation(); err != nil {
+		return nil, err
+	}
+	return node, nil
 }
 
 // --- statements ---
@@ -300,6 +512,8 @@ func (p *parser) statement() (Stmt, error) {
 		return p.forStmt()
 	case KwReturn:
 		return p.returnStmt()
+	case KwSwitch:
+		return p.switchStmt()
 	case KwBreak:
 		t := p.advance()
 		return &Break{Pos: posOf(t)}, p.endStmt()
@@ -307,11 +521,21 @@ func (p *parser) statement() (Stmt, error) {
 		t := p.advance()
 		return &Continue{Pos: posOf(t)}, p.endStmt()
 	case KwFunction:
-		t := p.peek()
-		return nil, p.errorAt(t, "nested functions are not supported; declare %s at top level", strQuote("function"))
+		fn, err := p.funcDecl()
+		if err != nil {
+			return nil, err
+		}
+		return &FuncStmt{Fn: fn}, nil
 	default:
-		if p.atAlias() {
+		switch {
+		case p.atAlias():
 			return nil, p.errorAt(p.peek(), "type aliases must be declared at top level")
+		case p.atClass():
+			return nil, p.errorAt(p.peek(), "classes must be declared at top level")
+		case p.atEnum():
+			return nil, p.errorAt(p.peek(), "enums must be declared at top level")
+		case p.at(KwInterface):
+			return nil, p.errorAt(p.peek(), "interfaces must be declared at top level")
 		}
 		return p.exprStmt()
 	}
@@ -351,6 +575,7 @@ func (p *parser) varDecl() (*VarDecl, error) {
 	if err != nil {
 		return nil, err
 	}
+	nameLiteral(value, name.Str)
 	return &VarDecl{
 		Pos: posOf(kw), Name: name.Str, NamePos: posOf(name),
 		Declared: declared, Value: value, IsConst: kw.Kind == KwConst,
@@ -396,6 +621,10 @@ func (p *parser) forStmt() (Stmt, error) {
 	kw := p.advance()
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
+	}
+
+	if p.atForOf() {
+		return p.forOf(kw)
 	}
 
 	f := &For{Pos: posOf(kw)}
@@ -451,6 +680,39 @@ func (p *parser) forStmt() (Stmt, error) {
 	return f, nil
 }
 
+// atForOf recognizes `let x of` / `const x of`. `of` stays a contextual
+// keyword, as in TypeScript.
+func (p *parser) atForOf() bool {
+	k := p.peek().Kind
+	if (k != KwLet && k != KwConst) || p.i+2 >= len(p.toks) {
+		return false
+	}
+	name, of := p.toks[p.i+1], p.toks[p.i+2]
+	return name.Kind == TokIdent && of.Kind == TokIdent && of.Str == "of"
+}
+
+// forOf parses the rest of `for (const x of xs) body`, after the '('.
+func (p *parser) forOf(kw Token) (Stmt, error) {
+	decl := p.advance()
+	name := p.advance()
+	p.advance() // 'of'
+	iter, err := p.expression()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(PuncRParen); err != nil {
+		return nil, err
+	}
+	body, err := p.statement()
+	if err != nil {
+		return nil, err
+	}
+	return &ForOf{
+		Pos: posOf(kw), Name: name.Str, NamePos: posOf(name),
+		IsConst: decl.Kind == KwConst, Iter: iter, Body: body,
+	}, nil
+}
+
 func (p *parser) returnStmt() (Stmt, error) {
 	kw := p.advance()
 	r := &Return{Pos: posOf(kw)}
@@ -492,9 +754,22 @@ func (p *parser) parenExpr() (Expr, error) {
 
 func (p *parser) expression() (Expr, error) { return p.assignment() }
 
-// assignment is right-associative and requires an identifier on the left.
+// isLvalue reports an assignable expression: a variable, a property or an
+// element.
+func isLvalue(e Expr) bool {
+	switch e.(type) {
+	case *Ident, *Index, *Member:
+		return true
+	}
+	return false
+}
+
+// assignment is right-associative and requires an lvalue on the left.
 func (p *parser) assignment() (Expr, error) {
-	left, err := p.binary(1)
+	if arrow, ok, err := p.tryArrow(); ok || err != nil {
+		return arrow, err
+	}
+	left, err := p.conditional()
 	if err != nil {
 		return nil, err
 	}
@@ -504,22 +779,50 @@ func (p *parser) assignment() (Expr, error) {
 	}
 	eq := p.advance()
 
-	target, ok := left.(*Ident)
-	if !ok {
+	if !isLvalue(left) {
 		return nil, newError(p.file, eq.Line, eq.Col,
-			"left side of an assignment must be a variable")
+			"left side of an assignment must be a variable, a property or an array element")
 	}
 	value, err := p.assignment()
 	if err != nil {
 		return nil, err
 	}
-	// ponytail: desugaring re-reads the target, which is only sound while
-	// targets are plain locals. Member and element targets (stage 8/9) need a
-	// real compound node so `a[f()] += 1` evaluates f once.
-	if isCompound {
-		value = &Binary{Pos: posOf(eq), Op: base, Left: target, Right: value}
+	if id, ok := left.(*Ident); ok && !isCompound {
+		nameLiteral(value, id.Name)
 	}
-	return &Assign{Pos: posOf(eq), Target: target, Value: value}, nil
+	a := &Assign{Pos: posOf(eq), Target: left, Value: value}
+	// A compound assignment keeps one Target node, read and written once:
+	// codegen evaluates an element target's array and index a single time.
+	if isCompound {
+		a.Op = base
+		a.Combined = &Binary{Pos: posOf(eq), Op: base, Left: left, Right: value}
+	}
+	return a, nil
+}
+
+// conditional parses `c ? a : b`. Both branches are full assignment
+// expressions, as in JavaScript.
+func (p *parser) conditional() (Expr, error) {
+	cond, err := p.binary(1)
+	if err != nil {
+		return nil, err
+	}
+	if !p.at(PuncQuestion) {
+		return cond, nil
+	}
+	q := p.advance()
+	then, err := p.assignment()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(PuncColon); err != nil {
+		return nil, err
+	}
+	els, err := p.assignment()
+	if err != nil {
+		return nil, err
+	}
+	return &Cond{Pos: posOf(q), Cond: cond, Then: then, Else: els}, nil
 }
 
 // binary parses infix operators with binding power at least minPrec. Every
@@ -532,6 +835,15 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 	}
 	for {
 		op := p.peek()
+		if op.Kind == TokIdent && op.Str == "as" && !op.NewlineBefore && minPrec <= 5 {
+			p.advance()
+			ty, err := p.typeAnnotation()
+			if err != nil {
+				return nil, err
+			}
+			left = &AsExpr{Pos: posOf(op), Expr: left, Type: ty}
+			continue
+		}
 		prec, ok := precedence[op.Kind]
 		if !ok || prec < minPrec {
 			return left, nil
@@ -557,7 +869,15 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 
 func (p *parser) unary() (Expr, error) {
 	op := p.peek()
-	if op.Kind == PuncBang || op.Kind == PuncMinus || op.Kind == PuncPlus {
+	if op.Kind == PuncPlusPlus || op.Kind == PuncMinusMinus {
+		p.advance()
+		target, err := p.unary()
+		if err != nil {
+			return nil, err
+		}
+		return p.update(op, target, true)
+	}
+	if op.Kind == PuncBang || op.Kind == PuncMinus || op.Kind == PuncPlus || op.Kind == KwTypeof {
 		p.advance()
 		operand, err := p.unary()
 		if err != nil {
@@ -577,65 +897,105 @@ func (p *parser) unary() (Expr, error) {
 	return p.call()
 }
 
+// update builds `++x` or `x--` once the operand is known to be an lvalue.
+func (p *parser) update(op Token, target Expr, prefix bool) (Expr, error) {
+	if !isLvalue(target) {
+		return nil, p.errorAt(op, "the operand of %s must be a variable, a property or an array element", strQuote(op.Text))
+	}
+	return &Update{Pos: posOf(op), Op: op.Kind, Prefix: prefix, Target: target}, nil
+}
+
+// call parses the postfix operators: member access, indexing, calls and a
+// postfix `++`/`--`, which must stay on the operand's line (as in JS). A
+// chain holding a `?.` is wrapped in an OptChain, which is where a null
+// short-circuits to.
 func (p *parser) call() (Expr, error) {
 	expr, err := p.primary()
 	if err != nil {
 		return nil, err
 	}
-
-	// Member access resolves to a dotted builtin name until objects land
-	// (stage 9). `console.log` is one callable name, not a field read on an
-	// object, which is why the result is still an Ident.
-	//
-	// ponytail: dotted names instead of real member access. Replace this with
-	// GET_FIELD and INVOKE_VIRTUAL when classes arrive.
-	for p.at(PuncDot) {
-		dot := p.advance()
-		member, err := p.expect(TokIdent)
-		if err != nil {
-			return nil, err
+	var chain *OptChain
+	finish := func(e Expr) Expr {
+		if chain != nil {
+			chain.Inner = e
+			return chain
 		}
-		base, ok := expr.(*Ident)
-		if !ok {
-			return nil, p.errorAt(dot, "member access is not available yet (stage 9)")
-		}
-		full := base.Name + "." + member.Str
-		if _, isBuiltin := builtins[full]; !isBuiltin {
-			return nil, p.errorAt(dot,
-				"unknown builtin %s; member access on your own types arrives in stage 9", strQuote(full))
-		}
-		expr = &Ident{Pos: base.Pos, Name: full}
+		return e
 	}
-
-	for p.at(PuncLParen) {
-		open := p.advance()
-		callee, ok := expr.(*Ident)
-		if !ok {
-			return nil, newError(p.file, open.Line, open.Col,
-				"only functions can be called")
-		}
-		var args []Expr
-		if !p.at(PuncRParen) {
-			for {
-				a, err := p.expression()
-				if err != nil {
-					return nil, err
-				}
-				args = append(args, a)
-				if !p.accept(PuncComma) {
-					break
-				}
+	for {
+		t := p.peek()
+		optional := false
+		if t.Kind == PuncQuestionDot {
+			p.advance()
+			optional = true
+			if chain == nil {
+				chain = &OptChain{Pos: expr.Position()}
+			}
+			switch k := p.peek(); {
+			case isNameToken(k), k.Kind == PuncLParen, k.Kind == PuncLBracket:
+			default:
+				return nil, p.errorAt(p.peek(), "expected a property name, '(' or '[' after '?.', found %s", describe(p.peek()))
 			}
 		}
-		if _, err := p.expect(PuncRParen); err != nil {
-			return nil, err
+		switch k := p.peek().Kind; {
+		case k == PuncDot || (optional && isNameToken(p.peek())):
+			if !optional {
+				p.advance()
+			}
+			member, err := p.propName()
+			if err != nil {
+				return nil, err
+			}
+			expr = &Member{Pos: posOf(t), Object: expr, Name: member.Str, NamePos: posOf(member), Optional: optional}
+		case k == PuncLBracket:
+			p.advance()
+			idx, err := p.expression()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := p.expect(PuncRBracket); err != nil {
+				return nil, err
+			}
+			expr = &Index{Pos: posOf(t), Object: expr, Index: idx, Optional: optional}
+		case k == PuncLParen:
+			p.advance()
+			args, err := p.list(PuncRParen)
+			if err != nil {
+				return nil, err
+			}
+			expr = &Call{Pos: posOf(t), Callee: expr, Args: args, Optional: optional}
+		case k == PuncPlusPlus || k == PuncMinusMinus:
+			if t.NewlineBefore {
+				return finish(expr), nil
+			}
+			p.advance()
+			return p.update(t, finish(expr), false)
+		default:
+			return finish(expr), nil
 		}
-		expr = &Call{Pos: posOf(open), Callee: callee, Args: args}
 	}
-	if p.at(PuncQuestionDot) {
-		return nil, p.errorAt(p.peek(), "optional chaining is not available yet (stage 9)")
+}
+
+// list parses comma-separated expressions up to and including the closing
+// token, for arguments and array literals.
+func (p *parser) list(end TokenKind) ([]Expr, error) {
+	var out []Expr
+	if !p.at(end) {
+		for {
+			e, err := p.expression()
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, e)
+			if !p.accept(PuncComma) {
+				break
+			}
+		}
 	}
-	return expr, nil
+	if _, err := p.expect(end); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (p *parser) primary() (Expr, error) {
@@ -667,6 +1027,39 @@ func (p *parser) primary() (Expr, error) {
 	case TokIdent:
 		p.advance()
 		return &Ident{Pos: posOf(t), Name: t.Str}, nil
+	case KwFunction:
+		fn, err := p.function(false)
+		if err != nil {
+			return nil, err
+		}
+		return &FuncLit{Pos: fn.Pos, Fn: fn, SelfName: fn.Name != anonymous}, nil
+	case KwI32, KwI64:
+		// i32(x) and i64(x) are conversions, even though the names are types.
+		if p.toks[p.i+1].Kind == PuncLParen {
+			p.advance()
+			return &Ident{Pos: posOf(t), Name: t.Text}, nil
+		}
+		return nil, p.errorAt(t, "expected an expression, found %s", describe(t))
+	case KwThis:
+		p.advance()
+		return &ThisExpr{Pos: posOf(t)}, nil
+	case KwSuper:
+		p.advance()
+		if !p.at(PuncLParen) && !p.at(PuncDot) {
+			return nil, p.errorAt(p.peek(), "'super' must be called or followed by '.', found %s", describe(p.peek()))
+		}
+		return &SuperExpr{Pos: posOf(t)}, nil
+	case KwNew:
+		return p.newExpr()
+	case PuncLBrace:
+		return p.objectLit()
+	case PuncLBracket:
+		p.advance()
+		elems, err := p.list(PuncRBracket)
+		if err != nil {
+			return nil, err
+		}
+		return &ArrayLit{Pos: posOf(t), Elems: elems}, nil
 	case PuncLParen:
 		p.advance()
 		e, err := p.expression()

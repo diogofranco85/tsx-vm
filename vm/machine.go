@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"strings"
 )
 
@@ -37,6 +38,11 @@ func (t *Trap) Error() string {
 	sb.WriteString("runtime error: ")
 	sb.WriteString(t.Detail)
 	for _, f := range t.Frames {
+		// A compiler-generated helper has no source line of its own.
+		if f.Line == 0 {
+			fmt.Fprintf(&sb, "\n\tat %s", f.Function)
+			continue
+		}
 		fmt.Fprintf(&sb, "\n\tat %s (line %d)", f.Function, f.Line)
 	}
 	return sb.String()
@@ -48,7 +54,9 @@ func (t *Trap) Error() string {
 type frame struct {
 	fn     *Function
 	locals []Value
-	pc     int
+	// up holds the closure's upvalues: copied values, or *Cell.
+	up []Value
+	pc int
 	// base is where this frame's operands start in the shared operand stack.
 	base int
 }
@@ -58,7 +66,8 @@ type frame struct {
 type uninitialized struct{}
 
 // NativeFunc is a host function callable through CALL_NATIVE. Arguments arrive
-// in declaration order. Returning a nil Value means void.
+// in declaration order, the receiver first for methods. A void native's
+// result is ignored; for any other, a nil Value is null.
 type NativeFunc func(m *Machine, args []Value) (Value, error)
 
 // Machine executes a Program.
@@ -69,15 +78,22 @@ type Machine struct {
 	stack   []Value
 	sp      int
 	calls   []frame
-	natives []NativeFunc
+	natives []native
 	globals []Value
+	// bigConsts holds each bigint constant parsed once at load, by pool index.
+	bigConsts []*big.Int
+	// plain caches the closure of each function without upvalues, so a
+	// top-level function used twice as a value is the same value (===).
+	plain map[*Function]*Closure
+	// shapes is the type table resolved at load, by type index.
+	shapes []*Shape
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
 // errOut.
 func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	m := &Machine{prog: p, out: bufio.NewWriter(out), errOut: errOut,
-		globals: make([]Value, len(p.Globals))}
+		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -86,14 +102,35 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	if err := m.bindNatives(); err != nil {
 		return nil, err
 	}
+	if err := m.parseBigConsts(); err != nil {
+		return nil, err
+	}
+	m.buildShapes()
 	return m, nil
+}
+
+// parseBigConsts parses every bigint constant once. Unmarshal already rejects
+// a malformed one; this also covers a Program built in memory by the compiler.
+func (m *Machine) parseBigConsts() error {
+	m.bigConsts = make([]*big.Int, len(m.prog.Constants))
+	for i, c := range m.prog.Constants {
+		if c.Kind != ConstBigint {
+			continue
+		}
+		b, err := parseBigConst(c.Str)
+		if err != nil {
+			return fmt.Errorf("constant %d: %w", i, err)
+		}
+		m.bigConsts[i] = b
+	}
+	return nil
 }
 
 // bindNatives resolves the module's native table to host functions at load
 // time, so an unknown native fails before anything runs rather than in the
 // middle of execution.
 func (m *Machine) bindNatives() error {
-	m.natives = make([]NativeFunc, len(m.prog.Natives))
+	m.natives = make([]native, len(m.prog.Natives))
 	for i, ref := range m.prog.Natives {
 		fn, ok := builtinNatives[ref.Name]
 		if !ok {
@@ -172,11 +209,13 @@ func (m *Machine) pop() Value {
 	return m.stack[m.sp]
 }
 
-func (m *Machine) popNum() float64 { return m.pop().(float64) }
-func (m *Machine) popI32() int32   { return m.pop().(int32) }
-func (m *Machine) popI64() int64   { return m.pop().(int64) }
-func (m *Machine) popBool() bool   { return m.pop().(bool) }
-func (m *Machine) popStr() string  { return m.pop().(string) }
+func (m *Machine) popNum() float64  { return m.pop().(float64) }
+func (m *Machine) popI32() int32    { return m.pop().(int32) }
+func (m *Machine) popI64() int64    { return m.pop().(int64) }
+func (m *Machine) popBool() bool    { return m.pop().(bool) }
+func (m *Machine) popStr() string   { return m.pop().(string) }
+func (m *Machine) popBig() *big.Int { return m.pop().(*big.Int) }
+func (m *Machine) popArr() *Array   { return m.pop().(*Array) }
 
 // loop is the interpreter. It is deliberately **not recursive**: a call pushes
 // a frame and continues the same loop, so recursion depth is bounded by
@@ -217,6 +256,8 @@ func (m *Machine) loop() error {
 				m.push(c.I32)
 			case ConstI64:
 				m.push(c.I64)
+			case ConstBigint:
+				m.push(m.bigConsts[idx])
 			default:
 				m.push(c.Str)
 			}
@@ -332,6 +373,36 @@ func (m *Machine) loop() error {
 		case OpNegI64:
 			m.push(-m.popI64())
 
+		// --- bigint: exact; every result is a fresh *big.Int ---
+		case OpAddBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(new(big.Int).Add(a, b))
+		case OpSubBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(new(big.Int).Sub(a, b))
+		case OpMulBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(new(big.Int).Mul(a, b))
+		case OpDivBig, OpRemBig:
+			// Quo and Rem truncate toward zero, which is JavaScript's rule.
+			b, a := m.popBig(), m.popBig()
+			if b.Sign() == 0 {
+				return m.trap("bigint division by zero")
+			}
+			if op == OpDivBig {
+				m.push(new(big.Int).Quo(a, b))
+			} else {
+				m.push(new(big.Int).Rem(a, b))
+			}
+		case OpPowBig:
+			b, a := m.popBig(), m.popBig()
+			if b.Sign() < 0 {
+				return m.trap("bigint exponent must be non-negative")
+			}
+			m.push(new(big.Int).Exp(a, b, nil))
+		case OpNegBig:
+			m.push(new(big.Int).Neg(m.popBig()))
+
 		case OpConcatStr:
 			b, a := m.popStr(), m.popStr()
 			m.push(a + b)
@@ -394,6 +465,19 @@ func (m *Machine) loop() error {
 			b, a := m.popI64(), m.popI64()
 			m.push(a >= b)
 
+		case OpEqBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(a.Cmp(b) == 0)
+		case OpNeBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(a.Cmp(b) != 0)
+		case OpLtBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(a.Cmp(b) < 0)
+		case OpLeBig:
+			b, a := m.popBig(), m.popBig()
+			m.push(a.Cmp(b) <= 0)
+
 		case OpEqBool:
 			b, a := m.popBool(), m.popBool()
 			m.push(a == b)
@@ -405,6 +489,15 @@ func (m *Machine) loop() error {
 			m.push(a == b)
 		case OpNeStr:
 			b, a := m.popStr(), m.popStr()
+			m.push(a != b)
+		case OpLtStr:
+			b, a := m.popStr(), m.popStr()
+			m.push(LessUTF16(a, b))
+		case OpEqRef:
+			b, a := m.pop(), m.pop()
+			m.push(a == b)
+		case OpNeRef:
+			b, a := m.pop(), m.pop()
 			m.push(a != b)
 		case OpEqNull:
 			m.push(m.pop() == nil)
@@ -466,8 +559,60 @@ func (m *Machine) loop() error {
 				return m.trap("cannot convert %d to i32: out of range", v)
 			}
 			m.push(int32(v))
+		case OpToBig:
+			b, err := toBig(m.pop())
+			if err != nil {
+				return m.trap("%v", err)
+			}
+			m.push(b)
+		case OpBigToI64:
+			b := m.popBig()
+			if !b.IsInt64() {
+				return m.trap("cannot convert %sn to i64: out of range", b)
+			}
+			m.push(b.Int64())
 		case OpToStr:
 			m.push(Format(m.pop()))
+
+		// --- arrays ---
+		case OpNewArray:
+			f.pc++ // the repr byte is for the future collector
+			n := m.popNum()
+			if n < 0 || n != math.Trunc(n) || n > math.MaxInt32 {
+				return m.trap("invalid array length %s", FormatNumber(n))
+			}
+			m.push(&Array{Elems: make([]Value, int(n))})
+		case OpArrayLit:
+			n := int(u32At(code, f.pc+1))
+			f.pc += 5
+			elems := make([]Value, n)
+			copy(elems, m.stack[m.sp-n:m.sp])
+			m.sp -= n
+			m.push(&Array{Elems: elems})
+		case OpArrayGet:
+			idx := m.popNum()
+			a := m.popArr()
+			i, err := checkIndex(idx, len(a.Elems), "an array")
+			if err != nil {
+				return m.trap("%v", err)
+			}
+			m.push(a.Elems[i])
+		case OpArraySet:
+			v := m.pop()
+			idx := m.popNum()
+			a := m.popArr()
+			i, err := checkIndex(idx, len(a.Elems), "an array")
+			if err != nil {
+				return m.trap("%v", err)
+			}
+			a.Elems[i] = v
+		case OpArrayLen:
+			m.push(float64(len(m.popArr().Elems)))
+		case OpArrayPush:
+			v := m.pop()
+			a := m.popArr()
+			a.Elems = append(a.Elems, v)
+			m.push(float64(len(a.Elems)))
 
 		// --- control flow ---
 		case OpJump:
@@ -484,6 +629,30 @@ func (m *Machine) loop() error {
 			if m.popBool() {
 				f.pc = target
 			}
+		case OpLoadUpvalue:
+			m.push(f.up[u16At(code, f.pc)])
+			f.pc += 2
+		case OpStoreUpvalue:
+			f.up[u16At(code, f.pc)] = m.pop()
+			f.pc += 2
+		case OpNewCell:
+			slot := u16At(code, f.pc)
+			f.pc += 2
+			name := ""
+			if int(slot) < len(f.fn.LocalNames) {
+				name = f.fn.LocalNames[slot]
+			}
+			f.locals[slot] = &Cell{V: uninitialized{}, name: name}
+		case OpLoadCell:
+			c := m.pop().(*Cell)
+			if _, dead := c.V.(uninitialized); dead {
+				return m.trap("cannot access %q before its declaration runs", c.name)
+			}
+			m.push(c.V)
+		case OpStoreCell:
+			c := m.pop().(*Cell)
+			c.V = m.pop()
+
 		case OpLoadGlobal:
 			idx := u32At(code, f.pc)
 			f.pc += 4
@@ -515,6 +684,122 @@ func (m *Machine) loop() error {
 			f.pc += 5
 			if err := m.call(m.prog.Functions[idx], argc); err != nil {
 				return err
+			}
+
+		case OpMakeClosure:
+			target := m.prog.Functions[u32At(code, f.pc)]
+			f.pc += 4
+			m.push(m.closure(f, target))
+
+		case OpCallClosure:
+			argc := int(code[f.pc])
+			f.pc++
+			if err := m.callClosure(argc); err != nil {
+				return err
+			}
+
+		// --- objects ---
+		case OpNew:
+			s := m.shapes[u32At(code, f.pc)]
+			f.pc += 4
+			m.push(&Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))})
+		case OpGetField:
+			typ, slot := u32At(code, f.pc), u16At(code, f.pc+4)
+			f.pc += 6
+			o, err := m.objectAt(m.pop(), typ, slot, false)
+			if err != nil {
+				return err
+			}
+			m.push(o.Fields[slot])
+		case OpSetField:
+			typ, slot := u32At(code, f.pc), u16At(code, f.pc+4)
+			f.pc += 6
+			v := m.pop()
+			o, err := m.objectAt(m.pop(), typ, slot, false)
+			if err != nil {
+				return err
+			}
+			o.Fields[slot] = v
+		case OpGetProp:
+			typ, slot := u32At(code, f.pc), u16At(code, f.pc+4)
+			f.pc += 6
+			o, err := m.objectAt(m.pop(), typ, slot, false)
+			if err != nil {
+				return err
+			}
+			it, err := m.itab(o, typ)
+			if err != nil {
+				return err
+			}
+			m.push(o.Fields[it.props[slot]])
+		case OpSetProp:
+			typ, slot := u32At(code, f.pc), u16At(code, f.pc+4)
+			f.pc += 6
+			v := m.pop()
+			o, err := m.objectAt(m.pop(), typ, slot, false)
+			if err != nil {
+				return err
+			}
+			it, err := m.itab(o, typ)
+			if err != nil {
+				return err
+			}
+			o.Fields[it.props[slot]] = v
+		case OpInvokeVirtual:
+			typ, slot, argc := u32At(code, f.pc), u16At(code, f.pc+4), int(code[f.pc+6])
+			f.pc += 7
+			o, err := m.objectAt(m.stack[m.sp-argc-1], typ, slot, true)
+			if err != nil {
+				return err
+			}
+			if int(slot) >= len(o.Shape.VTable) || o.Shape.VTable[slot] == nil {
+				return m.trap("%s has no implementation of method %q", o.Shape.Info.Name, m.prog.Types[typ].Methods[slot].Name)
+			}
+			if err := m.invoke(o.Shape.VTable[slot], argc); err != nil {
+				return err
+			}
+		case OpInvokeInterface:
+			typ, slot, argc := u32At(code, f.pc), u16At(code, f.pc+4), int(code[f.pc+6])
+			f.pc += 7
+			o, err := m.objectAt(m.stack[m.sp-argc-1], typ, slot, true)
+			if err != nil {
+				return err
+			}
+			it, err := m.itab(o, typ)
+			if err != nil {
+				return err
+			}
+			if me := it.methods[slot]; me.fn != nil {
+				err = m.invoke(me.fn, argc)
+			} else {
+				// A function property: the closure replaces the receiver
+				// under the arguments.
+				m.stack[m.sp-argc-1] = o.Fields[me.field]
+				err = m.callClosure(argc)
+			}
+			if err != nil {
+				return err
+			}
+		case OpTypeofIs:
+			k := TypeofKind(code[f.pc])
+			f.pc++
+			m.push(typeofKind(m.pop()) == k)
+		case OpSwitchI32:
+			v := m.popI32()
+			f.pc = switchTarget(code, f.pc, func(key uint32) int { return cmpInt(v, int32(key)) })
+		case OpSwitchStr:
+			v := m.popStr()
+			f.pc = switchTarget(code, f.pc, func(key uint32) int { return cmpStr(v, m.prog.Constants[key].Str) })
+		case OpIsType:
+			typ := u32At(code, f.pc)
+			f.pc += 4
+			o, ok := m.pop().(*Object)
+			m.push(ok && o.Shape.isA(int(typ)))
+		case OpCast:
+			typ := u32At(code, f.pc)
+			f.pc += 4
+			if o, ok := m.stack[m.sp-1].(*Object); ok && !o.Shape.isA(int(typ)) {
+				return m.trap("cannot convert an instance of %s to %s", o.Shape.Info.Name, m.prog.Types[typ].Name)
 			}
 
 		case OpCallNative:
@@ -556,6 +841,47 @@ func (m *Machine) binaryInt(f32 func(a, b int32) int32, f64 func(a, b int64) int
 	}
 }
 
+// switchTarget binary searches the jump table at pc (u32 count, count x
+// (u32 key, u32 target), u32 default), whose keys the loader proved sorted;
+// cmp compares the scrutinee with a key.
+func switchTarget(code []byte, pc int, cmp func(key uint32) int) int {
+	n := int(u32At(code, pc))
+	lo, hi := 0, n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		at := pc + 4 + mid*8
+		switch c := cmp(u32At(code, at)); {
+		case c == 0:
+			return int(u32At(code, at+4))
+		case c < 0:
+			hi = mid
+		default:
+			lo = mid + 1
+		}
+	}
+	return int(u32At(code, pc+4+n*8))
+}
+
+func cmpInt(a, b int32) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func cmpStr(a, b string) int {
+	switch {
+	case a == b:
+		return 0
+	case LessUTF16(a, b):
+		return -1
+	}
+	return 1
+}
+
 func u16At(code []byte, at int) uint16 {
 	return uint16(code[at]) | uint16(code[at+1])<<8
 }
@@ -583,14 +909,53 @@ func (m *Machine) callNative(idx, argc int) error {
 	copy(args, m.stack[m.sp-argc:m.sp])
 	m.sp -= argc
 
-	result, err := m.natives[idx](m, args)
+	n := m.natives[idx]
+	result, err := n.fn(m, args)
 	if err != nil {
 		return m.trap("%s: %v", m.prog.Natives[idx].Name, err)
 	}
-	if result != nil {
+	if n.returns {
 		m.push(result)
 	}
 	return nil
+}
+
+// callClosure is CALL_CLOSURE argc: the closure sits under its arguments.
+func (m *Machine) callClosure(argc int) error {
+	c := m.stack[m.sp-argc-1].(*Closure)
+	if int(c.Fn.ParamCount) != argc {
+		return m.trap("%q takes %d argument(s), called with %d", c.Fn.Name, c.Fn.ParamCount, argc)
+	}
+	if err := m.call(c.Fn, argc); err != nil {
+		return err
+	}
+	// The function value sat under its arguments; drop it too.
+	m.sp--
+	top := &m.calls[len(m.calls)-1]
+	top.base = m.sp
+	top.up = c.Up
+	return nil
+}
+
+// closure is MAKE_CLOSURE: it captures target's upvalues from frame f.
+func (m *Machine) closure(f *frame, target *Function) *Closure {
+	if len(target.Upvalues) == 0 {
+		if c, ok := m.plain[target]; ok {
+			return c
+		}
+		c := &Closure{Fn: target}
+		m.plain[target] = c
+		return c
+	}
+	up := make([]Value, len(target.Upvalues))
+	for i, u := range target.Upvalues {
+		if u.FromLocal {
+			up[i] = f.locals[u.Index]
+		} else {
+			up[i] = f.up[u.Index]
+		}
+	}
+	return &Closure{Fn: target, Up: up}
 }
 
 // ret pops the frame and reports whether the entry function just returned.
@@ -607,26 +972,20 @@ func (m *Machine) ret(v Value, hasValue bool) bool {
 	return false
 }
 
-// Format renders a value the way console.log does, following JavaScript's
-// rules so that output from ported TypeScript matches.
-func Format(v Value) string {
+// toBig is TO_BIG: an integer of any numeric type becomes a bigint, and a
+// float must be finite and integral.
+func toBig(v Value) (*big.Int, error) {
 	switch x := v.(type) {
-	case nil:
-		return "null"
-	case float64:
-		return FormatNumber(x)
 	case int32:
-		return fmt.Sprintf("%d", x)
+		return big.NewInt(int64(x)), nil
 	case int64:
-		return fmt.Sprintf("%d", x)
-	case bool:
-		if x {
-			return "true"
-		}
-		return "false"
-	case string:
-		return x
+		return big.NewInt(x), nil
 	default:
-		return fmt.Sprintf("<unprintable %T>", v)
+		f := x.(float64)
+		if math.IsInf(f, 0) || f != math.Trunc(f) {
+			return nil, fmt.Errorf("cannot convert %s to bigint: it is not an integer", FormatNumber(f))
+		}
+		b, _ := new(big.Float).SetFloat64(f).Int(nil)
+		return b, nil
 	}
 }

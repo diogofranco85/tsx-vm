@@ -1,0 +1,152 @@
+---
+title: "Funções como valores"
+description: "Tipos de função, arrows, funções aninhadas, closures e tipagem contextual."
+---
+
+Desde a etapa 9a, uma função é um valor: pode ir para uma variável, um array, um parâmetro
+ou um retorno. Por baixo, um valor de função é uma *closure*: o código mais as variáveis que
+ele captura.
+
+## Tipos de função
+
+Um tipo de função se escreve `(a: T, b: U) => R`; os nomes dos parâmetros são só
+documentação. Ele aninha, combina com `null` e forma arrays (com parênteses):
+
+```typescript
+type Op = (a: number, b: number) => number
+const soma: Op = (a, b) => a + b
+const ops: Op[] = [soma, (a, b) => a * b]
+const dobro = (x: number) => x * 2
+const quadrado = function (x: number): number {
+  return x * x
+}
+console.log(ops.map(op => op(3, 4)), dobro(5), quadrado(4))
+// [ 7, 12 ] 10 16
+let talvez: ((x: number) => number) | null = null
+console.log(talvez?.(1))    // null
+talvez = dobro
+console.log(talvez?.(21))   // 42
+```
+
+O tipo de retorno vai até onde um tipo vai, como no TS: `() => number | null` devolve um
+número anulável.
+
+<Warning>
+  **Tipos de função são exatos.** Uma função só é atribuível a um tipo de função quando as
+  assinaturas batem exatamente, sem parâmetros a mais ou a menos e sem variância:
+
+  ```typescript
+  const f: (a: number) => number = (a: number, b: number) => a
+  // erro: cannot assign a value of type (number, number) => number to "f" of type (number) => number
+  ```
+
+  A exceção são os [métodos com callback](/stdlib/array#metodos-com-callback), que aceitam
+  um callback com menos parâmetros, como no JS.
+</Warning>
+
+## Arrows e tipagem contextual
+
+Um arrow é checado onde está escrito. Os tipos dos parâmetros vêm do tipo de função que o
+contexto espera (`xs.map(x => x * 2)`, `const f: Op = (a, b) => a + b`); uma anotação ganha
+do contexto. Sem contexto, todo parâmetro precisa de anotação:
+
+```typescript
+const f = (x) => x
+// erro: parameter "x" needs a type annotation; nothing gives it one here
+```
+
+O retorno de um arrow é inferido do corpo, a menos que seja anotado
+(`(x: number): string => ...`). Num corpo de bloco, os `return` precisam concordar (um
+`null` torna o resultado `T | null`). Onde o contexto espera `void`, o valor de um corpo de
+expressão é descartado: `xs.forEach(x => out.push(x))`.
+
+`function` declaradas e expressões `function` continuam com parâmetros e retorno anotados.
+Arrows e expressões `function` só diferem na sintaxe: não existe `this` dinâmico em nenhuma
+das duas.
+
+## Funções aninhadas
+
+Uma `function` declarada dentro de outra é içada (*hoisted*) para o começo do bloco, então
+funções irmãs podem se chamar. Uma expressão `function` com nome enxerga o próprio nome:
+
+```typescript
+function paridade(n: number): string {
+  function par(k: number): boolean {
+    return k === 0 ? true : impar(k - 1)
+  }
+  function impar(k: number): boolean {
+    return k === 0 ? false : par(k - 1)
+  }
+  return par(n) ? "par" : "ímpar"
+}
+const fat = function f(n: number): number {
+  return n <= 1 ? 1 : n * f(n - 1)
+}
+console.log(paridade(7), fat(5))   // ímpar 120
+```
+
+Uma função do topo também pode ser usada como valor (`[1, 2].map(dobro)`).
+
+## Closures
+
+Uma função enxerga as variáveis de quem a criou, mesmo depois de essa função retornar.
+Variáveis capturadas e atribuídas são compartilhadas entre o frame e todas as closures:
+
+```typescript
+function contador(): () => number {
+  let n = 0
+  return () => {
+    n++
+    return n
+  }
+}
+const a = contador()
+const b = contador()
+a()
+console.log(a(), b())   // 2 1
+```
+
+Como o `let` do JavaScript, cada volta de um `for (let ...)` tem a própria variável. O mesmo
+vale para `for...of` e para todo bloco:
+
+```typescript
+const fs: (() => number)[] = []
+for (let i = 0; i < 3; i++) {
+  fs.push(() => i)
+}
+console.log(fs.map(f => f()))   // [ 0, 1, 2 ]
+```
+
+### Closures e narrowing
+
+Um narrowing feito fora de uma closure só vale dentro dela para uma variável que nada
+atribui, porque a closure pode rodar depois de qualquer atribuição:
+
+```typescript
+function f(nome: string | null): () => number {
+  if (nome === null) { return () => 0 }
+  const g = () => nome.length
+  nome = null
+  return g
+}
+// erro: 'nome' is possibly null; check it with '!== null' or use '??' before reading 'length'
+```
+
+Sem o `nome = null`, o mesmo código compila. Dentro de uma função içada, nenhum narrowing de
+fora vale.
+
+## Identidade e impressão
+
+`===` e `!==` comparam funções por identidade. Uma função não pode ir para `${}`,
+`String()` nem `toString()`; o `console.log` a mostra como o Node:
+
+```typescript
+function dobro(x: number): number {
+  return x * 2
+}
+console.log(dobro, () => 1, [1, 2].map(dobro), dobro === dobro)
+// [Function: dobro] [Function (anonymous)] [ 2, 4 ] true
+```
+
+Um método usado como valor é uma closure **ligada** ao objeto; veja
+[Classes](/language/classes#metodos-como-valores).

@@ -24,10 +24,10 @@ program            = { statementListItem } ;
 statementListItem  = declaration | statement ;
 
 declaration        = functionDecl
-                   | classDecl              (* [stage 9] *)
-                   | interfaceDecl          (* [stage 9] *)
+                   | classDecl              (* top level only *)
+                   | interfaceDecl          (* top level only *)
                    | typeAliasDecl
-                   | enumDecl               (* [stage 9] *)
+                   | enumDecl
                    | lexicalDecl
                    | importDecl             (* [stage 13] *)
                    | exportDecl ;           (* [stage 13] *)
@@ -61,7 +61,7 @@ functionDecl       = [ "async" ] "function" identifier [ typeParams ]
 params             = param { "," param } [ "," restParam ] ;
 param              = [ paramModifier ] identifier [ "?" ] ":" type [ "=" expression ] ;
 restParam          = "..." identifier ":" type ;
-paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* [stage 9] ctor only *)
+paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* constructor only *)
 
 typeParams         = "<" typeParam { "," typeParam } ">" ;
 typeParam          = identifier [ "extends" type ] [ "=" type ] ;
@@ -74,7 +74,9 @@ typeRefList        = typeRef { "," typeRef } ;
 
 enumDecl           = [ "const" ] "enum" identifier "{" [ enumMembers ] "}" ;
 enumMembers        = enumMember { "," enumMember } [ "," ] ;
-enumMember         = propertyName [ "=" expression ] ;
+enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | numberLiteral ) ] ;
+(* An enum is top level only. A member without an initializer counts up
+   from the member before it, or from 0; after a string member it needs one. *)
 
 classDecl          = [ "abstract" ] "class" identifier [ typeParams ]
                      [ "extends" typeRef ] [ "implements" typeRefList ] classBody ;
@@ -86,7 +88,10 @@ fieldDef           = propertyName [ "?" ] [ ":" type ] [ "=" expression ] ";" ;
 methodDef          = [ "async" ] propertyName [ typeParams ]
                      "(" [ params ] ")" ":" type ( block | ";" ) ;
 accessorDef        = ( "get" propertyName "(" ")" ":" type block )
-                   | ( "set" propertyName "(" param ")" block ) ;
+                   | ( "set" propertyName "(" param ")" block ) ;   (* refused: deferred *)
+(* "abstract", "static", the access modifiers, "readonly", "get", "set" and
+   "implements" are contextual. A field needs a type or an initializer; an
+   abstract method ends in ";". Type parameters: deferred with generics. *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;
 
 importDecl         = "import" importClause "from" stringLiteral ";" ;
@@ -108,7 +113,7 @@ statement          = block
                    | exprStmt
                    | ifStmt
                    | iterationStmt
-                   | switchStmt            (* [stage 9] *)
+                   | switchStmt
                    | continueStmt
                    | breakStmt
                    | returnStmt
@@ -127,6 +132,8 @@ doWhileStmt        = "do" statement "while" "(" expression ")" ";" ;
 forStmt            = "for" "(" [ forInit ] ";" [ expression ] ";" [ expression ] ")" statement ;
 forInit            = ( "let" | "const" ) bindingList | expression ;
 forOfStmt          = "for" "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
+(* for-of iterates an array by index, re-reading .length each iteration;
+   "of" is contextual. Destructuring targets: [stage 9]. *)
 
 continueStmt       = "continue" [ identifier ] ";" ;   (* labels: [stage 9] *)
 breakStmt          = "break" [ identifier ] ";" ;
@@ -134,6 +141,8 @@ returnStmt         = "return" [ expression ] ";" ;
 throwStmt          = "throw" expression ";" ;
 
 switchStmt         = "switch" "(" expression ")" "{" { caseClause } [ defaultClause ] "}" ;
+(* A default, when present, is the last clause. "break" inside a switch
+   leaves it; "continue" belongs to the enclosing loop. *)
 caseClause         = "case" expression ":" { statementListItem } ;
 defaultClause      = "default" ":" { statementListItem } ;
 
@@ -153,11 +162,12 @@ finallyClause      = "finally" block ;
    Operators deliberately absent, and the diagnostics the parser gives
    instead:
      ==  !=      -> "use '===' instead of '=='; TSX-VM has no loose equality"
-     typeof      -> "'typeof' is not available; types are static"
-     instanceof  -> [stage 9] narrowing on class types
+     typeof      -> only in "typeof x === 'kind'" (or "!=="), a narrowing
+                    test; anywhere else "'typeof' is only allowed in a
+                    comparison such as 'typeof x === \"string\"'"
+     instanceof  -> binds like "<"; narrowing on class types
      in          -> objects have a fixed shape, so membership is static
      void  with  -> no equivalent construct
-     ++  --      -> [stage 8] (sequence points are a whole design question)
    ====================================================================== *)
 
 expression         = assignmentExpr ;
@@ -167,66 +177,95 @@ assignmentExpr     = arrowFunction
 assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
                    | "&&=" | "||=" | "??=" ;
 
-(* The assignment target must be an lvalue: an identifier, a member access or
+(* The assignment target must be an lvalue: an identifier, a property or
    an element access. The parser rejects anything else at the operator's
    position. *)
 
 arrowFunction      = [ "async" ] arrowParams "=>" ( block | assignmentExpr ) ;
 arrowParams        = identifier
-                   | "(" [ params ] ")" [ ":" type ] ;
+                   | "(" [ arrowParamList ] ")" [ ":" type ] ;
+arrowParamList     = arrowParam { "," arrowParam } ;
+arrowParam         = identifier [ ":" type ] ;
+
+(* An arrow's parameters may omit their types when the context gives them
+   (contextual typing, spec/types.md §5), and its return type is inferred
+   unless annotated. "(a, b)" is only an arrow's parameter list when "=>"
+   follows; the parser tries that reading first and backs off otherwise. *)
 
 conditionalExpr    = nullishExpr [ "?" assignmentExpr ":" assignmentExpr ] ;
+(* The condition must be boolean; both branches share one type, except that
+   null on one side makes the result T | null. Each branch is narrowed by the
+   condition, like the operands of && and ||. *)
 
 nullishExpr        = logicalOrExpr { "??" logicalOrExpr } ;
 logicalOrExpr      = logicalAndExpr { "||" logicalAndExpr } ;
 logicalAndExpr     = equalityExpr { "&&" equalityExpr } ;
 equalityExpr       = relationalExpr { ( "===" | "!==" ) relationalExpr } ;
-relationalExpr     = additiveExpr { ( "<" | "<=" | ">" | ">=" ) additiveExpr } ;
+relationalExpr     = additiveExpr { ( "<" | "<=" | ">" | ">=" | "instanceof" ) additiveExpr
+                                  | "as" type } ;
 additiveExpr       = multiplicativeExpr { ( "+" | "-" ) multiplicativeExpr } ;
 multiplicativeExpr = exponentExpr { ( "*" | "/" | "%" ) exponentExpr } ;
 exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associative *)
                    | unaryExpr ;
 (* As in TypeScript, a unary operator cannot be the left operand of "**":
    -a ** b is an error ("add parentheses"); (-a) ** b and -(a ** b) are fine.
-   "**" and "**=" apply to number only.
+   "**" and "**=" apply to number and bigint only.
 
-   Compound assignment "x op= e" means "x = x op e". The MVP desugars it in
-   the parser, which is exact while targets are plain variables. *)
+   Compound assignment "x op= e" means "x = x op e", except that the target
+   is evaluated once: in "a[f()] += 1" the array and f() are computed a
+   single time. *)
 
-unaryExpr          = ( "!" | "-" | "+" | "await" ) unaryExpr   (* await: [stage 12] *)
+unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr   (* await: [stage 12] *)
+                   | ( "++" | "--" ) unaryExpr
                    | postfixExpr ;
 
-postfixExpr        = primaryExpr { postfixOp } ;
+postfixExpr        = primaryExpr { postfixOp } [ "++" | "--" ] ;
 postfixOp          = "." identifier
-                   | "?." identifier                           (* [stage 9] *)
+                   | "?." identifier
                    | "?." "(" [ arguments ] ")"
                    | "?." "[" expression "]"
-                   | "[" expression "]"                        (* [stage 8] *)
-                   | [ typeArgs ] "(" [ arguments ] ")"
-                   | "as" type ;                               (* narrowing only, no casts *)
+                   | "[" expression "]"
+                   | [ typeArgs ] "(" [ arguments ] ")" ;      (* typeArgs: [stage 9c] *)
+
+
+(* "++" and "--" apply to an lvalue (a variable, a property or an element) of type
+   number, i32 or i64; the prefix form yields the new value, the postfix
+   form the old one. A postfix operator must be on its operand's line, as
+   in JavaScript: "a\n++b" is two statements. The operand of a prefix form
+   is evaluated once, so "++a[f()]" calls f a single time.
+
+   A call's callee may be any expression of function type. A chain holding
+   a "?." short-circuits as a whole: in "a?.b.c" a null a skips ".c" and the
+   chain is null. "?." needs a nullable left side. *)
 
 arguments          = argument { "," argument } ;
-argument           = expression | "..." expression ;           (* spread: [stage 8] *)
+argument           = expression | "..." expression ;           (* spread: [stage 9] *)
 typeArgs           = "<" type { "," type } ">" ;
 
 primaryExpr        = literal
                    | identifier
-                   | "this"                                    (* [stage 9] *)
-                   | "super"                                   (* [stage 9] *)
-                   | arrayLiteral                              (* [stage 8] *)
-                   | objectLiteral                             (* [stage 9] *)
+                   | "this"
+                   | "super"                                   (* "super(...)" or "super.m(...)" *)
+                   | arrayLiteral
+                   | objectLiteral
                    | templateString
-                   | newExpr                                   (* [stage 9] *)
+                   | newExpr
                    | functionExpr
                    | "(" expression ")" ;
 
-newExpr            = "new" typeRef [ typeArgs ] "(" [ arguments ] ")" ;
-functionExpr       = [ "async" ] "function" [ identifier ] "(" [ params ] ")" ":" type block ;
-arrayLiteral       = "[" [ argument { "," argument } [ "," ] ] "]" ;
+newExpr            = "new" typeRef [ typeArgs ] "(" [ arguments ] ")" ;   (* typeArgs: [stage 9c] *)
+functionExpr       = [ "async" ] "function" [ identifier ] "(" [ arrowParamList ] ")" ":" type block ;
+(* A function declaration may appear in any block, not only at top level, and
+   is hoisted to the start of that block. A function expression keeps the
+   mandatory return type; its parameters may take their types from the
+   context, like an arrow's. *)
+arrayLiteral       = "[" [ expression { "," expression } ] "]" ;   (* spread, trailing ",": [stage 9] *)
 objectLiteral      = "{" [ objectEntry { "," objectEntry } [ "," ] ] "}" ;
 objectEntry        = propertyName ":" expression
                    | identifier                                (* shorthand *)
-                   | "..." expression ;                        (* spread *)
+                   | "..." expression ;                        (* spread: not yet *)
+(* A property name may be any identifier or keyword, also after "." and
+   "?.". "{" at the start of a statement opens a block, as in JavaScript. *)
 
 literal            = numberLiteral | bigintLiteral | stringLiteral
                    | "true" | "false" | "null" ;
@@ -240,7 +279,8 @@ type               = unionType ;
 unionType          = intersectionType { "|" intersectionType } ;
 intersectionType   = postfixType { "&" postfixType } ;          (* [stage 9] *)
 postfixType        = primaryType { "[" "]" } ;                  (* T[] *)
-primaryType        = typeRef
+primaryType        = "Array" "<" type ">"                       (* same as T[] *)
+                   | typeRef
                    | literalType
                    | tupleType
                    | objectTypeBody
@@ -248,10 +288,13 @@ primaryType        = typeRef
                    | "(" type ")" ;
 
 typeRef            = identifier [ typeArgs ] ;
-literalType        = stringLiteral | numberLiteral | "true" | "false" | "null" ;
+literalType        = stringLiteral | [ "-" ] numberLiteral | "true" | "false" | "null" ;
 tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
 tupleElement       = [ identifier ":" ] type ;
 functionType       = [ typeParams ] "(" [ typeParamList ] ")" "=>" type ;
+(* The return type extends as far as a type can: "() => number | null"
+   returns a nullable number; write "(() => number) | null" for a nullable
+   function. Function types are invariant (spec/types.md §7). *)
 typeParamList      = typeParamEntry { "," typeParamEntry } ;
 typeParamEntry     = [ "..." ] identifier [ "?" ] ":" type ;
 
@@ -319,7 +362,7 @@ templateSub        = "${" expression "}" ;
 
 punctuator         = "**=" | "&&=" | "||=" | "??=" | "===" | "!=="
                    | "**" | "+=" | "-=" | "*=" | "/=" | "%=" | "?."
-                   | "<=" | ">=" | "&&" | "||" | "??" | "=>"
+                   | "++" | "--" | "<=" | ">=" | "&&" | "||" | "??" | "=>"
                    | "=" | "<" | ">" | "!" | "+" | "-" | "*" | "/" | "%"
                    | "(" | ")" | "{" | "}" | "[" | "]" | "," | ";" | ":"
                    | "." | "?" ;              (* longest match wins *)
@@ -333,12 +376,12 @@ reservedWord       = "abstract" | "as" | "async" | "await" | "break" | "case"
                    | "if" | "implements" | "import" | "interface" | "let"
                    | "new" | "null" | "of" | "private" | "protected" | "public"
                    | "readonly" | "return" | "set" | "static" | "super"
-                   | "switch" | "this" | "throw" | "true" | "try" | "type"
+                   | "switch" | "this" | "throw" | "true" | "try" | "type" | "typeof" | "instanceof"
                    | "while" ;
 
 (* Reserved for future use, rejected with an explanatory message rather than
    silently treated as an identifier: *)
-futureReserved     = "undefined" | "typeof" | "instanceof" | "in" | "void"
+futureReserved     = "undefined" | "in" | "void"
                    | "with" | "eval" | "var" | "yield" | "namespace"
                    | "declare" | "module" | "any" | "unknown" | "symbol" ;
 

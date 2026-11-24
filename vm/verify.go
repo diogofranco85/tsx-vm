@@ -69,6 +69,17 @@ func decode(code []byte, pc int) (instruction, error) {
 	return ins, nil
 }
 
+// InstructionSize returns the total byte length of the instruction at pc,
+// including a jump table. Tools that walk code must use it rather than
+// OperandBytes, which has no fixed answer for SWITCH_I32 and SWITCH_STR.
+func InstructionSize(code []byte, pc int) (int, error) {
+	ins, err := decode(code, pc)
+	if err != nil {
+		return 0, err
+	}
+	return ins.Size, nil
+}
+
 // u16 and u32 read an immediate at a byte offset within the instruction.
 func (i instruction) u16(at int) uint16 { return binary.LittleEndian.Uint16(i.Immed[at:]) }
 func (i instruction) u32(at int) uint32 { return binary.LittleEndian.Uint32(i.Immed[at:]) }
@@ -83,30 +94,80 @@ func (i instruction) u8(at int) byte    { return i.Immed[at] }
 // the only producer. A full verifier is required before running untrusted
 // bytecode, and is noted as optional in spec/bytecode.md.
 func (p *Program) validate() error {
+	if len(p.Functions[p.Entry].Upvalues) > 0 {
+		return fmt.Errorf("entry function %q has upvalues", p.Functions[p.Entry].Name)
+	}
 	for i, f := range p.Functions {
 		if err := p.validateFunction(f); err != nil {
 			return fmt.Errorf("function %d (%q): %w", i, f.Name, err)
 		}
 	}
-	for i, t := range p.Types {
-		if int(t.SuperIndex) >= len(p.Types) {
-			return fmt.Errorf("type %d (%q): super index %d out of range", i, t.Name, t.SuperIndex)
+	for i := range p.Types {
+		if i == 0 {
+			continue // the reserved "no type"
 		}
-		for _, idx := range t.Interfaces {
-			if int(idx) >= len(p.Types) {
-				return fmt.Errorf("type %d (%q): interface index %d out of range", i, t.Name, idx)
-			}
+		if err := p.validateType(i); err != nil {
+			return fmt.Errorf("type %d (%q): %w", i, p.Types[i].Name, err)
 		}
-		for _, m := range t.Methods {
-			if int(m.FuncIndex) >= len(p.Functions) {
-				return fmt.Errorf("type %d (%q): method %q points at function %d, out of range",
-					i, t.Name, m.Name, m.FuncIndex)
-			}
-			if m.Slot >= t.VTableSize {
-				return fmt.Errorf("type %d (%q): method %q has slot %d but the vtable holds %d",
-					i, t.Name, m.Name, m.Slot, t.VTableSize)
-			}
+	}
+	return nil
+}
+
+// validateType checks one type table entry: its kind, that its fields
+// occupy slots 0..n-1 exactly once, that a class's base chain is made of
+// classes and ends, and that every vtable entry is a method (a function
+// taking the receiver, without upvalues) and every slot is in range.
+func (p *Program) validateType(i int) error {
+	t := p.Types[i]
+	if t.Kind > TypeObject {
+		return fmt.Errorf("unknown kind %d", t.Kind)
+	}
+	if int(t.SuperIndex) >= len(p.Types) {
+		return fmt.Errorf("super index %d out of range", t.SuperIndex)
+	}
+	if t.SuperIndex != 0 && (t.Kind != TypeClass || p.Types[t.SuperIndex].Kind != TypeClass) {
+		return fmt.Errorf("only a class can extend, and only a class")
+	}
+	for seen, cur := 0, t.SuperIndex; cur != 0; cur = p.Types[cur].SuperIndex {
+		if seen++; seen > len(p.Types) || int(cur) == i {
+			return fmt.Errorf("inherits from itself")
 		}
+	}
+	for _, idx := range t.Interfaces {
+		if int(idx) >= len(p.Types) || idx == 0 || p.Types[idx].Kind != TypeInterface {
+			return fmt.Errorf("interface index %d does not name an interface", idx)
+		}
+	}
+	used := make([]bool, len(t.Fields))
+	for _, f := range t.Fields {
+		if int(f.Slot) >= len(t.Fields) || used[f.Slot] {
+			return fmt.Errorf("field %q has slot %d, but the %d fields need slots 0 to %d, each once",
+				f.Name, f.Slot, len(t.Fields), len(t.Fields)-1)
+		}
+		if f.Repr != ReprValue && f.Repr != ReprPtr {
+			return fmt.Errorf("field %q has unknown repr %d", f.Name, f.Repr)
+		}
+		used[f.Slot] = true
+	}
+	for _, m := range t.Methods {
+		if int(m.FuncIndex) >= len(p.Functions) {
+			return fmt.Errorf("method %q points at function %d, out of range", m.Name, m.FuncIndex)
+		}
+		if m.Slot >= t.VTableSize {
+			return fmt.Errorf("method %q has slot %d but the vtable holds %d", m.Name, m.Slot, t.VTableSize)
+		}
+		if t.Kind != TypeClass {
+			if m.FuncIndex != 0 {
+				return fmt.Errorf("method %q of a view cannot have a body", m.Name)
+			}
+			continue
+		}
+		if fn := p.Functions[m.FuncIndex]; m.FuncIndex != 0 && (fn.ParamCount == 0 || len(fn.Upvalues) > 0) {
+			return fmt.Errorf("method %q points at %q, which does not take a receiver or has upvalues", m.Name, fn.Name)
+		}
+	}
+	if t.Kind != TypeClass && int(t.VTableSize) != len(t.Methods) {
+		return fmt.Errorf("a view lists %d methods but declares %d", len(t.Methods), t.VTableSize)
 	}
 	return nil
 }
@@ -114,6 +175,9 @@ func (p *Program) validate() error {
 func (p *Program) validateFunction(f *Function) error {
 	if f.ParamCount > f.LocalCount {
 		return fmt.Errorf("%d params but only %d local slots", f.ParamCount, f.LocalCount)
+	}
+	if len(f.LocalNames) > int(f.LocalCount) {
+		return fmt.Errorf("%d local names but only %d local slots", len(f.LocalNames), f.LocalCount)
 	}
 
 	// Pass 1: decode every instruction, recording boundaries so jump targets
@@ -126,7 +190,7 @@ func (p *Program) validateFunction(f *Function) error {
 		if err != nil {
 			return err
 		}
-		if ins.Op.Stage() > StageCore && !p.stageEnabled(ins.Op) {
+		if !ins.Op.Implemented() {
 			return fmt.Errorf("opcode %s at offset %d belongs to stage %d, which this VM does not implement yet",
 				ins.Op.Name(), pc, ins.Op.Stage())
 		}
@@ -168,16 +232,38 @@ func (p *Program) validateFunction(f *Function) error {
 	return nil
 }
 
-// stageEnabled reports whether this VM build implements an opcode's stage.
-// Stages land in order, so one ceiling is enough.
-func (p *Program) stageEnabled(op Opcode) bool {
-	return op.Stage() <= implementedStage
+// Implemented reports whether this VM can execute an opcode: its stage has
+// landed and it is not one of the stage's opcodes still to come. Raising
+// implementedStage, and emptying pending, is the last step of landing a
+// stage, which keeps "the compiler emits it" and "the VM runs it" from
+// drifting apart silently.
+func (o Opcode) Implemented() bool {
+	return o.Stage() <= implementedStage && !pending[o]
 }
 
-// implementedStage is the highest roadmap stage this VM can execute. Raising
-// it is the last step of landing a stage, which keeps "the compiler emits it"
-// and "the VM runs it" from drifting apart silently.
-const implementedStage = StageCore
+// implementedStage is the highest roadmap stage this VM can execute.
+const implementedStage = StageObjects
+
+// pending are the opcodes of implementedStage that arrive later. Stage 9 is
+// complete, so there are none; the next stage raises implementedStage and
+// lists here whatever of it is still to come.
+var pending = map[Opcode]bool{}
+
+// validateCaptures checks that each upvalue of target, made into a closure
+// inside f, names a local slot or an upvalue that f has.
+func validateCaptures(f, target *Function, pc int) error {
+	for i, u := range target.Upvalues {
+		limit, what := len(f.Upvalues), "upvalue"
+		if u.FromLocal {
+			limit, what = int(f.LocalCount), "local slot"
+		}
+		if int(u.Index) >= limit {
+			return fmt.Errorf("MAKE_CLOSURE at offset %d: upvalue %d of %q captures %s %d, but %q has %d",
+				pc, i, target.Name, what, u.Index, f.Name, limit)
+		}
+	}
+	return nil
+}
 
 func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool) error {
 	checkJump := func(target uint32) error {
@@ -194,7 +280,7 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 			return fmt.Errorf("constant index %d out of range at offset %d", idx, ins.PC)
 		}
 
-	case OpLoadLocal, OpStoreLocal:
+	case OpLoadLocal, OpStoreLocal, OpNewCell:
 		if slot := int(ins.u16(0)); slot >= int(f.LocalCount) {
 			return fmt.Errorf("local slot %d out of range at offset %d", slot, ins.PC)
 		}
@@ -213,6 +299,9 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 		return checkJump(ins.u32(0))
 
 	case OpSwitchI32, OpSwitchStr:
+		if err := p.validateTable(ins); err != nil {
+			return err
+		}
 		for _, e := range ins.Table {
 			if err := checkJump(e.Target); err != nil {
 				return err
@@ -220,9 +309,19 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 		}
 		return checkJump(ins.Defalt)
 
+	case OpTypeofIs:
+		if k := TypeofKind(ins.u8(0)); k > TypeofFunction {
+			return fmt.Errorf("TYPEOF_IS at offset %d has unknown kind %d", ins.PC, k)
+		}
+
 	case OpCall:
-		if idx := int(ins.u32(0)); idx >= len(p.Functions) {
+		idx := int(ins.u32(0))
+		if idx >= len(p.Functions) {
 			return fmt.Errorf("function index %d out of range at offset %d", idx, ins.PC)
+		}
+		if len(p.Functions[idx].Upvalues) > 0 {
+			return fmt.Errorf("CALL at offset %d targets %q, which has upvalues and needs MAKE_CLOSURE",
+				ins.PC, p.Functions[idx].Name)
 		}
 
 	case OpCallNative:
@@ -231,19 +330,97 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 		}
 
 	case OpMakeClosure:
-		if idx := int(ins.u32(0)); idx >= len(p.Functions) {
+		idx := int(ins.u32(0))
+		if idx >= len(p.Functions) {
 			return fmt.Errorf("closure target %d out of range at offset %d", idx, ins.PC)
 		}
+		return validateCaptures(f, p.Functions[idx], ins.PC)
 
-	case OpNew, OpIsType, OpCast:
-		if idx := int(ins.u32(0)); idx == 0 || idx >= len(p.Types) {
-			return fmt.Errorf("type index %d out of range at offset %d", idx, ins.PC)
+	case OpNew, OpIsType, OpCast, OpGetField, OpSetField, OpGetProp, OpSetProp, OpInvokeVirtual, OpInvokeInterface:
+		return p.validateObjectOp(ins)
+
+	case OpNewArray, OpArrayLit:
+		if r := Repr(ins.u8(0)); r != ReprValue && r != ReprPtr {
+			return fmt.Errorf("%s at offset %d has unknown element repr %d", ins.Op.Name(), ins.PC, r)
 		}
 
-	case OpInvokeInterface:
-		if idx := int(ins.u32(0)); idx == 0 || idx >= len(p.Types) {
-			return fmt.Errorf("interface type %d out of range at offset %d", idx, ins.PC)
+	}
+	return nil
+}
+
+// validateTable checks a jump table's keys: strictly increasing, so the
+// VM can binary search, and for SWITCH_STR each a string constant, ordered
+// by UTF-16 code units like LT_STR.
+func (p *Program) validateTable(ins instruction) error {
+	for i, e := range ins.Table {
+		if ins.Op == OpSwitchStr {
+			if int(e.Key) >= len(p.Constants) || p.Constants[e.Key].Kind != ConstString {
+				return fmt.Errorf("SWITCH_STR at offset %d: key %d is not a string constant", ins.PC, e.Key)
+			}
+		}
+		if i > 0 && !p.keyLess(ins.Op, ins.Table[i-1].Key, e.Key) {
+			return fmt.Errorf("%s at offset %d: keys are not sorted and unique at entry %d", ins.Op.Name(), ins.PC, i)
 		}
 	}
 	return nil
+}
+
+func (p *Program) keyLess(op Opcode, a, b uint32) bool {
+	if op == OpSwitchI32 {
+		return int32(a) < int32(b)
+	}
+	return LessUTF16(p.Constants[a].Str, p.Constants[b].Str)
+}
+
+// validateObjectOp checks an object opcode's type index, that the type has
+// the right kind, and that its field or method slot exists.
+func (p *Program) validateObjectOp(ins instruction) error {
+	idx := int(ins.u32(0))
+	if idx == 0 || idx >= len(p.Types) {
+		return fmt.Errorf("%s at offset %d: type index %d out of range", ins.Op.Name(), ins.PC, idx)
+	}
+	t := p.Types[idx]
+	var ok bool
+	switch ins.Op {
+	case OpNew:
+		ok = t.Kind != TypeInterface
+	case OpIsType, OpCast, OpInvokeVirtual:
+		ok = t.Kind == TypeClass
+	case OpGetField, OpSetField:
+		ok = t.Kind != TypeInterface
+	default: // the view opcodes
+		ok = t.Kind != TypeClass
+	}
+	if !ok {
+		return fmt.Errorf("%s at offset %d cannot use %q, which is a %s", ins.Op.Name(), ins.PC, t.Name, kindName(t.Kind))
+	}
+	slot := 0
+	switch ins.Op {
+	case OpGetField, OpSetField, OpGetProp, OpSetProp:
+		if slot = int(ins.u16(4)); slot >= len(t.Fields) {
+			return fmt.Errorf("%s at offset %d: field slot %d out of range for %q, which has %d fields",
+				ins.Op.Name(), ins.PC, slot, t.Name, len(t.Fields))
+		}
+	case OpInvokeVirtual:
+		if slot = int(ins.u16(4)); slot >= int(t.VTableSize) {
+			return fmt.Errorf("%s at offset %d: vtable slot %d out of range for %q, which has %d",
+				ins.Op.Name(), ins.PC, slot, t.Name, t.VTableSize)
+		}
+	case OpInvokeInterface:
+		if slot = int(ins.u16(4)); slot >= len(t.Methods) {
+			return fmt.Errorf("%s at offset %d: method slot %d out of range for %q, which has %d methods",
+				ins.Op.Name(), ins.PC, slot, t.Name, len(t.Methods))
+		}
+	}
+	return nil
+}
+
+func kindName(k TypeKind) string {
+	switch k {
+	case TypeClass:
+		return "class"
+	case TypeInterface:
+		return "interface"
+	}
+	return "object shape"
 }
