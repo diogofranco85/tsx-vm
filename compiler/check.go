@@ -283,6 +283,9 @@ func Check(f *File) (*Info, error) {
 
 		switchMissing: map[*Switch]string{},
 	}
+	if err := c.addPrelude(f); err != nil {
+		return nil, err
+	}
 	c.collectAssignments(f)
 
 	for _, a := range f.Aliases {
@@ -441,6 +444,8 @@ func (c *checker) resolve(n *TypeNode) (Type, error) {
 		return c.resolveFunc(n)
 	case n.IsObject:
 		return c.resolveObjectNode(n)
+	case n.IsTuple:
+		return c.resolveTuple(n)
 	case n.Elem != nil:
 		elem, err := c.resolve(n.Elem)
 		if err != nil {
@@ -532,6 +537,9 @@ func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 		}
 		if t == TypeVoid {
 			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", p.Name)
+		}
+		if p.Optional {
+			t = t.OrNull()
 		}
 		sig.Params[i] = t
 	}
@@ -873,6 +881,15 @@ func (c *checker) stmt(s Stmt) error {
 	case *ForOf:
 		return c.forOf(x)
 
+	case *DoWhile:
+		return c.doWhile(x)
+
+	case *Throw:
+		return c.throwStmt(x)
+
+	case *Try:
+		return c.tryStmt(x)
+
 	case *Return:
 		return c.returnStmt(x)
 
@@ -910,10 +927,16 @@ func (c *checker) forOf(x *ForOf) error {
 	if err != nil {
 		return err
 	}
-	if !t.IsArray() {
+	elem := TypeInvalid
+	switch {
+	case t.IsArray():
+		elem = t.Elem()
+	case t.IsTuple():
+		elem = tupleElem(t)
+	default:
 		return c.errAt(x.Iter.Position(), "'for...of' needs an array, found %s", t)
 	}
-	c.declare(x, x.Name, t.Elem(), x.IsConst)
+	c.declare(x, x.Name, elem, x.IsConst)
 	c.fn.loopDepth++
 	defer func() { c.fn.loopDepth-- }()
 	if err := c.branch(x.Body, nil); err != nil {
@@ -1287,6 +1310,9 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		return t, nil
 	}
 	lit, ok := e.(*ArrayLit)
+	if ok && want.NonNull().IsTuple() {
+		return c.tupleLit(lit, want.NonNull())
+	}
 	if !ok || !want.NonNull().IsArray() {
 		return c.expr(e)
 	}
@@ -1425,7 +1451,7 @@ func (c *checker) index(x *Index) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	if !t.IsArray() && t != TypeString {
+	if !t.IsArray() && !t.IsTuple() && t != TypeString {
 		return TypeInvalid, c.errAt(x.Pos, "type %s cannot be indexed; only arrays and strings can", t)
 	}
 	it, err := c.value(x.Index, "indexing")
@@ -1438,6 +1464,9 @@ func (c *checker) index(x *Index) (Type, error) {
 	if t == TypeString {
 		c.lower(x, &Lowering{Operands: []Expr{x.Object, x.Index}, Native: "String.index"})
 		return TypeString, nil
+	}
+	if t.IsTuple() {
+		return c.tupleIndex(x, t)
 	}
 	return t.Elem(), nil
 }
@@ -1743,7 +1772,7 @@ func (c *checker) template(x *TemplateLit) (Type, error) {
 		if t == TypeVoid {
 			return TypeInvalid, c.errAt(e.Position(), "a void value cannot be used in a template")
 		}
-		if t.NonNull().IsArray() {
+		if t.NonNull().IsArray() || t.NonNull().IsTuple() {
 			return TypeInvalid, c.errAt(e.Position(),
 				"an array cannot be used in a template; convert it with '.join(\",\")'")
 		}
@@ -1851,6 +1880,10 @@ func (c *checker) writableElement(ix *Index) (Type, error) {
 	if c.info.Types[ix.Object] == TypeString {
 		return TypeInvalid, c.errAt(ix.Pos, "cannot assign to a character of a string; strings are immutable")
 	}
+	if _, isConst := ix.Index.(*NumberLit); c.info.Types[ix.Object].IsTuple() && !isConst {
+		return TypeInvalid, c.errAt(ix.Index.Position(),
+			"a tuple element can only be assigned at a constant index, which says which position's type applies")
+	}
 	return c.info.Types[ix], nil
 }
 
@@ -1956,9 +1989,16 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 // because proving otherwise needs constant propagation. The one semantic
 // input is a switch's exhaustiveness, which the checker has proved.
 func (c *checker) alwaysReturns(s Stmt) bool {
-	switch x := s.(type) {
-	case *Return:
+	if c.callsNever(s) {
 		return true
+	}
+	switch x := s.(type) {
+	case *Return, *Throw:
+		return true
+	case *Try:
+		return tryEnds(x, c.alwaysReturns)
+	case *DoWhile:
+		return c.alwaysReturns(x.Body) && !hasLoopJump(x.Body)
 	case *Block:
 		return c.someStmt(x.Stmts, c.alwaysReturns)
 	case *If:
@@ -1973,9 +2013,16 @@ func (c *checker) alwaysReturns(s Stmt) bool {
 // exits reports whether control never falls through a statement: it always
 // returns, breaks or continues. Narrowing after an `if` relies on it.
 func (c *checker) exits(s Stmt) bool {
-	switch x := s.(type) {
-	case *Return, *Break, *Continue:
+	if c.callsNever(s) {
 		return true
+	}
+	switch x := s.(type) {
+	case *Return, *Break, *Continue, *Throw:
+		return true
+	case *Try:
+		return tryEnds(x, c.exits)
+	case *DoWhile:
+		return c.exits(x.Body) && !hasLoopJump(x.Body)
 	case *Block:
 		return c.someStmt(x.Stmts, c.exits)
 	case *If:
@@ -2158,6 +2205,18 @@ func children(n Node) []Node {
 		add(x.Body)
 	case *ForOf:
 		add(x.Iter, x.Body)
+	case *DoWhile:
+		add(x.Body, x.Cond)
+	case *Throw:
+		add(x.Value)
+	case *Try:
+		add(x.Block)
+		if x.Catch != nil {
+			add(x.Catch)
+		}
+		if x.Finally != nil {
+			add(x.Finally)
+		}
 	case *Return:
 		if x.Value != nil {
 			add(x.Value)

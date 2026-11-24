@@ -141,6 +141,33 @@ String methods: `at` and `codePointAt` return `T | null`; `charAt`,
 `string[]`), `replace` and `replaceAll` (string patterns only) keep their JS
 signatures. Optional parameters are omitted arguments, never `undefined`.
 
+## 2b. Tuples
+
+*Implemented in stage 10.*
+
+- `[number, string]` is a tuple: a fixed length and a type per position.
+  Labels document the positions and are ignored: `[x: number, y: string]`.
+  Optional and rest elements are not supported yet.
+- At runtime a tuple is an array (`ARRAY_LIT`), so `===` is identity.
+- `t[0]` with a constant index has that position's type; an index out of
+  range is a compile error (`index 2 is out of range for the tuple [number,
+  string] of length 2`). A computed index gives the union of the element
+  types, and a fractional or out-of-range one traps like any array index.
+  Writing needs a constant index, which says whose type applies.
+- `t.length` has the literal type of the length (`2`).
+- `for (const e of t)` binds `e` to the union of the element types.
+- A tuple literal needs its type from the context:
+  `const p: [number, string] = [1, "a"]`. Without one, `[1, "a"]` is still an
+  error, because array elements must share one type.
+- **Assignability is invariant, like arrays.** `[A, B]` is assignable only
+  to the same tuple (elements equivalent position by position), never to
+  `(A | B)[]` nor to `[A, B | null]`: a tuple is mutable, and writing a
+  `B` into position 0 through the array alias would break the tuple. A
+  readonly tuple would make the widening sound; it comes with `readonly`
+  arrays.
+- No array methods are available on a tuple yet; only indexing, `.length`
+  and for-of.
+
 ## 3. `null`, and nothing else
 
 *Implemented in stage 4:* `T | null` for every primitive `T`, `type` aliases,
@@ -502,8 +529,45 @@ different element types (`T[]` is invariant, because it is mutable).
 
 ## 10. Errors and exhaustiveness
 
+*Implemented in stage 10.*
+
 A thrown value must be an `Error` or a subclass, not an arbitrary value, so a
 `catch` block has a usable type without inspecting anything.
+
+- **The hierarchy.** `Error`, `TypeError`, `RangeError`, `SyntaxError` and
+  `ReferenceError`, each with a constructor `(message?: string)` and the
+  fields `message`, `name` and `stack` (strings). They are written in TSX-VM
+  itself, in `stdlib/error.tsv`, which the compiler adds to every program
+  that uses `try`, `throw` or one of their names; redeclaring one is an
+  error. A user class may `extend Error` (or a subclass), call
+  `super(message)` and set `this.name`. `stack` is `""` until the error is
+  first thrown, when the VM fills it with `Name: message` and the trace
+  (JavaScript fills it at construction; filling at the throw makes the
+  trace point at the `throw`, and a rethrow keeps it). `console.log` of an
+  Error prints its stack, as Node does; nested in an array or object it
+  prints `[Name: message]`. A template or `String(e)` gives `Name: message`
+  through `toString()`.
+- **`throw e`** needs `e` to be a non-null Error: `throw "x"` is
+  `only an Error can be thrown, found string; use 'throw new Error("x")'`.
+  `throw` ends its path, like `return`: code after it is unreachable, and a
+  function every path of which throws may return `never`. A call to a
+  `never` function also ends its path.
+- **`try { } catch (e) { } finally { }`**, `try/finally` and `catch { }`
+  without a binding behave as in JavaScript. `e` is an `Error`; the only
+  annotation allowed is `catch (e: Error)`. Narrow it with `instanceof`.
+  `finally` runs on normal exit, on a throw, and on a `return`, `break` or
+  `continue` that leaves the try or the catch; a `return` or `throw` in
+  `finally` replaces the pending outcome. Runtime errors (an index out of
+  range, a stack overflow...) are caught like thrown ones; their classes are
+  listed in spec/bytecode.md, "Runtime errors".
+- **Narrowing across `try`.** The catch block may run after any point of the
+  try, and finally after any point of the try or the catch, so each starts
+  without the refinements of the variables those blocks assign, and of the
+  mutable globals if they call user code. A try or catch exits for the
+  enclosing flow only when every way out of it does (or the finally does).
+- **Uncaught**, an Error stops the program with exit code 1, printing
+  `Uncaught Name: message` and the stack; a trap keeps the
+  `runtime error: ...` form (spec/bytecode.md).
 
 Exception handlers live in a per-function table in the bytecode (start offset,
 end offset, handler offset, caught type), so entering a `try` costs nothing
@@ -511,11 +575,12 @@ when nothing throws.
 
 Checked statically:
 
-- every path of a non-`void` function returns;
+- every path of a non-`void` function returns or throws;
 - a `switch` a function relies on (it ends the function, or a `never`
   check follows it) covers every member of its finite type, or has a
   `default`; the error lists the missing members;
-- no code is unreachable after `return`, `throw`, `break` or `continue`;
+- no code is unreachable after `return`, `throw`, `break`, `continue` or a
+  call to a `never` function;
 - `break`/`continue` appear inside a loop (`break` also inside `switch`).
 
 ## 11. Deliberately absent
@@ -532,6 +597,8 @@ Checked statically:
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
 | getters and setters | deferred: the type table has no accessor slots yet | methods |
+| spread, rest, destructuring | deferred: not supported yet, with a dedicated diagnostic | index and loop explicitly |
+| generics and type arguments | deferred to monomorphization (§6); diagnosed as not supported yet | concrete types, the callback array methods |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |
 | decorators | needs runtime metadata | plain functions |

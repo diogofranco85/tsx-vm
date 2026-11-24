@@ -68,6 +68,9 @@ func (p *parser) interfaceDecl() (*InterfaceDecl, error) {
 		return nil, err
 	}
 	d := &InterfaceDecl{Pos: posOf(kw), Name: name.Str, NamePos: posOf(name)}
+	if p.at(PuncLt) {
+		return nil, p.errorAt(p.peek(), "generic interfaces are not supported yet")
+	}
 	if p.accept(KwExtends) {
 		if d.Extends, err = p.typeRefs(); err != nil {
 			return nil, err
@@ -149,6 +152,9 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 		return nil, err
 	}
 	d.Name, d.NamePos = name.Str, posOf(name)
+	if p.at(PuncLt) {
+		return nil, p.errorAt(p.peek(), "generic classes are not supported yet")
+	}
 	if p.accept(KwExtends) {
 		base, err := p.expect(TokIdent)
 		if err != nil {
@@ -229,6 +235,9 @@ func (p *parser) classMember(d *ClassDecl) error {
 		return nil
 	}
 
+	if p.at(PuncLt) {
+		return p.errorAt(p.peek(), "generic methods are not supported yet")
+	}
 	if p.at(PuncLParen) {
 		return p.method(d, m, name)
 	}
@@ -304,6 +313,9 @@ func (p *parser) newExpr() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	if p.at(PuncLt) {
+		return nil, p.errorAt(p.peek(), "type arguments are not supported yet; the types are inferred or annotated")
+	}
 	if !p.at(PuncLParen) {
 		return nil, p.errorAt(p.peek(), "expected '(' after 'new %s', found %s", name.Str, describe(p.peek()))
 	}
@@ -331,6 +343,9 @@ func (p *parser) objectLit() (Expr, error) {
 	for !p.accept(PuncRBrace) {
 		if p.at(TokEOF) {
 			return nil, newError(p.file, open.Line, open.Col, "unterminated object literal, missing '}'")
+		}
+		if p.at(PuncEllipsis) {
+			return nil, p.errorAt(p.peek(), "spread syntax '...' is not supported yet")
 		}
 		name, err := p.keyName()
 		if err != nil {

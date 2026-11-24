@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"fmt"
 	"math"
 	"math/big"
 	"strconv"
@@ -120,6 +119,10 @@ func Inspect(v Value) string {
 	if s, ok := v.(string); ok {
 		return s
 	}
+	// An Error prints its stack, as in Node.
+	if o, ok := v.(*Object); ok && isError(o.Shape) {
+		return errorText(o)
+	}
 	return inspectNested(v, nil)
 }
 
@@ -139,6 +142,11 @@ func inspectNested(v Value, path []Value) string {
 	case *Closure:
 		return functionName(x)
 	case *Object:
+		if isError(x.Shape) {
+			// ponytail: Node prints a nested Error's stack over several
+			// lines; output stays one line, so it shows `[Name: message]`.
+			return "[" + errorHeader(x) + "]"
+		}
 		return inspectObject(x, path)
 	default:
 		return Format(v)
@@ -301,10 +309,10 @@ func clampIndex(x float64, n int) int {
 // String.index: it must be an integer in [0, n).
 func checkIndex(x float64, n int, what string) (int, error) {
 	if x != math.Trunc(x) || math.IsInf(x, 0) {
-		return 0, fmt.Errorf("index %s is not an integer", FormatNumber(x))
+		return 0, rangeError("index %s is not an integer", FormatNumber(x))
 	}
 	if x < 0 || x >= float64(n) {
-		return 0, fmt.Errorf("index %s is out of range for %s of length %d", FormatNumber(x), what, n)
+		return 0, rangeError("index %s is out of range for %s of length %d", FormatNumber(x), what, n)
 	}
 	return int(x), nil
 }

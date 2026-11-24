@@ -206,19 +206,8 @@ func (p *Program) validateFunction(f *Function) error {
 		}
 	}
 
-	for _, h := range f.Handlers {
-		if h.StartPC >= h.EndPC {
-			return fmt.Errorf("handler range [%d,%d) is empty or inverted", h.StartPC, h.EndPC)
-		}
-		if int(h.EndPC) > len(f.Code) {
-			return fmt.Errorf("handler range [%d,%d) runs past the code", h.StartPC, h.EndPC)
-		}
-		if int(h.HandlerPC) >= len(f.Code) || !boundary[h.HandlerPC] {
-			return fmt.Errorf("handler target %d is not an instruction boundary", h.HandlerPC)
-		}
-		if int(h.TypeIndex) >= len(p.Types) && h.TypeIndex != 0 {
-			return fmt.Errorf("handler catches type %d, which is out of range", h.TypeIndex)
-		}
+	if err := p.validateHandlers(f, boundary); err != nil {
+		return err
 	}
 
 	for i, l := range f.Lines {
@@ -227,6 +216,39 @@ func (p *Program) validateFunction(f *Function) error {
 		}
 		if i > 0 && l.Offset < f.Lines[i-1].Offset {
 			return fmt.Errorf("line table is not sorted at entry %d", i)
+		}
+	}
+	return nil
+}
+
+// validateHandlers checks the handler table: each range is non-empty, within
+// the code and on instruction boundaries; each target is an instruction;
+// each caught type is 0 or a class; and two ranges are disjoint or nested,
+// the inner one listed first, so the first match is the innermost.
+func (p *Program) validateHandlers(f *Function, boundary []bool) error {
+	for i, h := range f.Handlers {
+		if h.StartPC >= h.EndPC {
+			return fmt.Errorf("handler %d: range [%d,%d) is empty or inverted", i, h.StartPC, h.EndPC)
+		}
+		if int(h.EndPC) > len(f.Code) {
+			return fmt.Errorf("handler %d: range [%d,%d) runs past the code", i, h.StartPC, h.EndPC)
+		}
+		if !boundary[h.StartPC] || !boundary[h.EndPC] {
+			return fmt.Errorf("handler %d: range [%d,%d) does not start and end on instruction boundaries", i, h.StartPC, h.EndPC)
+		}
+		if int(h.HandlerPC) >= len(f.Code) || !boundary[h.HandlerPC] {
+			return fmt.Errorf("handler %d: target %d is not an instruction boundary", i, h.HandlerPC)
+		}
+		if h.TypeIndex != 0 && (int(h.TypeIndex) >= len(p.Types) || p.Types[h.TypeIndex].Kind != TypeClass) {
+			return fmt.Errorf("handler %d: caught type %d is not a class", i, h.TypeIndex)
+		}
+		for j, o := range f.Handlers[:i] {
+			disjoint := o.EndPC <= h.StartPC || h.EndPC <= o.StartPC
+			inner := h.StartPC <= o.StartPC && o.EndPC <= h.EndPC
+			if !disjoint && !inner {
+				return fmt.Errorf("handler %d: range [%d,%d) overlaps handler %d [%d,%d) without nesting inside it, or is listed after a range it contains",
+					i, h.StartPC, h.EndPC, j, o.StartPC, o.EndPC)
+			}
 		}
 	}
 	return nil
@@ -242,9 +264,9 @@ func (o Opcode) Implemented() bool {
 }
 
 // implementedStage is the highest roadmap stage this VM can execute.
-const implementedStage = StageObjects
+const implementedStage = StageExceptions
 
-// pending are the opcodes of implementedStage that arrive later. Stage 9 is
+// pending are the opcodes of implementedStage that arrive later. Stage 10 is
 // complete, so there are none; the next stage raises implementedStage and
 // lists here whatever of it is still to come.
 var pending = map[Opcode]bool{}

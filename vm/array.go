@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"errors"
 	"math"
 	"sort"
 )
@@ -34,7 +33,7 @@ func reduceSeed(pick func(a *Array) Value) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
 		a := args[0].(*Array)
 		if len(a.Elems) == 0 {
-			return nil, errors.New("reduce of an empty array with no initial value")
+			return nil, typeError("reduce of an empty array with no initial value")
 		}
 		return pick(a), nil
 	}

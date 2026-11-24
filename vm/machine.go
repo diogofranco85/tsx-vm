@@ -20,9 +20,12 @@ import (
 type Value any
 
 // Trap is a runtime error carrying a stack trace built from the line tables.
-// Once fibers land (stage 12) a trap becomes a rejection of the current
-// fiber's promise; until then it terminates the program.
+// Kind is the Error class it becomes when a handler may catch it
+// (spec/bytecode.md, "Runtime errors"); uncaught, it terminates the program
+// with this message. Once fibers land (stage 12) an uncaught trap becomes a
+// rejection of the current fiber's promise.
 type Trap struct {
+	Kind   string
 	Detail string
 	Frames []TraceEntry
 }
@@ -87,6 +90,14 @@ type Machine struct {
 	plain map[*Function]*Closure
 	// shapes is the type table resolved at load, by type index.
 	shapes []*Shape
+	// errorClasses indexes the Error classes a trap may become, by name.
+	errorClasses map[string]int
+	// origins maps an Error made from a trap to that trap, so that if it
+	// is never caught for good the program stops with the trap's own text.
+	//
+	// ponytail: entries are never removed, so a loop that catches millions
+	// of traps grows it; the stage-11 collector drops dead entries.
+	origins map[*Object]*Trap
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
@@ -106,6 +117,7 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 		return nil, err
 	}
 	m.buildShapes()
+	m.findErrorClasses()
 	return m, nil
 }
 
@@ -180,19 +192,19 @@ func (m *Machine) PrintErr(s string) {
 	fmt.Fprint(m.errOut, s)
 }
 
-// trap builds a Trap with the current stack trace.
+// trap builds a Trap of kind Error with the current stack trace.
 func (m *Machine) trap(format string, args ...any) error {
-	t := &Trap{Detail: fmt.Sprintf(format, args...)}
-	for i := len(m.calls) - 1; i >= 0; i-- {
-		f := m.calls[i]
-		// pc already points past the current instruction, so step back into it
-		// for the line lookup.
-		t.Frames = append(t.Frames, TraceEntry{
-			Function: f.fn.Name,
-			Line:     f.fn.LineAt(max(0, f.pc-1)),
-		})
-	}
-	return t
+	return m.trapKind(KindError, format, args...)
+}
+
+// trapKind builds a Trap that becomes an instance of the Error class kind.
+func (m *Machine) trapKind(kind, format string, args ...any) error {
+	return &Trap{Kind: kind, Detail: fmt.Sprintf(format, args...), Frames: m.trace()}
+}
+
+// trapErr builds a Trap from a helper's error, of the kind the error names.
+func (m *Machine) trapErr(err error) error {
+	return m.trapKind(kindOf(err), "%v", err)
 }
 
 func (m *Machine) push(v Value) {
@@ -217,12 +229,29 @@ func (m *Machine) popStr() string   { return m.pop().(string) }
 func (m *Machine) popBig() *big.Int { return m.pop().(*big.Int) }
 func (m *Machine) popArr() *Array   { return m.pop().(*Array) }
 
-// loop is the interpreter. It is deliberately **not recursive**: a call pushes
+// loop runs the interpreter until the program ends. An error leaving exec
+// (a trap, or a THROW) is handed to unwind, which either resumes at a
+// handler, and exec continues from there, or ends the program. Neither
+// calls the other recursively.
+func (m *Machine) loop() error {
+	for {
+		err := m.exec()
+		if err == nil {
+			return nil
+		}
+		resumed, err := m.unwind(err)
+		if !resumed {
+			return err
+		}
+	}
+}
+
+// exec is the interpreter. It is deliberately **not recursive**: a call pushes
 // a frame and continues the same loop, so recursion depth is bounded by
 // MaxFrames rather than by the host stack. The loader validated opcodes,
 // immediate widths, jump targets and every index, so the body decodes without
 // bounds checks.
-func (m *Machine) loop() error {
+func (m *Machine) exec() error {
 	for {
 		f := &m.calls[len(m.calls)-1]
 		code := f.fn.Code
@@ -320,7 +349,7 @@ func (m *Machine) loop() error {
 		case OpDivI32:
 			b, a := m.popI32(), m.popI32()
 			if b == 0 {
-				return m.trap("integer division by zero")
+				return m.trapKind(KindRangeError, "integer division by zero")
 			}
 			if a == math.MinInt32 && b == -1 {
 				m.push(a) // wraps, rather than faulting like the hardware
@@ -330,7 +359,7 @@ func (m *Machine) loop() error {
 		case OpRemI32:
 			b, a := m.popI32(), m.popI32()
 			if b == 0 {
-				return m.trap("integer remainder by zero")
+				return m.trapKind(KindRangeError, "integer remainder by zero")
 			}
 			if a == math.MinInt32 && b == -1 {
 				m.push(int32(0))
@@ -353,7 +382,7 @@ func (m *Machine) loop() error {
 		case OpDivI64:
 			b, a := m.popI64(), m.popI64()
 			if b == 0 {
-				return m.trap("integer division by zero")
+				return m.trapKind(KindRangeError, "integer division by zero")
 			}
 			if a == math.MinInt64 && b == -1 {
 				m.push(a)
@@ -363,7 +392,7 @@ func (m *Machine) loop() error {
 		case OpRemI64:
 			b, a := m.popI64(), m.popI64()
 			if b == 0 {
-				return m.trap("integer remainder by zero")
+				return m.trapKind(KindRangeError, "integer remainder by zero")
 			}
 			if a == math.MinInt64 && b == -1 {
 				m.push(int64(0))
@@ -387,7 +416,7 @@ func (m *Machine) loop() error {
 			// Quo and Rem truncate toward zero, which is JavaScript's rule.
 			b, a := m.popBig(), m.popBig()
 			if b.Sign() == 0 {
-				return m.trap("bigint division by zero")
+				return m.trapKind(KindRangeError, "bigint division by zero")
 			}
 			if op == OpDivBig {
 				m.push(new(big.Int).Quo(a, b))
@@ -397,7 +426,7 @@ func (m *Machine) loop() error {
 		case OpPowBig:
 			b, a := m.popBig(), m.popBig()
 			if b.Sign() < 0 {
-				return m.trap("bigint exponent must be non-negative")
+				return m.trapKind(KindRangeError, "bigint exponent must be non-negative")
 			}
 			m.push(new(big.Int).Exp(a, b, nil))
 		case OpNegBig:
@@ -538,13 +567,13 @@ func (m *Machine) loop() error {
 		case OpNumToI32:
 			v := m.popNum()
 			if v != math.Trunc(v) || math.IsNaN(v) || v < math.MinInt32 || v > math.MaxInt32 {
-				return m.trap("cannot convert %s to i32: it is not an integer in range", FormatNumber(v))
+				return m.trapKind(KindRangeError, "cannot convert %s to i32: it is not an integer in range", FormatNumber(v))
 			}
 			m.push(int32(v))
 		case OpNumToI64:
 			v := m.popNum()
 			if v != math.Trunc(v) || math.IsNaN(v) || v < math.MinInt64 || v > math.MaxInt64 {
-				return m.trap("cannot convert %s to i64: it is not an integer in range", FormatNumber(v))
+				return m.trapKind(KindRangeError, "cannot convert %s to i64: it is not an integer in range", FormatNumber(v))
 			}
 			m.push(int64(v))
 		case OpI32ToNum:
@@ -556,19 +585,19 @@ func (m *Machine) loop() error {
 		case OpI64ToI32:
 			v := m.popI64()
 			if v < math.MinInt32 || v > math.MaxInt32 {
-				return m.trap("cannot convert %d to i32: out of range", v)
+				return m.trapKind(KindRangeError, "cannot convert %d to i32: out of range", v)
 			}
 			m.push(int32(v))
 		case OpToBig:
 			b, err := toBig(m.pop())
 			if err != nil {
-				return m.trap("%v", err)
+				return m.trapErr(err)
 			}
 			m.push(b)
 		case OpBigToI64:
 			b := m.popBig()
 			if !b.IsInt64() {
-				return m.trap("cannot convert %sn to i64: out of range", b)
+				return m.trapKind(KindRangeError, "cannot convert %sn to i64: out of range", b)
 			}
 			m.push(b.Int64())
 		case OpToStr:
@@ -579,7 +608,7 @@ func (m *Machine) loop() error {
 			f.pc++ // the repr byte is for the future collector
 			n := m.popNum()
 			if n < 0 || n != math.Trunc(n) || n > math.MaxInt32 {
-				return m.trap("invalid array length %s", FormatNumber(n))
+				return m.trapKind(KindRangeError, "invalid array length %s", FormatNumber(n))
 			}
 			m.push(&Array{Elems: make([]Value, int(n))})
 		case OpArrayLit:
@@ -594,7 +623,7 @@ func (m *Machine) loop() error {
 			a := m.popArr()
 			i, err := checkIndex(idx, len(a.Elems), "an array")
 			if err != nil {
-				return m.trap("%v", err)
+				return m.trapErr(err)
 			}
 			m.push(a.Elems[i])
 		case OpArraySet:
@@ -603,7 +632,7 @@ func (m *Machine) loop() error {
 			a := m.popArr()
 			i, err := checkIndex(idx, len(a.Elems), "an array")
 			if err != nil {
-				return m.trap("%v", err)
+				return m.trapErr(err)
 			}
 			a.Elems[i] = v
 		case OpArrayLen:
@@ -646,7 +675,7 @@ func (m *Machine) loop() error {
 		case OpLoadCell:
 			c := m.pop().(*Cell)
 			if _, dead := c.V.(uninitialized); dead {
-				return m.trap("cannot access %q before its declaration runs", c.name)
+				return m.trapKind(KindReferenceError, "cannot access %q before its declaration runs", c.name)
 			}
 			m.push(c.V)
 		case OpStoreCell:
@@ -658,7 +687,7 @@ func (m *Machine) loop() error {
 			f.pc += 4
 			v := m.globals[idx]
 			if _, dead := v.(uninitialized); dead {
-				return m.trap("cannot access %q before its declaration runs", m.prog.Globals[idx])
+				return m.trapKind(KindReferenceError, "cannot access %q before its declaration runs", m.prog.Globals[idx])
 			}
 			m.push(v)
 		case OpStoreGlobal:
@@ -753,7 +782,7 @@ func (m *Machine) loop() error {
 				return err
 			}
 			if int(slot) >= len(o.Shape.VTable) || o.Shape.VTable[slot] == nil {
-				return m.trap("%s has no implementation of method %q", o.Shape.Info.Name, m.prog.Types[typ].Methods[slot].Name)
+				return m.trapKind(KindTypeError, "%s has no implementation of method %q", o.Shape.Info.Name, m.prog.Types[typ].Methods[slot].Name)
 			}
 			if err := m.invoke(o.Shape.VTable[slot], argc); err != nil {
 				return err
@@ -799,7 +828,7 @@ func (m *Machine) loop() error {
 			typ := u32At(code, f.pc)
 			f.pc += 4
 			if o, ok := m.stack[m.sp-1].(*Object); ok && !o.Shape.isA(int(typ)) {
-				return m.trap("cannot convert an instance of %s to %s", o.Shape.Info.Name, m.prog.Types[typ].Name)
+				return m.trapKind(KindTypeError, "cannot convert an instance of %s to %s", o.Shape.Info.Name, m.prog.Types[typ].Name)
 			}
 
 		case OpCallNative:
@@ -809,6 +838,16 @@ func (m *Machine) loop() error {
 			if err := m.callNative(int(idx), argc); err != nil {
 				return err
 			}
+
+		case OpThrow:
+			v := m.pop()
+			m.fillStack(v)
+			return &thrown{value: v}
+		case OpRethrow:
+			return &thrown{value: m.pop()}
+		case OpEndTry:
+			// Marks the normal end of a protected region; it keeps the
+			// range non-empty and the disassembly readable.
 
 		case OpRet:
 			if done := m.ret(nil, false); done {
@@ -893,7 +932,7 @@ func u32At(code []byte, at int) uint32 {
 
 func (m *Machine) call(fn *Function, argc int) error {
 	if len(m.calls) >= MaxFrames {
-		return m.trap("call stack overflow (more than %d frames); check for runaway recursion", MaxFrames)
+		return m.trapKind(KindRangeError, "call stack overflow (more than %d frames); check for runaway recursion", MaxFrames)
 	}
 	// Arguments were pushed left to right, so they already sit in slot order.
 	locals := make([]Value, fn.LocalCount)
@@ -912,7 +951,7 @@ func (m *Machine) callNative(idx, argc int) error {
 	n := m.natives[idx]
 	result, err := n.fn(m, args)
 	if err != nil {
-		return m.trap("%s: %v", m.prog.Natives[idx].Name, err)
+		return m.trapKind(kindOf(err), "%s: %v", m.prog.Natives[idx].Name, err)
 	}
 	if n.returns {
 		m.push(result)
@@ -924,7 +963,7 @@ func (m *Machine) callNative(idx, argc int) error {
 func (m *Machine) callClosure(argc int) error {
 	c := m.stack[m.sp-argc-1].(*Closure)
 	if int(c.Fn.ParamCount) != argc {
-		return m.trap("%q takes %d argument(s), called with %d", c.Fn.Name, c.Fn.ParamCount, argc)
+		return m.trapKind(KindTypeError, "%q takes %d argument(s), called with %d", c.Fn.Name, c.Fn.ParamCount, argc)
 	}
 	if err := m.call(c.Fn, argc); err != nil {
 		return err
@@ -983,7 +1022,7 @@ func toBig(v Value) (*big.Int, error) {
 	default:
 		f := x.(float64)
 		if math.IsInf(f, 0) || f != math.Trunc(f) {
-			return nil, fmt.Errorf("cannot convert %s to bigint: it is not an integer", FormatNumber(f))
+			return nil, rangeError("cannot convert %s to bigint: it is not an integer", FormatNumber(f))
 		}
 		b, _ := new(big.Float).SetFloat64(f).Int(nil)
 		return b, nil

@@ -117,8 +117,8 @@ statement          = block
                    | continueStmt
                    | breakStmt
                    | returnStmt
-                   | throwStmt             (* [stage 10] *)
-                   | tryStmt ;             (* [stage 10] *)
+                   | throwStmt
+                   | tryStmt ;
 
 block              = "{" { statementListItem } "}" ;
 emptyStmt          = ";" ;
@@ -128,7 +128,8 @@ ifStmt             = "if" "(" expression ")" statement [ "else" statement ] ;
 
 iterationStmt      = whileStmt | doWhileStmt | forStmt | forOfStmt ;
 whileStmt          = "while" "(" expression ")" statement ;
-doWhileStmt        = "do" statement "while" "(" expression ")" ";" ;
+doWhileStmt        = "do" statement "while" "(" expression ")" [ ";" ] ;
+(* The ";" after a do-while may always be omitted, as JavaScript allows. *)
 forStmt            = "for" "(" [ forInit ] ";" [ expression ] ";" [ expression ] ")" statement ;
 forInit            = ( "let" | "const" ) bindingList | expression ;
 forOfStmt          = "for" "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
@@ -139,6 +140,8 @@ continueStmt       = "continue" [ identifier ] ";" ;   (* labels: [stage 9] *)
 breakStmt          = "break" [ identifier ] ";" ;
 returnStmt         = "return" [ expression ] ";" ;
 throwStmt          = "throw" expression ";" ;
+(* As in JavaScript, the expression must start on the line of "throw". The
+   value must be an Error (spec/types.md §10). *)
 
 switchStmt         = "switch" "(" expression ")" "{" { caseClause } [ defaultClause ] "}" ;
 (* A default, when present, is the last clause. "break" inside a switch
@@ -150,6 +153,7 @@ tryStmt            = "try" block
                      ( catchClause [ finallyClause ] | finallyClause ) ;
 catchClause        = "catch" [ "(" identifier [ ":" type ] ")" ] block ;
 finallyClause      = "finally" block ;
+(* The catch binding has type Error; the only annotation allowed is ": Error". *)
 
 (* ======================================================================
    Expressions
@@ -271,7 +275,16 @@ literal            = numberLiteral | bigintLiteral | stringLiteral
                    | "true" | "false" | "null" ;
 propertyName       = identifier | stringLiteral | numberLiteral ;
 
-(* ======================================================================
+(* Not supported yet, each refused with a dedicated diagnostic rather than a
+   generic parse error: spread ("..." in arguments, array and object
+   literals), rest parameters, destructuring patterns in declarations,
+   parameters and catch, type parameters on functions, arrows, classes,
+   methods, interfaces and aliases, type arguments in calls and "new", and
+   generic type references other than Array<T>. Getters and setters are
+   refused the same way. Optional parameters ("x?: T") are accepted in
+   constructors only, where an omitted argument is null.
+
+   ======================================================================
    Types
    ====================================================================== *)
 
@@ -290,7 +303,7 @@ primaryType        = "Array" "<" type ">"                       (* same as T[] *
 typeRef            = identifier [ typeArgs ] ;
 literalType        = stringLiteral | [ "-" ] numberLiteral | "true" | "false" | "null" ;
 tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
-tupleElement       = [ identifier ":" ] type ;
+tupleElement       = [ identifier ":" ] type ;          (* optional and rest elements: not yet *)
 functionType       = [ typeParams ] "(" [ typeParamList ] ")" "=>" type ;
 (* The return type extends as far as a type can: "() => number | null"
    returns a nullable number; write "(() => number) | null" for a nullable

@@ -146,13 +146,13 @@ func (m *Machine) objectAt(v Value, typ uint32, slot uint16, methods bool) (*Obj
 			name = t.Fields[slot].Name
 		}
 		if methods {
-			return nil, m.trap("cannot call '%s' of null", name)
+			return nil, m.trapKind(KindTypeError, "cannot call '%s' of null", name)
 		}
-		return nil, m.trap("cannot read '%s' of null", name)
+		return nil, m.trapKind(KindTypeError, "cannot read '%s' of null", name)
 	}
 	o, ok := v.(*Object)
 	if !ok {
-		return nil, m.trap("a member access needs an object, found %s", Inspect(v))
+		return nil, m.trapKind(KindTypeError, "a member access needs an object, found %s", Inspect(v))
 	}
 	// The loader checked the slot against the static type; hand-written
 	// bytecode may still pass an object of an unrelated shape.
@@ -165,7 +165,7 @@ func (m *Machine) objectAt(v Value, typ uint32, slot uint16, methods bool) (*Obj
 // invoke runs method fn on the receiver under argc arguments.
 func (m *Machine) invoke(fn *Function, argc int) error {
 	if int(fn.ParamCount) != argc+1 {
-		return m.trap("%q takes %d argument(s), called with %d", fn.Name, fn.ParamCount, argc+1)
+		return m.trapKind(KindTypeError, "%q takes %d argument(s), called with %d", fn.Name, fn.ParamCount, argc+1)
 	}
 	return m.call(fn, argc+1)
 }
@@ -176,7 +176,7 @@ func (m *Machine) itab(obj *Object, typ uint32) (*itable, error) {
 	if it := obj.Shape.itabs[view.view]; it != nil {
 		return it, nil
 	}
-	return nil, m.trap("an object of type %s does not have the members of %s", obj.Shape.Info.Name, view.Info.Name)
+	return nil, m.trapKind(KindTypeError, "an object of type %s does not have the members of %s", obj.Shape.Info.Name, view.Info.Name)
 }
 
 // inspectObject renders an object like Node: `Point { x: 1, y: 2 }` for a

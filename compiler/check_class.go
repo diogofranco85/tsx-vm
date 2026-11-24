@@ -24,6 +24,8 @@ type classInfo struct {
 	smethods map[string]*FuncDecl
 	ctor     *FuncDecl
 	ctorSig  Signature
+	// ctorOptional counts the constructor's trailing optional parameters.
+	ctorOptional int
 }
 
 type fieldInfo struct {
@@ -550,9 +552,15 @@ func (c *checker) buildCtor(k *classInfo) error {
 			// As in TypeScript, an implicit constructor passes its
 			// arguments to the base constructor.
 			call := &Call{Pos: d.NamePos, Callee: &SuperExpr{Pos: d.NamePos}}
-			for i, t := range k.base.ctorSig.Params[1:] {
+			params := k.base.ctorSig.Params[1:]
+			for i, t := range params {
 				name := fmt.Sprintf("<arg%d>", i)
-				ctor.Params = append(ctor.Params, Param{Pos: d.NamePos, Name: name, Type: &TypeNode{Known: t}})
+				optional := i >= len(params)-k.base.ctorOptional
+				if optional {
+					t = t.NonNull()
+				}
+				ctor.Params = append(ctor.Params, Param{Pos: d.NamePos, Name: name, Type: &TypeNode{Known: t},
+					Optional: optional})
 				call.Args = append(call.Args, &Ident{Pos: d.NamePos, Name: name})
 			}
 			ctor.Body.Stmts = []Stmt{&ExprStmt{Pos: d.NamePos, Expr: call}}
@@ -566,6 +574,11 @@ func (c *checker) buildCtor(k *classInfo) error {
 	sig, err := c.signature(ctor)
 	if err != nil {
 		return err
+	}
+	for _, p := range ctor.Params {
+		if p.Optional {
+			k.ctorOptional++
+		}
 	}
 	ctor.Params = append([]Param{{Pos: ctor.Pos, Name: "this"}}, ctor.Params...)
 	k.ctorSig = Signature{Name: ctor.Name, Params: append([]Type{k.typ}, sig.Params...), Result: TypeVoid}
@@ -718,9 +731,11 @@ func (c *checker) newExpr(x *NewExpr) (Type, error) {
 		return TypeInvalid, c.errAt(x.Pos, "cannot create an instance of the abstract class %q", k.name)
 	}
 	params := k.ctorSig.Params[1:]
-	if len(x.Args) != len(params) {
-		return TypeInvalid, c.errAt(x.Pos, "the constructor of %q expects %d argument(s), found %d", k.name, len(params), len(x.Args))
+	args, err := c.ctorArgs(x.Pos, k, x.Args)
+	if err != nil {
+		return TypeInvalid, err
 	}
+	x.Args = args
 	for i, arg := range x.Args {
 		if err := c.argument(arg, params[i], i, k.name); err != nil {
 			return TypeInvalid, err
@@ -742,9 +757,11 @@ func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
 	}
 	base := k.base
 	params := base.ctorSig.Params[1:]
-	if len(call.Args) != len(params) {
-		return TypeInvalid, c.errAt(call.Pos, "the constructor of %q expects %d argument(s), found %d", base.name, len(params), len(call.Args))
+	args, err := c.ctorArgs(call.Pos, base, call.Args)
+	if err != nil {
+		return TypeInvalid, err
 	}
+	call.Args = args
 	for i, arg := range call.Args {
 		if err := c.argument(arg, params[i], i, base.name); err != nil {
 			return TypeInvalid, err
@@ -753,6 +770,23 @@ func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
 	c.info.Access[call] = &Access{Kind: AccDirect, Type: base.typ, Func: c.info.FuncOf[base.ctor]}
 	c.invalidateCalls()
 	return TypeVoid, nil
+}
+
+// ctorArgs checks the argument count of a constructor call and fills each
+// omitted optional argument with null, so codegen always passes them all.
+func (c *checker) ctorArgs(at Pos, k *classInfo, args []Expr) ([]Expr, error) {
+	n := len(k.ctorSig.Params) - 1
+	if min := n - k.ctorOptional; len(args) < min || len(args) > n {
+		want := fmt.Sprint(n)
+		if k.ctorOptional > 0 {
+			want = fmt.Sprintf("%d to %d", min, n)
+		}
+		return nil, c.errAt(at, "the constructor of %q expects %s argument(s), found %d", k.name, want, len(args))
+	}
+	for len(args) < n {
+		args = append(args, &NullLit{Pos: at})
+	}
+	return args, nil
 }
 
 // superExpr resolves `super` to the receiver, typed as the base class.

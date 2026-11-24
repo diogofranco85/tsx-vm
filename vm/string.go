@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"errors"
 	"math"
 	"strings"
 	"unicode/utf16"
@@ -12,7 +11,7 @@ import (
 // a runaway count traps instead of exhausting host memory.
 const maxStringUnits = 1<<29 - 24
 
-var errStringLength = errors.New("invalid string length")
+var errStringLength = rangeError("invalid string length")
 
 // ustr indexes a string by UTF-16 code unit. ASCII strings use their bytes
 // directly (O(1)); any other string is transcoded once, O(n).
@@ -232,7 +231,7 @@ func strRepeat(u ustr, a []Value) (Value, error) {
 	raw := a[0].(float64)
 	count := toInteger(raw)
 	if count < 0 || math.IsInf(count, 0) {
-		return nil, errors.New("invalid count value: " + FormatNumber(raw))
+		return nil, rangeError("invalid count value: %s", FormatNumber(raw))
 	}
 	if count > 0 && float64(u.len())*count > maxStringUnits {
 		return nil, errStringLength

@@ -1,0 +1,253 @@
+package vm
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Exceptions (stage 10); see spec/bytecode.md, "Exceptions" and "Runtime
+// errors".
+
+// Error class names a trap may become. A trap is materialized as an
+// instance of the class of that name in the program's type table, with its
+// `message`, `name` and `stack` fields filled in, so a `catch` sees it like
+// any thrown Error.
+const (
+	KindError          = "Error"
+	KindTypeError      = "TypeError"
+	KindRangeError     = "RangeError"
+	KindReferenceError = "ReferenceError"
+	KindSyntaxError    = "SyntaxError"
+)
+
+// kindError is a native's or a helper's error that names the Error class
+// its trap becomes. A plain error becomes an Error.
+type kindError struct {
+	kind string
+	msg  string
+}
+
+func (e *kindError) Error() string { return e.msg }
+
+func rangeError(format string, args ...any) error {
+	return &kindError{kind: KindRangeError, msg: fmt.Sprintf(format, args...)}
+}
+
+func typeError(format string, args ...any) error {
+	return &kindError{kind: KindTypeError, msg: fmt.Sprintf(format, args...)}
+}
+
+func syntaxError(format string, args ...any) error {
+	return &kindError{kind: KindSyntaxError, msg: fmt.Sprintf(format, args...)}
+}
+
+// kindOf is the Error class an error maps to.
+func kindOf(err error) string {
+	var ke *kindError
+	if errors.As(err, &ke) {
+		return ke.kind
+	}
+	return KindError
+}
+
+// Uncaught is a thrown value no handler caught. It prints like Node:
+// `Uncaught ` and the error's stack.
+type Uncaught struct {
+	Value Value
+}
+
+func (u *Uncaught) Error() string {
+	if o, ok := u.Value.(*Object); ok && isError(o.Shape) {
+		return "Uncaught " + errorText(o)
+	}
+	return "Uncaught " + Inspect(u.Value)
+}
+
+// thrown is how THROW and RETHROW leave the interpreter loop for unwind.
+type thrown struct{ value Value }
+
+func (t *thrown) Error() string { return "thrown " + Inspect(t.value) }
+
+// trace is the current stack trace, innermost frame first.
+func (m *Machine) trace() []TraceEntry {
+	var out []TraceEntry
+	for i := len(m.calls) - 1; i >= 0; i-- {
+		f := m.calls[i]
+		// pc already points past the current instruction, so step back into it
+		// for the line lookup.
+		out = append(out, TraceEntry{Function: f.fn.Name, Line: f.fn.LineAt(max(0, f.pc-1))})
+	}
+	return out
+}
+
+// stackText formats an Error's `stack`: the header, then one Node-style
+// `    at f (line n)` line per frame.
+func stackText(header string, frames []TraceEntry) string {
+	var sb strings.Builder
+	sb.WriteString(header)
+	for _, f := range frames {
+		if f.Line == 0 {
+			fmt.Fprintf(&sb, "\n    at %s", f.Function)
+			continue
+		}
+		fmt.Fprintf(&sb, "\n    at %s (line %d)", f.Function, f.Line)
+	}
+	return sb.String()
+}
+
+// isError reports a shape that is the root class Error or extends it.
+func isError(s *Shape) bool {
+	for cur := s; cur != nil; cur = cur.Super {
+		if cur.Super == nil && cur.Info.Kind == TypeClass && cur.Info.Name == KindError {
+			return true
+		}
+	}
+	return false
+}
+
+// field returns the field called name, or nil and false.
+func (o *Object) field(name string) (Value, int, bool) {
+	for _, f := range o.Shape.Info.Fields {
+		if f.Name == name && int(f.Slot) < len(o.Fields) {
+			return o.Fields[f.Slot], int(f.Slot), true
+		}
+	}
+	return nil, 0, false
+}
+
+func (o *Object) str(name string) string {
+	v, _, _ := o.field(name)
+	s, _ := v.(string)
+	return s
+}
+
+// errorHeader is `Name: message`, or just `Name` without a message, as JS
+// prints an Error.
+func errorHeader(o *Object) string {
+	if msg := o.str("message"); msg != "" {
+		return o.str("name") + ": " + msg
+	}
+	return o.str("name")
+}
+
+// errorText is how an Error prints: its stack once thrown, its header
+// before that.
+func errorText(o *Object) string {
+	if s := o.str("stack"); s != "" {
+		return s
+	}
+	return errorHeader(o)
+}
+
+// fillStack sets an Error's `stack` at its first THROW. A rethrown Error
+// keeps the stack of the point it was first thrown from.
+func (m *Machine) fillStack(v Value) {
+	o, ok := v.(*Object)
+	if !ok || !isError(o.Shape) {
+		return
+	}
+	if s, slot, has := o.field("stack"); has && s == "" {
+		o.Fields[slot] = stackText(errorHeader(o), m.trace())
+	}
+}
+
+// materialize turns a trap into an instance of its Error class, or of
+// Error when the program has no such class. It returns nil when the
+// program has neither: the trap then cannot be caught.
+func (m *Machine) materialize(t *Trap) *Object {
+	idx, ok := m.errorClasses[t.Kind]
+	if !ok {
+		if idx, ok = m.errorClasses[KindError]; !ok {
+			return nil
+		}
+	}
+	s := m.shapes[idx]
+	o := &Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))}
+	set := func(name, v string) {
+		if _, slot, has := o.field(name); has {
+			o.Fields[slot] = v
+		}
+	}
+	set("message", t.Detail)
+	set("name", s.Info.Name)
+	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))
+	m.origins[o] = t
+	return o
+}
+
+// findErrorClasses indexes the Error classes of the type table by name. The
+// compiler's prelude declares them (spec/types.md §10); a program built
+// without them simply cannot catch a trap.
+func (m *Machine) findErrorClasses() {
+	m.errorClasses = map[string]int{}
+	m.origins = map[*Object]*Trap{}
+	for i, s := range m.shapes {
+		if i == 0 || s.Info.Kind != TypeClass || !isError(s) {
+			continue
+		}
+		switch name := s.Info.Name; name {
+		case KindError, KindTypeError, KindRangeError, KindReferenceError, KindSyntaxError:
+			if _, seen := m.errorClasses[name]; !seen {
+				m.errorClasses[name] = i
+			}
+		}
+	}
+}
+
+// unwind handles an error leaving the interpreter loop. For a trap or a
+// thrown value it walks the frames, innermost first, for a handler whose
+// range holds the faulting instruction and whose type matches; on finding
+// one it drops the frames above, empties the frame's operand stack, pushes
+// the value and resumes at the handler. It reports false, with the error
+// to return, when nothing catches it. It never calls back into the loop,
+// so the interpreter stays non-recursive.
+func (m *Machine) unwind(err error) (bool, error) {
+	var value Value
+	switch e := err.(type) {
+	case *thrown:
+		value, err = e.value, &Uncaught{Value: e.value}
+		// A trap rethrown by a finally, or by a catch that gave up on it,
+		// still stops the program with the trap's own text.
+		if o, ok := e.value.(*Object); ok && m.origins[o] != nil {
+			err = m.origins[o]
+		}
+	case *Trap:
+		o := m.materialize(e)
+		if o == nil {
+			return false, err
+		}
+		value = o
+	default:
+		return false, err
+	}
+	for i := len(m.calls) - 1; i >= 0; i-- {
+		f := &m.calls[i]
+		if pc, ok := m.handlerFor(f, value); ok {
+			m.calls = m.calls[:i+1]
+			m.sp = f.base
+			m.push(value)
+			f.pc = pc
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+// handlerFor finds the first handler of f, in table order (innermost
+// first), covering the instruction f is executing and catching value.
+func (m *Machine) handlerFor(f *frame, value Value) (int, bool) {
+	at := uint32(max(0, f.pc-1))
+	for _, h := range f.fn.Handlers {
+		if at < h.StartPC || at >= h.EndPC {
+			continue
+		}
+		if h.TypeIndex == 0 {
+			return int(h.HandlerPC), true
+		}
+		if o, ok := value.(*Object); ok && o.Shape.isA(int(h.TypeIndex)) {
+			return int(h.HandlerPC), true
+		}
+	}
+	return 0, false
+}

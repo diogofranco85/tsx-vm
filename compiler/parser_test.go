@@ -132,6 +132,26 @@ func sexpr(n Node) string {
 			parts = append(parts, "("+strings.Join(body, " ")+")")
 		}
 		return "(" + strings.Join(parts, " ") + ")"
+	case *Throw:
+		return "(throw " + sexpr(x.Value) + ")"
+	case *DoWhile:
+		return "(do " + sexpr(x.Body) + " " + sexpr(x.Cond) + ")"
+	case *Try:
+		out := "(try " + sexpr(x.Block)
+		if x.Catch != nil {
+			out += " catch"
+			if x.Name != "" {
+				out += " " + x.Name
+				if x.Declared != nil {
+					out += ":" + x.Declared.String()
+				}
+			}
+			out += " " + sexpr(x.Catch)
+		}
+		if x.Finally != nil {
+			out += " finally " + sexpr(x.Finally)
+		}
+		return out + ")"
 	case *Break:
 		return "(break)"
 	case *Continue:

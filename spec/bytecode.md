@@ -186,9 +186,14 @@ Exception handler:
 | handlerPC | u32  | where to resume; the thrown value is pushed  |
 | typeIndex | u32  | caught type, or `0` to catch everything      |
 
-Handlers are ordered innermost first. A `finally` block is compiled as a
-handler with `typeIndex = 0` that rethrows after running, so the interpreter
-needs no separate concept for it.
+Handlers are ordered innermost first: the VM takes the first entry whose
+range holds the faulting instruction. A `typeIndex` of `0` catches every
+value; a non-zero one names a class and matches an instance of it or of a
+subclass (`IS_TYPE` semantics). JavaScript has no typed catch, so the
+compiler always writes `0` and narrows with `instanceof` inside the catch
+block; the field stays for other producers. A `finally` block is compiled
+as a `typeIndex = 0` handler that rethrows after running (see
+"Exceptions"), so the interpreter needs no separate concept for it.
 
 Line table entry: `u32 offset`, `u32 line`. Sorted by increasing offset; the
 line for a PC is the one from the last entry with `offset <= pc`.
@@ -523,12 +528,54 @@ because `undefined` does not exist. See `spec/types.md` §3.
 
 | Opcode     | Byte | Immediates | Stack | Notes |
 |------------|------|------------|-------|-------|
-| `THROW`    | 0xD0 | —          | `err` → — | unwinds to the nearest matching handler |
-| `RETHROW`  | 0xD1 | —          | `err` → — | used at the end of a `finally` |
-| `END_TRY`  | 0xD2 | —          | —     | leaves a protected region normally |
+| `THROW`    | 0xD0 | —          | `err` → — | fills `err.stack` if empty, then unwinds to the nearest matching handler |
+| `RETHROW`  | 0xD1 | —          | `err` → — | unwinds without touching `stack`; ends a `finally` |
+| `END_TRY`  | 0xD2 | —          | —     | marks the normal end of a protected region; no effect |
 
-Unwinding walks the frame stack, consulting each function's handler table. With
-no handler anywhere, the fiber rejects: see `spec/concurrency.md`.
+**Unwinding.** When an instruction traps or throws, the VM looks at the
+current frame's handler table, then its caller's, and so on outward,
+dropping each frame that has no match. In the frame that matches it empties
+that frame's operand stack, pushes the error and continues at `handlerPC`.
+This is a loop over the frame stack, never a host-level recursion, and the
+interpreter loop resumes from the same place it left. With no handler
+anywhere the program ends (once fibers land, the fiber rejects: see
+`spec/concurrency.md`). A throw inside a compiler-generated callback helper
+(`<Array.map:...>`) unwinds through the helper's frame like any other.
+Natives never call back into the interpreter, so a native error is simply
+a trap at its `CALL_NATIVE`.
+
+**`stack`.** An Error's `stack` is filled at its first `THROW`, not at
+construction: `Name: message`, then one `    at f (line n)` line per frame,
+innermost first (a compiler-generated helper has no line). A rethrow keeps
+it, so the stack names where the error was first thrown, which is also what
+JavaScript shows. The VM finds `message`, `name` and `stack` by field name
+on any instance of a class whose root is named `Error`.
+
+**`finally`.** The compiler emits each `finally` block once and routes
+every exit through it with a *pending completion* held in two scratch
+locals: a `kind` (`0` normal, `1` throw, `2` return, `3 + n` the n-th
+`break` or `continue` leaving through it) and a `value` (the error or the
+return value). The shape is:
+
+```
+start:    <try block>  END_TRY
+          JUMP normal                    ; only with a catch
+catch:    STORE_LOCAL e | POP  <catch block>     ; handler [start, catchStart)
+normal:   PUSH kind 0, STORE kind, JUMP finally
+thrown:   STORE value, PUSH kind 1, STORE kind   ; handler [start, thrown)
+finally:  <finally block>
+          if kind = 1: LOAD value, RETHROW
+          if kind = 2: LOAD value, RET_VAL (or the next finally)
+          if kind = 3+n: JUMP to that break/continue target (or the next finally)
+```
+
+A `return`, `break` or `continue` inside the try or catch stores its
+completion and jumps to `finally` instead of leaving. When another
+`finally` encloses this one, the dispatch hands the completion on to it,
+so code size grows linearly with nesting, never exponentially. A `return`
+(or `throw`) inside the finally block simply replaces the pending
+completion, as in JavaScript. The catch's handler is listed before the
+finally's, which covers the catch block too: innermost first.
 
 ### Concurrency (0xE0–0xEF)
 
@@ -548,21 +595,50 @@ a resume point and handing control to the scheduler.
 ## Runtime errors
 
 The VM raises a trap, carrying a stack trace built from function names and line
-tables, on:
+tables. A trap is a catchable exception: inside a protected region it becomes
+an instance of the Error class below, with `message` set to the trap text,
+`name` to the class, and `stack` to the trace, and unwinds like a `THROW`.
+The class is looked up by name among the program's classes whose root class
+is `Error`; the compiler's prelude provides them in every program that uses
+`try`, `throw` or an Error name. A program without them cannot catch a trap,
+and the trap ends it as before.
 
-- integer division or remainder by zero;
-- a failed conversion (`NUM_TO_I32` on a non-integral value, `CAST`);
-- an array or string index that is not an integer in range;
-- bigint division by zero or a negative bigint exponent;
-- a native that reports an error (the message names the native);
-- a field or method access on `null`;
-- frame limit exceeded (default 10000 frames per fiber);
-- a deadlock, when every fiber is blocked with no pending timer or I/O;
-- invalid bytecode rejected by the loader.
+| Trap | Message | Class | JavaScript equivalent |
+|------|---------|-------|-----------------------|
+| array or string index not an integer, or out of range | `index 3 is out of range for an array of length 3` | `RangeError` | none (JS yields `undefined`) |
+| `NEW_ARRAY` with a bad length | `invalid array length -1` | `RangeError` | `new Array(-1)` |
+| integer division or remainder by zero (`i32`, `i64`) | `integer division by zero` | `RangeError` | `1n / 0n` |
+| bigint division by zero, negative exponent | `bigint division by zero` | `RangeError` | same |
+| failed `NUM_TO_I32`, `NUM_TO_I64`, `I64_TO_I32`, `BIG_TO_I64`, `TO_BIG` | `cannot convert 1.5 to i32: ...` | `RangeError` | `BigInt(1.5)` |
+| call stack overflow (more than 10000 frames) | `call stack overflow (...)` | `RangeError` | `Maximum call stack size exceeded` |
+| failed `CAST` (`as` to the wrong class) | `cannot convert an instance of A to B` | `TypeError` | none (TS casts are unchecked) |
+| field or method access on `null` | `cannot read 'x' of null` | `TypeError` | same |
+| abstract slot, wrong closure arity, missing view members | (as worded) | `TypeError` | `x is not a function` |
+| reading a global or captured variable before its declaration runs | `cannot access "x" before its declaration runs` | `ReferenceError` | same (TDZ) |
+| native error | `<native>: <detail>` | per native: `RangeError` for `String.repeat`, `String.padStart`/`padEnd` lengths, `toFixed` digits; `TypeError` for `reduce` of an empty array; `SyntaxError` for `BigInt("x")`; `Error` otherwise | same as JS |
+| anything else | | `Error` | |
 
-A trap becomes a rejection of the current fiber's Promise. An unhandled
-rejection in the entry fiber terminates the program with a non-zero exit code
-and prints the trace.
+**Uncaught.** With no handler the program stops with exit code 1. A user
+throw prints like Node, `Uncaught ` and the Error's stack:
+
+```
+Uncaught MyError: bad
+    at f (line 5)
+    at <module> (line 8)
+```
+
+A trap keeps its own format, even when a `finally` ran and rethrew it on
+the way out, so existing output stays unchanged:
+
+```
+runtime error: index 3 is out of range for an array of length 3
+	at <module> (line 2)
+```
+
+Once fibers land, an uncaught error becomes a rejection of the current
+fiber's Promise; an unhandled rejection in the entry fiber terminates the
+program the same way. A deadlock (every fiber blocked) and invalid bytecode
+rejected by the loader are not catchable.
 
 ## Verification at load time
 
@@ -573,11 +649,14 @@ Before any code runs, the loader checks:
 - every constant, type, field slot, vtable slot, function and native index is
   in range;
 - every jump target lands on an instruction boundary within the function;
-- handler ranges are well formed and nested consistently;
+- every handler range is non-empty, within the code and on instruction
+  boundaries, its target is an instruction, its `typeIndex` is `0` or a
+  class, and any two ranges are disjoint or nested with the inner one listed
+  first;
 - `paramCount <= localCount` and `len(localNames) <= localCount`;
 - every bigint constant is well formed;
 - every array `repr` byte is `0` or `1`;
-- every opcode belongs to a roadmap stage this VM implements: stage 9, all
+- every opcode belongs to a roadmap stage this VM implements: stage 10, all
   of it;
 - every jump table has strictly increasing keys, string constants for
   `SWITCH_STR`, and every `TYPEOF_IS` kind is `0` to `5`;
@@ -664,6 +743,12 @@ is always one line.
 Version 3 was amended in place before release (no image of the earlier v3
 draft was ever published):
 
+- exceptions (stage 10): `THROW`, `RETHROW` and `END_TRY` are executable, with
+  the semantics above (`THROW` fills an Error's `stack`; `END_TRY` has no
+  effect); the handler table is used, matched innermost first, and the loader
+  checks ranges, boundaries, nesting and that a non-zero `typeIndex` is a
+  class; runtime traps are catchable and map to the Error classes in
+  "Runtime errors"; an uncaught throw prints `Uncaught ` and the stack;
 - the function table gains `localNames` after `lines`;
 - bigint constants are validated at load;
 - every stage-8 opcode (bigint arithmetic and comparison, `LT_STR`, `TO_BIG`,

@@ -1,0 +1,47 @@
+// The Error hierarchy, written in TSX-VM itself (spec/types.md §10). The
+// compiler adds these classes to every program that uses an Error name,
+// `try` or `throw`. The VM fills `stack` the first time an Error is thrown,
+// and turns a runtime trap into an instance of the class named in
+// spec/bytecode.md, "Runtime errors".
+
+class Error {
+  message: string
+  name: string
+  stack: string
+  constructor(message?: string) {
+    this.message = message ?? ""
+    this.name = "Error"
+    this.stack = ""
+  }
+  toString(): string {
+    return this.message === "" ? this.name : this.name + ": " + this.message
+  }
+}
+
+class TypeError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "TypeError"
+  }
+}
+
+class RangeError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "RangeError"
+  }
+}
+
+class SyntaxError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "SyntaxError"
+  }
+}
+
+class ReferenceError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "ReferenceError"
+  }
+}

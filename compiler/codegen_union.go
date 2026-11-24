@@ -54,7 +54,7 @@ func (g *gen) switchStmt(x *Switch) error {
 			return err
 		}
 	}
-	ctx := &loopCtx{isSwitch: true}
+	ctx := g.newLoop(true)
 	g.loops = append(g.loops, ctx)
 	defaultAt := -1
 	for i, cl := range x.Cases {

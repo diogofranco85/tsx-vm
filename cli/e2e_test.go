@@ -617,3 +617,72 @@ func TestEveryExampleRuns(t *testing.T) {
 		t.Errorf("only %d examples found, expected at least 4", found)
 	}
 }
+
+func TestRunErrors(t *testing.T) {
+	want := `age 42
+ValidationError on age: not an age: '-1'
+ValidationError on age: not an age: 'abc'
+try
+finally
+from try
+finally wins
+loop 0
+cleanup 0
+cleanup 1
+loop 2
+cleanup 2
+cleanup 3
+true index 3 is out of range for an array of length 3
+RangeError after deep recursion
+TypeError: Array.reduce: reduce of an empty array with no initial value
+TypeError: no twenties
+    at <anonymous> (line 94)
+    at <Array.map:(number) => number>
+    at <module> (line 92)
+outer saw: deep down
+RangeError: deep down
+    at inner (line 104)
+    at outer (line 108)
+    at <module> (line 115)
+checked failed
+tries 3
+6 p 2
+a 1
+b 2
+`
+	if got := runOK(t, "run", "examples/errors.tsv"); got != want {
+		t.Errorf("errors output:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestUncaughtErrorStopsTheProgram: an uncaught Error prints like Node,
+// `Uncaught Name: message` and its stack, after the output so far; an
+// uncaught trap keeps the `runtime error:` format even when a finally ran
+// on its way out.
+func TestUncaughtErrorStopsTheProgram(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "uncaught.tsv")
+	program := "class MyError extends Error {\n  constructor(m: string) { super(m); this.name = \"MyError\" }\n}\n" +
+		"function f(): void {\n  throw new MyError(\"bad\")\n}\nconsole.log(\"before\")\nf()\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := tsv(t, "run", src)
+	if code != 1 || stdout != "before\n" {
+		t.Fatalf("exit %d, stdout %q", code, stdout)
+	}
+	if want := "Uncaught MyError: bad\n    at f (line 5)\n    at <module> (line 8)\n"; stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
+	}
+
+	program = "const xs = [1]\ntry {\n  console.log(xs[1])\n} finally {\n  console.log(\"cleanup\")\n}\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code = tsv(t, "run", src)
+	if code != 1 || stdout != "cleanup\n" {
+		t.Fatalf("exit %d, stdout %q", code, stdout)
+	}
+	if want := "runtime error: index 1 is out of range for an array of length 1\n\tat <module> (line 3)\n"; stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
+	}
+}

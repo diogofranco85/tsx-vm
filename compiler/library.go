@@ -373,6 +373,11 @@ func (c *checker) member(m *Member) (Type, error) {
 	if t.isObjectish() || t.IsUnion() {
 		return c.objectMember(m, t)
 	}
+	if m.Name == "length" && t.IsTuple() {
+		// A tuple's length is fixed, so its type is that literal number.
+		c.lower(m, &Lowering{Operands: []Expr{m.Object}, Ops: []vm.Opcode{vm.OpArrayLen}})
+		return literalType(litInfo{base: TypeNumber, num: float64(len(t.TupleElems()))}), nil
+	}
 	if m.Name == "length" && (t == TypeString || t.IsArray()) {
 		l := &Lowering{Operands: []Expr{m.Object}, Ops: []vm.Opcode{vm.OpArrayLen}}
 		if t == TypeString {

@@ -51,7 +51,7 @@ func Parse(source, file string) (*File, error) {
 	}
 	p := &parser{file: file, toks: toks}
 
-	out := &File{Name: file}
+	out := &File{Name: file, UsesErrors: usesErrors(toks)}
 	for !p.at(TokEOF) {
 		switch {
 		case p.at(KwFunction):
@@ -98,6 +98,16 @@ func Parse(source, file string) (*File, error) {
 	return out, nil
 }
 
+// usesErrors reports a token that needs the Error prelude.
+func usesErrors(toks []Token) bool {
+	for _, t := range toks {
+		if t.Kind == KwTry || t.Kind == KwThrow || (t.Kind == TokIdent && preludeClasses[t.Str]) {
+			return true
+		}
+	}
+	return false
+}
+
 // atAlias recognizes `type Name`. `type` stays a contextual keyword, as in
 // TypeScript, so `type = 1` still assigns to a variable called type.
 func (p *parser) atAlias() bool {
@@ -108,6 +118,9 @@ func (p *parser) atAlias() bool {
 func (p *parser) aliasDecl() (*AliasDecl, error) {
 	kw := p.advance()
 	name := p.advance()
+	if p.at(PuncLt) {
+		return nil, p.errorAt(p.peek(), "generic type aliases are not supported yet")
+	}
 	if _, err := p.expect(PuncAssign); err != nil {
 		return nil, err
 	}
@@ -207,6 +220,9 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 		}
 		fn.Name, fn.NamePos = name.Str, posOf(name)
 	}
+	if p.at(PuncLt) {
+		return nil, p.errorAt(p.peek(), "generic functions are not supported yet")
+	}
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
@@ -260,11 +276,29 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 					param.Access = m.Str
 				}
 			}
+			if p.at(PuncEllipsis) {
+				return nil, p.errorAt(p.peek(), "rest parameters are not supported yet")
+			}
+			if p.at(PuncLBracket) || p.at(PuncLBrace) {
+				return nil, p.errorAt(p.peek(), "destructuring is not supported yet; take the value as one parameter")
+			}
 			pname, err := p.expect(TokIdent)
 			if err != nil {
 				return nil, err
 			}
 			param.Pos, param.Name = posOf(pname), pname.Str
+			if p.at(PuncQuestion) {
+				// ponytail: optional parameters exist for constructors only,
+				// where `new Error()` needs them; functions get them when
+				// call sites learn to fill in null.
+				if !ctor {
+					return nil, p.errorAt(p.peek(), "optional parameters are not supported yet outside constructors; use 'T | null'")
+				}
+				p.advance()
+				param.Optional = true
+			} else if ctor && len(params) > 0 && params[len(params)-1].Optional {
+				return nil, p.errorAt(pname, "a required parameter cannot follow an optional parameter")
+			}
 			if typed || p.at(PuncColon) {
 				if _, err := p.expect(PuncColon); err != nil {
 					return nil, err
@@ -400,6 +434,10 @@ func (p *parser) primaryType() (*TypeNode, error) {
 			return nil, err
 		}
 		return &TypeNode{Pos: posOf(t), Elem: elem}, nil
+	case t.Kind == PuncLBracket:
+		return p.tupleType()
+	case t.Kind == TokIdent && p.toks[p.i+1].Kind == PuncLt:
+		return nil, p.errorAt(p.toks[p.i+1], "generic types are not supported yet; only 'Array<T>' takes a type argument")
 	case t.Kind == PuncLBrace:
 		props, err := p.typeMembers()
 		if err != nil {
@@ -418,6 +456,33 @@ func (p *parser) primaryType() (*TypeNode, error) {
 	default:
 		return nil, p.errorAt(t, "expected a type, found %s", describe(t))
 	}
+}
+
+// tupleType parses `[A, B]` or `[x: A, y: B]`; the labels document the
+// positions and are otherwise ignored, as in TypeScript.
+func (p *parser) tupleType() (*TypeNode, error) {
+	open := p.advance() // '['
+	node := &TypeNode{Pos: posOf(open), IsTuple: true}
+	for !p.accept(PuncRBracket) {
+		if p.at(PuncEllipsis) {
+			return nil, p.errorAt(p.peek(), "rest elements in tuple types are not supported yet")
+		}
+		if p.at(TokIdent) && p.toks[p.i+1].Kind == PuncColon {
+			p.i += 2
+		}
+		elem, err := p.typeAnnotation()
+		if err != nil {
+			return nil, err
+		}
+		if p.at(PuncQuestion) {
+			return nil, p.errorAt(p.peek(), "optional tuple elements are not supported yet")
+		}
+		node.Tuple = append(node.Tuple, elem)
+		if !p.accept(PuncComma) && !p.at(PuncRBracket) {
+			return nil, p.errorAt(p.peek(), "expected ',' or ']' in the tuple type, found %s", describe(p.peek()))
+		}
+	}
+	return node, nil
 }
 
 // literalTypeExpr consumes the literal of a literal type: a string, a
@@ -514,6 +579,12 @@ func (p *parser) statement() (Stmt, error) {
 		return p.returnStmt()
 	case KwSwitch:
 		return p.switchStmt()
+	case KwThrow:
+		return p.throwStmt()
+	case KwTry:
+		return p.tryStmt()
+	case KwDo:
+		return p.doWhileStmt()
 	case KwBreak:
 		t := p.advance()
 		return &Break{Pos: posOf(t)}, p.endStmt()
@@ -545,6 +616,9 @@ func (p *parser) statement() (Stmt, error) {
 // initializer can reuse it.
 func (p *parser) varDecl() (*VarDecl, error) {
 	kw := p.advance() // 'let' or 'const'
+	if p.at(PuncLBracket) || p.at(PuncLBrace) {
+		return nil, p.errorAt(p.peek(), "destructuring is not supported yet; declare each variable on its own")
+	}
 	name, err := p.expect(TokIdent)
 	if err != nil {
 		return nil, err
@@ -711,6 +785,91 @@ func (p *parser) forOf(kw Token) (Stmt, error) {
 		Pos: posOf(kw), Name: name.Str, NamePos: posOf(name),
 		IsConst: decl.Kind == KwConst, Iter: iter, Body: body,
 	}, nil
+}
+
+// throwStmt parses `throw e;`. As in JavaScript, the value must start on
+// the same line as `throw`.
+func (p *parser) throwStmt() (Stmt, error) {
+	kw := p.advance()
+	if p.peek().NewlineBefore || p.at(PuncSemi) || p.at(PuncRBrace) || p.at(TokEOF) {
+		return nil, p.errorAt(kw, "'throw' needs a value on the same line, e.g. 'throw new Error(\"failed\")'")
+	}
+	v, err := p.expression()
+	if err != nil {
+		return nil, err
+	}
+	return &Throw{Pos: posOf(kw), Value: v}, p.endStmt()
+}
+
+// tryStmt parses `try { } catch (e[: T]) { } finally { }`; the binding and
+// either clause may be omitted, but not both clauses.
+func (p *parser) tryStmt() (Stmt, error) {
+	kw := p.advance()
+	if !p.at(PuncLBrace) {
+		return nil, p.errorAt(p.peek(), "expected '{' after 'try', found %s", describe(p.peek()))
+	}
+	block, err := p.block()
+	if err != nil {
+		return nil, err
+	}
+	t := &Try{Pos: posOf(kw), Block: block}
+	if p.accept(KwCatch) {
+		if p.accept(PuncLParen) {
+			if p.at(PuncLBracket) || p.at(PuncLBrace) {
+				return nil, p.errorAt(p.peek(), "destructuring is not supported yet; bind the error to a name")
+			}
+			name, err := p.expect(TokIdent)
+			if err != nil {
+				return nil, err
+			}
+			t.Name, t.NamePos = name.Str, posOf(name)
+			if p.accept(PuncColon) {
+				if t.Declared, err = p.typeAnnotation(); err != nil {
+					return nil, err
+				}
+			}
+			if _, err := p.expect(PuncRParen); err != nil {
+				return nil, err
+			}
+		}
+		if !p.at(PuncLBrace) {
+			return nil, p.errorAt(p.peek(), "expected '{' to open the catch block, found %s", describe(p.peek()))
+		}
+		if t.Catch, err = p.block(); err != nil {
+			return nil, err
+		}
+	}
+	if p.accept(KwFinally) {
+		if !p.at(PuncLBrace) {
+			return nil, p.errorAt(p.peek(), "expected '{' to open the finally block, found %s", describe(p.peek()))
+		}
+		if t.Finally, err = p.block(); err != nil {
+			return nil, err
+		}
+	}
+	if t.Catch == nil && t.Finally == nil {
+		return nil, p.errorAt(p.peek(), "'try' needs a 'catch' or a 'finally' clause, found %s", describe(p.peek()))
+	}
+	return t, nil
+}
+
+// doWhileStmt parses `do body while (cond)`. The ';' after it may always be
+// omitted, as JavaScript's semicolon insertion allows there.
+func (p *parser) doWhileStmt() (Stmt, error) {
+	kw := p.advance()
+	body, err := p.statement()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(KwWhile); err != nil {
+		return nil, err
+	}
+	cond, err := p.parenExpr()
+	if err != nil {
+		return nil, err
+	}
+	p.accept(PuncSemi)
+	return &DoWhile{Pos: posOf(kw), Body: body, Cond: cond}, nil
 }
 
 func (p *parser) returnStmt() (Stmt, error) {
@@ -957,6 +1116,8 @@ func (p *parser) call() (Expr, error) {
 				return nil, err
 			}
 			expr = &Index{Pos: posOf(t), Object: expr, Index: idx, Optional: optional}
+		case k == PuncLt && p.atTypeArgs():
+			return nil, p.errorAt(p.peek(), "type arguments are not supported yet; the types are inferred or annotated")
 		case k == PuncLParen:
 			p.advance()
 			args, err := p.list(PuncRParen)
@@ -976,12 +1137,32 @@ func (p *parser) call() (Expr, error) {
 	}
 }
 
+// atTypeArgs reports `<T, U>(` at the current '<', a call with explicit
+// type arguments. It parses speculatively and always restores the position.
+func (p *parser) atTypeArgs() bool {
+	save := p.i
+	defer func() { p.i = save }()
+	p.advance() // '<'
+	for {
+		if _, err := p.typeAnnotation(); err != nil {
+			return false
+		}
+		if !p.accept(PuncComma) {
+			break
+		}
+	}
+	return p.accept(PuncGt) && p.at(PuncLParen)
+}
+
 // list parses comma-separated expressions up to and including the closing
 // token, for arguments and array literals.
 func (p *parser) list(end TokenKind) ([]Expr, error) {
 	var out []Expr
 	if !p.at(end) {
 		for {
+			if p.at(PuncEllipsis) {
+				return nil, p.errorAt(p.peek(), "spread syntax '...' is not supported yet")
+			}
 			e, err := p.expression()
 			if err != nil {
 				return nil, err
@@ -1051,6 +1232,8 @@ func (p *parser) primary() (Expr, error) {
 		return &SuperExpr{Pos: posOf(t)}, nil
 	case KwNew:
 		return p.newExpr()
+	case PuncLt:
+		return nil, p.errorAt(t, "generic arrow functions are not supported yet")
 	case PuncLBrace:
 		return p.objectLit()
 	case PuncLBracket:

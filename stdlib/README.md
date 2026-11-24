@@ -10,6 +10,8 @@ code written in TSX-VM itself, never a JavaScript engine.
 |------|----------|
 | `*.d.tsv` | native signatures for the type checker |
 | `*.tsv`   | library code written in TSX-VM |
+| `error.tsv` | the `Error` hierarchy (stage 10), compiled into every program that uses `try`, `throw` or an Error name |
+| `embed.go` | embeds the `.tsv` sources into the compiler |
 
 A `.d.tsv` file declares what the host provides. The `native "name"` form
 binds a declaration to a key in the VM's native registry (`vm/native.go`); the

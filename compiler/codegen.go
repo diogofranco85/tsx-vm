@@ -84,6 +84,11 @@ type gen struct {
 	// synthetic suppresses the line table of a compiler-generated helper,
 	// which has no source lines of its own.
 	synthetic bool
+	// voidFn says the function returns nothing; finallies are the enclosing
+	// try statements with a finally; handlers the function's handler table.
+	voidFn    bool
+	finallies []*finallyCtx
+	handlers  []vm.Handler
 }
 
 // loopCtx collects the jumps that break and continue must patch once the loop
@@ -93,6 +98,8 @@ type loopCtx struct {
 	breaks    []int
 	continues []int
 	isSwitch  bool
+	// finallies is how many finally blocks enclose the loop.
+	finallies int
 }
 
 // innerLoop is the nearest enclosing loop, skipping switches.
@@ -222,6 +229,9 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	g.locals = g.info.LocalCount[fn]
 	g.reloads = map[Expr]func() error{}
 	g.synthetic = fn.Synthetic
+	g.voidFn = g.info.Sigs[g.info.FuncOf[fn]].Result == TypeVoid
+	g.finallies = nil
+	g.handlers = nil
 
 	g.mark(fn.Pos)
 	if err := g.enterScope(fn); err != nil {
@@ -257,6 +267,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		MaxStack:   uint16(g.maxStack),
 		Upvalues:   ups,
 		Code:       g.code,
+		Handlers:   g.handlers,
 		Lines:      g.lines,
 		LocalNames: g.info.LocalNames[fn],
 	}, nil
@@ -387,21 +398,23 @@ func (g *gen) stmt(s Stmt) error {
 		return g.forOf(x)
 	case *Return:
 		return g.returnStmt(x)
+	case *DoWhile:
+		return g.doWhile(x)
+	case *Throw:
+		return g.throwStmt(x)
+	case *Try:
+		return g.tryStmt(x)
 
 	case *Break:
 		g.mark(x.Pos)
-		loop := g.loops[len(g.loops)-1]
-		loop.breaks = append(loop.breaks, g.emitJump(vm.OpJump))
-		return nil
+		return g.jumpOut(g.loops[len(g.loops)-1], true)
 
 	case *Switch:
 		return g.switchStmt(x)
 
 	case *Continue:
 		g.mark(x.Pos)
-		loop := g.innerLoop()
-		loop.continues = append(loop.continues, g.emitJump(vm.OpJump))
-		return nil
+		return g.jumpOut(g.innerLoop(), false)
 
 	default:
 		return g.errAt(s.Position(), "internal error: cannot generate code for %T", s)
@@ -442,7 +455,7 @@ func (g *gen) whileStmt(x *While) error {
 	exit := g.emitJump(vm.OpJumpIfFalse)
 	g.pop(1)
 
-	loop := &loopCtx{}
+	loop := g.newLoop(false)
 	g.loops = append(g.loops, loop)
 	if err := g.stmt(x.Body); err != nil {
 		return err
@@ -482,7 +495,7 @@ func (g *gen) forStmt(x *For) error {
 		g.pop(1)
 	}
 
-	loop := &loopCtx{}
+	loop := g.newLoop(false)
 	g.loops = append(g.loops, loop)
 	if err := g.stmt(x.Body); err != nil {
 		return err
@@ -552,7 +565,7 @@ func (g *gen) forOf(x *ForOf) error {
 	}
 	g.store(g.info.Refs[x])
 
-	loop := &loopCtx{}
+	loop := g.newLoop(false)
 	g.loops = append(g.loops, loop)
 	if err := g.stmt(x.Body); err != nil {
 		return err
@@ -589,16 +602,12 @@ func (g *gen) pushNumber(v float64) error {
 
 func (g *gen) returnStmt(x *Return) error {
 	g.mark(x.Pos)
-	if x.Value == nil {
-		g.emit(vm.OpRet)
-		return nil
+	if x.Value != nil {
+		if err := g.expr(x.Value); err != nil {
+			return err
+		}
 	}
-	if err := g.expr(x.Value); err != nil {
-		return err
-	}
-	g.emit(vm.OpRetVal)
-	g.pop(1)
-	return nil
+	return g.returnOut()
 }
 
 // discard evaluates an expression used as a statement, dropping any value it
@@ -903,7 +912,13 @@ func (g *gen) arrayLit(x *ArrayLit) error {
 			return err
 		}
 	}
-	g.code = append(g.code, byte(vm.OpArrayLit), repr(g.info.Types[x].Elem()))
+	elem := g.info.Types[x]
+	if elem.IsTuple() {
+		elem = UnionOf(elem.TupleElems())
+	} else {
+		elem = elem.Elem()
+	}
+	g.code = append(g.code, byte(vm.OpArrayLit), repr(elem))
 	g.code = binary.LittleEndian.AppendUint32(g.code, uint32(len(x.Elems)))
 	g.pop(len(x.Elems))
 	g.push(1)

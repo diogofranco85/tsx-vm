@@ -2,7 +2,6 @@ package vm
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"math/big"
 	"strconv"
@@ -208,7 +207,7 @@ func numToFixed(_ *Machine, a []Value) (Value, error) {
 	x := a[0].(float64)
 	digits := toInteger(optNum(a, 1, 0))
 	if digits < 0 || digits > 100 {
-		return nil, errors.New("toFixed() digits argument must be between 0 and 100")
+		return nil, rangeError("toFixed() digits argument must be between 0 and 100")
 	}
 	if !isFinite(x) || math.Abs(x) >= 1e21 {
 		return Format(x), nil
@@ -252,5 +251,5 @@ func bigFromString(_ *Machine, a []Value) (Value, error) {
 		}
 		return b, nil
 	}
-	return nil, fmt.Errorf("cannot convert %q to bigint", raw)
+	return nil, syntaxError("cannot convert %q to bigint", raw)
 }

@@ -55,6 +55,9 @@ const (
 	typeLiteral
 	// TypeNever is the empty type: what a variable narrowed to nothing has.
 	TypeNever
+	// typeTuple is the kind of a tuple `[A, B]`; TupleOf builds it. At
+	// runtime a tuple is an array.
+	typeTuple
 )
 
 var typeNames = map[Type]string{
@@ -86,8 +89,10 @@ var interned = struct {
 	unionIdx  map[string]Type
 	lits      []litInfo
 	litIdx    map[string]Type
+	tuples    [][]Type
+	tupleIdx  map[string]Type
 }{arrays: map[Type]Type{}, funcIndex: map[string]Type{}, objIndex: map[string]Type{}, unionIdx: map[string]Type{},
-	litIdx: map[string]Type{}}
+	litIdx: map[string]Type{}, tupleIdx: map[string]Type{}}
 
 // UnionOf is the union of ms, flattened, deduplicated and sorted so that
 // equal unions are one Type. A null member makes the result nullable, never
@@ -390,6 +395,35 @@ func FuncOf(params []Type, result Type) Type {
 	return t
 }
 
+// TupleOf is the tuple `[elems...]`, interned like a function type so two
+// tuples are equal exactly when their element types are.
+func TupleOf(elems []Type) Type {
+	var key strings.Builder
+	for _, e := range elems {
+		key.WriteString(strconv.Itoa(int(e)))
+		key.WriteByte(',')
+	}
+	interned.Lock()
+	defer interned.Unlock()
+	if t, ok := interned.tupleIdx[key.String()]; ok {
+		return t
+	}
+	t := Type(len(interned.tuples))<<elemShift | typeTuple
+	interned.tuples = append(interned.tuples, append([]Type{}, elems...))
+	interned.tupleIdx[key.String()] = t
+	return t
+}
+
+// IsTuple reports a tuple type, nullable or not.
+func (t Type) IsTuple() bool { return t&kindMask == typeTuple }
+
+// TupleElems lists a tuple's element types, by position.
+func (t Type) TupleElems() []Type {
+	interned.Lock()
+	defer interned.Unlock()
+	return interned.tuples[t>>elemShift]
+}
+
 // IsArray reports `T[]` or `T[] | null`.
 func (t Type) IsArray() bool { return t&kindMask == typeArray }
 
@@ -420,7 +454,7 @@ func (t Type) isRef() bool {
 	if t.IsUnion() {
 		return t.NonNull().every(Type.isRef)
 	}
-	return t.IsArray() || t.IsFunc() || t.hasMembers()
+	return t.IsArray() || t.IsTuple() || t.IsFunc() || t.hasMembers()
 }
 
 // isPrimitive reports a type TO_STR can print: a primitive, a literal or
@@ -467,6 +501,13 @@ func (t Type) String() string {
 			s = "(" + s + ")"
 		}
 		s += "[]"
+	case t.IsTuple():
+		elems := t.TupleElems()
+		parts := make([]string, len(elems))
+		for i, e := range elems {
+			parts[i] = e.String()
+		}
+		s = "[" + strings.Join(parts, ", ") + "]"
 	case t.hasMembers():
 		s = t.obj().String()
 	case t.IsLiteral():
@@ -571,6 +612,18 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 		return to == from.litBase()
 	case from.IsArray() && to.IsArray():
 		return equivalentIn(from.Elem(), to.Elem(), seen)
+	case from.IsTuple() && to.IsTuple():
+		// Invariant, like arrays: a tuple is a mutable array at runtime.
+		fe, te := from.TupleElems(), to.TupleElems()
+		if len(fe) != len(te) {
+			return false
+		}
+		for i := range fe {
+			if !equivalentIn(fe[i], te[i], seen) {
+				return false
+			}
+		}
+		return true
 	case from.IsFunc() && to.IsFunc():
 		fp, tp := from.Params(), to.Params()
 		if len(fp) != len(tp) || !equivalentIn(from.Result(), to.Result(), seen) {
@@ -776,7 +829,10 @@ type TypeNode struct {
 	// whose members are Props.
 	IsObject bool
 	Props    []*PropSig
-	Literal  Expr
+	// IsTuple marks `[A, B]`, whose element types are Tuple.
+	IsTuple bool
+	Tuple   []*TypeNode
+	Literal Expr
 	// Known is an already resolved type, used by compiler-generated code.
 	Known Type
 }
@@ -798,6 +854,12 @@ func (n *TypeNode) String() string {
 	case n.Literal != nil:
 		lt, _ := literalNode(n.Literal)
 		return lt.String()
+	case n.IsTuple:
+		parts := make([]string, len(n.Tuple))
+		for i, e := range n.Tuple {
+			parts[i] = e.String()
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
 	case n.IsObject:
 		parts := make([]string, len(n.Props))
 		for i, p := range n.Props {
@@ -1193,6 +1255,39 @@ type Case struct {
 	Body []Stmt
 }
 
+// Throw is `throw Value;`. Value must be an Error (spec/types.md §10).
+type Throw struct {
+	Pos   Pos
+	Value Expr
+}
+
+// Try is `try Block [catch [(Name[: Type])] Catch] [finally Finally]`. Catch
+// is nil without a catch clause, Name is "" for `catch { }`, and Finally is
+// nil without a finally clause; at least one of the two is present.
+type Try struct {
+	Pos      Pos
+	Block    *Block
+	Name     string
+	NamePos  Pos
+	Declared *TypeNode
+	Catch    *Block
+	Finally  *Block
+}
+
+// DoWhile is `do Body while (Cond);`.
+type DoWhile struct {
+	Pos  Pos
+	Body Stmt
+	Cond Expr
+}
+
+func (s *Throw) Position() Pos   { return s.Pos }
+func (s *Try) Position() Pos     { return s.Pos }
+func (s *DoWhile) Position() Pos { return s.Pos }
+func (*Throw) stmtNode()         {}
+func (*Try) stmtNode()           {}
+func (*DoWhile) stmtNode()       {}
+
 func (s *Switch) Position() Pos { return s.Pos }
 func (*Switch) stmtNode()       {}
 func (c *Case) Position() Pos   { return c.Pos }
@@ -1232,6 +1327,9 @@ type Param struct {
 	Property bool
 	Access   string
 	Readonly bool
+	// Optional is `name?: T`, allowed in constructors only: its type is
+	// `T | null` and an omitted argument is null.
+	Optional bool
 }
 
 func (p *Param) Position() Pos { return p.Pos }
@@ -1338,4 +1436,7 @@ type File struct {
 	Classes    []*ClassDecl
 	Enums      []*EnumDecl
 	Stmts      []Stmt
+	// UsesErrors records a `try`, a `throw` or an Error class name, which
+	// make the checker add the Error prelude (stdlib/error.tsv).
+	UsesErrors bool
 }
