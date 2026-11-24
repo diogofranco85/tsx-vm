@@ -972,6 +972,14 @@ func (c *checker) facts(e Expr, want bool) map[*symbol]Type {
 		if x.Op == PuncBang {
 			return c.facts(x.Operand, !want)
 		}
+	case *Member:
+		// A boolean discriminant tested on its own, `if (r.ok)`, is
+		// `r.ok === true`. Only a discriminant counts: the condition is
+		// already boolean, so this is never truthiness.
+		if sym, prop, ok := c.discriminant(x); ok {
+			isTrue := literalType(litInfo{base: TypeBool, b: true})
+			out[sym] = UnionOf(discriminantSplit(c.flowType(sym), prop, isTrue, want))
+		}
 	case *Binary:
 		switch x.Op {
 		case PuncAnd, PuncOr:
@@ -1219,6 +1227,14 @@ func (c *checker) value(e Expr, op string) (Type, error) {
 	if t.IsNullable() {
 		return TypeInvalid, c.errAt(e.Position(), "%s is possibly null; check it with '!== null' or use '??' before %s",
 			describeExpr(e), op)
+	}
+	// A variable declared nullable that the flow knows is null right now:
+	// say that, instead of reporting a missing member of type null.
+	if id, ok := e.(*Ident); ok && t == TypeNull {
+		if sym, found := c.scope.lookup(id.Name); found && sym.Type.IsNullable() {
+			return TypeInvalid, c.errAt(e.Position(), "%s is always null here; assign it a value or use '??' before %s",
+				describeExpr(e), op)
+		}
 	}
 	// An operator sees a literal type as its base: `k + "!"` on k: "a".
 	return widen(t), nil

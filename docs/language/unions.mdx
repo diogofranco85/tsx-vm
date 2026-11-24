@@ -116,7 +116,7 @@ propriedade faz narrowing da **variável**:
 ```typescript
 type Resultado = { ok: true; valor: number } | { ok: false; erro: string }
 function mostrar(r: Resultado): string {
-  if (r.ok === true) {
+  if (r.ok) {
     return `ok ${r.valor}`
   }
   return `erro ${r.erro}`
@@ -125,12 +125,9 @@ console.log(mostrar({ ok: true, valor: 1 }), mostrar({ ok: false, erro: "x" }))
 // ok 1 erro x
 ```
 
-O teste precisa ser uma comparação. `if (r.ok)` compila (é um `boolean`), mas não faz
-narrowing, porque não há truthiness:
-
-```text
-erro: cannot read 'valor' of the union { ok: false; erro: string } | { ok: true; valor: number }; narrow it with 'instanceof' or a discriminant first
-```
+Um discriminante `boolean` pode ser testado sozinho: `if (r.ok)` equivale a
+`if (r.ok === true)`, e `!r.ok` ao contrário. Isso vale só para discriminantes, que já são
+`boolean`, então não é truthiness: `if (r.n)` com `n: number` continua sendo erro.
 
 ## `switch`
 

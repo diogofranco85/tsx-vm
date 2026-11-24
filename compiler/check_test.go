@@ -894,3 +894,19 @@ func TestLocalNames(t *testing.T) {
 		t.Errorf("module locals = %s, want m,x", got)
 	}
 }
+
+// TestAlwaysNullVariableIsExplained: a nullable variable the flow knows is
+// null is reported as such, not as a missing member of the type null.
+func TestAlwaysNullVariableIsExplained(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"const s: string | null = null\nconsole.log(s.length)",
+			"a.tsv:2:13: 's' is always null here; assign it a value or use '??' before reading 'length'"},
+		{"let n: number | null = null\nconsole.log(n + 1)",
+			"a.tsv:2:13: 'n' is always null here; assign it a value or use '??' before '+'"},
+	}
+	for _, c := range cases {
+		if got := checkSrc(t, c.src); got != c.want {
+			t.Errorf("%s\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}

@@ -148,3 +148,34 @@ func TestUnionsReject(t *testing.T) {
 		}
 	}
 }
+
+// TestBooleanDiscriminantAlone: `if (r.ok)` narrows exactly like
+// `r.ok === true`, in both branches, and keeps every soundness rule.
+func TestBooleanDiscriminantAlone(t *testing.T) {
+	const result = `type R = { ok: true; v: number } | { ok: false; err: string }
+`
+	for _, src := range []string{
+		result + `function f(r: R): number { if (r.ok) { return r.v } return r.err.length }`,
+		result + `function f(r: R): number { if (!r.ok) { return r.err.length } return r.v }`,
+		result + `function f(r: R): number { return r.ok ? r.v : 0 }`,
+		result + `function f(r: R, b: boolean): number { if (r.ok && b) { return r.v } return 0 }`,
+	} {
+		checkOK(t, src)
+	}
+	cases := []struct{ src, want string }{
+		// Reassigning the variable drops the narrowing.
+		{result + `function f(r: R, o: R): number { if (r.ok) { r = o; return r.v } return 0 }`,
+			"a.tsv:2:62: cannot read 'v' of the union { ok: false; err: string } | { ok: true; v: number }; narrow it with 'instanceof' or a discriminant first"},
+		// || proves nothing about r on the true side.
+		{result + `function f(r: R, b: boolean): number { if (r.ok || b) { return r.v } return 0 }`,
+			"a.tsv:2:66: cannot read 'v' of the union { ok: false; err: string } | { ok: true; v: number }; narrow it with 'instanceof' or a discriminant first"},
+		// A plain boolean property is not a discriminant, and there is no truthiness.
+		{`function f(r: { n: number }): void { if (r.n) { } }`,
+			"a.tsv:1:43: 'if' condition must be boolean, found number"},
+	}
+	for _, c := range cases {
+		if got := checkSrc(t, c.src); got != c.want {
+			t.Errorf("%s\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}
