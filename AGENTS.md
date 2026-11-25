@@ -26,6 +26,7 @@ make build                      # compila bin/tsv (compilador + VM)
 make test                       # go test ./...
 make check                      # gofmt + go vet + testes
 make examples                   # roda todos os programas de examples/
+make bench                      # mede bench/*.tsv no tsv e no Node
 make docs                       # documentação Mintlify em http://localhost:3000
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
 ./bin/tsv run <arquivo.tsv>     # compila e executa

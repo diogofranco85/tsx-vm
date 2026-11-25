@@ -1,0 +1,10 @@
+// Benchmark: recursive calls and number arithmetic. `make bench` also runs it
+// on Node (types stripped) for comparison.
+function fib(n: number): number {
+  if (n < 2) {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+console.log(fib(30))

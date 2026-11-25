@@ -1,0 +1,27 @@
+class NotFound extends Error {
+  constructor(public key: string) {
+    super(`missing ${key}`)
+    this.name = "NotFound"
+  }
+}
+
+function find(k: string): number {
+    if (k === "a") {
+        return 1
+    }
+
+    throw new NotFound(k)
+}
+
+try {
+    console.log(find("a"))
+    console.log(find("b"))
+} catch (e) {
+    if (e instanceof NotFound) {
+        console.log("not found:", e.key)
+        console.log(e instanceof)
+    }
+    console.log(e.name, e.message)
+} finally {
+    console.log("done")
+}
