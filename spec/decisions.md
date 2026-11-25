@@ -36,6 +36,18 @@ classes, interfaces and aliases, `extends` constraints, inference from
 arguments. After it, the callback array methods move from compiler-generated
 bytecode to the standard library written in TSX-VM.
 
+## Stage 12: fibers, promises, async/await
+
+These override `concurrency.md` where it says otherwise; that file is updated
+to match in stage 12.
+
+| Topic | Decision |
+|---|---|
+| Calling an `async` function | **as in JS**: the body runs immediately, on the caller's fiber, up to the first `await` that really suspends; only then does it continue on a fiber of its own |
+| Ordering | **microtasks before timers**, as in JS: every fiber woken by a promise runs before the next timer callback, even `setTimeout(0)` |
+| `.then`/`.catch`/`.finally` | provided, written in TSX-VM in the standard library, together with `new Promise((resolve, reject) => ...)` |
+| Unhandled rejection | in **any** fiber, prints the error with its original trace and exits 1, as Node does |
+
 ## Stage 13: modules and the standard library
 
 | Topic | Decision |
