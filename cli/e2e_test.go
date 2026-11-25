@@ -600,7 +600,7 @@ func TestEveryExampleRuns(t *testing.T) {
 	}
 	found := 0
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".tsv") {
+		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" { // error.tsv is a deliberately invalid sample
 			continue
 		}
 		found++

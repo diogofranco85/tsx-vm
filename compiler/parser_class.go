@@ -40,10 +40,17 @@ func (p *parser) propName() (Token, error) {
 	return Token{}, p.errorAt(t, "expected a property name, found %s", describe(t))
 }
 
-// atClass recognizes `class` and `abstract class`.
+// atClass recognizes `class`, `abstract class` and `final class`.
 func (p *parser) atClass() bool {
 	t := p.peek()
-	return t.Kind == KwClass || (t.Kind == TokIdent && t.Str == "abstract" && p.toks[p.i+1].Kind == KwClass)
+	if t.Kind == KwClass {
+		return true
+	}
+	i := p.i
+	for p.toks[i].Kind == TokIdent && (p.toks[i].Str == "abstract" || p.toks[i].Str == "final") && i < p.i+2 {
+		i++
+	}
+	return i > p.i && p.toks[i].Kind == KwClass
 }
 
 // typeRefs parses `A, B, C` after `extends` or `implements`.
@@ -143,8 +150,11 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 func (p *parser) classDecl() (*ClassDecl, error) {
 	d := &ClassDecl{Pos: posOf(p.peek())}
 	if p.peek().Kind == TokIdent {
-		p.advance() // 'abstract'
-		d.Abstract = true
+		d.Abstract = p.advance().Str == "abstract"
+		d.Final = !d.Abstract
+		if t := p.peek(); t.Kind == TokIdent && (t.Str == "abstract" || t.Str == "final") {
+			return nil, p.errorAt(t, "a class cannot be both 'abstract' and 'final'")
+		}
 	}
 	p.advance() // 'class'
 	name, err := p.expect(TokIdent)
@@ -189,8 +199,13 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 func (p *parser) classMember(d *ClassDecl) error {
 	start := p.peek()
 	m := &ClassMember{Pos: posOf(start)}
-	for p.atModifier("static", "public", "private", "protected", "abstract", "readonly", "get", "set") {
+	seen := map[string]bool{}
+	for p.atModifier("static", "public", "private", "protected", "abstract", "readonly", "override", "final", "get", "set") {
 		t := p.advance()
+		if seen[t.Str] {
+			return p.errorAt(t, "'%s' modifier already seen", t.Str)
+		}
+		seen[t.Str] = true
 		switch t.Str {
 		case "static":
 			m.Static = true
@@ -198,6 +213,10 @@ func (p *parser) classMember(d *ClassDecl) error {
 			m.Abstract = true
 		case "readonly":
 			m.Readonly = true
+		case "override":
+			m.Override = true
+		case "final":
+			m.Final = true
 		case "get", "set":
 			return p.errorAt(t, "getters and setters are not supported yet; use a method")
 		case "public":
@@ -212,7 +231,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 	m.Name, m.NamePos = name.Str, posOf(name)
 
 	if name.Kind == TokIdent && name.Str == "constructor" && p.at(PuncLParen) {
-		if m.Static || m.Abstract || m.Readonly || m.Access != "" {
+		if m.Static || m.Abstract || m.Readonly || m.Override || m.Final || m.Access != "" {
 			return p.errorAt(start, "a constructor takes no modifiers")
 		}
 		if d.Ctor != nil {
@@ -241,8 +260,8 @@ func (p *parser) classMember(d *ClassDecl) error {
 	if p.at(PuncLParen) {
 		return p.method(d, m, name)
 	}
-	if m.Abstract {
-		return p.errorAt(start, "a field cannot be 'abstract'")
+	if m.Abstract || m.Override || m.Final {
+		return p.errorAt(start, "a field cannot be 'abstract', 'override' or 'final'")
 	}
 	m.Optional = p.accept(PuncQuestion)
 	if p.accept(PuncColon) {
@@ -271,6 +290,12 @@ func (p *parser) classMember(d *ClassDecl) error {
 func (p *parser) method(d *ClassDecl, m *ClassMember, name Token) error {
 	if m.Readonly {
 		return p.errorAt(name, "a method cannot be 'readonly'")
+	}
+	if m.Abstract && m.Final {
+		return p.errorAt(name, "an abstract method cannot be 'final'")
+	}
+	if m.Static && (m.Override || m.Final) {
+		return p.errorAt(name, "a static method cannot be 'override' or 'final'")
 	}
 	p.advance() // '('
 	params, err := p.params(true)

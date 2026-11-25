@@ -94,6 +94,7 @@ cmd_test() {
 
 cmd_examples() {
   for f in examples/*.tsv; do
+    [ "$f" = examples/error.tsv ] && continue # deliberately invalid sample
     hr "run $f"
     tsv run "$f"
   done

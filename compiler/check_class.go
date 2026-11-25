@@ -46,6 +46,7 @@ type methodInfo struct {
 	typ    Type // the function type, without the receiver
 	slot   int
 	access string
+	final  bool
 	owner  *classInfo
 	fn     *FuncDecl // nil when abstract
 }
@@ -286,6 +287,9 @@ func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
 		if !ok {
 			return nil, c.errAt(d.Extends.Pos, "a class can only extend a class; %q is not one", d.Extends.Name)
 		}
+		if base.decl.Final {
+			return nil, c.errAt(d.Extends.Pos, "cannot extend the final class %q", base.name)
+		}
 		k.base = base
 		base.subs = append(base.subs, k)
 	}
@@ -485,7 +489,7 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 		c.register(fn, sig)
 		return nil
 	}
-	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, owner: k}
+	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, final: m.Final, owner: k}
 	if !m.Abstract {
 		mi.fn = fn
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
@@ -496,19 +500,32 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 		return c.errAt(m.NamePos, "a method takes at most %d parameters", math.MaxUint8-2)
 	}
 	if prev := k.method(m.Name); prev != nil {
-		if !equivalent(prev.typ, mi.typ) {
-			return c.errAt(m.NamePos, "method %q must have the type %s it has in %q, found %s",
-				m.Name, prev.typ, prev.owner.name, mi.typ)
-		}
-		if prev.access != mi.access {
-			return c.errAt(m.NamePos, "method %q must keep the visibility it has in %q", m.Name, prev.owner.name)
-		}
 		if mi.fn == nil {
 			return c.errAt(m.NamePos, "abstract method %q cannot override a method of %q", m.Name, prev.owner.name)
+		}
+		if prev.access == "private" {
+			return c.errAt(m.NamePos, "method %q cannot override the private method of %q", m.Name, prev.owner.name)
+		}
+		if !m.Override {
+			return c.errAt(m.NamePos, "method %q overrides a method of %q and must be declared 'override'",
+				m.Name, prev.owner.name)
+		}
+		if prev.final {
+			return c.errAt(m.NamePos, "method %q is final in %q and cannot be overridden", m.Name, prev.owner.name)
+		}
+		if why := overrideMismatch(prev.typ, mi.typ); why != "" {
+			return c.errAt(m.NamePos, "method %q does not match the type %s it has in %q: %s",
+				m.Name, prev.typ, prev.owner.name, why)
+		}
+		if accessRank(mi.access) < accessRank(prev.access) {
+			return c.errAt(m.NamePos, "method %q cannot be less visible than it is in %q", m.Name, prev.owner.name)
 		}
 		mi.slot = prev.slot
 		k.vtable[prev.slot] = mi
 		return nil
+	}
+	if m.Override {
+		return c.errAt(m.NamePos, "method %q is marked 'override' but base class has no such method", m.Name)
 	}
 	if k.base != nil && k.base.field(m.Name) != nil {
 		return c.errAt(m.NamePos, "method %q conflicts with a field of base class %q", m.Name, k.base.name)
@@ -516,6 +533,36 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 	mi.slot = len(k.vtable)
 	k.vtable = append(k.vtable, mi)
 	return nil
+}
+
+// accessRank orders visibilities; an override may only raise it.
+func accessRank(a string) int {
+	switch a {
+	case "private":
+		return 0
+	case "protected":
+		return 1
+	}
+	return 2
+}
+
+// overrideMismatch says why sub cannot replace base: the same arity,
+// contravariant parameters and a covariant result (method overrides only;
+// plain function types stay exact).
+func overrideMismatch(base, sub Type) string {
+	bp, sp := base.Params(), sub.Params()
+	if len(bp) != len(sp) {
+		return fmt.Sprintf("it takes %d parameter(s), not %d", len(sp), len(bp))
+	}
+	for i := range bp {
+		if !assignable(bp[i], sp[i]) {
+			return fmt.Sprintf("parameter %d is %s, which does not accept %s", i+1, sp[i], bp[i])
+		}
+	}
+	if !assignable(sub.Result(), base.Result()) {
+		return fmt.Sprintf("result %s is not assignable to %s", sub.Result(), base.Result())
+	}
+	return ""
 }
 
 // addStatic declares a static field as a global named "C.x".
@@ -959,10 +1006,15 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 			return TypeInvalid, err
 		}
 		fnType = mi.typ
+		if _, onThis := m.Object.(*ThisExpr); onThis && c.inCtorOf(k) &&
+			mi.access != "private" && !mi.final && !k.decl.Final {
+			return TypeInvalid, c.errAt(m.NamePos,
+				"method '%s' can be overridden and is called through 'this' in a constructor; make it 'final' or 'private', or the class 'final'", m.Name)
+		}
 		switch {
 		case isSuper && mi.fn == nil:
 			return TypeInvalid, c.errAt(m.NamePos, "abstract method '%s' cannot be called through 'super'", m.Name)
-		case isSuper || (!k.overridden(mi.slot) && k.vtable[mi.slot].fn != nil):
+		case isSuper || ((mi.final || !k.overridden(mi.slot)) && k.vtable[mi.slot].fn != nil):
 			acc = &Access{Kind: AccDirect, Type: t, Slot: mi.slot, Func: c.info.FuncOf[k.vtable[mi.slot].fn]}
 		default:
 			acc = &Access{Kind: AccVirtual, Type: t, Slot: mi.slot}
@@ -990,6 +1042,20 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 	c.info.Access[call] = acc
 	c.invalidateCalls()
 	return fnType.Result(), nil
+}
+
+// inCtorOf reports whether the code being checked is k's constructor or an
+// arrow nested in it, where 'this' is still the half-built object.
+func (c *checker) inCtorOf(k *classInfo) bool {
+	if c.ctorOf != k {
+		return false
+	}
+	for f := c.fn; f != nil; f = f.parent {
+		if f.decl == k.ctor {
+			return true
+		}
+	}
+	return false
 }
 
 // propertyCall checks a call of a property that holds a function, on a

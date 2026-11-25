@@ -144,3 +144,13 @@ never written into the repository.
   tests in `./compiler` and `./cli` and stops `./tsv.sh examples`. The work is
   in `git stash`, named "stage 11b failed". It sits on top of the stage 11
   stash.
+
+### Stage 15
+
+| Question | Decision | Reason |
+|---|---|---|
+| A field initializer calling `this.m()` | already refused by definite assignment ("'this' cannot be used before field ... is assigned"); the new override-in-initializer rule only fires in the constructor body | initializers are checked inside the constructor, so the older, stricter rule wins |
+| `override` on a method that overrides a `private` base method | error: "cannot override the private method" | a private method is not part of the subclass's view (TS also refuses the clash) |
+| `final` on an `abstract` method | parse error | contradictory |
+| Existing `Error` subclasses in stdlib | unchanged (they override nothing) | n/a |
+| 15 | Duplicate modifier; `abstract` with `final` on a class | duplicate modifier is "'X' modifier already seen"; `abstract final class` is an error | same as TS; a class both abstract and final could never be used. The constructor rule also covers arrows written in the constructor |

@@ -16,7 +16,7 @@ class Circle extends Shape {
   constructor(private r: number) {
     super("circle")
   }
-  area(): number {
+  override area(): number {
     return Math.PI * this.r * this.r
   }
 }
@@ -29,7 +29,7 @@ class Rect extends Shape {
     this.w = w
     this.h = h
   }
-  area(): number {
+  override area(): number {
     return this.w * this.h
   }
 }
@@ -38,7 +38,7 @@ class Square extends Rect {
   constructor(side: number) {
     super(side, side)
   }
-  describe(): string {
+  override describe(): string {
     return "square: " + super.describe()
   }
 }

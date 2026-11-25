@@ -78,10 +78,10 @@ enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | nu
 (* An enum is top level only. A member without an initializer counts up
    from the member before it, or from 0; after a string member it needs one. *)
 
-classDecl          = [ "abstract" ] "class" identifier [ typeParams ]
+classDecl          = [ "abstract" | "final" ] "class" identifier [ typeParams ]
                      [ "extends" typeRef ] [ "implements" typeRefList ] classBody ;
 classBody          = "{" { classMember } "}" ;
-classMember        = [ "static" ] [ accessModifier ] [ "abstract" ] [ "readonly" ]
+classMember        = [ "static" ] [ accessModifier ] [ "abstract" ] [ "override" ] [ "final" ] [ "readonly" ]
                      ( fieldDef | methodDef | accessorDef | ctorDef ) ;
 accessModifier     = "public" | "private" | "protected" ;
 fieldDef           = propertyName [ "?" ] [ ":" type ] [ "=" expression ] ";" ;
@@ -89,7 +89,7 @@ methodDef          = [ "async" ] propertyName [ typeParams ]
                      "(" [ params ] ")" ":" type ( block | ";" ) ;
 accessorDef        = ( "get" propertyName "(" ")" ":" type block )
                    | ( "set" propertyName "(" param ")" block ) ;   (* refused: deferred *)
-(* "abstract", "static", the access modifiers, "readonly", "get", "set" and
+(* "abstract", "override", "final", "static", the access modifiers, "readonly", "get", "set" and
    "implements" are contextual. A field needs a type or an initializer; an
    abstract method ends in ";". Type parameters: deferred with generics. *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;

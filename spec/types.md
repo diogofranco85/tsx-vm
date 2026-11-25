@@ -484,9 +484,20 @@ A function value is a pair of (code pointer, captured environment).
 - **Statics.** `static x = v` is a module global named `C.x`, initialized
   where the class is declared; `static m()` is a function. Both are reached
   as `C.x` and `C.m()`. A static field needs an initializer.
-- **Overriding** keeps the method's exact type and visibility. Methods are
-  dispatched through a vtable (`INVOKE_VIRTUAL`); a method no subclass
-  overrides is devirtualized to a direct `CALL`.
+- **Overriding** (stage 15). A method that replaces a base method, abstract
+  or not, must be written `override`; `override` with nothing to replace is an
+  error, and so is `override` on a method that only satisfies an
+  `interface`. A `private` base method is not overridable. The override may
+  take wider parameters (contravariant) and return a subtype (covariant), and
+  may widen visibility (`protected` to public) but never narrow it; this
+  variance holds for method overrides only, plain function types stay exact.
+  `final` on a method forbids overriding it; `final class` forbids extending
+  it. Methods are dispatched through a vtable (`INVOKE_VIRTUAL`); a `final`
+  method, or one no subclass overrides, is devirtualized to a direct `CALL`.
+- **Initialization order.** In a constructor, calling through `this` a method
+  that a subclass could override is an error, because the subclass's fields
+  are not assigned yet. `final` and `private` methods, and any method of a
+  `final` class, are allowed. (A field initializer cannot use `this` at all.)
 - An `abstract` class cannot be instantiated, and a concrete subclass must
   implement every abstract method.
 - **`instanceof C`** tests the class chain (`IS_TYPE`) and narrows the

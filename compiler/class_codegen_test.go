@@ -61,8 +61,8 @@ func TestCompoundAssignmentEvaluatesTheObjectOnce(t *testing.T) {
 
 func TestVirtualAndDevirtualizedCalls(t *testing.T) {
 	p := buildOK(t, `abstract class S { abstract area(): number; twice(): number { return this.area() * 2 } }
-		class Q extends S { area(): number { return 1 } }
-		class R extends Q { area(): number { return 2 } }
+		class Q extends S { override area(): number { return 1 } }
+		class R extends Q { override area(): number { return 2 } }
 		const s: S = new R()
 		const r = new R()
 		console.log(s.twice(), s.area(), r.area())`)
@@ -86,7 +86,7 @@ func TestVirtualAndDevirtualizedCalls(t *testing.T) {
 
 func TestSuperCallsAreDirect(t *testing.T) {
 	p := buildOK(t, `class A { constructor(public n: number) {} m(): number { return 1 } }
-		class B extends A { constructor() { super(5) } m(): number { return super.m() + 1 } }`)
+		class B extends A { constructor() { super(5) } override m(): number { return super.m() + 1 } }`)
 	if got := code(t, p, "B.constructor"); got != "LOAD_LOCAL PUSH_CONST CALL RET" {
 		t.Errorf("B.constructor = %s", got)
 	}

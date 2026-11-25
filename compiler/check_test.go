@@ -522,7 +522,7 @@ func TestChecksRealExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".tsv") {
+		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" { // error.tsv is a deliberately invalid sample
 			continue
 		}
 		src, err := os.ReadFile("../examples/" + e.Name())

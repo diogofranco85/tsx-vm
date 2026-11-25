@@ -52,6 +52,15 @@ Outros erros novos da etapa 9:
 | `s.length` com `s: string \| null` | `'s' is possibly null; ... before reading 'length'` |
 | `new A().x` com `private x` | `property 'x' is private and only accessible within class 'A'` |
 | `new A()` com `abstract class A` | `cannot create an instance of the abstract class "A"` |
+| método que substitui outro sem `override` | `method "m" overrides a method of "A" and must be declared 'override'` |
+| `override` sem método na base | `method "m" is marked 'override' but base class has no such method` |
+| sobrescrever um método `final` | `method "m" is final in "A" and cannot be overridden` |
+| `extends` de uma `final class A` | `cannot extend the final class "A"` |
+| override com visibilidade menor | `method "m" cannot be less visible than it is in "A"` |
+| override de um método `private` | `method "m" cannot override the private method of "A"` |
+| modificador repetido | `'final' modifier already seen` |
+| `abstract final class` | `a class cannot be both 'abstract' and 'final'` |
+| `this.m()` no construtor, `m` sobrescrevível | `method 'm' can be overridden and is called through 'this' in a constructor; make it 'final' or 'private', or the class 'final'` |
 | `console.log(this.x)` antes de `this.x = 1` no construtor | `field 'x' is read before it is assigned` |
 | uma instrução depois de `return` | `unreachable code` |
 | `console.log(typeof x)` | `'typeof' is only allowed in a comparison ...` |

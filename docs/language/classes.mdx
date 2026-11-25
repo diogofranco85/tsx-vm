@@ -71,7 +71,7 @@ Um método de interface é dado no literal como propriedade que guarda uma funç
 ## Classes
 
 Campos, construtor, propriedades de parâmetro, métodos, `this`, `new`, `extends`, `super`,
-`abstract`, `static`, `private`, `protected`, `readonly` e `implements` funcionam como no TS:
+`abstract`, `override`, `final`, `static`, `private`, `protected`, `readonly` e `implements` funcionam como no TS:
 
 ```typescript
 abstract class Forma {
@@ -88,7 +88,7 @@ class Circulo extends Forma {
   constructor(private r: number) {
     super("círculo")
   }
-  area(): number {
+  override area(): number {
     return Math.PI * this.r * this.r
   }
 }
@@ -100,7 +100,7 @@ class Retangulo extends Forma {
     this.w = w
     this.h = h
   }
-  area(): number {
+  override area(): number {
     return this.w * this.h
   }
 }
@@ -108,7 +108,7 @@ class Quadrado extends Retangulo {
   constructor(lado: number) {
     super(lado, lado)
   }
-  descrever(): string {
+  override descrever(): string {
     return "quadrado, " + super.descrever()
   }
 }
@@ -126,12 +126,22 @@ console.log(Forma.total, formas[0])
 - **Campos** têm tipo, inicializador ou os dois; sem anotação, o tipo vem de um literal ou
   de `new C(...)`. Inicializadores rodam logo depois do `super(...)`, na ordem dos campos.
 - **Herança** é simples; `implements` aceita várias interfaces e é checado estruturalmente.
-  Um override mantém o tipo e a visibilidade exatos do método.
+  Veja **`override` e `final`** abaixo.
 - **`static`** cria uma global `C.x` (precisa de inicializador) ou uma função `C.m()`.
 - **`private` e `protected`** são checados pelo compilador e não existem em tempo de
   execução. **`readonly`** só pode ser atribuído pelo construtor da classe que o declara.
 - **`abstract`**: a classe não pode ser instanciada, e uma subclasse concreta precisa
   implementar todo método abstrato.
+- **`override`** é obrigatório ao substituir um método da base, abstrato ou não, e é erro
+  quando não há o que substituir ou quando o método só satisfaz uma `interface`. O override
+  aceita parâmetros mais largos e retorna um subtipo, e pode ampliar a visibilidade
+  (`protected` para público), nunca reduzir. Isso vale só para métodos; tipos de função
+  continuam exatos.
+- **`final`** num método proíbe sobrescrevê-lo; numa classe, proíbe estendê-la. Métodos
+  `final` (ou nunca sobrescritos) viram `CALL` direto; os demais usam `INVOKE_VIRTUAL`.
+- **Construtor e `this`**: chamar por `this`, no construtor, um método que uma subclasse
+  poderia sobrescrever é erro, pois os campos da subclasse ainda não existem. Métodos
+  `final` ou `private`, e qualquer método de uma classe `final`, são permitidos.
 - **`super.m()`** chama o método da base; `super.x` é erro (use `this.x`).
 
 <Warning>

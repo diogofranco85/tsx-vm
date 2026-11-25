@@ -1400,6 +1400,7 @@ type ClassDecl struct {
 	Name       string
 	NamePos    Pos
 	Abstract   bool
+	Final      bool
 	Extends    *TypeNode
 	Implements []*TypeNode
 	Members    []*ClassMember
@@ -1416,6 +1417,8 @@ type ClassMember struct {
 	NamePos  Pos
 	Static   bool
 	Abstract bool
+	Override bool
+	Final    bool
 	Readonly bool
 	Optional bool
 	Access   string

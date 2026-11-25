@@ -88,7 +88,7 @@ esgota a memória e derruba a sessão.
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
 11b. Generics por monomorfização.
 14. Exemplos maiores e revisão final da spec.
-15. `override` obrigatório e regras de herança.
+15. `override` obrigatório e regras de herança. *(feito)*
 16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`.
 17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go).
 18. Decorators nativos.
