@@ -294,10 +294,29 @@ func (l *lexer) errAt(i int, format string, args ...any) *Error {
 	return newError(l.file, l.line, l.col(i), format, args...)
 }
 
+// Comment is a source comment, kept apart from the tokens: the parser never
+// sees it, the formatter puts it back. Before is the index of the token that
+// follows it, so comments with the same Before sit between the same tokens.
+type Comment struct {
+	Text    string
+	Line    int
+	Col     int
+	EndLine int
+	Block   bool
+	Before  int
+}
+
 // Tokenize converts source into tokens, always ending with TokEOF.
 func Tokenize(source, file string) ([]Token, error) {
+	toks, _, err := tokenize(source, file)
+	return toks, err
+}
+
+// tokenize is Tokenize plus the comments, in source order.
+func tokenize(source, file string) ([]Token, []Comment, error) {
 	l := &lexer{file: file, src: []rune(source), i: 0, line: 1, start: 0}
 	var toks []Token
+	var comments []Comment
 
 	// pendingNewline carries "a line break was seen before this token" through
 	// the whitespace and comment loops, for semicolon insertion.
@@ -328,13 +347,17 @@ func Tokenize(source, file string) ([]Token, error) {
 			for l.i < len(l.src) && l.src[l.i] != '\n' {
 				l.i++
 			}
+			comments = append(comments, Comment{Text: string(l.src[begin:l.i]), Line: l.line,
+				Col: l.col(begin), EndLine: l.line, Before: len(toks)})
 			continue
 		}
 		if c == '/' && l.at(l.i+1) == '*' {
-			startLine := l.line
+			startLine, startCol := l.line, l.col(begin)
 			if err := l.skipBlockComment(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
+			comments = append(comments, Comment{Text: string(l.src[begin:l.i]), Line: startLine,
+				Col: startCol, EndLine: l.line, Block: true, Before: len(toks)})
 			// A multi-line comment counts as a line break, matching JS.
 			if l.line != startLine {
 				pendingNewline = true
@@ -347,7 +370,7 @@ func Tokenize(source, file string) ([]Token, error) {
 		if isDigit(c) || (c == '.' && isDigit(l.at(l.i+1))) {
 			tok, err := l.number(begin, col)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			emit(tok)
 			continue
@@ -365,7 +388,7 @@ func Tokenize(source, file string) ([]Token, error) {
 			// Reject an omitted construct here, where the message can explain
 			// the omission and name the replacement.
 			if why, banned := rejected[text]; banned && why != "" {
-				return nil, newError(l.file, l.line, col, "%s", why)
+				return nil, nil, newError(l.file, l.line, col, "%s", why)
 			}
 			emit(Token{Kind: TokIdent, Text: text, Line: l.line, Col: col, Str: text})
 			continue
@@ -374,7 +397,7 @@ func Tokenize(source, file string) ([]Token, error) {
 		if c == '"' || c == '\'' {
 			tok, err := l.stringLit(begin, col, c)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			emit(tok)
 			continue
@@ -389,7 +412,7 @@ func Tokenize(source, file string) ([]Token, error) {
 			}
 			tok, err := l.template(begin, openLine, openCol, resumed)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			emit(tok)
 			switch tok.Kind {
@@ -404,7 +427,7 @@ func Tokenize(source, file string) ([]Token, error) {
 		// Loose equality is lexed only to be refused with a usable message.
 		for loose, strict := range looseEquality {
 			if l.hasPrefix(loose) && !l.hasPrefix(loose+"=") {
-				return nil, newError(l.file, l.line, col,
+				return nil, nil, newError(l.file, l.line, col,
 					"use '%s' instead of '%s'; TSX-VM has no loose equality", strict, loose)
 			}
 		}
@@ -431,18 +454,18 @@ func Tokenize(source, file string) ([]Token, error) {
 			}
 		}
 		if !matched {
-			return nil, l.errAt(begin, "unexpected character %q", c)
+			return nil, nil, l.errAt(begin, "unexpected character %q", c)
 		}
 	}
 
 	if len(tmpl) > 0 {
 		f := tmpl[len(tmpl)-1]
-		return nil, newError(l.file, f.line, f.col, "unterminated template literal")
+		return nil, nil, newError(l.file, f.line, f.col, "unterminated template literal")
 	}
 	toks = append(toks, Token{
 		Kind: TokEOF, Line: l.line, Col: l.col(l.i), NewlineBefore: pendingNewline,
 	})
-	return toks, nil
+	return toks, comments, nil
 }
 
 func (l *lexer) hasPrefix(s string) bool {

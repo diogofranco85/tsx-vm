@@ -1,0 +1,47 @@
+// header comment
+
+   /* block
+    * comment */
+abstract class Shape{
+static count=0 ;
+  constructor(readonly name:string){super() ;
+  this.x=1}
+  abstract area():number   // trailing
+      describe():string{return `${this.name} / ${ this.area().toFixed( 2 ) }`}
+}
+interface P{ readonly a:number; b?:string ,
+ m(x:number):void }
+type U='a'|"b"|number[]|Array<string>|(()=>void)
+enum Color{Red,Green='g' , Blue = 3}
+function f(a:number,b:number|null):number{
+  let x=a>b?1:2;let y= -a + +b - -1
+  const o={a:1,'b c':2,}
+  const g=(n:number)=>n*2
+  if(x<y){return x}else if(x===y) return y
+  else{
+ return a ?? 3
+  }
+  for(let i=0;i<10;i++){continue}
+  for(;;){break}
+  for(const z of [1,2,3]){ x+=z }
+  switch(x){
+  case 1:
+  return 1
+  default:
+     break
+  }
+  do{x--}while(x>0)
+  try{throw new Error("x")}catch(e){}finally{x=1}
+  x = a
+    + b
+    * 2
+  const r = items
+    .map(g)
+    .filter(h)
+  return (x as number)!==null ? x : y
+}
+
+
+f(1,2) ;
+[1,2].push(3)
+console.log('it\'s', "say \"hi\"", 0xFF, 1_000, 10n, !true, typeof x === "string")

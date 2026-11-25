@@ -17,7 +17,7 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
 /spec       gramática (EBNF), sistema de tipos, bytecode, modelo de concorrência
 /examples   programas .tsv de exemplo
 /tests      unitários e e2e
-/cli        comandos: build, run, disasm
+/cli        comandos: build, run, disasm, fmt
 ```
  
 ## Comandos
@@ -30,6 +30,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
 ./bin/tsv run <arquivo.tsv>     # compila e executa
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
+./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ```
 Rode a suíte com timeout (`go test ./... -timeout 120s`): um laço infinito num teste
 esgota a memória e derruba a sessão.
@@ -72,6 +73,7 @@ esgota a memória e derruba a sessão.
 - Ao final de cada etapa: resuma em poucas linhas o que foi feito e proponha a próxima.
 - Não avance para a próxima etapa sem a etapa atual estar com testes passando.
 - Atualize `/spec` junto com o código quando o comportamento mudar.
+- Sintaxe nova no parser exige atualizar `compiler/format.go` e `spec/format.md`; o teste de round-trip (`TestFormatRoundTripAndIdempotence`) cobre `examples/`, `stdlib/` e `compiler/testdata/fmt/`.
 ## Roadmap
 1. Repo, config e `/spec`.
 2. Lexer.
@@ -96,7 +98,7 @@ esgota a memória e derruba a sessão.
 20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...).
 21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels).
 22. Test runner embutido (`tsv test`).
-23. Formatter embutido (`tsv fmt`).
+23. Formatter embutido (`tsv fmt`). *(feito)*
 24. Debug (tabelas de debug, DAP, REPL de debug).
 25. Hot reload no modo dev (`tsv dev`).
 26. Tooling (LSP, REPL) e permissões estilo Deno.

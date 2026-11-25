@@ -17,6 +17,7 @@ usage:
   tsv run <file.tsv|file.tsvc>     compile if needed, then execute
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
+  tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
 
 Source files use the .tsv extension; bytecode uses .tsvc.`
 
@@ -40,6 +41,8 @@ func run(args []string) error {
 		return cmdBuild(args[1:])
 	case "disasm":
 		return cmdDisasm(args[1:])
+	case "fmt":
+		return cmdFmt(args[1:])
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil

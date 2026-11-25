@@ -1,0 +1,19 @@
+const a = 1 // after a statement
+// before a function
+function f(/* inline */ x: number): number { // after the brace
+  // first line of the body
+  return x /* mid */ + 1
+
+  // last line of the body
+}
+/**
+ * doc comment
+ * continues
+ */
+class C {
+  // only a comment
+}
+const t = `a ${1 + 2} b ${f(3)}`
+const s = a
+  ? 1 // one
+  : 2 // two

@@ -686,3 +686,38 @@ func TestUncaughtErrorStopsTheProgram(t *testing.T) {
 		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
 	}
 }
+
+func TestFmtCheckAndWrite(t *testing.T) {
+	dir := t.TempDir()
+	messy := filepath.Join(dir, "a.tsv")
+	if err := os.WriteFile(messy, []byte("let x=1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, code := tsv(t, "fmt", "--check", messy)
+	if code != 1 || strings.TrimSpace(stdout) != messy {
+		t.Fatalf("--check: code %d, stdout %q", code, stdout)
+	}
+	if b, _ := os.ReadFile(messy); string(b) != "let x=1;\n" {
+		t.Fatalf("--check rewrote the file: %q", b)
+	}
+	if _, _, code := tsv(t, "fmt", messy); code != 0 {
+		t.Fatalf("fmt exited %d", code)
+	}
+	if b, _ := os.ReadFile(messy); string(b) != "let x = 1\n" {
+		t.Fatalf("fmt wrote %q", b)
+	}
+	if stdout, _, code := tsv(t, "fmt", "--check", dir); code != 0 || stdout != "" {
+		t.Fatalf("formatted tree: code %d, stdout %q", code, stdout)
+	}
+}
+
+func TestFmtSyntaxError(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.tsv")
+	if err := os.WriteFile(bad, []byte("let x = )\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "fmt", bad)
+	if code != 1 || !strings.Contains(stderr, "bad.tsv:1:9: expected an expression, found ')'") {
+		t.Fatalf("code %d, stderr %q", code, stderr)
+	}
+}

@@ -154,3 +154,14 @@ never written into the repository.
 | `final` on an `abstract` method | parse error | contradictory |
 | Existing `Error` subclasses in stdlib | unchanged (they override nothing) | n/a |
 | 15 | Duplicate modifier; `abstract` with `final` on a class | duplicate modifier is "'X' modifier already seen"; `abstract final class` is an error | same as TS; a class both abstract and final could never be used. The constructor rule also covers arrows written in the constructor |
+
+### Stage 23
+
+| Question | Decision | Reason |
+|---|---|---|
+| Line width and wrapping | none: line breaks are kept as written; the formatter only fixes whitespace | "no options" rules out a width, and a token-based formatter cannot lose code or comments; a pretty-printer that re-flows lines can be added later without changing the other rules |
+| Semicolons | removed at the end of statements (the style of the owner's examples `collections.tsv` and `classes.tsv`), kept where dropping them would change the parse | TS's own default is to keep them, but the project examples are mostly without |
+| Quotes | double quotes always | one canonical form; the stdlib and most examples use them |
+| Indentation | 2 spaces | the examples and `stdlib/error.tsv` use 2 |
+| Trailing commas | kept as written | the parser rejects them in argument and array lists, so adding or removing them is not a pure whitespace change |
+| Which files `tsv fmt` visits | `*.tsv` except `*.d.tsv` (native declarations are not ordinary source) | `.d.tsv` files use syntax the program parser does not accept |

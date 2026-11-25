@@ -1,6 +1,6 @@
 ---
 title: "cli"
-description: "O binário tsv: run, build e disasm."
+description: "O binário tsv: run, build, disasm e fmt."
 ---
 
 O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador e a VM.
@@ -48,6 +48,41 @@ function fib/1  locals=1 maxStack=3
   0008  line 4    LT_NUM
   0009  line 4    JUMP_IF_FALSE    0018
 ```
+
+## `tsv fmt`
+
+```bash
+tsv fmt [--check] [caminho...]
+tsv fmt -
+```
+
+Formata arquivos `.tsv` num layout canônico, **sem opções**: o mesmo programa sempre gera o
+mesmo texto, formatar um texto já formatado não muda nada, e o AST não muda. Os comentários
+são preservados. Um caminho pode ser um arquivo ou um diretório (procura `*.tsv`, ignora
+`*.d.tsv` e diretórios ocultos); sem caminho usa `.`. Com `-`, lê a entrada padrão e escreve
+na saída padrão.
+
+```text
+$ tsv fmt --check src
+src/a.tsv
+$ echo $?
+1
+$ tsv fmt src
+src/a.tsv
+$ tsv fmt --check src
+$ echo $?
+0
+```
+
+Sem `--check`, cada arquivo que muda é reescrito e seu caminho é impresso. Com `--check`,
+nada é escrito: os caminhos que mudariam são impressos e o código de saída é `1`. Um arquivo
+com erro de sintaxe imprime o diagnóstico no stderr (`b.tsv:1:9: expected an expression, found ')'`),
+não é tocado e faz o código de saída ser `1`.
+
+As regras estão em `spec/format.md`. Em resumo: indentação de 2 espaços, aspas duplas, um
+espaço em volta de operadores binários, `;` de fim de instrução removido quando a omissão é
+segura, linhas em branco repetidas viram uma, e **as quebras de linha são mantidas como
+estão** (não há largura máxima de linha).
 
 ## Saída e código de retorno
 
