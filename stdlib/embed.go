@@ -8,3 +8,9 @@ import _ "embed"
 //
 //go:embed error.tsv
 var ErrorPrelude string
+
+// ArrayLib is array.tsv: the callback methods of Array<T>, as generic
+// functions instantiated per type by the compiler.
+//
+//go:embed array.tsv
+var ArrayLib string

@@ -161,3 +161,26 @@ func TestFormatErrorPosition(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+// TestFormatTypeAngles: the '<' and '>' of type lists stick to their name,
+// a generic arrow keeps the space after '=', and comparisons keep spaces.
+// The parser reports which angles are type lists; the formatter never guesses.
+func TestFormatTypeAngles(t *testing.T) {
+	src := "function id<T>(x: T): T {\n  return x\n}\n" +
+		"const twice = <T>(x: T): T[] => [x, x]\n" +
+		"const xs: Array<number> = [1]\n" +
+		"const a = 1\nconst b = 2\n" +
+		"console.log(id<boolean>(true), a<b, a  >  b, twice(2))\n"
+	want := "function id<T>(x: T): T {\n  return x\n}\n" +
+		"const twice = <T>(x: T): T[] => [x, x]\n" +
+		"const xs: Array<number> = [1]\n" +
+		"const a = 1\nconst b = 2\n" +
+		"console.log(id<boolean>(true), a < b, a > b, twice(2))\n"
+	got, err := Format(src, "a.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

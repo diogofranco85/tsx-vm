@@ -89,7 +89,7 @@ esgota a memória e derruba a sessão.
 11. Heap + GC mark-and-sweep. *(concluída: `vm/heap.go`, `tsv run --gc-stats --max-memory`)*
 12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop.
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
-11b. Generics por monomorfização.
+11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
 14. Exemplos maiores e revisão final da spec.
 15. `override` obrigatório e regras de herança. *(feito)*
 16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`.

@@ -91,7 +91,8 @@ accessorDef        = ( "get" propertyName "(" ")" ":" type block )
                    | ( "set" propertyName "(" param ")" block ) ;   (* refused: deferred *)
 (* "abstract", "override", "final", "static", the access modifiers, "readonly", "get", "set" and
    "implements" are contextual. A field needs a type or an initializer; an
-   abstract method ends in ";". Type parameters: deferred with generics. *)
+   abstract method ends in ";". A method with type parameters is not
+   virtual and cannot be abstract (spec/types.md section 6). *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;
 
 importDecl         = "import" importClause "from" stringLiteral ";" ;
@@ -185,7 +186,12 @@ assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
    an element access. The parser rejects anything else at the operator's
    position. *)
 
-arrowFunction      = [ "async" ] arrowParams "=>" ( block | assignmentExpr ) ;
+arrowFunction      = [ "async" ] arrowParams "=>" ( block | assignmentExpr )
+                   | genericArrow ;
+genericArrow       = typeParams "(" [ params ] ")" ":" type "=>" ( block | assignmentExpr ) ;
+(* A genericArrow is only valid as the initializer of a top-level
+   `const name = ...` and needs the return type; function types and
+   expressions elsewhere take no type parameters. *)
 arrowParams        = identifier
                    | "(" [ arrowParamList ] ")" [ ":" type ] ;
 arrowParamList     = arrowParam { "," arrowParam } ;
@@ -229,7 +235,7 @@ postfixOp          = "." identifier
                    | "?." "(" [ arguments ] ")"
                    | "?." "[" expression "]"
                    | "[" expression "]"
-                   | [ typeArgs ] "(" [ arguments ] ")" ;      (* typeArgs: [stage 9c] *)
+                   | [ typeArgs ] "(" [ arguments ] ")" ;
 
 
 (* "++" and "--" apply to an lvalue (a variable, a property or an element) of type
@@ -257,7 +263,7 @@ primaryExpr        = literal
                    | functionExpr
                    | "(" expression ")" ;
 
-newExpr            = "new" typeRef [ typeArgs ] "(" [ arguments ] ")" ;   (* typeArgs: [stage 9c] *)
+newExpr            = "new" typeRef [ typeArgs ] "(" [ arguments ] ")" ;
 functionExpr       = [ "async" ] "function" [ identifier ] "(" [ arrowParamList ] ")" ":" type block ;
 (* A function declaration may appear in any block, not only at top level, and
    is hoisted to the start of that block. A function expression keeps the
@@ -278,10 +284,7 @@ propertyName       = identifier | stringLiteral | numberLiteral ;
 (* Not supported yet, each refused with a dedicated diagnostic rather than a
    generic parse error: spread ("..." in arguments, array and object
    literals), rest parameters, destructuring patterns in declarations,
-   parameters and catch, type parameters on functions, arrows, classes,
-   methods, interfaces and aliases, type arguments in calls and "new", and
-   generic type references other than Array<T>. Getters and setters are
-   refused the same way. Optional parameters ("x?: T") are accepted in
+   parameters and catch. Getters and setters are refused the same way. Optional parameters ("x?: T") are accepted in
    constructors only, where an omitted argument is null.
 
    ======================================================================
@@ -304,7 +307,7 @@ typeRef            = identifier [ typeArgs ] ;
 literalType        = stringLiteral | [ "-" ] numberLiteral | "true" | "false" | "null" ;
 tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
 tupleElement       = [ identifier ":" ] type ;          (* optional and rest elements: not yet *)
-functionType       = [ typeParams ] "(" [ typeParamList ] ")" "=>" type ;
+functionType       = "(" [ typeParamList ] ")" "=>" type ;
 (* The return type extends as far as a type can: "() => number | null"
    returns a nullable number; write "(() => number) | null" for a nullable
    function. Function types are invariant (spec/types.md §7). *)

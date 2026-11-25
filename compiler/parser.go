@@ -40,22 +40,66 @@ type parser struct {
 	file string
 	toks []Token
 	i    int
+	// angles records the token indices of every '<' and '>' that delimit
+	// type parameters or type arguments, for the formatter: only the parser
+	// can tell `f<T>(x)` from `a < b > (c)`.
+	angles map[int]bool
+}
+
+// angle consumes a '<' or '>' of a type list and records it.
+func (p *parser) angle(k TokenKind) error {
+	if k == PuncGt && p.at(PuncGe) {
+		// `Box<Box<number>>= x`: the '>' closes the list, the '=' stays.
+		t := &p.toks[p.i]
+		t.Kind, t.Text, t.Str, t.Col = PuncAssign, "=", "=", t.Col+1
+		return nil
+	}
+	if !p.at(k) {
+		_, err := p.expect(k)
+		return err
+	}
+	if p.angles != nil {
+		p.angles[p.i] = true
+	}
+	p.advance()
+	return nil
 }
 
 // Parse builds the AST for a source file. It reports the first syntax error it
 // finds; there is no error recovery in the MVP.
 func Parse(source, file string) (*File, error) {
+	f, _, err := parseWithAngles(source, file)
+	return f, err
+}
+
+// parseWithAngles parses like Parse and also returns the token indices of
+// every type-list '<' and '>', which the formatter needs.
+func parseWithAngles(source, file string) (*File, map[int]bool, error) {
 	toks, err := Tokenize(source, file)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	p := &parser{file: file, toks: toks}
+	p := &parser{file: file, toks: toks, angles: map[int]bool{}}
+	f, err := p.parseFile()
+	return f, p.angles, err
+}
+
+// parseFile parses the whole token stream into a File.
+func (p *parser) parseFile() (*File, error) {
+	toks := p.toks
+	file := p.file
 
 	out := &File{Name: file, UsesErrors: usesErrors(toks)}
 	for !p.at(TokEOF) {
 		switch {
 		case p.at(KwFunction):
 			fn, err := p.funcDecl()
+			if err != nil {
+				return nil, err
+			}
+			out.Funcs = append(out.Funcs, fn)
+		case p.atGenericArrow():
+			fn, err := p.genericArrowDecl()
 			if err != nil {
 				return nil, err
 			}
@@ -79,11 +123,18 @@ func Parse(source, file string) (*File, error) {
 			}
 			out.Enums = append(out.Enums, d)
 		case p.atClass():
+			start := p.i
 			d, err := p.classDecl()
 			if err != nil {
 				return nil, err
 			}
 			out.Classes = append(out.Classes, d)
+			if len(d.TypeParams) > 0 {
+				// A generic class is a template: each instance parses
+				// these tokens again (spec/types.md section 6).
+				d.Toks = p.capture(start)
+				break
+			}
 			// The class stands among the statements where its static fields
 			// are initialized.
 			out.Stmts = append(out.Stmts, &ClassStmt{Decl: d})
@@ -118,8 +169,12 @@ func (p *parser) atAlias() bool {
 func (p *parser) aliasDecl() (*AliasDecl, error) {
 	kw := p.advance()
 	name := p.advance()
+	var params []TypeParam
 	if p.at(PuncLt) {
-		return nil, p.errorAt(p.peek(), "generic type aliases are not supported yet")
+		var err error
+		if params, err = p.typeParams(); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := p.expect(PuncAssign); err != nil {
 		return nil, err
@@ -133,7 +188,7 @@ func (p *parser) aliasDecl() (*AliasDecl, error) {
 	}
 	// A keyword name (`type number = ...`) reaches the checker, which explains
 	// that built-in types cannot be redeclared.
-	return &AliasDecl{Pos: posOf(kw), Name: name.Text, NamePos: posOf(name), Type: ty}, p.endStmt()
+	return &AliasDecl{Pos: posOf(kw), Name: name.Text, NamePos: posOf(name), TypeParams: params, Type: ty}, p.endStmt()
 }
 
 // --- token helpers ---
@@ -205,7 +260,135 @@ func (p *parser) canOmitSemi() bool {
 
 // --- declarations ---
 
-func (p *parser) funcDecl() (*FuncDecl, error) { return p.function(true) }
+func (p *parser) funcDecl() (*FuncDecl, error) {
+	start := p.i
+	fn, err := p.function(true)
+	if err == nil && len(fn.TypeParams) > 0 {
+		fn.Toks = p.capture(start)
+	}
+	return fn, err
+}
+
+// capture copies the tokens from index start to the current one, ending in
+// EOF tokens, so a generic declaration can be parsed again per instance.
+func (p *parser) capture(start int) []Token {
+	toks := append([]Token{}, p.toks[start:p.i]...)
+	last := toks[len(toks)-1]
+	for i := 0; i < 3; i++ {
+		toks = append(toks, Token{Kind: TokEOF, Line: last.Line, Col: last.Col})
+	}
+	return toks
+}
+
+// typeParams parses `<T extends Bound = Default, U>`. A parameter without a
+// default cannot follow one with a default.
+func (p *parser) typeParams() ([]TypeParam, error) {
+	if err := p.angle(PuncLt); err != nil {
+		return nil, err
+	}
+	var out []TypeParam
+	for {
+		name, err := p.expect(TokIdent)
+		if err != nil {
+			return nil, err
+		}
+		tp := TypeParam{Pos: posOf(name), Name: name.Str}
+		for _, prev := range out {
+			if prev.Name == tp.Name {
+				return nil, p.errorAt(name, "duplicate type parameter %s", strQuote(tp.Name))
+			}
+		}
+		if p.accept(KwExtends) {
+			if tp.Extends, err = p.typeAnnotation(); err != nil {
+				return nil, err
+			}
+		}
+		if p.accept(PuncAssign) {
+			if tp.Default, err = p.typeAnnotation(); err != nil {
+				return nil, err
+			}
+		} else if len(out) > 0 && out[len(out)-1].Default != nil {
+			return nil, p.errorAt(name, "a required type parameter cannot follow one with a default")
+		}
+		out = append(out, tp)
+		if !p.accept(PuncComma) {
+			break
+		}
+	}
+	if err := p.angle(PuncGt); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// typeArgList parses `<A, B>` after a name.
+func (p *parser) typeArgList() ([]*TypeNode, error) {
+	if err := p.angle(PuncLt); err != nil {
+		return nil, err
+	}
+	var out []*TypeNode
+	for {
+		t, err := p.typeAnnotation()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+		if !p.accept(PuncComma) {
+			break
+		}
+	}
+	if err := p.angle(PuncGt); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// atGenericArrow recognizes `const name = <`, the only place a generic arrow
+// function may be written.
+func (p *parser) atGenericArrow() bool {
+	return p.at(KwConst) && p.toks[p.i+1].Kind == TokIdent && p.toks[p.i+2].Kind == PuncAssign &&
+		p.toks[p.i+3].Kind == PuncLt
+}
+
+// genericArrowDecl parses `const id = <T>(x: T): T => body` as a generic
+// function named id: with no dynamic `this`, an arrow and a function differ
+// only in spelling.
+func (p *parser) genericArrowDecl() (*FuncDecl, error) {
+	start := p.i
+	kw := p.advance() // 'const'
+	name := p.advance()
+	p.advance() // '='
+	fn := &FuncDecl{Pos: posOf(kw), Name: name.Str, NamePos: posOf(name), Arrow: true}
+	var err error
+	if fn.TypeParams, err = p.typeParams(); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(PuncLParen); err != nil {
+		return nil, err
+	}
+	if fn.Params, err = p.params(true); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(PuncColon); err != nil {
+		return nil, err
+	}
+	if fn.Result, err = p.typeAnnotation(); err != nil {
+		return nil, err
+	}
+	if _, err := p.expect(PuncArrow); err != nil {
+		return nil, err
+	}
+	if p.at(PuncLBrace) {
+		fn.Body, err = p.block()
+	} else {
+		fn.ExprBody, err = p.assignment()
+	}
+	if err != nil {
+		return nil, err
+	}
+	fn.Toks = p.capture(start)
+	return fn, p.endStmt()
+}
 
 // function parses `function name(params): T { ... }`. A declaration needs the
 // name and annotated parameters; an expression may omit both, its parameters
@@ -221,7 +404,11 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 		fn.Name, fn.NamePos = name.Str, posOf(name)
 	}
 	if p.at(PuncLt) {
-		return nil, p.errorAt(p.peek(), "generic functions are not supported yet")
+		tps, err := p.typeParams()
+		if err != nil {
+			return nil, err
+		}
+		fn.TypeParams = tps
 	}
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
@@ -425,19 +612,27 @@ func (p *parser) primaryType() (*TypeNode, error) {
 		}
 		return inner, nil
 	case t.Kind == TokIdent && t.Str == "Array" && p.toks[p.i+1].Kind == PuncLt:
-		p.i += 2
+		p.advance()
+		if err := p.angle(PuncLt); err != nil {
+			return nil, err
+		}
 		elem, err := p.typeAnnotation()
 		if err != nil {
 			return nil, err
 		}
-		if _, err := p.expect(PuncGt); err != nil {
+		if err := p.angle(PuncGt); err != nil {
 			return nil, err
 		}
 		return &TypeNode{Pos: posOf(t), Elem: elem}, nil
 	case t.Kind == PuncLBracket:
 		return p.tupleType()
 	case t.Kind == TokIdent && p.toks[p.i+1].Kind == PuncLt:
-		return nil, p.errorAt(p.toks[p.i+1], "generic types are not supported yet; only 'Array<T>' takes a type argument")
+		p.advance()
+		args, err := p.typeArgList()
+		if err != nil {
+			return nil, err
+		}
+		return &TypeNode{Pos: posOf(t), Name: t.Str, Args: args}, nil
 	case t.Kind == PuncLBrace:
 		props, err := p.typeMembers()
 		if err != nil {
@@ -595,6 +790,10 @@ func (p *parser) statement() (Stmt, error) {
 		fn, err := p.funcDecl()
 		if err != nil {
 			return nil, err
+		}
+		if len(fn.TypeParams) > 0 {
+			return nil, newError(p.file, fn.TypeParams[0].Pos.Line, fn.TypeParams[0].Pos.Col,
+				"a generic function must be declared at top level")
 		}
 		return &FuncStmt{Fn: fn}, nil
 	default:
@@ -1116,15 +1315,20 @@ func (p *parser) call() (Expr, error) {
 				return nil, err
 			}
 			expr = &Index{Pos: posOf(t), Object: expr, Index: idx, Optional: optional}
-		case k == PuncLt && p.atTypeArgs():
-			return nil, p.errorAt(p.peek(), "type arguments are not supported yet; the types are inferred or annotated")
-		case k == PuncLParen:
-			p.advance()
+		case k == PuncLt && p.atTypeArgs(), k == PuncLParen:
+			var targs []*TypeNode
+			if k == PuncLt {
+				var err error
+				if targs, err = p.typeArgList(); err != nil {
+					return nil, err
+				}
+			}
+			p.advance() // '('
 			args, err := p.list(PuncRParen)
 			if err != nil {
 				return nil, err
 			}
-			expr = &Call{Pos: posOf(t), Callee: expr, Args: args, Optional: optional}
+			expr = &Call{Pos: posOf(t), Callee: expr, Args: args, Optional: optional, TypeArgs: targs}
 		case k == PuncPlusPlus || k == PuncMinusMinus:
 			if t.NewlineBefore {
 				return finish(expr), nil
@@ -1140,8 +1344,9 @@ func (p *parser) call() (Expr, error) {
 // atTypeArgs reports `<T, U>(` at the current '<', a call with explicit
 // type arguments. It parses speculatively and always restores the position.
 func (p *parser) atTypeArgs() bool {
-	save := p.i
-	defer func() { p.i = save }()
+	save, angles := p.i, p.angles
+	p.angles = nil // a speculative parse records nothing
+	defer func() { p.i, p.angles = save, angles }()
 	p.advance() // '<'
 	for {
 		if _, err := p.typeAnnotation(); err != nil {
@@ -1213,6 +1418,10 @@ func (p *parser) primary() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(fn.TypeParams) > 0 {
+			return nil, newError(p.file, fn.TypeParams[0].Pos.Line, fn.TypeParams[0].Pos.Col,
+				"a generic function must be declared at top level")
+		}
 		return &FuncLit{Pos: fn.Pos, Fn: fn, SelfName: fn.Name != anonymous}, nil
 	case KwI32, KwI64:
 		// i32(x) and i64(x) are conversions, even though the names are types.
@@ -1233,7 +1442,7 @@ func (p *parser) primary() (Expr, error) {
 	case KwNew:
 		return p.newExpr()
 	case PuncLt:
-		return nil, p.errorAt(t, "generic arrow functions are not supported yet")
+		return nil, p.errorAt(t, "a generic arrow function must be a top-level const with a return type, e.g. 'const id = <T>(x: T): T => x'")
 	case PuncLBrace:
 		return p.objectLit()
 	case PuncLBracket:

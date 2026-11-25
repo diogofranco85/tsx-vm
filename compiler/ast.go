@@ -833,8 +833,19 @@ type TypeNode struct {
 	IsTuple bool
 	Tuple   []*TypeNode
 	Literal Expr
+	// Args are the type arguments of a generic reference: `Box<number>`.
+	Args []*TypeNode
 	// Known is an already resolved type, used by compiler-generated code.
 	Known Type
+}
+
+// TypeParam is one parameter of a generic declaration: `T extends Bound =
+// Default`. Extends and Default are nil when absent.
+type TypeParam struct {
+	Pos     Pos
+	Name    string
+	Extends *TypeNode
+	Default *TypeNode
 }
 
 // PropSig is one member of an object type literal or an interface: a
@@ -883,6 +894,12 @@ func (n *TypeNode) String() string {
 			parts[i] = m.String()
 		}
 		return strings.Join(parts, " | ")
+	case len(n.Args) > 0:
+		parts := make([]string, len(n.Args))
+		for i, a := range n.Args {
+			parts[i] = a.String()
+		}
+		return n.Name + "<" + strings.Join(parts, ", ") + ">"
 	default:
 		return n.Name
 	}
@@ -1008,6 +1025,8 @@ type Call struct {
 	Callee   Expr
 	Args     []Expr
 	Optional bool
+	// TypeArgs are the explicit type arguments of `f<number>(x)`.
+	TypeArgs []*TypeNode
 }
 
 // Member is `object.name`: a property such as `.length`, a namespace member
@@ -1076,6 +1095,8 @@ type NewExpr struct {
 	Class    string
 	ClassPos Pos
 	Args     []Expr
+	// TypeArgs are the explicit type arguments of `new Box<number>(x)`.
+	TypeArgs []*TypeNode
 }
 
 // AsExpr is `e as T`, which narrows a class value to a subclass (a checked
@@ -1351,27 +1372,34 @@ type FuncDecl struct {
 	// Method marks a class method or constructor, whose first parameter is
 	// the receiver `this`.
 	Method bool
+	// TypeParams makes a top-level function or a method generic. Toks are
+	// its tokens: each instantiation parses them again, so every instance
+	// owns its AST (spec/types.md section 6).
+	TypeParams []TypeParam
+	Toks       []Token
 }
 
 func (d *FuncDecl) Position() Pos { return d.Pos }
 
 // AliasDecl is `type Name = T`, allowed at the top level.
 type AliasDecl struct {
-	Pos     Pos
-	Name    string
-	NamePos Pos
-	Type    *TypeNode
+	Pos        Pos
+	Name       string
+	NamePos    Pos
+	TypeParams []TypeParam
+	Type       *TypeNode
 }
 
 func (d *AliasDecl) Position() Pos { return d.Pos }
 
 // InterfaceDecl is `interface Name extends A, B { members }`.
 type InterfaceDecl struct {
-	Pos     Pos
-	Name    string
-	NamePos Pos
-	Extends []*TypeNode
-	Props   []*PropSig
+	Pos        Pos
+	Name       string
+	NamePos    Pos
+	TypeParams []TypeParam
+	Extends    []*TypeNode
+	Props      []*PropSig
 }
 
 func (d *InterfaceDecl) Position() Pos { return d.Pos }
@@ -1405,6 +1433,9 @@ type ClassDecl struct {
 	Implements []*TypeNode
 	Members    []*ClassMember
 	Ctor       *FuncDecl
+	// TypeParams and Toks: see FuncDecl.
+	TypeParams []TypeParam
+	Toks       []Token
 }
 
 func (d *ClassDecl) Position() Pos { return d.Pos }
@@ -1425,6 +1456,8 @@ type ClassMember struct {
 	Type     *TypeNode
 	Value    Expr
 	Fn       *FuncDecl
+	// Toks are the tokens of a generic method, parsed again per instance.
+	Toks []Token
 }
 
 func (m *ClassMember) Position() Pos { return m.Pos }

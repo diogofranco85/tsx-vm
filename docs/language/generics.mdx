@@ -1,0 +1,87 @@
+---
+title: "Generics"
+description: "Funções, classes, interfaces e aliases com parâmetros de tipo, por monomorfização."
+---
+
+Generics são compilados por **monomorfização**: cada combinação distinta de tipos gera seu
+próprio código e sua própria entrada na tabela de funções. `id<number>` e `id<string>` são duas
+funções no bytecode, e o bytecode continua tipado, sem boxing e sem checagem de tipo em runtime.
+Uma declaração genérica que nunca é instanciada não gera código.
+
+## Funções
+
+```ts
+function id<T>(x: T): T {
+  return x
+}
+
+const twice = <T>(x: T): T[] => [x, x]
+
+console.log(id(1), id("a"), id<boolean>(true), twice(2))
+```
+
+```text
+1 a true [ 2, 2 ]
+```
+
+Um arrow genérico precisa ser um `const` de topo com tipo de retorno. Uma função genérica não
+vira valor (`const g = id` é erro): chame-a.
+
+## Classes, interfaces e aliases
+
+```ts
+class Box<T> {
+  constructor(public value: T) {}
+
+  map<U>(f: (v: T) => U): Box<U> {
+    return new Box(f(this.value))
+  }
+}
+
+interface Pair<A, B = A> { first: A; second: B }
+type List<T> = T[]
+
+console.log(new Box(3).map(x => x * 2).value)
+const p: Pair<number> = { first: 1, second: 2 }
+```
+
+```text
+6
+```
+
+## Restrições e padrões
+
+`<T extends Sized>` exige que o argumento seja atribuível a `Sized`, conferido em cada
+instanciação. `<B = A>` dá um padrão; um parâmetro sem padrão não pode vir depois de um com
+padrão.
+
+## Inferência
+
+Os argumentos de tipo vêm, nesta ordem, da lista explícita (`f<number>(1)`), da inferência a
+partir dos argumentos e do padrão. O tipo de retorno nunca guia a inferência. Um arrow sem
+anotação é conferido por último, com os tipos que os outros argumentos já fixaram:
+
+```ts
+function mapAll<T, U>(xs: T[], f: (x: T) => U): U[] { return xs.map(f) }
+mapAll([1, 2, 3], x => `n${x}`)   // T = number, U = string
+```
+
+Quando um parâmetro fica sem tipo:
+
+```text
+cannot infer type argument "T" of "f" from the arguments; write the type arguments explicitly
+```
+
+## Limites e diferenças do TypeScript
+
+- O corpo genérico é conferido **a cada instância**, não uma vez no abstrato: um erro dentro
+  dele aparece no primeiro uso que o provoca.
+- Uma `function` genérica só pode ser declarada no nível superior, não dentro de outra função
+  (`a generic function must be declared at top level`).
+- Classes genéricas não declaram membros `static`.
+- Métodos genéricos não são virtuais, nem abstratos, nem aparecem em interfaces.
+- Instanciação recursiva é erro:
+
+```text
+recursive instantiation of "function f" would expand without end: f<number> -> f<number[]>
+```

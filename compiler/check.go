@@ -201,6 +201,7 @@ type fnState struct {
 type checker struct {
 	file string
 	info *Info
+	generics
 
 	funcs   map[string]*FuncDecl
 	aliases map[string]*AliasDecl
@@ -215,8 +216,6 @@ type checker struct {
 
 	fn    *fnState
 	scope *scope
-	// helpers indexes the synthesized array helpers by name.
-	helpers map[string]int
 
 	// named holds the interface and class types; ifaces and classes their
 	// declarations.
@@ -274,14 +273,15 @@ func Check(f *File) (*Info, error) {
 		aliases:   map[string]*AliasDecl{},
 		resolving: map[string]bool{},
 		globals:   newScope(nil),
-		helpers:   map[string]int{},
-		named:     map[string]Type{},
-		ifaces:    map[string]*InterfaceDecl{},
-		classes:   map[string]*classInfo{},
-		enums:     map[string]*enumInfo{},
-		missing:   map[*symbol]missingInfo{},
+
+		named:   map[string]Type{},
+		ifaces:  map[string]*InterfaceDecl{},
+		classes: map[string]*classInfo{},
+		enums:   map[string]*enumInfo{},
+		missing: map[*symbol]missingInfo{},
 
 		switchMissing: map[*Switch]string{},
+		generics:      newGenerics(),
 	}
 	if err := c.addPrelude(f); err != nil {
 		return nil, err
@@ -304,13 +304,18 @@ func Check(f *File) (*Info, error) {
 		return nil, err
 	}
 	for _, a := range f.Aliases {
+		if len(a.TypeParams) > 0 {
+			continue
+		}
 		if _, err := c.resolveAlias(a); err != nil {
 			return nil, err
 		}
 	}
-	done := map[string]bool{}
 	for _, d := range f.Interfaces {
-		if err := c.resolveInterface(d, done); err != nil {
+		if len(d.TypeParams) > 0 {
+			continue
+		}
+		if err := c.resolveInterface(d, c.ifaceDone); err != nil {
 			return nil, err
 		}
 	}
@@ -328,6 +333,14 @@ func Check(f *File) (*Info, error) {
 			return nil, c.errAt(fn.NamePos, "function %q is already declared at line %d",
 				fn.Name, prev.NamePos.Line)
 		}
+		if len(fn.TypeParams) > 0 {
+			if err := c.checkParamNames(fn); err != nil {
+				return nil, err
+			}
+			c.gfuncs[fn.Name] = &gfunc{decl: fn, file: f.Name}
+			c.funcs[fn.Name] = fn
+			continue
+		}
 		if err := c.checkParamNames(fn); err != nil {
 			return nil, err
 		}
@@ -342,17 +355,23 @@ func Check(f *File) (*Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.classPhase = true
 	for _, k := range ordered {
-		if err := c.buildClass(k); err != nil {
+		if err := c.ensureBuilt(k); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.drainPending(); err != nil {
+		return nil, err
 	}
 	for _, k := range ordered {
 		if err := c.checkImplements(k); err != nil {
 			return nil, err
 		}
 	}
-	c.info.Classes = ordered
+	if err := c.checkTemplates(); err != nil {
+		return nil, err
+	}
 	c.info.Named = c.named
 
 	// Pass 2: the module body first, so its declarations exist as globals
@@ -364,6 +383,9 @@ func Check(f *File) (*Info, error) {
 	// function, which may run at any point of the module's execution.
 	c.globals.narrowed = map[*symbol]Type{}
 	for _, fn := range f.Funcs {
+		if len(fn.TypeParams) > 0 {
+			continue
+		}
 		if err := c.checkFunc(fn); err != nil {
 			return nil, err
 		}
@@ -373,6 +395,10 @@ func Check(f *File) (*Info, error) {
 			return nil, err
 		}
 	}
+	if err := c.drain(); err != nil {
+		return nil, err
+	}
+	c.info.Classes = append(ordered, c.instClasses...)
 	return c.info, nil
 }
 
@@ -390,7 +416,11 @@ func (c *checker) collectAssignments(f *File) {
 	c.userMethods = map[string]bool{}
 	nodes := []Node{&Block{Stmts: f.Stmts}}
 	for _, fn := range f.Funcs {
-		nodes = append(nodes, fn.Body)
+		if fn.ExprBody != nil {
+			nodes = append(nodes, fn.ExprBody)
+		} else {
+			nodes = append(nodes, fn.Body)
+		}
 	}
 	for _, d := range f.Interfaces {
 		for _, p := range d.Props {
@@ -497,6 +527,15 @@ func (c *checker) resolveFunc(n *TypeNode) (Type, error) {
 }
 
 func (c *checker) resolveName(tn *TypeNode) (Type, error) {
+	if t, ok := c.tenv[tn.Name]; ok && len(tn.Args) == 0 {
+		return t, nil
+	}
+	if len(tn.Args) > 0 || c.isGenericName(tn.Name) {
+		if params := c.typeParamsOf(tn.Name); len(tn.Args) == 0 && !allDefaults(params) {
+			return TypeInvalid, c.errAt(tn.Pos, "generic type %q needs type arguments, e.g. '%s<%s>'", tn.Name, tn.Name, params[0].Name)
+		}
+		return c.resolveGeneric(tn)
+	}
 	if t, ok := builtinTypes[tn.Name]; ok {
 		return t, nil
 	}
@@ -1425,6 +1464,9 @@ func (c *checker) ident(x *Ident) (Type, error) {
 	if _, isClass := c.classes[x.Name]; isClass {
 		return TypeInvalid, c.errAt(x.Pos, "class %q cannot be used as a value; create an instance with 'new'", x.Name)
 	}
+	if _, isGeneric := c.gfuncs[x.Name]; isGeneric {
+		return TypeInvalid, c.errAt(x.Pos, "generic function %q cannot be used as a value; call it, e.g. '%s<number>(...)'", x.Name, x.Name)
+	}
 	if fn, isFunc := c.funcs[x.Name]; isFunc {
 		idx := c.info.FuncOf[fn]
 		sig := c.info.Sigs[idx]
@@ -1951,6 +1993,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 		}
 		return c.libCall(call, name, f, nil, self)
 	}
+	if g, isGeneric := c.gfuncs[name]; isGeneric {
+		return c.genericCall(call, g)
+	}
 	fn, ok := c.funcs[name]
 	if !ok {
 		if f, isLib := globalFuncs[name]; isLib {
@@ -2433,6 +2478,11 @@ func (c *checker) callValue(call *Call, t Type) (Type, error) {
 		name = callee.Name
 	}
 	params := t.Params()
+	if c.fn.decl.Synthetic && len(call.Args) > len(params) {
+		// The standard library passes a callback every argument its method
+		// has; the callback takes a prefix of them (spec/types.md section 6).
+		call.Args = call.Args[:len(params)]
+	}
 	if len(call.Args) != len(params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", name, len(params), len(call.Args))
 	}

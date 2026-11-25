@@ -26,7 +26,25 @@ type classInfo struct {
 	ctorSig  Signature
 	// ctorOptional counts the constructor's trailing optional parameters.
 	ctorOptional int
+	// impls are the interfaces the class implements, resolved.
+	impls []Type
+	// A generic class instance carries the binding of its type parameters
+	// (tenv), the instantiation that made it (inst) and its generic methods,
+	// which are instantiated on use (gmethods). state tracks the layout.
+	tenv     map[string]Type
+	inst     *inst
+	gmethods map[string]*ClassMember
+	gstatics map[string]*ClassMember
+	state    classState
 }
+
+type classState int
+
+const (
+	classNew classState = iota
+	classBuilding
+	classBuilt
+)
 
 type fieldInfo struct {
 	name     string
@@ -174,6 +192,10 @@ func (c *checker) declareTypes(f *File) error {
 		if err := claim(d.Name, d.NamePos); err != nil {
 			return err
 		}
+		if len(d.TypeParams) > 0 {
+			c.gifaces[d.Name] = d
+			continue
+		}
 		c.named[d.Name] = newObjectType(typeObject, &objInfo{name: d.Name})
 		c.ifaces[d.Name] = d
 	}
@@ -184,7 +206,12 @@ func (c *checker) declareTypes(f *File) error {
 		if isGlobalName(d.Name) {
 			return c.errAt(d.NamePos, "cannot redeclare the builtin %q", d.Name)
 		}
-		k := &classInfo{decl: d, name: d.Name, smethods: map[string]*FuncDecl{}}
+		if len(d.TypeParams) > 0 {
+			c.gclasses[d.Name] = d
+			continue
+		}
+		k := &classInfo{decl: d, name: d.Name, smethods: map[string]*FuncDecl{},
+			gmethods: map[string]*ClassMember{}, gstatics: map[string]*ClassMember{}}
 		k.typ = newObjectType(typeClass, &objInfo{name: d.Name, class: k})
 		c.named[d.Name] = k.typ
 		c.classes[d.Name] = k
@@ -249,23 +276,9 @@ func (c *checker) resolveInterface(d *InterfaceDecl, done map[string]bool) error
 	}
 	c.resolving[d.Name] = true
 	defer delete(c.resolving, d.Name)
-	var inherited []member
-	for _, e := range d.Extends {
-		base, ok := c.ifaces[e.Name]
-		if !ok {
-			return c.errAt(e.Pos, "an interface can only extend an interface; %q is not one", e.Name)
-		}
-		if err := c.resolveInterface(base, done); err != nil {
-			return err
-		}
-		for _, m := range c.named[base.Name].obj().members {
-			for _, prev := range inherited {
-				if prev.Name == m.Name && !equivalent(prev.Type, m.Type) {
-					return c.errAt(e.Pos, "member %q has different types in the base interfaces of %q", m.Name, d.Name)
-				}
-			}
-			inherited = append(inherited, m)
-		}
+	inherited, err := c.baseMembers(d.Name, d.Extends)
+	if err != nil {
+		return err
 	}
 	ms, err := c.members(d.Props, inherited)
 	if err != nil {
@@ -279,11 +292,18 @@ func (c *checker) resolveInterface(d *InterfaceDecl, done map[string]bool) error
 // orderClasses links each class to its base and returns them bases first.
 func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
 	for _, d := range f.Classes {
-		if d.Extends == nil {
+		if d.Extends == nil || len(d.TypeParams) > 0 {
 			continue
 		}
 		k := c.classes[d.Name]
 		base, ok := c.classes[d.Extends.Name]
+		if c.isGenericName(d.Extends.Name) || len(d.Extends.Args) > 0 {
+			bt, err := c.resolve(d.Extends)
+			if err != nil {
+				return nil, err
+			}
+			base, ok = bt.obj().class, bt.IsClass()
+		}
 		if !ok {
 			return nil, c.errAt(d.Extends.Pos, "a class can only extend a class; %q is not one", d.Extends.Name)
 		}
@@ -304,7 +324,7 @@ func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
 			return nil
 		}
 		state[k] = 1
-		if k.base != nil {
+		if k.base != nil && k.base.inst == nil {
 			if err := visit(k.base); err != nil {
 				return err
 			}
@@ -314,6 +334,9 @@ func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
 		return nil
 	}
 	for _, d := range f.Classes {
+		if len(d.TypeParams) > 0 {
+			continue
+		}
 		if err := visit(c.classes[d.Name]); err != nil {
 			return nil, err
 		}
@@ -478,6 +501,26 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 	}
 	if m.Name == "constructor" {
 		return c.errAt(m.NamePos, "'constructor' cannot be a method name")
+	}
+	if len(fn.TypeParams) > 0 {
+		if prev := k.method(m.Name); prev != nil {
+			return c.errAt(m.NamePos, "a generic method cannot override a method of %q", prev.owner.name)
+		}
+		if owner, _ := k.genericMethod(m.Name, m.Static); owner != nil {
+			return c.errAt(m.NamePos, "a generic method cannot override the generic method of %q", owner.name)
+		}
+		if m.Override {
+			return c.errAt(m.NamePos, "method %q is marked 'override' but base class has no such method", m.Name)
+		}
+		if m.Static {
+			k.gstatics[m.Name] = m
+		} else {
+			k.gmethods[m.Name] = m
+		}
+		return nil
+	}
+	if owner, _ := k.genericMethod(m.Name, m.Static); owner != nil {
+		return c.errAt(m.NamePos, "method %q cannot override the generic method of %q", m.Name, owner.name)
 	}
 	sig, err := c.methodSig(fn)
 	if err != nil {
@@ -678,6 +721,13 @@ func isSuperCall(s Stmt) bool {
 func (c *checker) checkImplements(k *classInfo) error {
 	for _, i := range k.decl.Implements {
 		t, ok := c.named[i.Name]
+		if _, generic := c.gifaces[i.Name]; generic || len(i.Args) > 0 {
+			var err error
+			if t, err = c.resolve(i); err != nil {
+				return err
+			}
+			ok = t.IsObject() && t.obj().name != ""
+		}
 		if !ok || !t.IsObject() {
 			return c.errAt(i.Pos, "a class can only implement an interface; %q is not one", i.Name)
 		}
@@ -704,7 +754,7 @@ func (c *checker) checkClassBodies(k *classInfo) error {
 	}
 	c.ctorOf = nil
 	for _, m := range k.decl.Members {
-		if m.Fn == nil || m.Fn.Body == nil {
+		if m.Fn == nil || m.Fn.Body == nil || len(m.Fn.TypeParams) > 0 {
 			continue
 		}
 		c.inStatic = m.Static
@@ -770,9 +820,17 @@ func (c *checker) thisExpr(x *ThisExpr) (Type, error) {
 
 // newExpr checks `new C(args)`.
 func (c *checker) newExpr(x *NewExpr) (Type, error) {
+	var types []Type
 	k, ok := c.classes[x.Class]
-	if !ok {
+	if d, generic := c.gclasses[x.Class]; generic {
+		var err error
+		if k, types, err = c.newGeneric(x, d); err != nil {
+			return TypeInvalid, err
+		}
+	} else if !ok {
 		return TypeInvalid, c.errAt(x.ClassPos, "%q is not a class", x.Class)
+	} else if len(x.TypeArgs) > 0 {
+		return TypeInvalid, c.errAt(x.ClassPos, "class %q is not generic", x.Class)
 	}
 	if k.decl.Abstract {
 		return TypeInvalid, c.errAt(x.Pos, "cannot create an instance of the abstract class %q", k.name)
@@ -783,10 +841,8 @@ func (c *checker) newExpr(x *NewExpr) (Type, error) {
 		return TypeInvalid, err
 	}
 	x.Args = args
-	for i, arg := range x.Args {
-		if err := c.argument(arg, params[i], i, k.name); err != nil {
-			return TypeInvalid, err
-		}
+	if err := c.checkArgs(x.Args, params, types, k.name); err != nil {
+		return TypeInvalid, err
 	}
 	c.info.Access[x] = &Access{Kind: AccDirect, Type: k.typ, Func: c.info.FuncOf[k.ctor]}
 	c.invalidateCalls()
@@ -994,6 +1050,9 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 	case t.IsClass():
 		k := t.obj().class
 		mi := k.method(m.Name)
+		if owner, gm := k.genericMethod(m.Name, false); gm != nil {
+			return c.genericMethodCall(call, m, t, owner, gm)
+		}
 		if mi == nil {
 			return c.propertyCall(call, m, t)
 		}
@@ -1071,6 +1130,9 @@ func (c *checker) propertyCall(call *Call, m *Member, t Type) (Type, error) {
 
 // staticCall checks `C.m(args)`.
 func (c *checker) staticCall(call *Call, m *Member, k *classInfo) (Type, error) {
+	if owner, gm := k.genericMethod(m.Name, true); gm != nil {
+		return c.genericMethodCall(call, m, k.typ, owner, gm)
+	}
 	fn, ok := k.smethods[m.Name]
 	if !ok {
 		if k.static(m.Name) != nil {
@@ -1238,7 +1300,7 @@ func (c *checker) instanceOf(b *Binary) (Type, error) {
 	}
 	k, ok := c.classOf(b.Right)
 	if !ok {
-		return TypeInvalid, c.errAt(b.Right.Position(), "the right side of 'instanceof' must be a class name")
+		return TypeInvalid, c.errAt(b.Right.Position(), "the right side of 'instanceof' must be a non-generic class name")
 	}
 	objectPart := false
 	for _, p := range t.parts() {

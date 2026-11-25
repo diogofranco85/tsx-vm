@@ -592,6 +592,18 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+func TestRunGenerics(t *testing.T) {
+	want := `1 a true [ 2, 2 ]
+6 s
+2 1 null
+3 [ 'a', 'b' ] 3 4
+[ 'n1', 'n2', 'n3' ]
+`
+	if got := runOK(t, "run", "examples/generics.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEveryExampleRuns(t *testing.T) {
 	// A new example in examples/ is covered automatically.
 	entries, err := os.ReadDir("../examples")

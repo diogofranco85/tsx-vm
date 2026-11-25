@@ -205,7 +205,7 @@ Num tipo que nunca é `null`, `?.` é erro:
   erro (`'typeof' is only allowed in a comparison such as 'typeof x === "string"'; types are
   static`). Veja [Unions](/language/unions#narrowing-com-typeof).
 - `x instanceof C` testa a cadeia de classes e faz narrowing; o lado direito precisa ser o
-  nome de uma classe (`the right side of 'instanceof' must be a class name`).
+  nome de uma classe (`the right side of 'instanceof' must be a non-generic class name`).
 - `x as C` é um downcast checado para uma subclasse, que para o programa se o objeto for de
   outra classe. Não serve para converter nem para escolher um membro de union primitiva.
   Veja [Objetos e classes](/language/classes#instanceof-e-as).

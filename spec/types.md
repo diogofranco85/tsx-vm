@@ -355,12 +355,74 @@ always sees the whole program.
 
 - Instantiation is driven by call sites and by type annotations; a generic that
   is never instantiated emits no code.
-- Constraints (`<T extends Shape>`) are checked once against the constraint,
-  then once per instantiation.
+- Constraints (`<T extends Shape>`) are checked against each instantiation: a
+  type argument must be assignable to its constraint, or the instantiation is
+  an error at the use that asked for it.
 - Recursive instantiation (`f<T>` calling `f<T[]>`) is a compile error with the
   cycle printed, rather than an infinite expansion.
-- Monomorphization keys on the *representation*, so instantiations that
-  compile identically are shared.
+- Monomorphization keys on the *types*: the same type arguments are one
+  instance, wherever they are written.
+
+**What can be generic** (*stage 11b*).
+
+| Declaration | Form | Instance name |
+|---|---|---|
+| function (top level only) | `function id<T>(x: T): T` | `id<number>` |
+| top-level arrow | `const id = <T>(x: T): T => x` | `id<number>` |
+| class | `class Box<T> { ... }` | `Box<number>` |
+| interface | `interface Pair<A, B> { ... }` | `Pair<string, number>` |
+| type alias | `type List<T> = T[]` | (the alias is expanded) |
+| method | `map<U>(f: (v: T) => U): Box<U>` | `Box<number>.map<string>` |
+
+A type parameter list is `<T extends Bound = Default, U>`: the bound is
+optional, a default is optional, and a parameter without a default cannot
+follow one with a default.
+
+**Type arguments.** A type reference writes them (`Box<number>`), a call
+writes them before the parentheses (`id<number>(1)`, `new Box<number>(1)`).
+Omitted arguments come from, in order: explicit arguments (a prefix of the
+list), inference, then the parameter's default. A generic type written
+without any arguments needs every parameter to have a default.
+
+**Inference.** For a call, an argument's type is matched against its
+parameter's written type: `T` takes the argument's type (widened, so a
+literal gives its base), `T[]` takes the element type of an array, a function
+type matches its parameters and result, an object type matches member by
+member, and `Box<T>` matches an argument that is an instance of `Box`. An
+arrow function with unannotated parameters is checked last, with the
+parameter types the arguments already fixed (*contextual typing*, §5); its
+result type then fixes the rest (`map<T, U>(xs: T[], f: (x: T) => U)`).
+`new Box(1)` infers the class's parameters the same way from the constructor
+arguments. The return type never drives inference. When a parameter is left
+without a type the call is an error asking for explicit arguments.
+
+**Limits.**
+
+- A generic body is checked at each instantiation, with the type parameters
+  bound to the concrete types, not once in the abstract: an error inside a
+  generic reports where the body is written, at the first instantiation that
+  triggers it, and a generic that is never instantiated is not checked past
+  its syntax.
+- A generic function cannot be used as a value (`const f = id`); call it.
+- A generic arrow must be a top-level `const` with a return type, and a generic
+  `function` must be declared at top level, not inside another function
+  (`a generic function must be declared at top level`).
+- A generic method is not virtual: it cannot be `abstract`, appear in an
+  interface or object type, or be overridden. A generic class cannot declare
+  `static` members (there is no one class to name: `Box.make` would not say
+  which `Box`); a generic `static` method of a plain class is fine.
+- `instanceof` needs a non-generic class.
+- Function types do not take type parameters.
+
+**Callback array methods.** `map`, `filter`, `reduce`, `sort` and the others
+are written in TSX-VM in `stdlib/array.tsv` as generic functions
+(`Array$map<T, U, F>(...)`, F being the callback type) and instantiated per element type and callback type
+like any generic. Two rules exist only for that code. A parameter of function
+type may be matched by a callback taking fewer parameters (a prefix, as in JS:
+`xs.map(x => ...)`); the instance's parameter then has the callback's own
+type and, since a call in that code passes every argument the method has, a
+call through such a value drops the arguments the callback does not take. The
+instance is named `<Array.map:(number) => number>` and has no line table.
 
 ## 7. Functions and closures
 
@@ -609,7 +671,7 @@ Checked statically:
 | overloading | complicates inference and dispatch | unions, distinct names |
 | getters and setters | deferred: the type table has no accessor slots yet | methods |
 | spread, rest, destructuring | deferred: not supported yet, with a dedicated diagnostic | index and loop explicitly |
-| generics and type arguments | deferred to monomorphization (§6); diagnosed as not supported yet | concrete types, the callback array methods |
+| generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |
 | decorators | needs runtime metadata | plain functions |

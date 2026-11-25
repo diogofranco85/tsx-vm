@@ -134,35 +134,21 @@ never written into the repository.
 - Stage 11. Strings stay Go strings. Reason: immutable, no identity, nothing
   for the collector to trace; the decision text says "strings that live on
   the heap", and none need a handle yet.
+- Stage 11b, generic arrows: only `const name = <T>(x: T): R => ...` at top
+  level, with a return type, as a generic function named `name`. Closest to
+  TS; a generic arrow as a value would need a generic function value.
+- Stage 11b, `static` members of a generic class: refused. `Box.make` does
+  not say which `Box`; TS allows it but the static side has no type
+  parameters there either.
+- Stage 11b, generic methods: instantiated per use, not virtual; cannot be
+  abstract, static-overriding or in interfaces. A virtual table slot per
+  instantiation is not knowable at class layout.
+- Stage 11b, generic bodies are checked per instance, not once abstractly
+  (`ponytail` in compiler/generics.go).
+- Stage 11b, library callbacks: inside `stdlib/array.tsv` a call through a
+  function value may pass more arguments than the value takes; the extras
+  are dropped. This is how `xs.map(x => ...)` keeps JS semantics.
 
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*
-
-- Stage 11b (Generics): the verification command failed. The owner's
-  `examples/error.tsv` still has the syntax error `error.tsv:22:33: expected an
-  expression, found ')'` (`console.log(e instanceof)`), which breaks the example
-  tests in `./compiler` and `./cli` and stops `./tsv.sh examples`. The work is
-  in `git stash`, named "stage 11b failed". It sits on top of the stage 11
-  stash.
-
-### Stage 15
-
-| Question | Decision | Reason |
-|---|---|---|
-| A field initializer calling `this.m()` | already refused by definite assignment ("'this' cannot be used before field ... is assigned"); the new override-in-initializer rule only fires in the constructor body | initializers are checked inside the constructor, so the older, stricter rule wins |
-| `override` on a method that overrides a `private` base method | error: "cannot override the private method" | a private method is not part of the subclass's view (TS also refuses the clash) |
-| `final` on an `abstract` method | parse error | contradictory |
-| Existing `Error` subclasses in stdlib | unchanged (they override nothing) | n/a |
-| 15 | Duplicate modifier; `abstract` with `final` on a class | duplicate modifier is "'X' modifier already seen"; `abstract final class` is an error | same as TS; a class both abstract and final could never be used. The constructor rule also covers arrows written in the constructor |
-
-### Stage 23
-
-| Question | Decision | Reason |
-|---|---|---|
-| Line width and wrapping | none: line breaks are kept as written; the formatter only fixes whitespace | "no options" rules out a width, and a token-based formatter cannot lose code or comments; a pretty-printer that re-flows lines can be added later without changing the other rules |
-| Semicolons | removed at the end of statements (the style of the owner's examples `collections.tsv` and `classes.tsv`), kept where dropping them would change the parse | TS's own default is to keep them, but the project examples are mostly without |
-| Quotes | double quotes always | one canonical form; the stdlib and most examples use them |
-| Indentation | 2 spaces | the examples and `stdlib/error.tsv` use 2 |
-| Trailing commas | kept as written | the parser rejects them in argument and array lists, so adding or removing them is not a pure whitespace change |
-| Which files `tsv fmt` visits | `*.tsv` except `*.d.tsv` (native declarations are not ordinary source) | `.d.tsv` files use syntax the program parser does not accept |

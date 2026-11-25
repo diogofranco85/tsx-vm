@@ -84,9 +84,11 @@ Erros novos da etapa 10:
 | `const [a, b] = [1, 2]` | `destructuring is not supported yet; declare each variable on its own` |
 | `function f({ x }: P)` | `destructuring is not supported yet; take the value as one parameter` |
 | `catch ({ message })` | `destructuring is not supported yet; bind the error to a name` |
-| `function id<T>(x: T): T` | `generic functions are not supported yet` |
-| `class A<T>`, `type B<T> = T[]` | `generic classes are not supported yet`, `generic type aliases are not supported yet` |
-| `new Array<number>(3)` | `type arguments are not supported yet; the types are inferred or annotated` |
+| `function f<T>(): T[] { return [] }` e `f()` | `cannot infer type argument "T" of "f" from the arguments; write the type arguments explicitly` |
+| `class A<T extends number>` e `A<string>` | `type string does not satisfy the constraint number of type parameter "T" in class "A"` |
+| `const g = id` com `id` genérica | `generic function "id" cannot be used as a value; call it, e.g. 'id<number>(...)'` |
+| `f<T>` chamando `f<T[]>` | `recursive instantiation of "function f" would expand without end: f<number> -> f<number[]>` |
+| `class A<T> { static n = 1 }` | `a generic class cannot declare static members; declare them outside the class` |
 | `function f(x?: number)` | `optional parameters are not supported yet outside constructors; use 'T \| null'` |
 
 ## Erros de execução

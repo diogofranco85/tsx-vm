@@ -5,99 +5,40 @@ import (
 	"strings"
 )
 
-// Array methods that take a callback compile to a call of a helper function
-// synthesized in bytecode, one per method, callback type and arity, shared by
-// every call site with that shape. A native cannot run them: it would have to
-// call back into the interpreter, which must stay non-recursive. A helper
-// rather than an inline loop at each call site keeps call sites small, gives
-// sort one merge sort per element type, and shows up as its own frame in a
-// stack trace.
-//
-// ponytail: the helpers are TSX-VM source templates instantiated per type by
-// text substitution. Once generics exist they move to stdlib/*.tsv as
-// ordinary generic functions, and this file goes away.
+// Array methods that take a callback compile to a call of a generic function
+// of stdlib/array.tsv, written in TSX-VM and instantiated per element type
+// and callback type, shared by every call site with that shape. A native
+// cannot run them: it would have to call back into the interpreter, which
+// must stay non-recursive. The instance shows up as its own frame in a
+// stack trace, named `<Array.method:callback type>`.
 
 // callbackMethods lists, per method, the parameters its callback may take
-// and the helper's body. In a body, T is the element type, U the callback's
-// result (map) or its element (flatMap), A the accumulator, F the callback
-// type and ARGS the callback's arguments, cut to the callback's arity.
+// and the type the callback returns.
 var callbackMethods = map[string]cbMethod{
-	"forEach": {args: "v, i, xs", result: "void", body: `
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; f(ARGS) }`},
-	"map": {args: "v, i, xs", result: "U[]", body: `
-		const out: U[] = []
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; out.push(f(ARGS)) }
-		return out`},
-	"flatMap": {args: "v, i, xs", result: "U[]", body: `
-		const out: U[] = []
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; for (const y of f(ARGS)) { out.push(y) } }
-		return out`},
-	"filter": {args: "v, i, xs", result: "T[]", body: `
-		const out: T[] = []
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(ARGS)) { out.push(v) } }
-		return out`},
-	"find": {args: "v, i, xs", result: "T | null", body: `
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(ARGS)) { return v } }
-		return null`},
-	"findIndex": {args: "v, i, xs", result: "number", body: `
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(ARGS)) { return i } }
-		return -1`},
-	"findLast": {args: "v, i, xs", result: "T | null", body: `
-		for (let i = n - 1; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; if (f(ARGS)) { return v } } }
-		return null`},
-	"findLastIndex": {args: "v, i, xs", result: "number", body: `
-		for (let i = n - 1; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; if (f(ARGS)) { return i } } }
-		return -1`},
-	"some": {args: "v, i, xs", result: "boolean", body: `
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(ARGS)) { return true } }
-		return false`},
-	"every": {args: "v, i, xs", result: "boolean", body: `
-		for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (!f(ARGS)) { return false } }
-		return true`},
-	"reduce": {args: "acc, v, i, xs", result: "A", seeded: true, body: `
-		let acc: A = SEED
-		for (let i = START; i < n && i < xs.length; i++) { const v = xs[i]; acc = f(ARGS) }
-		return acc`},
-	"reduceRight": {args: "acc, v, i, xs", result: "A", seeded: true, body: `
-		let acc: A = SEED
-		for (let i = START; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; acc = f(ARGS) } }
-		return acc`},
-	// A bottom-up merge sort: stable and O(n log n). The left run wins
-	// unless the comparator says it is strictly greater, so equal keys keep
-	// their order and a NaN result counts as equal, as in JavaScript.
-	"sort": {args: "a, b", result: "T[]", body: `
-		if (n < 2) { return xs }
-		let src: T[] = xs.slice()
-		let dst: T[] = xs.slice()
-		for (let width = 1; width < n; width *= 2) {
-			for (let lo = 0; lo < n; lo += 2 * width) {
-				const mid = Math.min(lo + width, n)
-				const hi = Math.min(lo + 2 * width, n)
-				let i = lo
-				let j = mid
-				for (let k = lo; k < hi; k++) {
-					let left = i < mid
-					if (left && j < hi) { const a = src[i]; const b = src[j]; left = !(f(ARGS) > 0) }
-					if (left) { dst[k] = src[i]; i++ } else { dst[k] = src[j]; j++ }
-				}
-			}
-			const t = src
-			src = dst
-			dst = t
-		}
-		for (let k = 0; k < n; k++) { xs[k] = src[k] }
-		return xs`},
+	"forEach":       {args: "v, i, xs", result: "void"},
+	"map":           {args: "v, i, xs", result: "U[]"},
+	"flatMap":       {args: "v, i, xs", result: "U[]"},
+	"filter":        {args: "v, i, xs", result: "T[]"},
+	"find":          {args: "v, i, xs", result: "T | null"},
+	"findIndex":     {args: "v, i, xs", result: "number"},
+	"findLast":      {args: "v, i, xs", result: "T | null"},
+	"findLastIndex": {args: "v, i, xs", result: "number"},
+	"some":          {args: "v, i, xs", result: "boolean"},
+	"every":         {args: "v, i, xs", result: "boolean"},
+	"reduce":        {args: "acc, v, i, xs", result: "A", seeded: true},
+	"reduceRight":   {args: "acc, v, i, xs", result: "A", seeded: true},
+	"sort":          {args: "a, b", result: "T[]"},
 }
 
 type cbMethod struct {
 	args   string // the callback's parameters, in order
-	result string // the helper's result type
-	body   string
-	seeded bool // reduce: an optional initial value follows the callback
+	result string // the callback's result type, in the shorthand above
+	seeded bool   // reduce: an optional initial value follows the callback
 }
 
-// helperNatives are callable by bare name from a helper only: they pick
-// reduce's seed when no initial value is given, trapping on an empty array.
+// helperNatives are callable by bare name from the standard library only:
+// they pick reduce's seed when no initial value is given, trapping on an
+// empty array.
 var helperNatives = map[string]libFunc{
 	"reduceFirst": fn("Array.reduce", typeElem, typeSelf),
 	"reduceLast":  fn("Array.reduceRight", typeElem, typeSelf),
@@ -169,7 +110,7 @@ func (c *checker) callbackMethod(call *Call, m *Member, self Type, cb cbMethod) 
 			"the callback of %q must return %s, found %s", name, want, got)
 	}
 
-	idx, err := c.helper(name, cb, self, fnType, acc, seeded)
+	idx, err := c.helper(name, cb, self, fnType, acc, seeded, call.Pos)
 	if err != nil {
 		return TypeInvalid, err
 	}
@@ -226,109 +167,35 @@ func sameTypes(a, b []Type) bool {
 	return true
 }
 
-// helper returns the function table index of the helper for this shape,
-// synthesizing and checking it on first use.
-func (c *checker) helper(method string, cb cbMethod, self, fnType, acc Type, seeded bool) (int, error) {
+// helper returns the function table index of the instance of the library
+// function for this shape, instantiating it on first use.
+func (c *checker) helper(method string, cb cbMethod, self, fnType, acc Type, seeded bool, at Pos) (int, error) {
+	lib := method
+	var targs []Type
+	elem := self.Elem()
+	switch {
+	case method == "map" || method == "flatMap":
+		u := fnType.Result()
+		if method == "flatMap" {
+			u = u.Elem()
+		}
+		targs = []Type{elem, u, fnType}
+	case cb.seeded && seeded:
+		targs = []Type{elem, acc, fnType}
+	case cb.seeded:
+		lib += "NoSeed"
+		targs = []Type{elem, fnType}
+	default:
+		targs = []Type{elem, fnType}
+	}
+	g, err := c.stdFunc(lib)
+	if err != nil || g == nil {
+		return 0, fmt.Errorf("internal error: no library function %q: %v", lib, err)
+	}
 	name := fmt.Sprintf("<Array.%s:%s>", method, fnType)
 	if seeded {
 		name = fmt.Sprintf("<Array.%s:%s, %s>", method, fnType, acc)
 	}
-	if idx, ok := c.helpers[name]; ok {
-		return idx, nil
-	}
-	args := strings.Split(cb.args, ", ")[:len(fnType.Params())]
-	body := strings.ReplaceAll(cb.body, "ARGS", strings.Join(args, ", "))
-	params := "xs: T[], f: F"
-	if seeded {
-		params += ", init: A"
-		body = strings.NewReplacer("SEED", "init", "START", startIndex(method, true)).Replace(body)
-	} else {
-		seed := map[string]string{"reduce": "reduceFirst(xs)", "reduceRight": "reduceLast(xs)"}[method]
-		body = strings.NewReplacer("SEED", seed, "START", startIndex(method, false)).Replace(body)
-	}
-	src := fmt.Sprintf("function h(%s): %s {\nconst n = xs.length\n%s\n}", params, cb.result, body)
-	f, err := Parse(src, name)
-	if err != nil {
-		return 0, fmt.Errorf("internal error: helper %s: %w", name, err)
-	}
-	fn := f.Funcs[0]
-	fn.Name, fn.Synthetic = name, true
-	u := TypeInvalid
-	if fnType.Result().IsArray() {
-		u = fnType.Result().Elem()
-	}
-	if method == "map" {
-		u = fnType.Result()
-	}
-	bind := map[string]Type{"T": self.Elem(), "U": u, "A": acc, "F": fnType}
-	walkTypes(fn, func(n *TypeNode) {
-		if t, ok := bind[n.Name]; ok {
-			n.Known = t
-		}
-	})
-	sig, err := c.signature(fn)
-	if err != nil {
-		return 0, err
-	}
-	idx := c.register(fn, sig)
-	c.helpers[name] = idx
-
-	outerFn, outerScope := c.fn, c.scope
-	defer func() { c.fn, c.scope = outerFn, outerScope }()
-	// A fresh scope with no parent: nothing the user declares is visible,
-	// so a user variable called Math cannot change the helper.
-	c.fn = &fnState{decl: fn, result: sig.Result, upIndex: map[*symbol]int{}, hint: TypeInvalid}
-	c.scope = newScope(nil)
-	c.scope.fn = c.fn
-	if err := c.body(fn, sig); err != nil {
-		return 0, fmt.Errorf("internal error: helper %s: %w", name, err)
-	}
-	return idx, nil
-}
-
-// startIndex is where reduce's loop starts: after the seed element unless
-// an initial value was given.
-func startIndex(method string, seeded bool) string {
-	switch {
-	case method == "reduce" && seeded:
-		return "0"
-	case method == "reduce":
-		return "1"
-	case seeded:
-		return "n - 1"
-	}
-	return "n - 2"
-}
-
-// walkTypes calls f on every type annotation in fn, nested ones included.
-func walkTypes(fn *FuncDecl, f func(*TypeNode)) {
-	var visit func(n *TypeNode)
-	visit = func(n *TypeNode) {
-		if n == nil {
-			return
-		}
-		f(n)
-		visit(n.Elem)
-		visit(n.Result)
-		for _, m := range n.Members {
-			visit(m)
-		}
-		for _, p := range n.Params {
-			visit(p)
-		}
-	}
-	for _, p := range fn.Params {
-		visit(p.Type)
-	}
-	visit(fn.Result)
-	var stmts func(n Node)
-	stmts = func(n Node) {
-		if d, ok := n.(*VarDecl); ok {
-			visit(d.Declared)
-		}
-		for _, ch := range children(n) {
-			stmts(ch)
-		}
-	}
-	stmts(fn.Body)
+	idx, _, err := c.instFunc(g, targs, at, name)
+	return idx, err
 }

@@ -55,32 +55,32 @@ type fmtItem struct {
 }
 
 type formatter struct {
-	toks       []Token
-	items      []fmtItem
-	removed    []bool
-	angleOpen  map[int]bool
-	angleClose map[int]bool
-	out        strings.Builder
-	stack      []bracket
-	last       *emitted
-	lastTok    *emitted
-	curIndent  int
-	doStack    []int
+	toks    []Token
+	items   []fmtItem
+	removed []bool
+	// angles are the '<' and '>' of type lists, as the parser found them.
+	angles    map[int]bool
+	out       strings.Builder
+	stack     []bracket
+	last      *emitted
+	lastTok   *emitted
+	curIndent int
+	doStack   []int
 }
 
 // Format returns the canonical form of a source file, or the compiler's
 // diagnostic when it does not parse.
 func Format(source, file string) (string, error) {
-	if _, err := Parse(source, file); err != nil {
+	_, angles, err := parseWithAngles(source, file)
+	if err != nil {
 		return "", err
 	}
 	toks, comments, err := tokenize(source, file)
 	if err != nil {
 		return "", err
 	}
-	f := &formatter{toks: toks, angleOpen: map[int]bool{}, angleClose: map[int]bool{}}
+	f := &formatter{toks: toks, angles: angles}
 	f.buildItems(comments)
-	f.findAngles()
 	f.findRemovableSemis()
 	f.stack = []bracket{{indent: -1}}
 	f.run()
@@ -105,48 +105,6 @@ func (f *formatter) buildItems(comments []Comment) {
 			break
 		}
 		f.items = append(f.items, fmtItem{tok: i, line: t.Line, endLine: tokEndLine(t)})
-	}
-}
-
-// typeish are the tokens that may stand between the angle brackets of a
-// type argument list.
-func typeish(k TokenKind) bool {
-	switch k {
-	case TokIdent, TokString, TokNumber, KwTrue, KwFalse, KwNull, KwNumber, KwString, KwBoolean,
-		KwVoid, KwI32, KwI64, PuncPipe, PuncLBracket, PuncRBracket, PuncComma, PuncLParen,
-		PuncRParen, PuncColon, PuncArrow, PuncDot, PuncLBrace, PuncRBrace, PuncSemi, PuncMinus,
-		PuncQuestion, PuncLt, PuncGt:
-		return true
-	}
-	return false
-}
-
-// findAngles marks the '<' that open a type argument list (`Array<T>`) and
-// the '>' that close it, so they get no spaces, unlike comparisons.
-func (f *formatter) findAngles() {
-	for i, t := range f.toks {
-		if t.Kind != PuncLt || i == 0 || f.toks[i-1].Kind != TokIdent {
-			continue
-		}
-		name := f.toks[i-1]
-		adjacent := name.Line == t.Line && name.Col+len([]rune(name.Text)) == t.Col
-		upper := name.Text[0] >= 'A' && name.Text[0] <= 'Z'
-		if name.Text != "Array" && !(upper && adjacent) {
-			continue
-		}
-		depth := 0
-		for j := i; j < len(f.toks) && typeish(f.toks[j].Kind); j++ {
-			switch f.toks[j].Kind {
-			case PuncLt:
-				depth++
-			case PuncGt:
-				depth--
-			}
-			if depth == 0 {
-				f.angleOpen[i], f.angleClose[j] = true, true
-				break
-			}
-		}
 	}
 }
 
@@ -295,12 +253,12 @@ func (f *formatter) roleOf(ti int) role {
 		}
 		return roleColon
 	case PuncLt:
-		if f.angleOpen[ti] {
+		if f.angles[ti] {
 			return roleAngleOpen
 		}
 		return roleBinary
 	case PuncGt:
-		if f.angleClose[ti] {
+		if f.angles[ti] {
 			return roleAngleClose
 		}
 		return roleBinary
@@ -382,8 +340,12 @@ func (f *formatter) noSpaceBefore(t Token, r role, p *emitted) bool {
 		return p.kind == PuncLBrace
 	}
 	switch r {
-	case rolePostfix, roleColon, roleOptQ, roleAngleOpen, roleAngleClose:
+	case rolePostfix, roleColon, roleOptQ, roleAngleClose:
 		return true
+	case roleAngleOpen:
+		// `f<T>` and `Array<T>` stick to the name; the `<T>` of a generic
+		// arrow (`const id = <T>(x: T)`) keeps its space after '='.
+		return p.kind == TokIdent
 	}
 	return false
 }

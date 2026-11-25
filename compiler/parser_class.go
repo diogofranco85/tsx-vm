@@ -61,7 +61,13 @@ func (p *parser) typeRefs() ([]*TypeNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, &TypeNode{Pos: posOf(name), Name: name.Str})
+		ref := &TypeNode{Pos: posOf(name), Name: name.Str}
+		if p.at(PuncLt) {
+			if ref.Args, err = p.typeArgList(); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, ref)
 		if !p.accept(PuncComma) {
 			return out, nil
 		}
@@ -76,7 +82,9 @@ func (p *parser) interfaceDecl() (*InterfaceDecl, error) {
 	}
 	d := &InterfaceDecl{Pos: posOf(kw), Name: name.Str, NamePos: posOf(name)}
 	if p.at(PuncLt) {
-		return nil, p.errorAt(p.peek(), "generic interfaces are not supported yet")
+		if d.TypeParams, err = p.typeParams(); err != nil {
+			return nil, err
+		}
 	}
 	if p.accept(KwExtends) {
 		if d.Extends, err = p.typeRefs(); err != nil {
@@ -163,7 +171,9 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 	}
 	d.Name, d.NamePos = name.Str, posOf(name)
 	if p.at(PuncLt) {
-		return nil, p.errorAt(p.peek(), "generic classes are not supported yet")
+		if d.TypeParams, err = p.typeParams(); err != nil {
+			return nil, err
+		}
 	}
 	if p.accept(KwExtends) {
 		base, err := p.expect(TokIdent)
@@ -171,6 +181,11 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 			return nil, err
 		}
 		d.Extends = &TypeNode{Pos: posOf(base), Name: base.Str}
+		if p.at(PuncLt) {
+			if d.Extends.Args, err = p.typeArgList(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if t := p.peek(); t.Kind == TokIdent && t.Str == "implements" {
 		p.advance()
@@ -197,7 +212,7 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 
 // classMember parses one field, method or constructor into d.
 func (p *parser) classMember(d *ClassDecl) error {
-	start := p.peek()
+	start, startIdx := p.peek(), p.i
 	m := &ClassMember{Pos: posOf(start)}
 	seen := map[string]bool{}
 	for p.atModifier("static", "public", "private", "protected", "abstract", "readonly", "override", "final", "get", "set") {
@@ -254,11 +269,8 @@ func (p *parser) classMember(d *ClassDecl) error {
 		return nil
 	}
 
-	if p.at(PuncLt) {
-		return p.errorAt(p.peek(), "generic methods are not supported yet")
-	}
-	if p.at(PuncLParen) {
-		return p.method(d, m, name)
+	if p.at(PuncLt) || p.at(PuncLParen) {
+		return p.method(d, m, name, startIdx)
 	}
 	if m.Abstract || m.Override || m.Final {
 		return p.errorAt(start, "a field cannot be 'abstract', 'override' or 'final'")
@@ -287,7 +299,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 
 // method parses `name(params): T { body }`, or `name(params): T;` when
 // abstract.
-func (p *parser) method(d *ClassDecl, m *ClassMember, name Token) error {
+func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) error {
 	if m.Readonly {
 		return p.errorAt(name, "a method cannot be 'readonly'")
 	}
@@ -297,7 +309,19 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token) error {
 	if m.Static && (m.Override || m.Final) {
 		return p.errorAt(name, "a static method cannot be 'override' or 'final'")
 	}
-	p.advance() // '('
+	var tparams []TypeParam
+	if p.at(PuncLt) {
+		var err error
+		if tparams, err = p.typeParams(); err != nil {
+			return err
+		}
+		if m.Abstract {
+			return p.errorAt(name, "an abstract method cannot be generic")
+		}
+	}
+	if _, err := p.expect(PuncLParen); err != nil {
+		return err
+	}
 	params, err := p.params(true)
 	if err != nil {
 		return err
@@ -310,7 +334,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token) error {
 		return err
 	}
 	fn := &FuncDecl{Pos: posOf(name), Name: name.Str, NamePos: posOf(name), Params: params, Result: result,
-		Method: !m.Static}
+		Method: !m.Static, TypeParams: tparams}
 	if m.Abstract {
 		if p.at(PuncLBrace) {
 			return p.errorAt(name, "abstract method %s cannot have a body", strQuote(name.Str))
@@ -327,6 +351,9 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token) error {
 		}
 	}
 	m.Fn = fn
+	if len(tparams) > 0 {
+		m.Toks = p.capture(startIdx)
+	}
 	d.Members = append(d.Members, m)
 	return nil
 }
@@ -338,8 +365,11 @@ func (p *parser) newExpr() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	var targs []*TypeNode
 	if p.at(PuncLt) {
-		return nil, p.errorAt(p.peek(), "type arguments are not supported yet; the types are inferred or annotated")
+		if targs, err = p.typeArgList(); err != nil {
+			return nil, err
+		}
 	}
 	if !p.at(PuncLParen) {
 		return nil, p.errorAt(p.peek(), "expected '(' after 'new %s', found %s", name.Str, describe(p.peek()))
@@ -349,7 +379,7 @@ func (p *parser) newExpr() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &NewExpr{Pos: posOf(kw), Class: name.Str, ClassPos: posOf(name), Args: args}, nil
+	return &NewExpr{Pos: posOf(kw), Class: name.Str, ClassPos: posOf(name), Args: args, TypeArgs: targs}, nil
 }
 
 // keyName consumes a property name in a literal or a type: a name, or a

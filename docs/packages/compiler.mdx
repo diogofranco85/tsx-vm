@@ -139,11 +139,21 @@ cresce linearmente com o aninhamento, nunca exponencialmente. Veja
 ### Métodos com callback
 
 `map`, `filter`, `reduce`, `sort(cmp)` e os demais não podem ser nativos: um nativo teria de
-chamar de volta o interpretador, que precisa continuar não recursivo. `callbacks.go` gera, a
-partir de um modelo em código TSX-VM, uma função auxiliar por método, tipo de elemento e
-tipo de callback, compartilhada por todas as chamadas com essa forma (o nome no trace é
-`<Array.reduce:(number, number) => number>`). Quando houver generics, esses modelos viram
-funções genéricas em `stdlib/*.tsv` e o arquivo sai.
+chamar de volta o interpretador, que precisa continuar não recursivo. Eles são funções
+genéricas escritas em TSX-VM em `stdlib/array.tsv`, embutidas no compilador. Cada chamada
+instancia a função para o tipo do elemento e o tipo do callback, e o resultado é compartilhado
+por todas as chamadas com essa forma (o nome no trace é
+`<Array.reduce:(number, number) => number>`). `callbacks.go` só confere a chamada e escolhe a
+instância.
+
+## Generics
+
+`generics.go` implementa a monomorfização. Uma declaração genérica guarda seus tokens; cada
+instanciação os analisa de novo, com os parâmetros de tipo ligados aos tipos concretos, e
+confere o corpo ali. Funções, classes, interfaces, aliases e métodos genéricos seguem a mesma
+regra, e cada instância vira uma função (ou classe) própria no bytecode (`id<number>`,
+`Box<string>.constructor`). Uma instanciação que cresce sem fim é erro de compilação com o
+ciclo impresso. Veja a [referência de generics](/language/generics).
 
 ## Codegen
 
