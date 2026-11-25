@@ -107,7 +107,7 @@ func (g *gen) throwStmt(x *Throw) error {
 
 // doWhile emits the body, then the condition, which jumps back while true.
 func (g *gen) doWhile(x *DoWhile) error {
-	top := len(g.code)
+	top := g.loopTop()
 	loop := g.newLoop(false)
 	g.loops = append(g.loops, loop)
 	if err := g.stmt(x.Body); err != nil {

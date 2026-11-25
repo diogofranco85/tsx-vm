@@ -1,0 +1,218 @@
+// Promises and timers, written in TSX-VM (spec/concurrency.md). Two kinds of
+// declaration live here:
+//
+//  - the classes, interfaces and aliases at the top are a prelude: the
+//    compiler adds them to every program that mentions Promise or a timer
+//    function, like the Error hierarchy;
+//  - the functions are generic or erased templates the compiler instantiates,
+//    as it does for stdlib/array.tsv. `p.then(f)` compiles to a call of
+//    promiseThen<T, R, F>(p, f), `new Promise<T>(...)` to promiseNewT<T, F>,
+//    and the combinators run erased over `never`, because the compiler
+//    computes their result types (tuples, awaited elements) itself.
+//
+// The helpers settle, promiseNew, promiseResolve, promiseReject, promiseFailed,
+// promiseReason, promiseValue, promiseForward, timerAdd and timerClear exist
+// only here: they are the opcodes AWAIT, PROMISE_NEW, PROMISE_RESOLVE and
+// PROMISE_REJECT, and the natives of promise.d.tsv. `settle(p)` waits for p
+// through the microtask queue and never throws, so a callback never runs inside
+// the call that registered it. A plain value in place of a promise counts as an
+// already settled one.
+
+class Timeout {
+  readonly id: number
+  constructor(id: number) {
+    this.id = id
+  }
+}
+
+class AggregateError extends Error {
+  errors: Error[]
+  constructor(errors: Error[], message?: string) {
+    super(message)
+    this.name = "AggregateError"
+    this.errors = errors
+  }
+}
+
+interface PromiseFulfilledResult<T> {
+  status: "fulfilled"
+  value: T
+}
+
+interface PromiseRejectedResult {
+  status: "rejected"
+  reason: Error
+}
+
+type PromiseSettledResult<T> = PromiseFulfilledResult<T> | PromiseRejectedResult
+
+// --- timers ---
+
+function setTimeout<F>(cb: F, ms: number): Timeout {
+  return new Timeout(timerAdd(cb, ms, false))
+}
+
+function setInterval<F>(cb: F, ms: number): Timeout {
+  return new Timeout(timerAdd(cb, ms, true))
+}
+
+function clearTimer<D>(t: Timeout | null): void {
+  if (t !== null) { timerClear(t.id) }
+}
+
+// --- methods ---
+
+async function promiseThen<T, R, F>(p: Promise<T>, f: F): Promise<R> {
+  settle(p)
+  if (promiseFailed(p)) { throw promiseReason(p) }
+  return await f(promiseValue(p))
+}
+
+async function promiseThenV<T, R, F>(p: Promise<T>, f: F): Promise<R> {
+  settle(p)
+  if (promiseFailed(p)) { throw promiseReason(p) }
+  return f(promiseValue(p))
+}
+
+async function promiseCatch<T, U, F>(p: Promise<T>, f: F): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return await f(promiseReason(p)) }
+  return promiseValue(p)
+}
+
+async function promiseCatchV<T, U, F>(p: Promise<T>, f: F): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return f(promiseReason(p)) }
+  return promiseValue(p)
+}
+
+async function promiseFinally<T, F>(p: Promise<T>, f: F): Promise<T> {
+  settle(p)
+  await f()
+  if (promiseFailed(p)) { throw promiseReason(p) }
+  return promiseValue(p)
+}
+
+async function promiseFinallyV<T, F>(p: Promise<T>, f: F): Promise<T> {
+  settle(p)
+  f()
+  if (promiseFailed(p)) { throw promiseReason(p) }
+  return promiseValue(p)
+}
+
+// --- constructor and statics ---
+
+function promiseNewT<T, F>(executor: F): Promise<T> {
+  const p = promiseNew<T>()
+  const resolve = (v: T): void => { promiseResolve(p, v) }
+  const reject = (e: Error): void => { promiseReject(p, e) }
+  try { executor(resolve, reject) } catch (e) { promiseReject(p, e) }
+  return p
+}
+
+function promiseNewVoid<F>(executor: F): Promise<void> {
+  const p = promiseNew<void>()
+  const resolve = (): void => { promiseResolve(p) }
+  const reject = (e: Error): void => { promiseReject(p, e) }
+  try { executor(resolve, reject) } catch (e) { promiseReject(p, e) }
+  return p
+}
+
+function promiseResolved<T>(v: T): Promise<T> {
+  const p = promiseNew<T>()
+  promiseResolve(p, v)
+  return p
+}
+
+function promiseResolvedVoid<D>(): Promise<void> {
+  const p = promiseNew<void>()
+  promiseResolve(p)
+  return p
+}
+
+function promiseRejected<D>(e: Error): Promise<never> {
+  const p = promiseNew<never>()
+  promiseReject(p, e)
+  return p
+}
+
+// --- combinators; each element is watched by a fiber of its own ---
+
+async function promiseWatchAll<T>(p: Promise<T>, i: number, out: T[], left: number[], result: Promise<T[]>): Promise<void> {
+  settle(p)
+  if (promiseFailed(p)) { promiseReject(result, promiseReason(p)); return }
+  out[i] = promiseValue(p)
+  left[0] = left[0] - 1
+  if (left[0] === 0) { promiseResolve(result, out) }
+}
+
+function promiseAll<T>(ps: Promise<T>[]): Promise<T[]> {
+  const result = promiseNew<T[]>()
+  const out: T[] = []
+  const left: number[] = [ps.length]
+  for (const p of ps) { out.push(promiseValue(p)) }
+  if (ps.length === 0) { promiseResolve(result, out) }
+  for (let i = 0; i < ps.length; i++) { promiseWatchAll<T>(ps[i], i, out, left, result) }
+  return result
+}
+
+async function promiseWatchSettled<T>(p: Promise<T>, i: number, out: PromiseSettledResult<T>[], left: number[], result: Promise<PromiseSettledResult<T>[]>): Promise<void> {
+  settle(p)
+  if (promiseFailed(p)) {
+    const bad: PromiseRejectedResult = { status: "rejected", reason: promiseReason(p) }
+    out[i] = bad
+  } else {
+    const ok: PromiseFulfilledResult<T> = { status: "fulfilled", value: promiseValue(p) }
+    out[i] = ok
+  }
+  left[0] = left[0] - 1
+  if (left[0] === 0) { promiseResolve(result, out) }
+}
+
+function promiseAllSettled<T>(ps: Promise<T>[]): Promise<PromiseSettledResult<T>[]> {
+  const result = promiseNew<PromiseSettledResult<T>[]>()
+  const out: PromiseSettledResult<T>[] = []
+  const left: number[] = [ps.length]
+  for (const p of ps) {
+    const placeholder: PromiseRejectedResult = { status: "rejected", reason: promiseReason(p) }
+    out.push(placeholder)
+  }
+  if (ps.length === 0) { promiseResolve(result, out) }
+  for (let i = 0; i < ps.length; i++) { promiseWatchSettled<T>(ps[i], i, out, left, result) }
+  return result
+}
+
+async function promiseWatchRace<T>(p: Promise<T>, done: boolean[], result: Promise<T>): Promise<void> {
+  settle(p)
+  if (!done[0]) {
+    done[0] = true
+    promiseForward(result, p)
+  }
+}
+
+function promiseRace<T>(ps: Promise<T>[]): Promise<T> {
+  const result = promiseNew<T>()
+  const done: boolean[] = [false]
+  for (const p of ps) { promiseWatchRace<T>(p, done, result) }
+  return result
+}
+
+async function promiseWatchAny<T>(p: Promise<T>, errors: Error[], left: number[], result: Promise<T>): Promise<void> {
+  settle(p)
+  if (promiseFailed(p)) {
+    errors.push(promiseReason(p))
+    left[0] = left[0] - 1
+    if (left[0] === 0) { promiseReject(result, new AggregateError(errors, "All promises were rejected")) }
+  } else {
+    promiseForward(result, p)
+  }
+}
+
+function promiseAny<T>(ps: Promise<T>[]): Promise<T> {
+  const result = promiseNew<T>()
+  const errors: Error[] = []
+  const left: number[] = [ps.length]
+  if (ps.length === 0) { promiseReject(result, new AggregateError(errors, "All promises were rejected")) }
+  for (const p of ps) { promiseWatchAny<T>(p, errors, left, result) }
+  return result
+}

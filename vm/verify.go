@@ -264,9 +264,9 @@ func (o Opcode) Implemented() bool {
 }
 
 // implementedStage is the highest roadmap stage this VM can execute.
-const implementedStage = StageExceptions
+const implementedStage = StageAsync
 
-// pending are the opcodes of implementedStage that arrive later. Stage 10 is
+// pending are the opcodes of implementedStage that arrive later. Stage 12 is
 // complete, so there are none; the next stage raises implementedStage and
 // lists here whatever of it is still to come.
 var pending = map[Opcode]bool{}
@@ -360,6 +360,11 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 
 	case OpNew, OpIsType, OpCast, OpGetField, OpSetField, OpGetProp, OpSetProp, OpInvokeVirtual, OpInvokeInterface:
 		return p.validateObjectOp(ins)
+
+	case OpAwait:
+		if m := ins.u8(0); m > AwaitSettle {
+			return fmt.Errorf("AWAIT at offset %d has unknown mode %d", ins.PC, m)
+		}
 
 	case OpNewArray, OpArrayLit:
 		if r := Repr(ins.u8(0)); r != ReprValue && r != ReprPtr {

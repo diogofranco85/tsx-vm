@@ -378,7 +378,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v3  entry=<module>  globals=0",
+		"TSX-VM bytecode v4  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",
@@ -731,5 +731,55 @@ func TestFmtSyntaxError(t *testing.T) {
 	_, stderr, code := tsv(t, "fmt", bad)
 	if code != 1 || !strings.Contains(stderr, "bad.tsv:1:9: expected an expression, found ')'") {
 		t.Fatalf("code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestRunAsync(t *testing.T) {
+	want := `a
+fetch 1
+c
+Promise { <pending> }
+sync end
+microtask
+timer
+user1
+fetch 1
+fetch 2
+[ 'user1', 'user2' ]
+fetch 3
+caught: user 3 does not exist
+cleanup
+[ 2, 4, 6 ]
+fetch 1
+fetch 3
+[ { status: 'fulfilled', value: 'user1' }, { status: 'rejected', reason: [Error: user 3 does not exist] } ]
+fast
+`
+	if got := runOK(t, "run", "examples/async.tsv"); got != want {
+		t.Errorf("async output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestUnhandledRejectionExitsOne(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "r.tsv")
+	prog := "async function bad(): Promise<void> { throw new Error(\"boom\") }\nsetTimeout(() => { bad() }, 1)\n"
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code != 1 || !strings.Contains(stderr, "Uncaught Error: boom") || !strings.Contains(stderr, "at bad (line 1)") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestDeadlockExitsOne(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "d.tsv")
+	prog := "const p = new Promise<number>((resolve, reject) => { })\nconsole.log(await p)\n"
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code != 1 || !strings.Contains(stderr, "deadlock: every fiber is blocked") || !strings.Contains(stderr, "fiber #1 (entry) awaiting a promise created at <module> (line 1)") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }

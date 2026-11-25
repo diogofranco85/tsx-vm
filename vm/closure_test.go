@@ -118,8 +118,8 @@ func TestLoaderChecksClosures(t *testing.T) {
 			"has upvalues and needs MAKE_CLOSURE"},
 		{"entry with upvalues", []*Function{withUp(Upvalue{FromLocal: true, Index: 0})},
 			"entry function \"g\" has upvalues"},
-		{"stage 12 opcode", []*Function{{Name: "<module>", Code: asm(OpYield, OpRet)}},
-			"YIELD at offset 0 belongs to stage 12, which this VM does not implement yet"},
+		{"AWAIT with an unknown mode", []*Function{{Name: "<module>", Code: asm(OpAwait, 9, OpRet)}},
+			"AWAIT at offset 0 has unknown mode 9"},
 	}
 	for _, c := range cases {
 		image, err := (&Program{Functions: c.fns}).Marshal()

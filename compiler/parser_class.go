@@ -239,14 +239,21 @@ func (p *parser) classMember(d *ClassDecl) error {
 			m.Access = t.Str
 		}
 	}
+	if p.at(KwAsync) && (isNameToken(p.toks[p.i+1]) || p.toks[p.i+1].Kind == PuncLt) && p.toks[p.i+1].Kind != PuncLParen {
+		p.advance()
+		m.Async = true
+	}
 	name, err := p.propName()
 	if err != nil {
 		return err
 	}
 	m.Name, m.NamePos = name.Str, posOf(name)
 
+	if m.Async && !(p.at(PuncLt) || p.at(PuncLParen)) {
+		return p.errorAt(name, "only a method can be 'async'")
+	}
 	if name.Kind == TokIdent && name.Str == "constructor" && p.at(PuncLParen) {
-		if m.Static || m.Abstract || m.Readonly || m.Override || m.Final || m.Access != "" {
+		if m.Static || m.Abstract || m.Readonly || m.Override || m.Final || m.Async || m.Access != "" {
 			return p.errorAt(start, "a constructor takes no modifiers")
 		}
 		if d.Ctor != nil {
@@ -306,6 +313,9 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 	if m.Abstract && m.Final {
 		return p.errorAt(name, "an abstract method cannot be 'final'")
 	}
+	if m.Abstract && m.Async {
+		return p.errorAt(name, "an abstract method cannot be 'async'; declare it with a Promise return type")
+	}
 	if m.Static && (m.Override || m.Final) {
 		return p.errorAt(name, "a static method cannot be 'override' or 'final'")
 	}
@@ -334,7 +344,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		return err
 	}
 	fn := &FuncDecl{Pos: posOf(name), Name: name.Str, NamePos: posOf(name), Params: params, Result: result,
-		Method: !m.Static, TypeParams: tparams}
+		Method: !m.Static, TypeParams: tparams, Async: m.Async}
 	if m.Abstract {
 		if p.at(PuncLBrace) {
 			return p.errorAt(name, "abstract method %s cannot have a body", strQuote(name.Str))

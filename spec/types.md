@@ -656,6 +656,40 @@ Checked statically:
   call to a `never` function;
 - `break`/`continue` appear inside a loop (`break` also inside `switch`).
 
+## 12. Async, `Promise<T>` and timers
+
+`Promise<T>` is a built-in generic type, invariant like an array, except that
+`Promise<never>` (what `Promise.reject` returns) fits any `Promise<T>`. `T`
+may be `void`, and may not be a promise: a promise never holds one.
+
+An `async` function, arrow, function expression or method must declare its
+return type as a `Promise<T>`; its body returns a `T`, or a `Promise<T>`,
+which it adopts. `await e` has the type `T` of its operand's `Promise<T>`, and
+is valid only in an async function and at the top level of the module (as in
+an ES module). `await` of anything that is not a promise is an error.
+
+| API | Type |
+|-----|------|
+| `p.then(f)` | `Promise<R>`; `f` takes the value and returns `R` or `Promise<R>` |
+| `p.catch(f)` | `Promise<T>`, or `Promise<R>` after `Promise.reject`; `f` takes an `Error` |
+| `p.finally(f)` | `Promise<T>` |
+| `new Promise<T>((resolve, reject) => ...)` | `Promise<T>`; the type argument is required |
+| `Promise.resolve(v)`, `Promise.reject(e)` | `Promise<T>`, `Promise<never>` |
+| `Promise.all([a, b])` | `Promise<[A, B]>` for a tuple or literal of different promises, `Promise<T[]>` for an array |
+| `Promise.allSettled(...)` | the same, with `PromiseSettledResult<T>` elements |
+| `Promise.race(...)`, `Promise.any(...)` | `Promise<T>`, or `Promise<A \| B>` for a tuple |
+| `setTimeout(f, ms)`, `setInterval(f, ms)` | `Timeout`, a class; `clearTimeout(t)` and `clearInterval(t)` take `Timeout \| null` |
+
+Limits: `then` takes one callback (use `catch` for the rejection); inputs of
+the combinators must be promises, not plain values; a `void` element becomes
+`null` in a tuple or settled result, and `Promise.all` of `Promise<void>[]` is
+a `Promise<void>`; the rejection reason is always an `Error`.
+
+Narrowing is **sound across `await`**: it suspends the fiber, so the
+refinements of mutable globals and of variables some closure assigns are
+dropped after it, exactly as after a call to user code. A `let` that nothing
+else assigns keeps its refinement.
+
 ## 11. Deliberately absent
 
 | Omitted | Why | Use instead |

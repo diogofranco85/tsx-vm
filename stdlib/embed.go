@@ -14,3 +14,9 @@ var ErrorPrelude string
 //
 //go:embed array.tsv
 var ArrayLib string
+
+// PromiseLib is promise.tsv: the Promise and timer prelude, and the generic
+// functions behind Promise methods, statics and timers.
+//
+//go:embed promise.tsv
+var PromiseLib string

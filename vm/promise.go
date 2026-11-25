@@ -1,0 +1,255 @@
+package vm
+
+import "fmt"
+
+// Promises (stage 12); see spec/concurrency.md section 4.
+
+type promiseState uint8
+
+const (
+	promisePending promiseState = iota
+	promiseFulfilled
+	promiseRejected
+)
+
+// reaction is what a settling promise wakes: a fiber blocked on it, or a
+// promise that adopted it. They share one list so they run in the order they
+// were attached, as JavaScript's reactions do.
+type reaction struct {
+	fiber  *Fiber
+	target *Promise
+}
+
+// Promise is the runtime form of every Promise<T>. It is a heap value
+// because AWAIT has to inspect it.
+type Promise struct {
+	gcHeader
+	state promiseState
+	value Value
+	// locked: resolve or reject was called, even if the promise is still
+	// pending because it adopts another one. Later calls are ignored.
+	locked bool
+	// handled: somebody awaits it or adopted it, so a rejection is not
+	// unhandled.
+	handled   bool
+	reactions []reaction
+	// site is where the promise was created, for the deadlock report.
+	site TraceEntry
+}
+
+// newPromise allocates a pending promise created at the current position.
+func (m *Machine) newPromise() *Promise {
+	p := &Promise{site: m.creationSite()}
+	m.heap.register(p)
+	return p
+}
+
+// creationSite is the innermost frame that has a source line; a library
+// helper has none, and the user's call into it is what matters.
+func (m *Machine) creationSite() TraceEntry {
+	var first *TraceEntry
+	for i := len(m.calls) - 1; i >= 0; i-- {
+		f := m.calls[i]
+		e := TraceEntry{Function: f.fn.Name, Line: f.fn.LineAt(max(0, f.pc-1))}
+		if e.Line != 0 {
+			return e
+		}
+		if first == nil {
+			first = &e
+		}
+	}
+	if first != nil {
+		return *first
+	}
+	return TraceEntry{Function: "<host>"}
+}
+
+type jobKind uint8
+
+const (
+	// jobWake resumes the fiber blocked on q.
+	jobWake jobKind = iota
+	// jobStart runs a fiber that was never run (SPAWN).
+	jobStart
+	// jobAdopt makes p follow q: JavaScript's NewPromiseResolveThenableJob.
+	jobAdopt
+	// jobSettleFrom settles p with the outcome of the settled q.
+	jobSettleFrom
+)
+
+// job is one entry of the microtask queue.
+type job struct {
+	kind  jobKind
+	fiber *Fiber
+	p, q  *Promise
+}
+
+func (m *Machine) enqueue(j job) { m.micro = append(m.micro, j) }
+
+// resolve is the promise's resolve function: a plain value fulfills it, a
+// promise makes it adopt that promise's state (two microtask hops, as in
+// JavaScript). A promise already resolved ignores it.
+func (m *Machine) resolve(p *Promise, v Value) {
+	if p.locked {
+		return
+	}
+	p.locked = true
+	q, isPromise := v.(*Promise)
+	if !isPromise {
+		m.settle(p, promiseFulfilled, v)
+		return
+	}
+	if q == p {
+		m.settle(p, promiseRejected, m.errorValue(KindTypeError, "chaining cycle detected for promise"))
+		return
+	}
+	m.enqueue(job{kind: jobAdopt, p: p, q: q})
+}
+
+// reject is the promise's reject function.
+func (m *Machine) reject(p *Promise, err Value) {
+	if p.locked {
+		return
+	}
+	p.locked = true
+	m.settle(p, promiseRejected, err)
+}
+
+// errorValue builds an Error of a kind the way a trap would.
+func (m *Machine) errorValue(kind, detail string) Value {
+	if o := m.materialize(&Trap{Kind: kind, Detail: detail, Frames: m.trace()}); o != nil {
+		return o
+	}
+	return nil
+}
+
+// settle fixes the outcome of a pending promise and schedules everything
+// waiting on it. Nothing runs here: the woken fibers are queued, which keeps
+// the code between two suspension points atomic.
+func (m *Machine) settle(p *Promise, st promiseState, v Value) {
+	if p.state != promisePending {
+		return
+	}
+	p.state, p.value = st, v
+	for _, r := range p.reactions {
+		if r.fiber != nil {
+			m.enqueue(job{kind: jobWake, fiber: r.fiber, q: p})
+		} else {
+			m.enqueue(job{kind: jobSettleFrom, p: r.target, q: p})
+		}
+	}
+	p.reactions = nil
+	if st == promiseRejected && !p.handled {
+		m.unhandled = append(m.unhandled, p)
+	}
+}
+
+// runJob executes one microtask.
+func (m *Machine) runJob(j job) error {
+	switch j.kind {
+	case jobWake:
+		return m.resume(j.fiber, j.q)
+	case jobStart:
+		return m.run(j.fiber)
+	case jobAdopt:
+		j.q.handled = true
+		if j.q.state == promisePending {
+			j.q.reactions = append(j.q.reactions, reaction{target: j.p})
+		} else {
+			m.enqueue(job{kind: jobSettleFrom, p: j.p, q: j.q})
+		}
+	case jobSettleFrom:
+		m.settle(j.p, j.q.state, j.q.value)
+	}
+	return nil
+}
+
+// drainMicro runs microtasks until the queue is empty.
+func (m *Machine) drainMicro() error {
+	for len(m.micro) > 0 {
+		j := m.micro[0]
+		m.micro[0] = job{}
+		m.micro = m.micro[1:]
+		if err := m.runJob(j); err != nil {
+			return err
+		}
+	}
+	m.micro = nil
+	return nil
+}
+
+// checkUnhandled reports a rejection nobody handled by the time the
+// microtask queue emptied, as Node does: the error with the trace of its
+// original throw, and exit code 1.
+func (m *Machine) checkUnhandled() error {
+	for _, p := range m.unhandled {
+		if p.handled {
+			continue
+		}
+		if o, ok := p.value.(*Object); ok && m.origins[o] != nil {
+			return m.origins[o]
+		}
+		return &Uncaught{Value: p.value}
+	}
+	m.unhandled = nil
+	return nil
+}
+
+// inspectPromise prints a promise like Node: Promise { <pending> },
+// Promise { 1 }, Promise { <rejected> Error: x }.
+//
+// ponytail: a fulfilled Promise<void> prints `Promise { null }` (Node says
+// undefined) and a rejection shows the error's header, not its stack.
+func inspectPromise(p *Promise, path []Value) string {
+	switch p.state {
+	case promisePending:
+		return "Promise { <pending> }"
+	case promiseFulfilled:
+		return "Promise { " + inspectNested(p.value, path) + " }"
+	}
+	if o, ok := p.value.(*Object); ok && isError(o.Shape) {
+		return "Promise { <rejected> " + errorHeader(o) + " }"
+	}
+	return "Promise { <rejected> " + inspectNested(p.value, path) + " }"
+}
+
+// Deadlock is the error of a program whose fibers are all blocked.
+type Deadlock struct{ Report string }
+
+func (d *Deadlock) Error() string { return d.Report }
+
+// deadlock describes every blocked fiber: where it waits and where the
+// promise it waits for was created (spec/concurrency.md section 7).
+func (m *Machine) deadlock() error {
+	report := "deadlock: every fiber is blocked and nothing can make progress"
+	for _, f := range m.fibers {
+		if f.state != fiberBlocked {
+			continue
+		}
+		label := ""
+		if f.entry {
+			label = " (entry)"
+		}
+		site := TraceEntry{Function: "<unknown>"}
+		if f.awaiting != nil {
+			site = f.awaiting.site
+		}
+		report += fmt.Sprintf("\n  fiber #%d%s awaiting a promise created at %s", f.id, label, site)
+		for i := len(f.calls) - 1; i >= 0; i-- {
+			fr := f.calls[i]
+			report += fmt.Sprintf("\n    at %s", TraceEntry{Function: fr.fn.Name, Line: fr.fn.LineAt(max(0, fr.pc-1))})
+		}
+	}
+	return &Deadlock{Report: report}
+}
+
+func (t TraceEntry) String() string {
+	name := t.Function
+	if t.Async {
+		name = "async " + name
+	}
+	if t.Line == 0 {
+		return name
+	}
+	return fmt.Sprintf("%s (line %d)", name, t.Line)
+}

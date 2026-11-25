@@ -8,7 +8,7 @@ description: "Resumo do formato .tsvc. A fonte da verdade é spec/bytecode.md."
   em [`spec/bytecode.md`](https://github.com/diogofranco85/tsx-vm/blob/main/spec/bytecode.md).
 </Info>
 
-Versão **3**, little-endian. Inteiros com sinal são em complemento de dois.
+Versão **4**, little-endian. Inteiros com sinal são em complemento de dois.
 
 ## Layout do arquivo
 
@@ -16,7 +16,7 @@ Versão **3**, little-endian. Inteiros com sinal são em complemento de dois.
 Header          magic "TSV\0", versão, flags, índice da entrada, nomes das globais
 ConstantPool    number | i32 | i64 | string | bigint
 TypeTable       classes, interfaces e formas de objeto (índice 0 reservado)
-FunctionTable   params, locais, pilha máxima, código, handlers, linhas, nomes dos locais
+FunctionTable   async, params, locais, pilha máxima, código, handlers, linhas, nomes dos locais
 NativeTable     nome, aridade e async de cada nativo usado
 ```
 
@@ -24,7 +24,19 @@ As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho. A ent
 sintetizada `<module>`, com as instruções do topo do arquivo. As globais começam não
 inicializadas: ler uma antes da declaração é um trap.
 
-A VM recusa imagens das versões 1 e 2 em vez de tentar reinterpretá-las.
+A VM recusa imagens das versões 1, 2 e 3 em vez de tentar reinterpretá-las.
+
+## Versão 4: fibers e promises
+
+A etapa 12 sobe a versão para 4:
+
+- cada função ganha um byte `async` depois do nome: chamar uma função `async` cria a `Promise`
+  que o quadro dela resolve, e a chamada devolve essa promise;
+- `AWAIT` ganha um imediato de modo: `0` é o `await` do usuário (empilha o valor ou lança a
+  rejeição), `1` é o `settle` da biblioteca (não empilha nada e nunca lança);
+- `AWAIT`, `SPAWN`, `PROMISE_NEW`, `PROMISE_RESOLVE`, `PROMISE_REJECT` e `YIELD` são
+  executáveis, e não resta opcode de etapa futura;
+- em programas com código assíncrono, todo laço começa com um `YIELD`.
 
 ## Emendas da versão 3
 
@@ -82,7 +94,7 @@ As constantes são deduplicadas por (tag, valor). Um float é comparado pelo pad
 | `0xB0–0xBF` | objetos | `NEW`, `GET_FIELD`, `GET_PROP`, `IS_TYPE`, `CAST`, `TYPEOF_IS` |
 | `0xC0–0xCF` | arrays | `NEW_ARRAY`, `ARRAY_LIT`, `ARRAY_GET`, `ARRAY_SET`, `ARRAY_LEN`, `ARRAY_PUSH` |
 | `0xD0–0xDF` | exceções | `THROW`, `RETHROW`, `END_TRY` |
-| `0xE0–0xEF` | concorrência | `AWAIT`, `SPAWN`, `YIELD` *(etapa 12)* |
+| `0xE0–0xEF` | concorrência | `AWAIT`, `SPAWN`, `PROMISE_NEW`, `PROMISE_RESOLVE`, `PROMISE_REJECT`, `YIELD` |
 
 ## Arrays
 

@@ -88,7 +88,7 @@ esgota a memória e derruba a sessão.
 9. Classes, interfaces, enums, closures.
 10. Exceções.
 11. Heap + GC mark-and-sweep. *(concluída: `vm/heap.go`, `tsv run --gc-stats --max-memory`)*
-12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop.
+12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop. *(concluída: `vm/fiber.go`, `vm/promise.go`, `stdlib/promise.tsv`)*
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
 11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
 14. Exemplos maiores e revisão final da spec.

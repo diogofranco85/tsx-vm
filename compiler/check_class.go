@@ -820,6 +820,9 @@ func (c *checker) thisExpr(x *ThisExpr) (Type, error) {
 
 // newExpr checks `new C(args)`.
 func (c *checker) newExpr(x *NewExpr) (Type, error) {
+	if x.Class == "Promise" {
+		return c.newPromise(x)
+	}
 	var types []Type
 	k, ok := c.classes[x.Class]
 	if d, generic := c.gclasses[x.Class]; generic {
@@ -1177,8 +1180,8 @@ func (c *checker) writableMember(m *Member) error {
 		_, onThis := m.Object.(*ThisExpr)
 		readonly = f.readonly && !(onThis && c.ctorOf == f.owner && c.fn.decl == f.owner.ctor)
 	} else {
-		mem, _, _ := viewSlot(t, m.Name)
-		readonly = mem.Readonly
+		mem, _, found := viewSlot(t, m.Name)
+		readonly = mem.Readonly || !found // 'length' of an array or a string has no slot
 	}
 	if readonly {
 		return c.errAt(m.NamePos, "cannot assign to '%s' because it is a read-only property", m.Name)

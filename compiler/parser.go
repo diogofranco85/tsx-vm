@@ -89,10 +89,12 @@ func (p *parser) parseFile() (*File, error) {
 	toks := p.toks
 	file := p.file
 
-	out := &File{Name: file, UsesErrors: usesErrors(toks)}
+	out := &File{Name: file, UsesErrors: usesErrors(toks), UsesAsync: usesAsync(toks)}
+	// Promises reject with Errors, so async code needs the Error prelude too.
+	out.UsesErrors = out.UsesErrors || out.UsesAsync
 	for !p.at(TokEOF) {
 		switch {
-		case p.at(KwFunction):
+		case p.at(KwFunction) || p.atAsyncFunction():
 			fn, err := p.funcDecl()
 			if err != nil {
 				return nil, err
@@ -153,6 +155,17 @@ func (p *parser) parseFile() (*File, error) {
 func usesErrors(toks []Token) bool {
 	for _, t := range toks {
 		if t.Kind == KwTry || t.Kind == KwThrow || (t.Kind == TokIdent && preludeClasses[t.Str]) {
+			return true
+		}
+	}
+	return false
+}
+
+// usesAsync reports a token that needs the async prelude: the keywords, or
+// the name of something it declares.
+func usesAsync(toks []Token) bool {
+	for _, t := range toks {
+		if t.Kind == KwAsync || t.Kind == KwAwait || (t.Kind == TokIdent && asyncNames[t.Str]) {
 			return true
 		}
 	}
@@ -260,9 +273,18 @@ func (p *parser) canOmitSemi() bool {
 
 // --- declarations ---
 
+// atAsyncFunction recognizes `async function`.
+func (p *parser) atAsyncFunction() bool {
+	return p.at(KwAsync) && p.toks[p.i+1].Kind == KwFunction
+}
+
 func (p *parser) funcDecl() (*FuncDecl, error) {
 	start := p.i
+	async := p.accept(KwAsync)
 	fn, err := p.function(true)
+	if err == nil {
+		fn.Async = async
+	}
 	if err == nil && len(fn.TypeParams) > 0 {
 		fn.Toks = p.capture(start)
 	}
@@ -513,8 +535,23 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 // arrow's parameter list when `=>` follows, so the parenthesized form is
 // parsed speculatively and abandoned, without an error, when it is not one.
 func (p *parser) tryArrow() (Expr, bool, error) {
+	// `async x => ...` and `async (x) => ...`; a lone `async` is not an
+	// expression, so reaching it here without an arrow is an error later.
+	async := false
+	if p.at(KwAsync) {
+		if next := p.toks[p.i+1].Kind; next != TokIdent && next != PuncLParen {
+			return nil, false, nil
+		}
+		save := p.i
+		p.advance()
+		async = true
+		if !p.atArrow() {
+			p.i = save
+			return nil, false, nil
+		}
+	}
 	start := p.peek()
-	fn := &FuncDecl{Pos: posOf(start), Name: anonymous, NamePos: posOf(start), Arrow: true}
+	fn := &FuncDecl{Pos: posOf(start), Name: anonymous, NamePos: posOf(start), Arrow: true, Async: async}
 	switch {
 	case start.Kind == TokIdent && p.toks[p.i+1].Kind == PuncArrow:
 		p.advance()
@@ -545,6 +582,30 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 		return nil, true, err
 	}
 	return &FuncLit{Pos: fn.Pos, Fn: fn}, true, nil
+}
+
+// atArrow reports whether an arrow function starts here, without consuming
+// anything: `x =>`, or a parenthesized parameter list, an optional result
+// type and `=>`.
+func (p *parser) atArrow() bool {
+	save := p.i
+	defer func() { p.i = save }()
+	switch start := p.peek(); {
+	case start.Kind == TokIdent:
+		return p.toks[p.i+1].Kind == PuncArrow
+	case start.Kind == PuncLParen:
+		p.advance()
+		if _, err := p.params(false); err != nil {
+			return false
+		}
+		if p.accept(PuncColon) {
+			if _, err := p.typeAnnotation(); err != nil {
+				return false
+			}
+		}
+		return p.at(PuncArrow)
+	}
+	return false
 }
 
 // nameLiteral gives an anonymous function literal the name it is bound to,
@@ -786,7 +847,10 @@ func (p *parser) statement() (Stmt, error) {
 	case KwContinue:
 		t := p.advance()
 		return &Continue{Pos: posOf(t)}, p.endStmt()
-	case KwFunction:
+	case KwFunction, KwAsync:
+		if p.at(KwAsync) && !p.atAsyncFunction() {
+			return p.exprStmt()
+		}
 		fn, err := p.funcDecl()
 		if err != nil {
 			return nil, err
@@ -1235,6 +1299,14 @@ func (p *parser) unary() (Expr, error) {
 		}
 		return p.update(op, target, true)
 	}
+	if op.Kind == KwAwait {
+		p.advance()
+		operand, err := p.unary()
+		if err != nil {
+			return nil, err
+		}
+		return &AwaitExpr{Pos: posOf(op), Operand: operand}, nil
+	}
 	if op.Kind == PuncBang || op.Kind == PuncMinus || op.Kind == PuncPlus || op.Kind == KwTypeof {
 		p.advance()
 		operand, err := p.unary()
@@ -1413,11 +1485,16 @@ func (p *parser) primary() (Expr, error) {
 	case TokIdent:
 		p.advance()
 		return &Ident{Pos: posOf(t), Name: t.Str}, nil
-	case KwFunction:
+	case KwFunction, KwAsync:
+		if t.Kind == KwAsync && !p.atAsyncFunction() {
+			return nil, p.errorAt(t, "expected 'function' or an arrow function after 'async', found %s", describe(p.toks[p.i+1]))
+		}
+		async := p.accept(KwAsync)
 		fn, err := p.function(false)
 		if err != nil {
 			return nil, err
 		}
+		fn.Async = async
 		if len(fn.TypeParams) > 0 {
 			return nil, newError(p.file, fn.TypeParams[0].Pos.Line, fn.TypeParams[0].Pos.Col,
 				"a generic function must be declared at top level")

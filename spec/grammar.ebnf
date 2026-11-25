@@ -225,7 +225,7 @@ exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associat
    is evaluated once: in "a[f()] += 1" the array and f() are computed a
    single time. *)
 
-unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr   (* await: [stage 12] *)
+unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr   (* await: stage 12 *)
                    | ( "++" | "--" ) unaryExpr
                    | postfixExpr ;
 

@@ -161,6 +161,28 @@ never written into the repository.
   function value may pass more arguments than the value takes; the extras
   are dropped. This is how `xs.map(x => ...)` keeps JS semantics.
 
+- Stage 12. `then` takes a single callback; a rejection is handled with
+  `catch`. Reason: the second callback needs `Promise<A | B>` results, which
+  need unions of promises.
+- Stage 12. `new Promise<T>` requires its type argument. Reason: inference
+  from the surrounding context is not implemented for constructors.
+- Stage 12. Every `await` goes through the microtask queue, even on a settled
+  promise, as in JS (`await` of a settled promise takes one turn). Reason: it
+  is what keeps `a b c` ordering.
+- Stage 12. An async frame becomes its own fiber when it first suspends, so a
+  fiber is created only for work that really waits. `YIELD` goes at the head
+  of every loop of a program with async code, and only ticks the virtual
+  clock; it never runs timers or microtasks, so a macrotask runs to
+  completion as in JS and narrowing stays sound.
+- Stage 12. A delay under 1 ms (or NaN) is 1 ms, as in Node, so
+  `setTimeout(f, 0)` and `setTimeout(g, 1)` keep their order.
+- Stage 12. A blocked fiber left over after the entry fiber finished is not a
+  deadlock (the losers of a race); only the entry fiber blocked is.
+- Stage 12. `console.log` of a promise shows an error's header, one line, not
+  its stack, and `Promise<void>` prints `Promise { null }`.
+- Stage 12. The library's `settle` and the combinators watch each input with
+  a fiber of their own, so a deadlock report names those helper fibers too.
+
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*

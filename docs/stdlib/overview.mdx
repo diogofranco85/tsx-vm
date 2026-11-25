@@ -44,11 +44,13 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`String(x)`, `x.toString()`, `BigInt(n)`, `i32(x)`, `i64(x)`](/language/types#conversoes) | opcodes de conversão |
 | [`Error`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`](/language/errors#a-hierarquia-error) | código TSX-VM (`stdlib/error.tsv`), sobre as tabelas de exceção |
 
+| [`Promise`, `then`, `catch`, `finally`, `Promise.all`, `allSettled`, `race`, `any`, `resolve`, `reject`](/language/async) | código TSX-VM (`stdlib/promise.tsv`), sobre os opcodes `AWAIT` e `PROMISE_*` |
+| [`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`](/language/async#timers) | código TSX-VM sobre o heap de timers do scheduler |
+
 ## Planejado
 
 | Etapa | API |
 |---|---|
-| 12 | `Promise`, `setTimeout`, `clearTimeout` |
 | 13 | `Map`, `Set`, `JSON`, `Date`, `process`, `fs`, `fs/promises`, `path` |
 
 Fora de escopo por enquanto: `net`, `http`, `RegExp`, `crypto` e `URL`.

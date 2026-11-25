@@ -579,7 +579,7 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 		defer func() { c.fn, c.scope = outerFn, outerScope }()
 		// A fresh scope with no parent: nothing the user declares is
 		// visible, so a user variable called Math cannot change the helper.
-		c.fn = &fnState{decl: fn, result: sig.Result, upIndex: map[*symbol]int{}, hint: TypeInvalid}
+		c.fn = &fnState{decl: fn, result: bodyResult(fn, sig.Result), upIndex: map[*symbol]int{}, hint: TypeInvalid}
 		c.scope = newScope(nil)
 		c.scope.fn = c.fn
 		if err := c.body(fn, sig); err != nil {
@@ -791,6 +791,10 @@ func (in *inferer) unify(n *TypeNode, t Type) {
 				t = t.NonNull()
 			}
 			in.bind(bare.Name, t)
+		}
+	case n.Name == "Promise" && len(n.Args) == 1:
+		if t.NonNull().IsPromise() {
+			in.unify(n.Args[0], t.NonNull().Elem())
 		}
 	case len(n.Args) > 0:
 		if rec, ok := in.c.instanceNamed(t.NonNull(), n.Name); ok {
@@ -1164,12 +1168,14 @@ func (c *checker) checkDefaults(ps []TypeParam) error {
 // stdFunc returns a generic function of the standard library.
 func (c *checker) stdFunc(name string) (*gfunc, error) {
 	if len(c.stdfuncs) == 0 {
-		lib, err := Parse(stdlib.ArrayLib, "array.tsv")
-		if err != nil {
-			return nil, fmt.Errorf("internal error: %w", err)
-		}
-		for _, fn := range lib.Funcs {
-			c.stdfuncs[fn.Name] = &gfunc{decl: fn, file: "array.tsv", std: true}
+		for _, src := range []struct{ text, file string }{{stdlib.ArrayLib, "array.tsv"}, {stdlib.PromiseLib, "promise.tsv"}} {
+			lib, err := Parse(src.text, src.file)
+			if err != nil {
+				return nil, fmt.Errorf("internal error: %w", err)
+			}
+			for _, fn := range lib.Funcs {
+				c.stdfuncs[fn.Name] = &gfunc{decl: fn, file: src.file, std: true}
+			}
 		}
 	}
 	return c.stdfuncs[name], nil

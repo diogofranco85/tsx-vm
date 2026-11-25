@@ -1,0 +1,19 @@
+// promise.d.tsv — natives behind setTimeout, setInterval and clearTimeout.
+//
+// They are called only from stdlib/promise.tsv, by the helper names timerAdd
+// and timerClear. A timer callback runs in a fiber of its own, after every
+// microtask, in due-time order.
+
+declare namespace Timer {
+  native "Timer.add"   function add(cb: () => void, ms: number, repeat: boolean): number;
+  native "Timer.clear" function clear(id: number): void;
+}
+
+// The natives below read a settled promise; the library calls them through
+// the helpers of stdlib/promise.tsv, never user code.
+declare namespace Promise {
+  native "Promise.failed"  function failed<T>(p: Promise<T>): boolean;
+  native "Promise.reason"  function reason<T>(p: Promise<T>): Error;
+  native "Promise.value"   function value<T>(p: Promise<T>): T;
+  native "Promise.forward" function forward<T>(out: Promise<T>, p: Promise<T>): void;
+}

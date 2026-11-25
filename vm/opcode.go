@@ -11,7 +11,7 @@ import "fmt"
 // Opcode is the byte identifying an instruction.
 type Opcode byte
 
-// Bytecode v3 opcodes. See spec/bytecode.md for stack effects and traps.
+// Bytecode v4 opcodes. See spec/bytecode.md for stack effects and traps.
 const (
 	// Stack and constants, 0x00-0x0F.
 	OpHalt      Opcode = 0x00
@@ -362,7 +362,7 @@ var opTable = map[Opcode]opInfo{
 	OpRethrow: {"RETHROW", 0, StageExceptions},
 	OpEndTry:  {"END_TRY", 0, StageExceptions},
 
-	OpAwait:          {"AWAIT", 0, StageAsync},
+	OpAwait:          {"AWAIT", 1, StageAsync},
 	OpSpawn:          {"SPAWN", 1, StageAsync},
 	OpPromiseNew:     {"PROMISE_NEW", 0, StageAsync},
 	OpPromiseResolve: {"PROMISE_RESOLVE", 0, StageAsync},
@@ -410,7 +410,7 @@ func Opcodes() []Opcode {
 // File format constants.
 const (
 	Magic   uint32 = 0x56535400
-	Version uint16 = 3
+	Version uint16 = 4
 
 	// FlagDebugInfo marks an image that carries line tables and local names.
 	FlagDebugInfo uint16 = 1 << 0

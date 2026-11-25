@@ -69,14 +69,37 @@ type thrown struct{ value Value }
 
 func (t *thrown) Error() string { return "thrown " + Inspect(t.value) }
 
-// trace is the current stack trace, innermost frame first.
+// trace is the current stack trace, innermost frame first. When the running
+// fiber's root frame is awaited by another fiber, that fiber's frames follow,
+// marked async: the code waiting for this one, as Node prints `at async f`.
 func (m *Machine) trace() []TraceEntry {
 	var out []TraceEntry
-	for i := len(m.calls) - 1; i >= 0; i-- {
-		f := m.calls[i]
-		// pc already points past the current instruction, so step back into it
-		// for the line lookup.
-		out = append(out, TraceEntry{Function: f.fn.Name, Line: f.fn.LineAt(max(0, f.pc-1))})
+	add := func(calls []frame, async bool) {
+		for i := len(calls) - 1; i >= 0; i-- {
+			f := calls[i]
+			// pc already points past the current instruction, so step back
+			// into it for the line lookup.
+			out = append(out, TraceEntry{Function: f.fn.Name, Line: f.fn.LineAt(max(0, f.pc-1)), Async: async})
+		}
+	}
+	add(m.calls, false)
+	if len(m.calls) == 0 {
+		return out
+	}
+	p := m.calls[0].promise
+	for hops := 0; p != nil && hops < MaxFrames; hops++ {
+		var waiter *Fiber
+		for _, fb := range m.fibers {
+			if fb != m.cur && fb.state == fiberBlocked && fb.awaiting == p {
+				waiter = fb
+				break
+			}
+		}
+		if waiter == nil || len(waiter.calls) == 0 {
+			break
+		}
+		add(waiter.calls, true)
+		p = waiter.calls[0].promise
 	}
 	return out
 }
@@ -87,11 +110,7 @@ func stackText(header string, frames []TraceEntry) string {
 	var sb strings.Builder
 	sb.WriteString(header)
 	for _, f := range frames {
-		if f.Line == 0 {
-			fmt.Fprintf(&sb, "\n    at %s", f.Function)
-			continue
-		}
-		fmt.Fprintf(&sb, "\n    at %s (line %d)", f.Function, f.Line)
+		fmt.Fprintf(&sb, "\n    at %s", f)
 	}
 	return sb.String()
 }
@@ -231,6 +250,20 @@ func (m *Machine) unwind(err error) (bool, error) {
 			f.pc = pc
 			return true, nil
 		}
+		if f.promise == nil {
+			continue
+		}
+		// An async frame with no handler rejects its promise; the error
+		// stays in this fiber, and the caller goes on with the promise.
+		m.reject(f.promise, value)
+		p := f.promise
+		m.sp = f.base
+		m.calls = m.calls[:i]
+		if i == 0 {
+			return false, nil
+		}
+		m.push(p)
+		return true, nil
 	}
 	return false, err
 }

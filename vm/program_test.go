@@ -17,7 +17,7 @@ func TestDisassembleShape(t *testing.T) {
 	out := p.Disassemble()
 
 	for _, want := range []string{
-		"TSX-VM bytecode v3  entry=<module>  globals=0",
+		"TSX-VM bytecode v4  entry=<module>  globals=0",
 		"constants:",
 		`#0   number 10`,
 		`#1   string "fib("`,
@@ -207,12 +207,10 @@ func TestValidateRejectsStructurallyBrokenCode(t *testing.T) {
 				Lines: []Line{{Offset: 1, Line: 2}, {Offset: 0, Line: 3}}}}},
 			"not sorted"},
 
-		// An opcode from a later roadmap stage must be rejected at load time,
-		// so "the compiler emits it" and "the VM runs it" cannot drift apart.
-		{"async opcode from an unimplemented stage",
+		{"AWAIT mode out of range",
 			&Program{Entry: 0, Functions: []*Function{{Name: "f",
-				Code: asm(OpAwait, OpRet)}}},
-			"stage 12"},
+				Code: asm(OpAwait, 2, OpRet)}}},
+			"unknown mode 2"},
 	}
 
 	for _, c := range cases {

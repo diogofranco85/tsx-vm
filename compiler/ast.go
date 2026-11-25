@@ -58,6 +58,8 @@ const (
 	// typeTuple is the kind of a tuple `[A, B]`; TupleOf builds it. At
 	// runtime a tuple is an array.
 	typeTuple
+	// typePromise is the kind of every `Promise<T>`; PromiseOf builds it.
+	typePromise
 )
 
 var typeNames = map[Type]string{
@@ -81,6 +83,7 @@ var interned = struct {
 	sync.Mutex
 	elems     []Type
 	arrays    map[Type]Type
+	promises  map[Type]Type
 	sigs      []funcSig
 	funcIndex map[string]Type
 	objs      []*objInfo
@@ -91,7 +94,7 @@ var interned = struct {
 	litIdx    map[string]Type
 	tuples    [][]Type
 	tupleIdx  map[string]Type
-}{arrays: map[Type]Type{}, funcIndex: map[string]Type{}, objIndex: map[string]Type{}, unionIdx: map[string]Type{},
+}{arrays: map[Type]Type{}, promises: map[Type]Type{}, funcIndex: map[string]Type{}, objIndex: map[string]Type{}, unionIdx: map[string]Type{},
 	litIdx: map[string]Type{}, tupleIdx: map[string]Type{}}
 
 // UnionOf is the union of ms, flattened, deduplicated and sorted so that
@@ -375,6 +378,23 @@ func ArrayOf(elem Type) Type {
 	return t
 }
 
+// PromiseOf is `Promise<elem>`. Its element lives in the same table as an
+// array's, so Elem works on both; elem may be void.
+func PromiseOf(elem Type) Type {
+	interned.Lock()
+	defer interned.Unlock()
+	if t, ok := interned.promises[elem]; ok {
+		return t
+	}
+	t := Type(len(interned.elems))<<elemShift | typePromise
+	interned.elems = append(interned.elems, elem)
+	interned.promises[elem] = t
+	return t
+}
+
+// IsPromise reports `Promise<T>` or `Promise<T> | null`.
+func (t Type) IsPromise() bool { return t&kindMask == typePromise }
+
 // FuncOf is `(params) => result`. Interning makes two function types equal
 // exactly when their signatures are, which is the invariance of spec §7.
 func FuncOf(params []Type, result Type) Type {
@@ -454,7 +474,7 @@ func (t Type) isRef() bool {
 	if t.IsUnion() {
 		return t.NonNull().every(Type.isRef)
 	}
-	return t.IsArray() || t.IsTuple() || t.IsFunc() || t.hasMembers()
+	return t.IsArray() || t.IsTuple() || t.IsFunc() || t.IsPromise() || t.hasMembers()
 }
 
 // isPrimitive reports a type TO_STR can print: a primitive, a literal or
@@ -501,6 +521,8 @@ func (t Type) String() string {
 			s = "(" + s + ")"
 		}
 		s += "[]"
+	case t.IsPromise():
+		s = "Promise<" + t.Elem().String() + ">"
 	case t.IsTuple():
 		elems := t.TupleElems()
 		parts := make([]string, len(elems))
@@ -612,6 +634,10 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 		return to == from.litBase()
 	case from.IsArray() && to.IsArray():
 		return equivalentIn(from.Elem(), to.Elem(), seen)
+	case from.IsPromise() && to.IsPromise():
+		// Invariant like an array, except that Promise<never> (what
+		// Promise.reject returns) is a promise of anything.
+		return from.Elem() == TypeNever || equivalentIn(from.Elem(), to.Elem(), seen)
 	case from.IsTuple() && to.IsTuple():
 		// Invariant, like arrays: a tuple is a mutable array at runtime.
 		fe, te := from.TupleElems(), to.TupleElems()
@@ -1082,6 +1108,16 @@ type ObjProp struct {
 	Value   Expr
 }
 
+// AwaitExpr is `await e`: valid in an async function and at the top level of
+// the module.
+type AwaitExpr struct {
+	Pos     Pos
+	Operand Expr
+}
+
+func (e *AwaitExpr) Position() Pos { return e.Pos }
+func (*AwaitExpr) exprNode()       {}
+
 // ThisExpr is `this`: inside a method, a typed and immutable receiver.
 type ThisExpr struct{ Pos Pos }
 
@@ -1368,6 +1404,7 @@ type FuncDecl struct {
 	ExprBody  Expr
 	NamePos   Pos
 	Arrow     bool
+	Async     bool
 	Synthetic bool
 	// Method marks a class method or constructor, whose first parameter is
 	// the receiver `this`.
@@ -1447,6 +1484,7 @@ type ClassMember struct {
 	Name     string
 	NamePos  Pos
 	Static   bool
+	Async    bool
 	Abstract bool
 	Override bool
 	Final    bool
@@ -1475,4 +1513,6 @@ type File struct {
 	// UsesErrors records a `try`, a `throw` or an Error class name, which
 	// make the checker add the Error prelude (stdlib/error.tsv).
 	UsesErrors bool
+	// UsesAsync makes the checker add the async prelude (stdlib/promise.tsv).
+	UsesAsync bool
 }

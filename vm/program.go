@@ -91,10 +91,13 @@ type Function struct {
 	ParamCount uint16
 	LocalCount uint16
 	MaxStack   uint16
-	Upvalues   []Upvalue
-	Code       []byte
-	Handlers   []Handler
-	Lines      []Line
+	// Async marks an async function: calling it creates the Promise its
+	// frame settles (spec/concurrency.md).
+	Async    bool
+	Upvalues []Upvalue
+	Code     []byte
+	Handlers []Handler
+	Lines    []Line
 	// LocalNames names each local slot in slot order, parameters first. It is
 	// debug info: it may be empty, or shorter than LocalCount.
 	LocalNames []string
@@ -220,6 +223,7 @@ func (p *Program) Marshal() ([]byte, error) {
 	w.u32(uint32(len(p.Functions)))
 	for _, f := range p.Functions {
 		w.str(f.Name)
+		w.u8(boolByte(f.Async))
 		w.u16(f.ParamCount)
 		w.u16(f.LocalCount)
 		w.u16(f.MaxStack)
@@ -567,6 +571,9 @@ func readFunction(r *reader) (*Function, error) {
 	f := &Function{}
 	var err error
 	if f.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	if f.Async, err = r.bool(); err != nil {
 		return nil, err
 	}
 	if f.ParamCount, err = r.u16(); err != nil {

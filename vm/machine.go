@@ -30,10 +30,13 @@ type Trap struct {
 	Frames []TraceEntry
 }
 
-// TraceEntry is one line of a stack trace.
+// TraceEntry is one line of a stack trace. Async marks a function that is
+// suspended in an `await` further up the chain of promises: the frames that
+// are waiting for the one that threw.
 type TraceEntry struct {
 	Function string
 	Line     int
+	Async    bool
 }
 
 func (t *Trap) Error() string {
@@ -42,11 +45,7 @@ func (t *Trap) Error() string {
 	sb.WriteString(t.Detail)
 	for _, f := range t.Frames {
 		// A compiler-generated helper has no source line of its own.
-		if f.Line == 0 {
-			fmt.Fprintf(&sb, "\n\tat %s", f.Function)
-			continue
-		}
-		fmt.Fprintf(&sb, "\n\tat %s (line %d)", f.Function, f.Line)
+		fmt.Fprintf(&sb, "\n\tat %s", f)
 	}
 	return sb.String()
 }
@@ -62,6 +61,10 @@ type frame struct {
 	pc int
 	// base is where this frame's operands start in the shared operand stack.
 	base int
+	// promise is the Promise this frame settles when it returns or throws:
+	// set on the frame of an async function, and on the root frame of a
+	// fiber made by SPAWN.
+	promise *Promise
 }
 
 // uninitialized marks a global whose declaration has not run yet. It is
@@ -97,13 +100,37 @@ type Machine struct {
 	// The collector drops the entries of Errors it frees.
 	origins map[*Object]*Trap
 	heap    *Heap
+
+	// The scheduler (fiber.go, promise.go). stack, sp and calls above are
+	// the running fiber's; cur is that fiber.
+	cur       *Fiber
+	fibers    []*Fiber
+	nextFiber int
+	// micro is the FIFO microtask queue; unhandled the rejections nobody
+	// handled yet.
+	micro     []job
+	unhandled []*Promise
+	timers    timerHeap
+	timerIDs  map[int]*timer
+	nextTimer int
+	clock     Clock
+	// completions carries the results of host operations back to the
+	// scheduler; pendingIO counts those outstanding (promise.go).
+	completions chan func(*Machine)
+	pendingIO   int
+	ioPromises  map[*Promise]struct{}
+	// steps counts instructions since the fiber was entered or last yielded;
+	// budget is how many a loop may run before YIELD checks for due work.
+	steps, budget int
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
 // errOut.
 func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	m := &Machine{prog: p, out: bufio.NewWriter(out), errOut: errOut,
-		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap()}
+		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
+		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
+		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock()}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -162,6 +189,10 @@ func Run(p *Program, out, errOut io.Writer) error {
 type Options struct {
 	MemoryLimit int
 	Stats       func(GCStats)
+	// Clock is the scheduler's time source: nil is the real clock. Tests
+	// pass a VirtualClock. StepBudget is the YIELD budget; 0 is StepBudget.
+	Clock      Clock
+	StepBudget int
 }
 
 // RunWith is Run with options.
@@ -171,6 +202,12 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 		return err
 	}
 	m.SetMemoryLimit(o.MemoryLimit)
+	if o.Clock != nil {
+		m.SetClock(o.Clock)
+	}
+	if o.StepBudget > 0 {
+		m.SetStepBudget(o.StepBudget)
+	}
 	runErr := m.Run()
 	if o.Stats != nil {
 		o.Stats(m.Stats())
@@ -182,19 +219,31 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	return runErr
 }
 
-// Run executes the entry point until HALT or until it returns.
+// SetClock replaces the scheduler's clock; tests use a VirtualClock.
+func (m *Machine) SetClock(c Clock) { m.clock = c }
+
+// SetStepBudget sets how many instructions a fiber runs before a YIELD gives
+// the others a turn. It never changes what a program prints.
+func (m *Machine) SetStepBudget(n int) { m.budget = n }
+
+// Run executes the entry function in the entry fiber, then runs the event
+// loop until no fiber, timer or host operation is left.
 func (m *Machine) Run() error {
 	entry := m.prog.Functions[m.prog.Entry]
 	if entry.ParamCount != 0 {
 		return m.trap("entry function %q must take no parameters", entry.Name)
 	}
-	m.calls = append(m.calls, frame{
-		fn:     entry,
-		locals: make([]Value, entry.LocalCount),
-		base:   m.sp,
-	})
-	return m.loop()
+	f := m.newFiber()
+	f.entry = true
+	f.calls = []frame{{fn: entry, locals: make([]Value, entry.LocalCount)}}
+	if err := m.run(f); err != nil {
+		return err
+	}
+	return m.eventLoop()
 }
+
+// Flush writes buffered program output; a test that drives Run itself calls it.
+func (m *Machine) Flush() error { return m.out.Flush() }
 
 // Print writes to the program's stdout. Natives use it so that buffering and
 // flushing stay in one place.
@@ -244,23 +293,6 @@ func (m *Machine) popStr() string   { return m.pop().(string) }
 func (m *Machine) popBig() *big.Int { return m.pop().(*big.Int) }
 func (m *Machine) popArr() *Array   { return m.pop().(*Array) }
 
-// loop runs the interpreter until the program ends. An error leaving exec
-// (a trap, or a THROW) is handed to unwind, which either resumes at a
-// handler, and exec continues from there, or ends the program. Neither
-// calls the other recursively.
-func (m *Machine) loop() error {
-	for {
-		err := m.exec()
-		if err == nil {
-			return nil
-		}
-		resumed, err := m.unwind(err)
-		if !resumed {
-			return err
-		}
-	}
-}
-
 // exec is the interpreter. It is deliberately **not recursive**: a call pushes
 // a frame and continues the same loop, so recursion depth is bounded by
 // MaxFrames rather than by the host stack. The loader validated opcodes,
@@ -277,6 +309,7 @@ func (m *Machine) exec() error {
 
 		op := Opcode(code[f.pc])
 		f.pc++
+		m.steps++
 
 		switch op {
 		case OpHalt:
@@ -917,6 +950,46 @@ func (m *Machine) exec() error {
 				return nil
 			}
 
+		// --- concurrency ---
+		case OpAwait:
+			mode := code[f.pc]
+			f.pc++
+			p := m.pop().(*Promise)
+			p.handled = true
+			// Even a settled promise gives the others a turn, as in
+			// JavaScript: the code after the call that made the promise
+			// runs before the code after its await.
+			if err := m.suspend(p, mode); err != nil {
+				return err
+			}
+		case OpSpawn:
+			argc := int(code[f.pc])
+			f.pc++
+			args := make([]Value, argc)
+			copy(args, m.stack[m.sp-argc:m.sp])
+			m.sp -= argc
+			c := m.pop().(*Closure)
+			p := m.newPromise()
+			fb := m.startFiber(c, args, p)
+			m.enqueue(job{kind: jobStart, fiber: fb})
+			if err := m.pushAlloc(p); err != nil {
+				return err
+			}
+		case OpPromiseNew:
+			if err := m.pushAlloc(m.newPromise()); err != nil {
+				return err
+			}
+		case OpPromiseResolve:
+			v := m.pop()
+			m.resolve(m.pop().(*Promise), v)
+		case OpPromiseReject:
+			e := m.pop()
+			m.reject(m.pop().(*Promise), e)
+		case OpYield:
+			if err := m.yield(); err != nil {
+				return err
+			}
+
 		default:
 			// The loader rejects unknown and not-yet-implemented opcodes, so
 			// reaching here means the loader and this switch disagree.
@@ -997,7 +1070,15 @@ func (m *Machine) call(fn *Function, argc int) error {
 	copy(locals, m.stack[m.sp-argc:m.sp])
 	m.sp -= argc
 
-	m.calls = append(m.calls, frame{fn: fn, locals: locals, base: m.sp})
+	fr := frame{fn: fn, locals: locals, base: m.sp}
+	if fn.Async {
+		// Created before the frame exists, so the creation site is the call.
+		fr.promise = m.newPromise()
+	}
+	m.calls = append(m.calls, fr)
+	if fn.Async {
+		return m.check()
+	}
 	return nil
 }
 
@@ -1073,11 +1154,21 @@ func (m *Machine) closure(f *frame, target *Function) *Closure {
 	return &Closure{Fn: target, Up: up}
 }
 
-// ret pops the frame and reports whether the entry function just returned.
+// ret pops the frame and reports whether the fiber's last frame just
+// returned. An async frame settles its promise and hands that promise to its
+// caller instead of a value; a void return settles it with null.
 func (m *Machine) ret(v Value, hasValue bool) bool {
 	f := m.calls[len(m.calls)-1]
 	m.sp = f.base // discard anything the callee left behind
 	m.calls = m.calls[:len(m.calls)-1]
+	if f.promise != nil {
+		m.resolve(f.promise, v)
+		if len(m.calls) == 0 {
+			return true
+		}
+		m.push(f.promise)
+		return false
+	}
 	if len(m.calls) == 0 {
 		return true
 	}

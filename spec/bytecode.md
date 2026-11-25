@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 3. Little-endian. Signed integers are two's complement.
+Version 4. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -38,7 +38,7 @@ understand only by length, so every table is length-prefixed.
 | Field       | Type | Value                                      |
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
-| version     | u16  | `3`                                        |
+| version     | u16  | `4`                                        |
 | flags       | u16  | bit 0: debug info present; others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
 | globals     | vec  | `str` name of each module-level variable   |
@@ -151,6 +151,7 @@ A `vec` of functions:
 | Field      | Type | Description                                            |
 |------------|------|--------------------------------------------------------|
 | name       | str  | as written in the source, with the instantiation suffix for generics |
+| async      | u8   | `1` for an async function: calling it creates the `Promise` its frame settles |
 | paramCount | u16  | parameters, including `this` for methods               |
 | localCount | u16  | local slots, **including** the parameters              |
 | maxStack   | u16  | maximum operand stack depth                            |
@@ -615,16 +616,37 @@ finally's, which covers the catch block too: innermost first.
 
 | Opcode          | Byte | Immediates | Stack | Notes |
 |-----------------|------|------------|-------|-------|
-| `AWAIT`         | 0xE0 | —          | `promise` → `v` | suspends this fiber only |
+| `AWAIT`         | 0xE0 | `u8` mode  | `promise` → `v` (mode 0), `promise` → — (mode 1) | suspends this fiber only |
 | `SPAWN`         | 0xE1 | `u8` argc  | `fn arg1..argN` → `promise` | starts a fiber |
 | `PROMISE_NEW`   | 0xE2 | —          | — → `promise` | pending |
-| `PROMISE_RESOLVE`| 0xE3 | —         | `promise v` → — | |
+| `PROMISE_RESOLVE`| 0xE3 | —         | `promise v` → — | resolves, or adopts the state of a promise `v` |
 | `PROMISE_REJECT`| 0xE4 | —          | `promise err` → — | |
-| `YIELD`         | 0xE5 | —          | —     | voluntary reschedule; used by long loops |
+| `YIELD`         | 0xE5 | —          | —     | ticks a virtual clock once the step budget is spent; never runs other work |
 
 `AWAIT` is a single instruction, not a compiler-generated state machine: the
 fiber's whole frame stack already lives on the heap, so suspending is recording
-a resume point and handing control to the scheduler.
+a resume point and handing control to the scheduler. Mode `0` is the user's
+`await`: it pushes the value, or throws the rejection at the `await`. It always
+goes through the microtask queue, even for a settled promise, as in JavaScript.
+Mode `1` is the library's `settle`: it pushes nothing and never throws, and
+the library reads the outcome with the natives of `stdlib/promise.d.tsv`; the
+loader rejects any other mode. `SPAWN` runs `fn` in a new fiber, started from
+the microtask queue, and pushes the promise that fiber settles.
+
+**Async frames.** Calling a function whose `async` flag is set pushes a frame
+that carries a fresh `Promise`; the call pushes that promise instead of a
+result, once the frame returns or suspends. `RET` and `RET_VAL` resolve the
+promise (a void return resolves it with `null`), and a throw no handler of
+the frame catches rejects it. At its first suspending `AWAIT` the async frame
+leaves its caller's fiber and goes on, with its operand stack, as a fiber of
+its own; the caller continues with the promise. A loop gets a `YIELD` at its
+head in any program with async code.
+
+**Fibers.** A fiber has its own operand stack and frames, in `Runnable`,
+`Running`, `Blocked` or `Done` state. The scheduler runs the microtask queue
+dry, then takes one thing: host completions, else the earliest due timer, else
+it waits on the clock. See
+`spec/concurrency.md`.
 
 ## Runtime errors
 
@@ -669,10 +691,12 @@ runtime error: index 3 is out of range for an array of length 3
 	at <module> (line 2)
 ```
 
-Once fibers land, an uncaught error becomes a rejection of the current
-fiber's Promise; an unhandled rejection in the entry fiber terminates the
-program the same way. A deadlock (every fiber blocked) and invalid bytecode
-rejected by the loader are not catchable.
+An uncaught error in an async frame rejects its Promise and stays in that
+fiber. A rejected promise that nobody awaited or chained by the time the
+microtask queue is empty terminates the program with the error and the trace of
+its original throw, and exit code 1, in **any** fiber, as Node does. A
+deadlock (the entry fiber blocked with nothing left to wake it) and invalid
+bytecode rejected by the loader are not catchable.
 
 ## Verification at load time
 
@@ -690,8 +714,8 @@ Before any code runs, the loader checks:
 - `paramCount <= localCount` and `len(localNames) <= localCount`;
 - every bigint constant is well formed;
 - every array `repr` byte is `0` or `1`;
-- every opcode belongs to a roadmap stage this VM implements: stage 10, all
-  of it;
+- every opcode belongs to a roadmap stage this VM implements: stage 12, all
+  of it; an `AWAIT` mode is `0` or `1`;
 - every jump table has strictly increasing keys, string constants for
   `SWITCH_STR`, and every `TYPEOF_IS` kind is `0` to `5`;
 - every type entry has a known kind; its fields use slots `0..n-1` exactly
@@ -771,6 +795,22 @@ again through itself prints `[Circular]`, where Node writes
 are single-quoted with JavaScript escapes; Node's quote choice applies (double
 quotes when the string has `'` but no `"`, backticks when it has both). Output
 is always one line.
+
+## Changes from version 3
+
+Version 4 (stage 12) adds fibers, promises and async functions:
+
+- the function table gains an `async` byte after `name`; an older image is
+  rejected;
+- `AWAIT` takes a `u8` mode immediate (0 value, 1 settle);
+- `AWAIT`, `SPAWN`, `PROMISE_NEW`, `PROMISE_RESOLVE`, `PROMISE_REJECT` and
+  `YIELD` are executable; stage 12 is the last implemented stage;
+- a promise is a heap value the collector traces; the roots now include every
+  fiber's stacks and frames, the microtask queue, the timers and the pending
+  host operations;
+- stack traces gain `async` frames: the fibers waiting for the one that threw
+  follow it, as `at async f (line n)`;
+- the VM gains an injectable clock (`vm.Clock`) and `tsv run` uses the real one.
 
 ## Changes from version 2
 

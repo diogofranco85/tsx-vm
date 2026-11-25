@@ -127,6 +127,8 @@ type Info struct {
 	SelfRefs map[*FuncLit]*symbol
 	// Globals names the module-level variables, by global index.
 	Globals []string
+	// UsesAsync: the program has async code, so loops get YIELD.
+	UsesAsync bool
 	// Module is the synthesized entry function. It is always index 0.
 	Module *FuncDecl
 	// LocalNames names each function's local slots, parameters first.
@@ -286,6 +288,10 @@ func Check(f *File) (*Info, error) {
 	if err := c.addPrelude(f); err != nil {
 		return nil, err
 	}
+	if err := c.addAsyncPrelude(f); err != nil {
+		return nil, err
+	}
+	c.info.UsesAsync = f.UsesAsync
 	c.collectAssignments(f)
 
 	for _, a := range f.Aliases {
@@ -530,6 +536,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if t, ok := c.tenv[tn.Name]; ok && len(tn.Args) == 0 {
 		return t, nil
 	}
+	if tn.Name == "Promise" {
+		return c.resolvePromise(tn)
+	}
 	if len(tn.Args) > 0 || c.isGenericName(tn.Name) {
 		if params := c.typeParamsOf(tn.Name); len(tn.Args) == 0 && !allDefaults(params) {
 			return TypeInvalid, c.errAt(tn.Pos, "generic type %q needs type arguments, e.g. '%s<%s>'", tn.Name, tn.Name, params[0].Name)
@@ -586,6 +595,9 @@ func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 	if err != nil {
 		return sig, err
 	}
+	if err := c.checkAsyncResult(fn, result); err != nil {
+		return sig, err
+	}
 	sig.Result = result
 	return sig, nil
 }
@@ -606,7 +618,7 @@ func (c *checker) checkParamNames(fn *FuncDecl) error {
 // checkFunc checks a top-level function or the module.
 func (c *checker) checkFunc(fn *FuncDecl) error {
 	sig := c.info.Sigs[c.info.FuncOf[fn]]
-	c.fn = &fnState{decl: fn, result: sig.Result, upIndex: map[*symbol]int{}}
+	c.fn = &fnState{decl: fn, result: bodyResult(fn, sig.Result), upIndex: map[*symbol]int{}}
 	if fn == c.info.Module {
 		// The module's own top-level declarations live in the globals scope
 		// itself, so functions see them.
@@ -1193,8 +1205,13 @@ func (c *checker) returnStmt(r *Return) error {
 	if err != nil {
 		return err
 	}
-	if want == TypeVoid {
+	got = c.flattened(got, want)
+	// The library's own `return await f()` may return a void value.
+	if want == TypeVoid && !(fn.Synthetic && got == TypeVoid) {
 		return c.errAt(r.Value.Position(), "%s returns void and cannot return a value", fnLabel(fn))
+	}
+	if want == TypeVoid {
+		return nil
 	}
 	if !assignable(got, want) {
 		return c.errAt(r.Value.Position(),
@@ -1213,7 +1230,8 @@ func (c *checker) inferReturn(r *Return) error {
 			return err
 		}
 		pos = r.Value.Position()
-		if got == TypeVoid {
+		got = c.flattened(got, TypeInvalid)
+		if got == TypeVoid && !c.fn.decl.Synthetic {
 			return c.errAt(pos, "%s cannot return a void value", fnLabel(c.fn.decl))
 		}
 	}
@@ -1442,6 +1460,8 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.newExpr(x)
 	case *AsExpr:
 		return c.asExpr(x)
+	case *AwaitExpr:
+		return c.await(x)
 	default:
 		return TypeInvalid, c.errAt(e.Position(), "internal error: unchecked expression %T", e)
 	}
@@ -1986,6 +2006,17 @@ func (c *checker) call(call *Call) (Type, error) {
 // function or a conversion, which compile to CALL or CALL_NATIVE.
 func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	name := callee.Name
+	if c.inSynthetic() {
+		if asyncHelpers[name] {
+			return c.asyncHelper(call, name)
+		}
+		if g, _ := c.stdFunc(name); g != nil {
+			return c.genericCall(call, g)
+		}
+	}
+	if timerFuncs[name] {
+		return c.timerCall(call, name)
+	}
 	if f, isHelper := helperNatives[name]; isHelper && c.fn.decl.Synthetic {
 		self, err := c.expr(call.Args[0])
 		if err != nil {
@@ -2118,6 +2149,9 @@ func (c *checker) effectsOf(nodes ...Node) (names map[string]bool, calls bool) {
 		case *Call:
 			calls = calls || c.runsUserCode(x)
 		case *NewExpr:
+			calls = true
+		case *AwaitExpr:
+			// Suspended, the fiber lets any other code run.
 			calls = true
 		}
 		for _, ch := range children(n) {
@@ -2288,6 +2322,8 @@ func children(n Node) []Node {
 		exprs(x.Args)
 	case *AsExpr:
 		add(x.Expr)
+	case *AwaitExpr:
+		add(x.Operand)
 	case *InitField:
 		add(x.Assign)
 	}
@@ -2367,11 +2403,17 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	hint := TypeInvalid
 	if ctx != TypeInvalid {
 		hint = ctx.Result()
+		if fn.Async && hint.IsPromise() {
+			hint = hint.Elem()
+		}
 	}
 	infer := fn.Result == nil
 	if !infer {
 		t, err := c.resolve(fn.Result)
 		if err != nil {
+			return TypeInvalid, err
+		}
+		if err := c.checkAsyncResult(fn, t); err != nil {
 			return TypeInvalid, err
 		}
 		sig.Result = t
@@ -2406,7 +2448,7 @@ func (c *checker) nested(fn *FuncDecl, hoistedIn *scope) error {
 func (c *checker) inside(fn *FuncDecl, sig Signature, hoistedIn *scope, infer bool, hint Type) (Type, error) {
 	outerFn, outerScope := c.fn, c.scope
 	defer func() { c.fn, c.scope = outerFn, outerScope }()
-	c.fn = &fnState{decl: fn, parent: outerFn, result: sig.Result, infer: infer,
+	c.fn = &fnState{decl: fn, parent: outerFn, result: bodyResult(fn, sig.Result), infer: infer,
 		upIndex: map[*symbol]int{}, hoistedIn: hoistedIn, hint: hint}
 	c.scope = newScope(outerScope)
 	c.scope.fn = c.fn
@@ -2423,6 +2465,9 @@ func (c *checker) inside(fn *FuncDecl, sig Signature, hoistedIn *scope, infer bo
 	if infer && hint != TypeInvalid && assignable(result, hint) {
 		result = hint
 	}
+	if fn.Async {
+		result = PromiseOf(result)
+	}
 	return result, nil
 }
 
@@ -2438,6 +2483,7 @@ func (c *checker) exprBody(fn *FuncDecl) error {
 	if err != nil {
 		return err
 	}
+	got = c.flattened(got, want)
 	switch {
 	case c.fn.infer && c.fn.hint == TypeVoid:
 		got = TypeVoid

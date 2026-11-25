@@ -154,7 +154,9 @@ Uncaught RangeError: bad
     at <module> (line 4)
 ```
 
-Depois da etapa 12, um trap rejeita a `Promise` do fiber atual em vez de derrubar o
-programa inteiro.
+Dentro de uma função `async`, um trap ou um `throw` sem handler rejeita a `Promise` dela em
+vez de derrubar o programa; a rejeição só encerra o programa, com este mesmo formato e saída
+1, se ninguém a tratar. Veja [Async, Promise e timers](/language/async). Um deadlock imprime
+`deadlock: every fiber is blocked and nothing can make progress` e a lista das fibras.
 
 O código de saída do `tsv` é `1` em qualquer erro, de compilação ou de execução.

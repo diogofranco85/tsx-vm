@@ -27,6 +27,8 @@ func header(v Value) *gcHeader {
 		return &x.gcHeader
 	case *Cell:
 		return &x.gcHeader
+	case *Promise:
+		return &x.gcHeader
 	}
 	return nil
 }
@@ -39,6 +41,7 @@ const (
 	objectBase   = 32
 	closureBase  = 32
 	cellSize     = 48
+	promiseSize  = 64
 	bigBase      = 32
 	minThreshold = 1 << 20
 )
@@ -107,6 +110,8 @@ func sizeOf(v Value) int {
 		return closureBase + slotSize*len(x.Up)
 	case *Cell:
 		return cellSize
+	case *Promise:
+		return promiseSize + slotSize*len(x.reactions)
 	case *big.Int:
 		return bigBase + 8*len(x.Bits())
 	}
@@ -238,24 +243,67 @@ func (m *Machine) collect() {
 			if x.mark() {
 				work = append(work, x)
 			}
+		case *Promise:
+			if x.mark() {
+				work = append(work, x)
+			}
 		case *big.Int:
 			h.bigMarked[x] = struct{}{}
 		}
 	}
-	for _, v := range m.stack[:m.sp] {
-		visit(v)
+	scan := func(stack []Value, calls []frame) {
+		for _, v := range stack {
+			visit(v)
+		}
+		for i := range calls {
+			f := &calls[i]
+			// ponytail: every local slot is a root, including variables of
+			// block scopes that already ended, until the slot is reused or
+			// the frame returns. Add per-pc liveness maps if programs need a
+			// tighter bound.
+			for _, v := range f.locals {
+				visit(v)
+			}
+			for _, v := range f.up {
+				visit(v)
+			}
+			if f.promise != nil {
+				visit(f.promise)
+			}
+		}
 	}
-	for i := range m.calls {
-		f := &m.calls[i]
-		// ponytail: every local slot is a root, including variables of block
-		// scopes that already ended, until the slot is reused or the frame
-		// returns. Add per-pc liveness maps if programs need a tighter bound.
-		for _, v := range f.locals {
-			visit(v)
+	// The running fiber's stacks are in the machine; every other fiber, live
+	// or blocked, keeps its own. A blocked fiber is also reachable through
+	// the promise it awaits, but a deadlocked one is not, and still must
+	// survive to be reported.
+	scan(m.stack[:m.sp], m.calls)
+	for _, fb := range m.fibers {
+		if fb == m.cur {
+			continue
 		}
-		for _, v := range f.up {
-			visit(v)
+		scan(fb.stack[:fb.sp], fb.calls)
+		if fb.promise != nil {
+			visit(fb.promise)
 		}
+		if fb.awaiting != nil {
+			visit(fb.awaiting)
+		}
+	}
+	for _, j := range m.micro {
+		for _, p := range []*Promise{j.p, j.q} {
+			if p != nil {
+				visit(p)
+			}
+		}
+	}
+	for _, p := range m.unhandled {
+		visit(p)
+	}
+	for p := range m.ioPromises {
+		visit(p)
+	}
+	for _, t := range m.timers {
+		visit(t.cb)
 	}
 	for _, v := range m.globals {
 		visit(v)
@@ -281,6 +329,13 @@ func (m *Machine) collect() {
 			}
 		case *Cell:
 			visit(x.V)
+		case *Promise:
+			visit(x.value)
+			for _, r := range x.reactions {
+				if r.target != nil {
+					visit(r.target)
+				}
+			}
 		}
 	}
 	h.work = work[:0]
@@ -337,6 +392,8 @@ func poison(v Value) {
 		x.Up = nil
 	case *Cell:
 		x.V = nil
+	case *Promise:
+		x.value, x.reactions = nil, nil
 	}
 }
 

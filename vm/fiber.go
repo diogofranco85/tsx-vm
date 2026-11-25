@@ -1,0 +1,371 @@
+package vm
+
+import (
+	"container/heap"
+	"errors"
+	"math"
+)
+
+// Fibers and the scheduler (stage 12); see spec/concurrency.md.
+//
+// A fiber owns an operand stack and a call stack. The running fiber's two
+// stacks live in Machine.stack, sp and calls, so the interpreter loop reads
+// them without an indirection; every other fiber keeps its own in the Fiber.
+// Switching copies three slice headers, never the stacks.
+
+type fiberState uint8
+
+const (
+	fiberRunnable fiberState = iota
+	fiberRunning
+	fiberBlocked
+	fiberDone
+)
+
+// Fiber is an independent execution context on the VM heap.
+type Fiber struct {
+	id    int
+	state fiberState
+	entry bool
+	stack []Value
+	sp    int
+	calls []frame
+	// promise is the Promise the fiber's root frame settles, if any;
+	// awaiting is the one it is blocked on.
+	promise  *Promise
+	awaiting *Promise
+	// mode is the AWAIT mode it is blocked in.
+	mode byte
+}
+
+// errSuspend leaves exec when the running fiber stopped at a suspension
+// point: its state is already recorded.
+var errSuspend = errors.New("fiber suspended")
+
+// AWAIT modes (its immediate).
+const (
+	// AwaitValue yields the value, or throws the rejection.
+	AwaitValue = 0
+	// AwaitSettle pushes nothing and never throws: the library reads the
+	// outcome with natives. It is what `then` and the combinators are
+	// written with.
+	AwaitSettle = 1
+)
+
+func (m *Machine) newFiber() *Fiber {
+	m.nextFiber++
+	f := &Fiber{id: m.nextFiber}
+	m.fibers = append(m.fibers, f)
+	return f
+}
+
+// enter makes f the running fiber.
+func (m *Machine) enter(f *Fiber) {
+	m.cur = f
+	m.stack, m.sp, m.calls = f.stack, f.sp, f.calls
+	f.state = fiberRunning
+	m.steps = 0
+}
+
+// leave stores the running fiber's stacks back into it.
+func (m *Machine) leave() {
+	f := m.cur
+	f.stack, f.sp, f.calls = m.stack, m.sp, m.calls
+	m.cur, m.stack, m.sp, m.calls = nil, nil, 0, nil
+}
+
+// finish ends the running fiber.
+func (m *Machine) finish() {
+	f := m.cur
+	m.leave()
+	f.state = fiberDone
+	f.stack, f.calls = nil, nil
+	kept := m.fibers[:0]
+	for _, x := range m.fibers {
+		if x != f {
+			kept = append(kept, x)
+		}
+	}
+	clear(m.fibers[len(kept):])
+	m.fibers = kept
+}
+
+// drive runs the running fiber, starting from a pending error (a rejection
+// to throw) or from its pc, until it suspends, ends or fails for good. Only
+// an error that ends the program is returned.
+func (m *Machine) drive(err error) error {
+	for {
+		if err == nil {
+			err = m.exec()
+		}
+		switch {
+		case err == nil:
+			m.finish()
+			return nil
+		case err == errSuspend:
+			m.leave()
+			return nil
+		}
+		resumed, ferr := m.unwind(err)
+		switch {
+		case resumed:
+			err = nil
+		case ferr != nil:
+			m.leave()
+			return ferr
+		default: // the fiber's own promise took the error
+			m.finish()
+			return nil
+		}
+	}
+}
+
+// resume continues a suspended fiber with the outcome of what it awaited.
+func (m *Machine) resume(f *Fiber, p *Promise) error {
+	m.enter(f)
+	f.awaiting = nil
+	switch {
+	case f.mode == AwaitSettle:
+		// settle pushes nothing: its result is void.
+	case p.state == promiseRejected:
+		m.fillStack(p.value)
+		return m.drive(&thrown{value: p.value})
+	default:
+		m.push(p.value)
+	}
+	return m.drive(nil)
+}
+
+// startFiber creates a fiber that runs c with args. p is the promise its
+// root frame settles; a call of an async closure with no promise given
+// makes its own.
+func (m *Machine) startFiber(c *Closure, args []Value, p *Promise) *Fiber {
+	f := m.newFiber()
+	if p == nil && c.Fn.Async {
+		p = m.newPromise()
+	}
+	locals := make([]Value, c.Fn.LocalCount)
+	copy(locals, args)
+	f.calls = []frame{{fn: c.Fn, locals: locals, up: c.Up, promise: p}}
+	f.promise = p
+	f.state = fiberRunnable
+	return f
+}
+
+// run executes a fiber that was never run.
+func (m *Machine) run(f *Fiber) error {
+	m.enter(f)
+	return m.drive(nil)
+}
+
+// suspend is AWAIT. When the current frame is an async one called
+// from another frame, only it moves to a fiber of its own and the caller
+// goes on with the call's promise, as in JavaScript; otherwise the whole
+// running fiber blocks and errSuspend is returned. Only an async frame
+// awaits, so the top frame is the one that moves.
+func (m *Machine) suspend(on *Promise, mode byte) error {
+	f := m.cur
+	top := len(m.calls) - 1
+	split := top > 0 && m.calls[top].promise != nil
+	if split {
+		fr := m.calls[top]
+		nf := m.newFiber()
+		nf.stack = append([]Value(nil), m.stack[fr.base:m.sp]...)
+		nf.sp = len(nf.stack)
+		fr.base = 0
+		nf.calls = []frame{fr}
+		nf.promise = fr.promise
+		m.sp = m.calls[top].base
+		m.calls = m.calls[:top]
+		m.push(fr.promise)
+		f = nf
+	}
+	f.state, f.awaiting, f.mode = fiberBlocked, on, mode
+	if on.state == promisePending {
+		on.reactions = append(on.reactions, reaction{fiber: f})
+	} else {
+		m.enqueue(job{kind: jobWake, fiber: f, q: on})
+	}
+	if split {
+		return nil
+	}
+	return errSuspend
+}
+
+// yield is YIELD, which the compiler puts at the top of every loop that has
+// no await. Once the fiber used up its step budget the clock ticks (a virtual
+// clock advances one millisecond, so a loop that reads the time ends). It
+// never lets timers or microtasks run: a macrotask runs to completion, as in
+// JavaScript, so the budget changes nothing a program computes.
+func (m *Machine) yield() error {
+	if m.steps >= m.budget {
+		m.steps = 0
+		m.clock.Tick()
+	}
+	return nil
+}
+
+// --- timers ---
+
+type timer struct {
+	id       int
+	due      float64
+	seq      int
+	cb       *Closure
+	interval float64 // > 0 for setInterval
+	index    int
+}
+
+type timerHeap []*timer
+
+func (h timerHeap) Len() int { return len(h) }
+func (h timerHeap) Less(i, j int) bool {
+	if h[i].due != h[j].due {
+		return h[i].due < h[j].due
+	}
+	return h[i].seq < h[j].seq
+}
+func (h timerHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+func (h *timerHeap) Push(x any) {
+	t := x.(*timer)
+	t.index = len(*h)
+	*h = append(*h, t)
+}
+func (h *timerHeap) Pop() any {
+	old := *h
+	t := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return t
+}
+
+// addTimer registers cb to run after ms milliseconds, repeatedly when
+// repeat. Like Node, a delay under 1 ms (or NaN) is 1 ms, so timeouts of 0
+// and 1 keep their order of creation.
+func (m *Machine) addTimer(cb *Closure, ms float64, repeat bool) int {
+	if !(ms >= 1) {
+		ms = 1
+	}
+	m.nextTimer++
+	t := &timer{id: m.nextTimer, due: m.clock.Now() + ms, seq: m.nextTimer, cb: cb}
+	if repeat {
+		t.interval = ms
+	}
+	m.timerIDs[t.id] = t
+	heap.Push(&m.timers, t)
+	return t.id
+}
+
+func (m *Machine) clearTimer(id int) {
+	if t, ok := m.timerIDs[id]; ok {
+		heap.Remove(&m.timers, t.index)
+		delete(m.timerIDs, id)
+	}
+}
+
+// fireTimer runs the earliest timer's callback in a fiber of its own.
+func (m *Machine) fireTimer() error {
+	t := heap.Pop(&m.timers).(*timer)
+	if t.interval > 0 {
+		// Armed again before the callback runs, so that clearInterval
+		// inside it cancels the next round.
+		m.nextTimer++
+		t.due, t.seq = m.clock.Now()+t.interval, m.nextTimer
+		heap.Push(&m.timers, t)
+	} else {
+		delete(m.timerIDs, t.id)
+	}
+	return m.run(m.startFiber(t.cb, nil, nil))
+}
+
+// --- the event loop ---
+
+// afterTurn runs the microtask queue dry and then reports an unhandled
+// rejection: what Node does after every macrotask.
+func (m *Machine) afterTurn() error {
+	if err := m.drainMicro(); err != nil {
+		return err
+	}
+	return m.checkUnhandled()
+}
+
+// eventLoop runs until nothing can make progress. Each pass drains the
+// microtasks, then takes one thing: the host completions that arrived, else
+// the earliest due timer, else it waits for the next timer or completion.
+func (m *Machine) eventLoop() error {
+	for {
+		if err := m.afterTurn(); err != nil {
+			return err
+		}
+		if m.drainCompletions() {
+			continue
+		}
+		if len(m.timers) > 0 && m.timers[0].due <= m.clock.Now() {
+			if err := m.fireTimer(); err != nil {
+				return err
+			}
+			continue
+		}
+		due := math.Inf(1)
+		if len(m.timers) > 0 {
+			due = m.timers[0].due
+		}
+		var io <-chan func(*Machine)
+		if m.pendingIO > 0 {
+			io = m.completions
+		}
+		if io == nil && len(m.timers) == 0 {
+			// Nothing can wake anybody. Blocked helpers left behind once the
+			// entry fiber finished (the losers of a race) are not an error,
+			// as in Node; the entry fiber blocked is.
+			for _, f := range m.fibers {
+				if f.entry && f.state == fiberBlocked {
+					return m.deadlock()
+				}
+			}
+			return nil
+		}
+		if fn := m.clock.WaitUntil(due, io); fn != nil {
+			fn(m)
+		}
+	}
+}
+
+// drainCompletions applies the host completions already queued, reporting
+// whether there were any.
+func (m *Machine) drainCompletions() bool {
+	applied := false
+	for {
+		select {
+		case fn := <-m.completions:
+			fn(m)
+			applied = true
+		default:
+			return applied
+		}
+	}
+}
+
+// beginAsync starts a host operation: it returns the pending promise to hand
+// back from the native, and the function the host goroutine calls, once, with
+// the outcome. The completion is queued and applied by the scheduler between
+// turns, so the heap is never touched from another goroutine; a value passed
+// to done must therefore not be a heap value.
+func (m *Machine) beginAsync() (*Promise, func(Value, error)) {
+	p := m.newPromise()
+	m.pendingIO++
+	m.ioPromises[p] = struct{}{}
+	return p, func(v Value, err error) {
+		m.completions <- func(m *Machine) {
+			m.pendingIO--
+			delete(m.ioPromises, p)
+			if err != nil {
+				m.reject(p, m.errorValue(kindOf(err), err.Error()))
+				return
+			}
+			m.resolve(p, v)
+		}
+	}
+}

@@ -24,7 +24,9 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 |---|---|
 | `Run(p, out, errOut) error` | carrega e executa; esvazia o buffer de saída mesmo após um trap |
 | `New(p, out, errOut) (*Machine, error)` | resolve os nativos (falha se algum não existir) e monta as formas, vtables e itables |
-| `(*Machine).Run() error` | executa o ponto de entrada |
+| `RunWith(p, out, errOut, Options) error` | como `Run`, com `MemoryLimit`, `Stats`, `Clock` e `StepBudget` |
+| `(*Machine).Run() error` | executa a fibra principal e depois o laço de eventos, até não restar fibra, timer nem operação do host |
+| `(*Machine).SetClock(c)`, `SetStepBudget(n)` | relógio e orçamento de passos; os testes usam `NewVirtualClock()` |
 
 ## Programa
 
@@ -71,9 +73,35 @@ Representação dos valores (`Value`):
 | union | a representação do membro, sem etiqueta |
 | `null` | `nil` |
 
-Por enquanto, arrays, closures, células e objetos vivem na heap do Go e quem os coleta é o
-GC do Go. A heap própria da VM, que usa o byte `repr` dos arrays e dos campos, chega na
-etapa 11.
+Arrays, closures, células, objetos e promises são registrados na heap própria da VM
+(`vm/heap.go`), que os coleta com mark-and-sweep.
+
+## Fibers e scheduler
+
+`vm/fiber.go` e `vm/promise.go`. Uma fibra tem pilha de operandos e de frames próprias, na heap
+da VM, e um estado (`Runnable`, `Running`, `Blocked`, `Done`). A fibra que roda mantém as suas
+em `Machine.stack`, `sp` e `calls`; trocar de fibra copia três cabeçalhos de slice. O laço
+continua não recursivo: `AWAIT` devolve `errSuspend` e quem chamou decide o que roda a seguir.
+
+Uma função `async` começa na fibra de quem chamou. Só quando o primeiro `AWAIT` realmente
+espera, o frame dela sai com a sua pilha de operandos para uma fibra própria, e quem chamou
+segue com a promise.
+
+O laço de eventos, a cada passo: esvazia a fila FIFO de microtarefas e então relata uma
+rejeição não tratada (qualquer fibra, saída 1); aplica conclusões do host; dispara um timer
+vencido; ou espera no relógio. Não restando
+nada, a fibra principal bloqueada é um `*vm.Deadlock`, com cada fibra, onde espera e onde
+a promise foi criada.
+
+| Tipo | Papel |
+|---|---|
+| `Clock` | interface do relógio: `Now`, `WaitUntil`, `Tick`. `NewRealClock()` dorme de verdade; `NewVirtualClock()` salta para o prazo, sem esperar |
+| `Promise` | valor da heap: estado, valor e a lista de reações (fibras que esperam e promises que a adotaram) |
+
+Operações do host nunca tocam a heap de outra goroutine: o nativo devolve uma promise pendente
+e a goroutine posta o resultado numa fila de conclusões, que o scheduler esvazia entre os
+turnos. O GC marca como raízes as pilhas e frames de todas as fibras, a fila de microtarefas,
+os timers e as promises pendentes. Veja [Async, Promise e timers](/language/async).
 
 ## Objetos, vtables e itables
 
@@ -121,8 +149,8 @@ célula ainda não escrita (uma função içada que lê um `let` antes da declar
 errado para com `cannot convert an instance of A to B`. Outros traps: índice de array fracionário ou fora da faixa, divisão e resto inteiros por zero,
 divisão bigint por zero e expoente bigint negativo, conversões inválidas (`NUM_TO_I32`,
 `TO_BIG`, `BIG_TO_I64`...), erros reportados por nativos (com o nome do nativo). Um opcode de etapa
-futura é recusado já no carregamento (`opcode AWAIT at offset N belongs to stage 12, which
-this VM does not implement yet`). Dentro de um `try`, todos esses traps são capturáveis. A lista completa, com as
+futura é recusado já no carregamento (`opcode X at offset N belongs to stage S, which
+this VM does not implement yet`); hoje não resta nenhum. Dentro de um `try`, todos esses traps são capturáveis. A lista completa, com as
 mensagens, está em [Diagnósticos](/language/diagnostics#erros-de-execucao).
 
 ## Opcodes e etapas

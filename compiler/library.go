@@ -42,6 +42,9 @@ type Lowering struct {
 	Const    float64
 	IsCall   bool
 	Func     int
+	// Await emits AWAIT in settle mode after the operands (the library's
+	// `settle`).
+	Await bool
 	// Lit is an enum member, a constant of this literal type.
 	Lit Type
 }
@@ -128,7 +131,7 @@ func isGlobalName(name string) bool {
 	_, f := globalFuncs[name]
 	_, ns := namespaces[name]
 	_, k := globalConsts[name]
-	return f || ns || k || conversions[name]
+	return f || ns || k || conversions[name] || timerFuncs[name]
 }
 
 var stringMethods = map[string]libFunc{
@@ -261,6 +264,11 @@ func (c *checker) argument(arg Expr, want Type, i int, name string) error {
 
 // memberCall checks `obj.name(args)`: a namespace function or a method.
 func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
+	if id, ok := m.Object.(*Ident); ok && id.Name == "Promise" && !m.Optional {
+		if _, isVar := c.scope.lookup("Promise"); !isVar {
+			return c.promiseStatic(call, m)
+		}
+	}
 	if ns, ok := c.namespaceOf(m.Object); ok && !m.Optional {
 		f, ok := namespaces[ns][m.Name]
 		if !ok {
@@ -288,6 +296,8 @@ func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
 		return c.objectMethodCall(call, m, t)
 	case t.IsArray():
 		return c.arrayMethod(call, m, t)
+	case t.IsPromise():
+		return c.promiseMethod(call, m, t)
 	case t == TypeString:
 		if m.Name == "toString" {
 			return c.noArgs(call, m, t, &Lowering{Operands: []Expr{m.Object}})

@@ -130,6 +130,9 @@ func (p *Program) Disassemble() string {
 		if len(f.Upvalues) > 0 {
 			fmt.Fprintf(&sb, " upvalues=%d", len(f.Upvalues))
 		}
+		if f.Async {
+			sb.WriteString(" async")
+		}
 		sb.WriteString("\n")
 		p.disassembleCode(&sb, f)
 
@@ -286,6 +289,12 @@ func (p *Program) operandText(f *Function, ins instruction) (operand, comment st
 
 	case OpTypeofIs:
 		return strconv.Itoa(int(ins.u8(0))), typeofName(TypeofKind(ins.u8(0)))
+
+	case OpAwait:
+		if ins.u8(0) == AwaitSettle {
+			return "1", "wait for the outcome, never throw"
+		}
+		return "0", "value, or throw the rejection"
 
 	default:
 		return "", ""

@@ -33,6 +33,7 @@
               "language/unions",
               "language/generics",
               "language/errors",
+              "language/async",
               "language/diagnostics"
             ]
           },

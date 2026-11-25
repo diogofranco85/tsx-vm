@@ -62,6 +62,21 @@ String lengths and indices count UTF-16 code units, like JavaScript.
 | `Array<T>.map`, `filter`, `forEach`, `find`, `findIndex`, `findLast`, `findLastIndex`, `some`, `every`, `reduce`, `reduceRight`, `flatMap`, `sort(cmp)` | bytecode synthesized by the compiler per element and callback type (stage 9); TSX-VM source once generics land |
 | `Error` and its subclasses | TSX-VM, over the exception tables |
 
+### Stage 12 — promises and timers
+
+`promise.tsv` is TSX-VM source: the `Promise` methods (`then`, `catch`,
+`finally`), `new Promise<T>(...)`, `Promise.resolve`, `reject`, `all`,
+`allSettled`, `race`, `any`, and `setTimeout`, `setInterval`, `clearTimeout`,
+`clearInterval`. It is written over the opcodes `AWAIT`, `PROMISE_NEW`,
+`PROMISE_RESOLVE` and `PROMISE_REJECT` and these natives (`promise.d.tsv`),
+which only the library calls:
+
+| Native | What it does |
+|--------|--------------|
+| `Timer.add`, `Timer.clear` | register or cancel a callback on the scheduler's timer heap |
+| `Promise.failed`, `Promise.reason`, `Promise.value` | read a settled promise |
+| `Promise.forward` | settle one promise with the outcome of another |
+
 ### Stage 13 — collections, JSON, I/O
 
 | API | Implementation |
@@ -70,10 +85,8 @@ String lengths and indices count UTF-16 code units, like JavaScript.
 | `Set<T>` | TSX-VM, over `Map` |
 | `JSON.parse`, `JSON.stringify` | TSX-VM |
 | `Date` | native clock, formatting in TSX-VM |
-| `Promise.all`, `allSettled`, `race`, `any`, `resolve`, `reject` | TSX-VM, over the promise opcodes |
-| `setTimeout`, `clearTimeout` | native, on the scheduler's timer heap |
-| `process.argv`, `env`, `exit` | native |
 | `fs`, `fs/promises` | native, async through the completion queue |
+| `process.argv`, `env`, `exit` | native |
 | `path` | TSX-VM |
 
 ### Out of scope for now

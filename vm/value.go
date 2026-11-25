@@ -141,6 +141,8 @@ func inspectNested(v Value, path []Value) string {
 		return inspectArray(x, path)
 	case *Closure:
 		return functionName(x)
+	case *Promise:
+		return inspectPromise(x, path)
 	case *Object:
 		if isError(x.Shape) {
 			// ponytail: Node prints a nested Error's stack over several

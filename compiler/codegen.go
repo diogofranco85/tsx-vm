@@ -229,7 +229,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	g.locals = g.info.LocalCount[fn]
 	g.reloads = map[Expr]func() error{}
 	g.synthetic = fn.Synthetic
-	g.voidFn = g.info.Sigs[g.info.FuncOf[fn]].Result == TypeVoid
+	g.voidFn = bodyResult(fn, g.info.Sigs[g.info.FuncOf[fn]].Result) == TypeVoid
 	g.finallies = nil
 	g.handlers = nil
 
@@ -265,6 +265,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		ParamCount: uint16(len(fn.Params)),
 		LocalCount: uint16(locals),
 		MaxStack:   uint16(g.maxStack),
+		Async:      fn.Async,
 		Upvalues:   ups,
 		Code:       g.code,
 		Handlers:   g.handlers,
@@ -276,7 +277,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 // exprBody emits an arrow's expression body: its value is the return value,
 // or is discarded when the arrow returns void.
 func (g *gen) exprBody(fn *FuncDecl) error {
-	if g.info.Sigs[g.info.FuncOf[fn]].Result == TypeVoid {
+	if bodyResult(fn, g.info.Sigs[g.info.FuncOf[fn]].Result) == TypeVoid {
 		if err := g.discard(fn.ExprBody); err != nil {
 			return err
 		}
@@ -446,8 +447,22 @@ func (g *gen) ifStmt(x *If) error {
 	return nil
 }
 
-func (g *gen) whileStmt(x *While) error {
+// loopTop marks the head of a loop and, in a program with async code, puts a
+// YIELD there: a loop with no await would otherwise starve every timer.
+//
+// ponytail: every loop gets it, not only the ones without a suspension point;
+// the check is a step counter, so the cost is one instruction per iteration.
+func (g *gen) loopTop() int {
 	top := len(g.code)
+	// The library's own loops are short and must not be split by a timer.
+	if g.info.UsesAsync && !g.synthetic {
+		g.emit(vm.OpYield)
+	}
+	return top
+}
+
+func (g *gen) whileStmt(x *While) error {
+	top := g.loopTop()
 	g.mark(x.Pos)
 	if err := g.expr(x.Cond); err != nil {
 		return err
@@ -484,7 +499,7 @@ func (g *gen) forStmt(x *For) error {
 		}
 	}
 
-	top := len(g.code)
+	top := g.loopTop()
 	exit := -1
 	if x.Cond != nil {
 		g.mark(x.Cond.Position())
@@ -548,7 +563,7 @@ func (g *gen) forOf(x *ForOf) error {
 	}
 	g.store(idx)
 
-	top := len(g.code)
+	top := g.loopTop()
 	g.load(idx)
 	g.load(arr)
 	g.emit(vm.OpArrayLen)
@@ -701,6 +716,18 @@ func (g *gen) value(e Expr) error {
 
 	case *TemplateLit:
 		return g.template(x)
+
+	case *AwaitExpr:
+		if err := g.expr(x.Operand); err != nil {
+			return err
+		}
+		g.mark(x.Pos)
+		g.emitU8(vm.OpAwait, vm.AwaitValue)
+		if g.info.Types[x] == TypeVoid {
+			g.emit(vm.OpPop)
+			g.pop(1)
+		}
+		return nil
 
 	case *ArrayLit:
 		return g.arrayLit(x)
@@ -876,6 +903,8 @@ func (g *gen) lowered(e Expr, l *Lowering) error {
 		g.emitCall(vm.OpCall, l.Func, n)
 	case l.Native != "":
 		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n), n)
+	case l.Await:
+		g.emitU8(vm.OpAwait, vm.AwaitSettle)
 	}
 	for _, op := range l.Ops {
 		g.emit(op)

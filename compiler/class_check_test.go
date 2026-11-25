@@ -66,6 +66,7 @@ func TestObjectsAndClassesReject(t *testing.T) {
 			"a.tsv:1:70: cannot assign to 'x' because it is a read-only property"},
 		{`interface R { readonly x: number } interface W { x: number } const r: R = { x: 1 }; const w: W = r;`,
 			`a.tsv:1:98: cannot assign a value of type R to "w" of type W`},
+		{`const xs: number[] = []; xs.length = 0;`, "a.tsv:1:29: cannot assign to 'length' because it is a read-only property"},
 		{`class C { static readonly k = 1 } C.k = 2;`, "a.tsv:1:37: cannot assign to 'k' because it is a read-only property"},
 		// Invariance of mutable properties.
 		{`const a = { x: 1 }; const b: { x: number | null } = a;`,
