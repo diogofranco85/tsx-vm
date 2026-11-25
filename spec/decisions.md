@@ -137,3 +137,10 @@ never written into the repository.
   expression, found ')'`), which breaks the example tests in `./compiler` and
   `./cli` and stops `./tsv.sh examples`. The work is in `git stash`, named
   "stage 11 failed". Later stages depend on it.
+
+- Stage 11b (Generics): the verification command failed. The owner's
+  `examples/error.tsv` still has the syntax error `error.tsv:22:33: expected an
+  expression, found ')'` (`console.log(e instanceof)`), which breaks the example
+  tests in `./compiler` and `./cli` and stops `./tsv.sh examples`. The work is
+  in `git stash`, named "stage 11b failed". It sits on top of the stage 11
+  stash.
