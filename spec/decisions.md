@@ -54,6 +54,10 @@ to match in stage 12.
 |---|---|
 | Import cycles | **forbidden**; the error prints the whole cycle (`a.tsv -> b.tsv -> a.tsv`) |
 | `JSON.parse` | `JSON.parse<T>(text)` generates a validator from `T` and throws with the path of the bad field (`$.items[2].id: expected number`); `JSON.parse(text)` without a type argument returns the `JsonValue` union |
+| `internal` | a package is a **directory**: an `internal` export can be imported only by files in the same directory. From stage 17 the package root is the directory of `tsv.package.json` |
+| `export default` | **accepted normally**, as in TS, with no warning |
+| Permissions | **denied by default already**: `fs` needs `--allow-read` / `--allow-write`, `process.env` needs `--allow-env`, each optionally scoped (`--allow-read=./data`). Stage 26 extends this (profiles, `tsv.package.json`, commands) without changing these flags |
+| Synchronous `fs` | included, as in Node (`readFileSync`, `writeFileSync`, `existsSync`...), documented as blocking every fiber |
 
 ## Stage 15: `override` and inheritance
 
