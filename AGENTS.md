@@ -21,15 +21,18 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
 ```
  
 ## Comandos
-Ajuste conforme o `package.json` quando existir.
 ```
-npm install
-npm test            # vitest (unitários e e2e)
-npm run build       # compila o projeto
-npm run tsv -- build <arquivo.tsv>   # gera .tsvc
-npm run tsv -- run <arquivo.tsv>     # compila e executa
-npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
+make build                      # compila bin/tsv (compilador + VM)
+make test                       # go test ./...
+make check                      # gofmt + go vet + testes
+make examples                   # roda todos os programas de examples/
+make docs                       # documentação Mintlify em http://localhost:3000
+./bin/tsv build <arquivo.tsv>   # gera .tsvc
+./bin/tsv run <arquivo.tsv>     # compila e executa
+./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
 ```
+Rode a suíte com timeout (`go test ./... -timeout 120s`): um laço infinito num teste
+esgota a memória e derruba a sessão.
  
 ## Princípios de design da linguagem
 - Sintaxe e API de biblioteca **iguais às do TS/JS** sempre que possível.
@@ -83,12 +86,29 @@ npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
 11. Heap + GC mark-and-sweep.
 12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop.
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
+11b. Generics por monomorfização.
 14. Exemplos maiores e revisão final da spec.
+15. `override` obrigatório e regras de herança.
+16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`.
+17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go).
+18. Decorators nativos.
+19. Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule).
+20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...).
+21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels).
+22. Test runner embutido (`tsv test`).
+23. Formatter embutido (`tsv fmt`).
+24. Debug (tabelas de debug, DAP, REPL de debug).
+25. Hot reload no modo dev (`tsv dev`).
+26. Tooling (LSP, REPL) e permissões estilo Deno.
+27. Marco: API de exemplo real.
+
+As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
+Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
 ## O que NÃO fazer
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
 - Não acoplar a VM ao compilador (só via formato de bytecode).
-- Não adicionar dependências grandes sem alinhar antes.
+- Não adicionar dependências grandes sem alinhar antes. A única dependência externa autorizada é `golang.org/x/crypto` (argon2 e blake2b).
 - Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
 
 Apos cada implementação finalizada se necessario atualize a documentação em ./docs
