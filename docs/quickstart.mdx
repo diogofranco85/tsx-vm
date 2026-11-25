@@ -43,6 +43,23 @@ console.log(`olá, ${name}`)
 ./bin/tsv disasm hello.tsvc      # mostra o bytecode legível
 ```
 
+## Memória e coletor de lixo
+
+A VM tem heap própria e um coletor mark-and-sweep. Dois flags de `run` ajudam a observá-lo:
+
+```bash
+./bin/tsv run --gc-stats prog.tsv         # imprime contadores no stderr ao final
+./bin/tsv run --max-memory 1000000 prog.tsv  # limite do heap, em bytes contabilizados
+```
+
+Saída de `--gc-stats`:
+
+```text
+gc: collections=55 freed=801828 live=272B peak=1049152B allocated=57760192B
+```
+
+Passar do limite, mesmo depois de coletar, lança `RangeError` com a mensagem `out of memory`, que um `try`/`catch` pode capturar.
+
 ## Comandos do repositório
 
 | Comando | O que faz |

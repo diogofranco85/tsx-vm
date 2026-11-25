@@ -2,9 +2,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/diogofranco85/tsx-vm/compiler"
@@ -14,7 +16,8 @@ import (
 const usage = `tsv - the TSX-VM toolchain
 
 usage:
-  tsv run <file.tsv|file.tsvc>     compile if needed, then execute
+  tsv run [--gc-stats] [--max-memory <bytes>] <file.tsv|file.tsvc>
+                                   compile if needed, then execute
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
@@ -71,14 +74,38 @@ func load(path string) (*vm.Program, error) {
 }
 
 func cmdRun(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: tsv run <file.tsv|file.tsvc>")
+	const use = "usage: tsv run [--gc-stats] [--max-memory <bytes>] <file.tsv|file.tsvc>"
+	var opts vm.Options
+	var file string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--gc-stats":
+			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
+		case "--max-memory":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--max-memory needs a number of bytes")
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n <= 0 {
+				return fmt.Errorf("--max-memory needs a positive number of bytes, got %q", args[i+1])
+			}
+			opts.MemoryLimit = n
+			i++
+		default:
+			if file != "" {
+				return errors.New(use)
+			}
+			file = args[i]
+		}
 	}
-	p, err := load(args[0])
+	if file == "" {
+		return fmt.Errorf(use)
+	}
+	p, err := load(file)
 	if err != nil {
 		return err
 	}
-	return vm.Run(p, os.Stdout, os.Stderr)
+	return vm.RunWith(p, os.Stdout, os.Stderr, opts)
 }
 
 func cmdBuild(args []string) error {

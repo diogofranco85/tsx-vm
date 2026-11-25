@@ -266,9 +266,43 @@ that look at a value's kind, `TYPEOF_IS` and `IS_TYPE`, only choose among
 them. This is why a union may not mix `number` with `i32` or `i64`: typeof
 calls all three "number", and nothing could tell them apart. A literal
 union or an enum is its base type, so `"a" | "b"` uses the string opcodes
-and `Dir` the number ones. (*ponytail:* an array or field slot of a union
-mixing values and pointers is marked `ptr`; the stage-11 collector must
-check such a slot's dynamic type, or the union gets a boxed form then.)
+and `Dir` the number ones. (An array or field slot of a union
+mixing values and pointers is marked `ptr`; the collector checks every slot's
+dynamic type, so a value stored in a `ptr` slot, or a pointer in a `value`
+slot, is handled.)
+
+## Memory
+
+The VM owns a heap (`vm/heap.go`). Arrays, objects, closures, cells and
+bigints are registered in it when allocated; strings stay Go strings
+(immutable, no identity). Collection is **stop-the-world mark and sweep**,
+marked with an explicit worklist (never host recursion). Roots: the operand
+stack, every frame's locals and upvalues, the globals, the cache of plain
+closures, and, through the Errors they annotate, the traps of caught
+exceptions. A collection can only start right after an instruction pushed its
+result, so no value is ever held only by the host. Unreachable values are
+dropped from the registry and cleared.
+
+Allocation is accounted in deterministic approximate bytes (not Go's real
+footprint). A collection runs when the volume allocated since the last one
+reaches `max(1 MiB, live size)`. With a memory limit
+(`tsv run --max-memory <bytes>`), exceeding it first collects; if the live
+heap still does not fit, the allocating instruction traps
+`RangeError: out of memory`, catchable like any trap. `--gc-stats` prints
+`collections`, `freed`, `live`, `peak` and `allocated` to stderr at exit.
+
+Strings are accounted too (one byte per UTF-8 byte, counted when `CONCAT_STR`,
+`repeat`, `padStart` or `padEnd` produce them) and count against the limit
+until the next collection; a native that grows its array receiver in place
+(`unshift`) is accounted by the growth. Large requests (`NEW_ARRAY`, concat,
+`repeat`, `pad*`) are refused before allocating. `push`, `unshift` and small
+results are checked after the fact: when one traps, the mutation is already
+committed and the heap stays over the limit, so a later allocation traps again
+(even in the `catch`) until the program drops enough data. A local slot keeps
+its last value alive until reused or the frame returns, even after its block
+scope ended.
+
+Stage 11 changes no opcode and no file format: the version stays 3.
 
 String length and indices count **UTF-16 code units**, as in JavaScript,
 although strings are stored as UTF-8: `"😀".length` is 2. An ASCII string

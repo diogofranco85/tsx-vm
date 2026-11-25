@@ -173,6 +173,7 @@ func (m *Machine) materialize(t *Trap) *Object {
 	set("name", s.Info.Name)
 	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))
 	m.origins[o] = t
+	m.heap.register(o)
 	return o
 }
 

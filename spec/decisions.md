@@ -128,15 +128,16 @@ never written into the repository.
 
 *(Each entry: stage, question, decision, reason.)*
 
+- Stage 11. Flag names and limit unit. `tsv run --gc-stats` and
+  `--max-memory <bytes>`; the limit counts accounted heap bytes, not process
+  memory. Reason: deterministic, so `RangeError("out of memory")` is testable.
+- Stage 11. Strings stay Go strings. Reason: immutable, no identity, nothing
+  for the collector to trace; the decision text says "strings that live on
+  the heap", and none need a handle yet.
+
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*
-
-- Stage 11 (Heap + GC mark-and-sweep): the verification command failed. The
-  owner's `examples/error.tsv` has a syntax error (`error.tsv:22:33: expected an
-  expression, found ')'`), which breaks the example tests in `./compiler` and
-  `./cli` and stops `./tsv.sh examples`. The work is in `git stash`, named
-  "stage 11 failed". Later stages depend on it.
 
 - Stage 11b (Generics): the verification command failed. The owner's
   `examples/error.tsv` still has the syntax error `error.tsv:22:33: expected an

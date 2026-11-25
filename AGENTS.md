@@ -29,6 +29,7 @@ make examples                   # roda todos os programas de examples/
 make docs                       # documentação Mintlify em http://localhost:3000
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
 ./bin/tsv run <arquivo.tsv>     # compila e executa
+./bin/tsv run --gc-stats --max-memory <bytes> <arquivo.tsv>  # estatísticas do GC / limite de memória
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ```
@@ -85,7 +86,7 @@ esgota a memória e derruba a sessão.
 8. Arrays, strings, `Math`, stdlib Fase 1.
 9. Classes, interfaces, enums, closures.
 10. Exceções.
-11. Heap + GC mark-and-sweep.
+11. Heap + GC mark-and-sweep. *(concluída: `vm/heap.go`, `tsv run --gc-stats --max-memory`)*
 12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop.
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
 11b. Generics por monomorfização.

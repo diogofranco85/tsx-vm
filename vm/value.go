@@ -11,17 +11,16 @@ import (
 // Array is the runtime form of every T[]. Arrays are reference types: two
 // values holding the same *Array alias one another, which EQ_REF observes.
 //
-// ponytail: elements are boxed Values on the Go heap and Go's GC owns them.
-// The stage-11 collector replaces this with a VM heap that honours the
-// NEW_ARRAY/ARRAY_LIT repr byte.
-type Array struct{ Elems []Value }
+// The VM heap (heap.go) registers every Array and the collector frees it.
+type Array struct {
+	gcHeader
+	Elems []Value
+}
 
 // Closure is a function value: code plus the captured upvalues, each a
 // copied value or a *Cell shared with the frame that declared it.
-//
-// ponytail: closures and cells live on the Go heap and Go's GC owns them,
-// like arrays; the stage-11 collector takes them over.
 type Closure struct {
+	gcHeader
 	Fn *Function
 	Up []Value
 }
@@ -30,6 +29,7 @@ type Closure struct {
 // after the capture, shared by the frame and every closure over it. It
 // starts uninitialized; name is for the temporal-dead-zone trap.
 type Cell struct {
+	gcHeader
 	V    Value
 	name string
 }

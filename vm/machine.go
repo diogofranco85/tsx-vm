@@ -14,9 +14,9 @@ import (
 // below only unbox a value the opcode already guarantees.
 //
 // ponytail: an interface box costs an allocation for float64 and the integer
-// types. The upgrade is a struct of {8-byte word, pointer} or NaN-boxing,
-// which also gives the stage-11 garbage collector a flat heap to scan. Do it
-// then, not before a benchmark asks.
+// types. The upgrade is a struct of {8-byte word, pointer} or NaN-boxing.
+// The collector scans every slot by dynamic type, so a pointer stored in a
+// slot the compiler marked as a value (a union) is still found.
 type Value any
 
 // Trap is a runtime error carrying a stack trace built from the line tables.
@@ -94,17 +94,16 @@ type Machine struct {
 	errorClasses map[string]int
 	// origins maps an Error made from a trap to that trap, so that if it
 	// is never caught for good the program stops with the trap's own text.
-	//
-	// ponytail: entries are never removed, so a loop that catches millions
-	// of traps grows it; the stage-11 collector drops dead entries.
+	// The collector drops the entries of Errors it frees.
 	origins map[*Object]*Trap
+	heap    *Heap
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
 // errOut.
 func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	m := &Machine{prog: p, out: bufio.NewWriter(out), errOut: errOut,
-		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}}
+		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap()}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -155,11 +154,27 @@ func (m *Machine) bindNatives() error {
 
 // Run loads and executes a program, flushing output even when it traps.
 func Run(p *Program, out, errOut io.Writer) error {
+	return RunWith(p, out, errOut, Options{})
+}
+
+// Options tunes a run. MemoryLimit is in bytes of accounted heap, 0 for none.
+// Stats receives the collector's counters when the run ends, if non-nil.
+type Options struct {
+	MemoryLimit int
+	Stats       func(GCStats)
+}
+
+// RunWith is Run with options.
+func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	m, err := New(p, out, errOut)
 	if err != nil {
 		return err
 	}
+	m.SetMemoryLimit(o.MemoryLimit)
 	runErr := m.Run()
+	if o.Stats != nil {
+		o.Stats(m.Stats())
+	}
 	// Output produced before a trap is real, so flush regardless.
 	if ferr := m.out.Flush(); ferr != nil && runErr == nil {
 		runErr = ferr
@@ -405,13 +420,19 @@ func (m *Machine) exec() error {
 		// --- bigint: exact; every result is a fresh *big.Int ---
 		case OpAddBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(new(big.Int).Add(a, b))
+			if err := m.pushAlloc(new(big.Int).Add(a, b)); err != nil {
+				return err
+			}
 		case OpSubBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(new(big.Int).Sub(a, b))
+			if err := m.pushAlloc(new(big.Int).Sub(a, b)); err != nil {
+				return err
+			}
 		case OpMulBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(new(big.Int).Mul(a, b))
+			if err := m.pushAlloc(new(big.Int).Mul(a, b)); err != nil {
+				return err
+			}
 		case OpDivBig, OpRemBig:
 			// Quo and Rem truncate toward zero, which is JavaScript's rule.
 			b, a := m.popBig(), m.popBig()
@@ -419,22 +440,37 @@ func (m *Machine) exec() error {
 				return m.trapKind(KindRangeError, "bigint division by zero")
 			}
 			if op == OpDivBig {
-				m.push(new(big.Int).Quo(a, b))
+				if err := m.pushAlloc(new(big.Int).Quo(a, b)); err != nil {
+					return err
+				}
 			} else {
-				m.push(new(big.Int).Rem(a, b))
+				if err := m.pushAlloc(new(big.Int).Rem(a, b)); err != nil {
+					return err
+				}
 			}
 		case OpPowBig:
 			b, a := m.popBig(), m.popBig()
 			if b.Sign() < 0 {
 				return m.trapKind(KindRangeError, "bigint exponent must be non-negative")
 			}
-			m.push(new(big.Int).Exp(a, b, nil))
+			if err := m.pushAlloc(new(big.Int).Exp(a, b, nil)); err != nil {
+				return err
+			}
 		case OpNegBig:
-			m.push(new(big.Int).Neg(m.popBig()))
+			if err := m.pushAlloc(new(big.Int).Neg(m.popBig())); err != nil {
+				return err
+			}
 
 		case OpConcatStr:
 			b, a := m.popStr(), m.popStr()
+			if err := m.fits(len(a) + len(b)); err != nil {
+				return err
+			}
+			m.heap.track(len(a) + len(b))
 			m.push(a + b)
+			if err := m.check(); err != nil {
+				return err
+			}
 
 		// --- comparison ---
 		case OpEqNum:
@@ -593,7 +629,9 @@ func (m *Machine) exec() error {
 			if err != nil {
 				return m.trapErr(err)
 			}
-			m.push(b)
+			if err := m.pushAlloc(b); err != nil {
+				return err
+			}
 		case OpBigToI64:
 			b := m.popBig()
 			if !b.IsInt64() {
@@ -605,19 +643,26 @@ func (m *Machine) exec() error {
 
 		// --- arrays ---
 		case OpNewArray:
-			f.pc++ // the repr byte is for the future collector
+			f.pc++ // the repr byte: the collector scans every slot by dynamic type
 			n := m.popNum()
 			if n < 0 || n != math.Trunc(n) || n > math.MaxInt32 {
 				return m.trapKind(KindRangeError, "invalid array length %s", FormatNumber(n))
 			}
-			m.push(&Array{Elems: make([]Value, int(n))})
+			if err := m.fits(arrayBase + slotSize*int(n)); err != nil {
+				return err
+			}
+			if err := m.pushAlloc(&Array{Elems: make([]Value, int(n))}); err != nil {
+				return err
+			}
 		case OpArrayLit:
 			n := int(u32At(code, f.pc+1))
 			f.pc += 5
 			elems := make([]Value, n)
 			copy(elems, m.stack[m.sp-n:m.sp])
 			m.sp -= n
-			m.push(&Array{Elems: elems})
+			if err := m.pushAlloc(&Array{Elems: elems}); err != nil {
+				return err
+			}
 		case OpArrayGet:
 			idx := m.popNum()
 			a := m.popArr()
@@ -641,7 +686,11 @@ func (m *Machine) exec() error {
 			v := m.pop()
 			a := m.popArr()
 			a.Elems = append(a.Elems, v)
+			m.heap.track(slotSize)
 			m.push(float64(len(a.Elems)))
+			if err := m.check(); err != nil {
+				return err
+			}
 
 		// --- control flow ---
 		case OpJump:
@@ -671,7 +720,12 @@ func (m *Machine) exec() error {
 			if int(slot) < len(f.fn.LocalNames) {
 				name = f.fn.LocalNames[slot]
 			}
-			f.locals[slot] = &Cell{V: uninitialized{}, name: name}
+			c := &Cell{V: uninitialized{}, name: name}
+			m.heap.register(c)
+			f.locals[slot] = c
+			if err := m.check(); err != nil {
+				return err
+			}
 		case OpLoadCell:
 			c := m.pop().(*Cell)
 			if _, dead := c.V.(uninitialized); dead {
@@ -718,7 +772,9 @@ func (m *Machine) exec() error {
 		case OpMakeClosure:
 			target := m.prog.Functions[u32At(code, f.pc)]
 			f.pc += 4
-			m.push(m.closure(f, target))
+			if err := m.pushAlloc(m.closure(f, target)); err != nil {
+				return err
+			}
 
 		case OpCallClosure:
 			argc := int(code[f.pc])
@@ -731,7 +787,9 @@ func (m *Machine) exec() error {
 		case OpNew:
 			s := m.shapes[u32At(code, f.pc)]
 			f.pc += 4
-			m.push(&Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))})
+			if err := m.pushAlloc(&Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))}); err != nil {
+				return err
+			}
 		case OpGetField:
 			typ, slot := u32At(code, f.pc), u16At(code, f.pc+4)
 			f.pc += 6
@@ -948,13 +1006,31 @@ func (m *Machine) callNative(idx, argc int) error {
 	copy(args, m.stack[m.sp-argc:m.sp])
 	m.sp -= argc
 
+	// A native may grow its receiver in place (unshift); account the growth.
+	before := -1
+	if argc > 0 {
+		if a, ok := args[0].(*Array); ok {
+			before = len(a.Elems)
+		}
+	}
 	n := m.natives[idx]
 	result, err := n.fn(m, args)
 	if err != nil {
 		return m.trapKind(kindOf(err), "%s: %v", m.prog.Natives[idx].Name, err)
 	}
+	if before >= 0 {
+		if grown := len(args[0].(*Array).Elems) - before; grown > 0 {
+			m.heap.track(slotSize * grown)
+		}
+	}
+	if s, ok := result.(string); ok && n.returns {
+		if err := m.fits(len(s)); err != nil {
+			return err
+		}
+		m.heap.track(len(s))
+	}
 	if n.returns {
-		m.push(result)
+		return m.pushAlloc(result)
 	}
 	return nil
 }

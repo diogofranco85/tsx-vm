@@ -7,10 +7,8 @@ import (
 
 // Object is a class instance or an object literal. Its shape is fixed at
 // NEW, so every field access is an index into Fields.
-//
-// ponytail: objects live on the Go heap and Go's GC owns them, like arrays
-// and closures; the stage-11 collector takes them over using Field.Repr.
 type Object struct {
+	gcHeader
 	Shape  *Shape
 	Fields []Value
 }

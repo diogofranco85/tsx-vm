@@ -129,9 +129,9 @@ var stringNatives = map[string]NativeFunc{
 	"String.trim":        rawStrFn(func(s string, _ []Value) Value { return strings.TrimFunc(s, isJSSpace) }),
 	"String.trimStart":   rawStrFn(func(s string, _ []Value) Value { return strings.TrimLeftFunc(s, isJSSpace) }),
 	"String.trimEnd":     rawStrFn(func(s string, _ []Value) Value { return strings.TrimRightFunc(s, isJSSpace) }),
-	"String.repeat":      strFn(strRepeat),
-	"String.padStart":    strFn(func(u ustr, a []Value) (Value, error) { return strPad(u, a, true) }),
-	"String.padEnd":      strFn(func(u ustr, a []Value) (Value, error) { return strPad(u, a, false) }),
+	"String.repeat":      func(m *Machine, a []Value) (Value, error) { return strRepeat(m, newUstr(a[0].(string)), a[1:]) },
+	"String.padStart":    func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(a[0].(string)), a[1:], true) },
+	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(a[0].(string)), a[1:], false) },
 	"String.split":       strFn(strSplit),
 	"String.replace":     rawStrFn(func(s string, a []Value) Value { return replace(s, a[0].(string), a[1].(string), false) }),
 	"String.replaceAll":  rawStrFn(func(s string, a []Value) Value { return replace(s, a[0].(string), a[1].(string), true) }),
@@ -227,7 +227,7 @@ func strSubstring(u ustr, a []Value) (Value, error) {
 	return u.sub(from, to), nil
 }
 
-func strRepeat(u ustr, a []Value) (Value, error) {
+func strRepeat(m *Machine, u ustr, a []Value) (Value, error) {
 	raw := a[0].(float64)
 	count := toInteger(raw)
 	if count < 0 || math.IsInf(count, 0) {
@@ -236,10 +236,13 @@ func strRepeat(u ustr, a []Value) (Value, error) {
 	if count > 0 && float64(u.len())*count > maxStringUnits {
 		return nil, errStringLength
 	}
+	if err := m.fitsErr(len(u.s) * int(count)); err != nil {
+		return nil, err
+	}
 	return strings.Repeat(u.s, int(count)), nil
 }
 
-func strPad(u ustr, a []Value, atStart bool) (Value, error) {
+func strPad(m *Machine, u ustr, a []Value, atStart bool) (Value, error) {
 	target := toInteger(a[0].(float64))
 	fill := " "
 	if len(a) > 1 {
@@ -254,6 +257,9 @@ func strPad(u ustr, a []Value, atStart bool) (Value, error) {
 	}
 	f := newUstr(fill)
 	need := int(target) - n
+	if err := m.fitsErr(len(fill) * (need/f.len() + 1)); err != nil {
+		return nil, err
+	}
 	pad := strings.Repeat(fill, need/f.len()) + f.sub(0, need%f.len())
 	if atStart {
 		return pad + u.s, nil
