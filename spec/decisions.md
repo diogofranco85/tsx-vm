@@ -131,3 +131,9 @@ never written into the repository.
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*
+
+- Stage 11 (Heap + GC mark-and-sweep): the verification command failed. The
+  owner's `examples/error.tsv` has a syntax error (`error.tsv:22:33: expected an
+  expression, found ')'`), which breaks the example tests in `./compiler` and
+  `./cli` and stops `./tsv.sh examples`. The work is in `git stash`, named
+  "stage 11 failed". Later stages depend on it.
