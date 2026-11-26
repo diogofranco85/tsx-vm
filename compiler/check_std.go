@@ -10,7 +10,7 @@ import (
 // (stage 13): `for...of` and `forEach` over collections, and the JSON calls,
 // whose JSON.parse<T> compiles the static T into a validator descriptor.
 
-// stdCollection names "Map" or "Set" when t is an instance of the library's
+// stdCollection names "Map", "Set" or "URLSearchParams" when t is an instance of the library's
 // class of that name, and "" for anything else, a user's own `class Map`
 // included.
 func (c *checker) stdCollection(t Type) string {
@@ -24,7 +24,24 @@ func (c *checker) stdCollection(t Type) string {
 	if rec, ok := c.instOf[t]; ok && (rec.generic == "Map" || rec.generic == "Set") {
 		return rec.generic
 	}
+	if k.name == "URLSearchParams" {
+		return k.name
+	}
 	return ""
+}
+
+// isBytes reports the library's Uint8Array or a class that extends it (Buffer
+// included): the types `u[i]` reads and writes as bytes.
+func isBytes(t Type) bool {
+	if !t.IsClass() || t.IsNullable() {
+		return false
+	}
+	for k := t.obj().class; k != nil; k = k.base {
+		if k.name == "Uint8Array" && isStdFile(fileName(k.decl.Pos.File)) {
+			return true
+		}
+	}
+	return false
 }
 
 // collectionForEach checks `map.forEach((value, key) => ...)` and

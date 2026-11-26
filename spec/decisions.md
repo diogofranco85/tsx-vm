@@ -278,6 +278,68 @@ never written into the repository.
   sample and trace samples in `bytecode.md` and `concurrency.md` now show the
   `file:line` frames and the v5 header, and `opcode.go` says v5.
 
+## Stage 16a: taken without consultation
+
+- Stage 16a. No bytecode version bump. Reason: no opcode, field or format
+  changed; the work is natives plus library modules (`spec/bytecode.md`).
+- Stage 16a. `golang.org/x/sys` is in `go.mod` as an indirect dependency.
+  Reason: `x/crypto/blake2b` and `argon2` import `x/sys/cpu`; Go will not build
+  without it. Only argon2 and blake2b of `x/crypto` are used.
+- Stage 16a. `readFileSync(path)` / `readFileSync(path, enc)` and
+  `digest()` / `digest(enc)` are two functions each, the second named
+  `name$text`, chosen by the checker from the argument count. Reason: one
+  signature per name, and `Buffer | string` would force a narrowing at every
+  call, which defeats the Node-like API. The options-object form
+  `{ encoding: "utf8" }` is not accepted.
+- Stage 16a. Only `Uint8Array` exists, not `ArrayBuffer` or the other typed
+  arrays. `subarray` shares memory; `slice` copies. A view is accounted at
+  its own length.
+- Stage 16a. `for...of` over a `Uint8Array` walks `values()` (a snapshot
+  array) and over a `URLSearchParams` walks `entries()`.
+- Stage 16a. `dotenv.parse` returns `Map<string, string>`. Reason: no index
+  signatures, so a plain record cannot have arbitrary keys; a Map is the
+  closest sound form. With several `path` entries the last file wins, the same
+  as `--env-file`, as the owner decided (dotenv itself lets the first win).
+- Stage 16a. Typed environment reads are `process.env.required(name)`,
+  `int(name, fallback?)` and `bool(name, fallback?)`, with errors that name the
+  variable. `process.env.set`/`delete` change what the program sees, not the
+  real environment of the OS process.
+- Stage 16a. `--env-file` files are read without `--allow-read` (the command
+  line is the user's explicit request); reading the variables in the program
+  still needs `--allow-env`. A failing `--env-file` aborts before the run.
+- Stage 16a. A `${X}` in an env file sees the process environment before the
+  file's own `X` (the environment wins, as the precedence rule says), unless
+  `override` is true. A variable naming itself reads the environment; any other
+  cycle is an error naming the chain.
+- Stage 16a. `config()` returns `{ parsed, error }` and never throws for a
+  missing file or a denied permission, as dotenv. `process.env` itself throws
+  `PermissionDenied`.
+- Stage 16a. Logger: module `logger`, function `createLogger({ level, clock,
+  write })`. The numeric pino levels and `time` in ms are used, as the task
+  said; the owner's earlier example showed `"level":"info"`, which the task
+  text overrides. No `pid`/`hostname`. `Logger.kind` is a native only because a
+  generic body is checked per instance and cannot branch on `typeof T`.
+- Stage 16a. Signals: `SIGINT`, `SIGTERM` and `SIGHUP` only. A handler does not
+  keep the program alive by itself (as in Node). The OS subscription is made
+  when the first handler is added and released with the last.
+- Stage 16a. `hashPassword` has a fixed 16-byte salt and a 32-byte key.
+  `verifyPassword` caps the costs it reads from a hash (1 GiB, 64 passes, 16
+  lanes) so a hostile hash cannot exhaust the machine.
+- Stage 16a. `URL` fields are read-only (no accessors yet) and `searchParams`
+  is linked to its URL through a closure. IDNA, IPv4 forms and IPv6
+  compression are not implemented (listed in `vm/url.go`). `JSON.stringify`
+  does not call `toJSON`, so a URL inside an object is written as its fields.
+- Stage 16a. Standard-library methods may now declare trailing optional
+  parameters on instance and static methods, not only on functions (a call
+  omitting them passes `null`).
+- Stage 16a. New error class `InvalidCharacterError extends Error`, thrown by
+  `btoa` and `atob` (the Web's DOMException of that name).
+- Stage 16a. Argon2 is tested at the primitive level against the reference
+  vectors that ship with `golang.org/x/crypto/argon2` (derived from the
+  reference implementation) with a plain password and salt; the RFC 9106
+  vector itself needs the optional secret and associated data inputs, which
+  the password API does not expose.
+
 ## Gaps found by stage 14 examples
 
 | Idiom | Workaround used | Stage that should cover it |

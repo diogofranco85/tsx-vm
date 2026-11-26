@@ -785,5 +785,24 @@ the same name in the file wins. `fs`, `fs/promises` and `path` are imported.
 - `fs` functions are synchronous and block every fiber; `fs/promises` runs on
   a host goroutine and posts to the completion queue. A failed call throws an
   `FsError` whose `code` is Node's (`ENOENT: no such file or directory, open 'x'`).
+- **Bytes (stage 16a).** `Uint8Array` is a class in `stdlib/modules/bytes.tsv`
+  whose first field holds a host byte slice. `u[i]` and `u[i] = v` on a
+  `Uint8Array` or a subclass compile to `CALL_NATIVE Bytes.get` and
+  `Bytes.set` (no new opcode), so they read and write numbers 0-255 and a
+  write wraps modulo 256. `Buffer` is a `final` subclass; `for...of` walks
+  `values()`. Only `Uint8Array` exists, not the other typed arrays.
+- **Encoding-dependent returns.** One name has one signature, so
+  `readFileSync(path)` (a `Buffer`) and `readFileSync(path, enc)` (a `string`)
+  are two library functions, the second called `readFileSync$text`; a library
+  call that gives that many arguments is routed to the sibling. The same rule
+  covers `readFile` and `digest()` / `digest(enc)` (methods named `digest$text`).
+- **Optional parameters on library methods.** A standard-library method or
+  static method may declare trailing `?` parameters; a call that omits them
+  passes `null`.
+- `crypto`, `URL`, `URLSearchParams`, `dotenv` and `logger` are library
+  modules over natives (`Crypto.*`, `Url.*`, `Dotenv.*`, `Logger.kind`); see
+  `docs/stdlib`. `process.env` gained `set`, `has`, `delete`, `required`,
+  `int` and `bool`, and `process.on("SIGTERM", fn)` registers a signal handler
+  that runs in a fiber on the scheduler's turn.
 - A denied permission throws `PermissionDenied`, naming the flag that grants
   it: `read access to "./s.txt" denied; run with --allow-read=./s.txt`.

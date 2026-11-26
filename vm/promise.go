@@ -149,6 +149,10 @@ func (m *Machine) hostValue(v Value) Value {
 		}
 		m.heap.register(a)
 		return a
+	case []byte:
+		b := &Bytes{B: x}
+		m.heap.register(b)
+		return b
 	}
 	return v
 }

@@ -1,0 +1,10 @@
+<Buffer 68 c3 a9 6c 6c 6f 20 e2 82 ac> 10 10 héllo €
+68c3a96c6c6f20e282ac aMOpbGxvIOKCrA== aMOpbGxvIOKCrA é
+hello hello <Buffer fb ff>
+0 <Buffer ab> <Buffer 69 b7>
+<Buffer 00 01 ff> <Buffer 00 00 00> <Buffer 07 07> <Buffer e9> Ã©
+<Buffer 61 62 63> abc <Buffer 61 62 63 61> <Buffer 61 62 63 00 00>
+true false true
+true <Buffer 62 63> <Buffer 62>
+<Buffer 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 2 more bytes>
+TypeError Unknown encoding: nope

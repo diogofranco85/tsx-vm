@@ -10,9 +10,58 @@ native "Process.cwd" function processCwd(): string;
 native "Process.platform" function processPlatform(): string;
 native "Process.env" function processEnv(name: string): string | null;
 native "Process.exit" function processExit(code: number): void;
+native "Process.hasEnv" function processHasEnv(name: string): boolean;
+native "Process.setEnv" function processSetEnv(name: string, value: string): void;
+native "Process.deleteEnv" function processDeleteEnv(name: string): void;
+native "Process.on" function processOn(signal: string, handler: () => void): void;
+native "Process.off" function processOff(signal: string, handler: () => void): void;
 
+// Env is the variables of the process. Writes (set, delete) are visible to the
+// program only: the real environment of the OS process is not changed, so a
+// child process would not see them. Every access needs --allow-env.
+//
+// Typed reads name the variable in their error: required(name) is the string
+// or throws, int(name) and bool(name) parse it, and take an optional fallback
+// for an unset variable. A set but malformed value always throws.
 export final class Env {
   get(name: string): string | null { return processEnv(name) }
+
+  has(name: string): boolean { return processHasEnv(name) }
+
+  set(name: string, value: string): void { processSetEnv(name, value) }
+
+  delete(name: string): void { processDeleteEnv(name) }
+
+  required(name: string): string {
+    const v = processEnv(name)
+    if (v === null) { throw new Error("Missing required environment variable " + name) }
+    return v
+  }
+
+  int(name: string, fallback?: number): number {
+    const v = processEnv(name)
+    if (v === null) {
+      if (fallback === null) { throw new Error("Missing required environment variable " + name) }
+      return fallback
+    }
+    const n = Number(v.trim())
+    if (v.trim().length === 0 || !Number.isInteger(n)) {
+      throw new Error("Environment variable " + name + " must be an integer, found " + JSON.stringify(v))
+    }
+    return n
+  }
+
+  bool(name: string, fallback?: boolean): boolean {
+    const v = processEnv(name)
+    if (v === null) {
+      if (fallback === null) { throw new Error("Missing required environment variable " + name) }
+      return fallback
+    }
+    const t = v.trim().toLowerCase()
+    if (t === "true" || t === "1" || t === "yes" || t === "on") { return true }
+    if (t === "false" || t === "0" || t === "no" || t === "off") { return false }
+    throw new Error("Environment variable " + name + " must be a boolean (true/false, 1/0, yes/no, on/off), found " + JSON.stringify(v))
+  }
 }
 
 export final class Process {
@@ -23,6 +72,12 @@ export final class Process {
   cwd(): string { return processCwd() }
 
   exit(code: number): void { processExit(code) }
+
+  // on registers a handler for SIGINT, SIGTERM or SIGHUP; it runs in a fiber of
+  // its own. While one is registered the signal does not end the process.
+  on(signal: string, handler: () => void): void { processOn(signal, handler) }
+
+  off(signal: string, handler: () => void): void { processOff(signal, handler) }
 }
 
 export const process: Process = new Process()

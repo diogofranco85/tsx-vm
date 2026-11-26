@@ -10,6 +10,9 @@ var stdNames = map[string]string{
 	"Map": "collections", "Set": "collections",
 	"JSON": "json", "JsonValue": "json", "JsonArray": "json", "JsonObject": "json",
 	"Date": "date", "process": "process",
+	"Uint8Array": "bytes", "Buffer": "bytes", "TextEncoder": "bytes", "TextDecoder": "bytes",
+	"btoa": "bytes", "atob": "bytes", "crypto": "webcrypto",
+	"URL": "url", "URLSearchParams": "url",
 }
 
 // usesStd reports the implicit standard-library modules a token stream

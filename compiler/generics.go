@@ -955,7 +955,7 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 func (c *checker) checkArgs(args []Expr, params, types []Type, name string) error {
 	for i, arg := range args {
 		if types != nil && i < len(types) && types[i] != TypeInvalid {
-			if !assignable(types[i], params[i]) {
+			if !c.assignableTo(types[i], params[i]) {
 				return c.errAt(arg.Position(), "argument %d of %q expects %s, found %s", i+1, name, params[i], types[i])
 			}
 			continue
@@ -1015,6 +1015,7 @@ func (c *checker) genericMethodCall(call *Call, m *Member, t Type, owner *classI
 	if err := c.checkAccess(m.NamePos, m.Name, gm.Access, owner, recv); err != nil {
 		return TypeInvalid, err
 	}
+	padOptional(call, len(fn.Params), trailingOptional(fn))
 	if len(call.Args) != len(fn.Params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", m.Name, len(fn.Params), len(call.Args))
 	}

@@ -230,6 +230,18 @@ native pushes exactly one value, which may be `null`. A native error is a trap
 whose message starts with the native's name (`String.repeat: invalid count
 value: -1`).
 
+### Stage 16a: no format change
+
+Stage 16a (bytes, `crypto`, `URL`, the logger, `.env`, signals) adds natives
+and no opcode, no field and no version: an image still carries bytecode
+version 5. What the VM gained is a new heap value, `*Bytes` (a byte slice,
+accounted by `sizeOf` as 32 bytes plus its length, a leaf for the collector),
+and two more roots: the registered signal handlers and the handlers a delivered
+signal has queued. `u[i]` on a `Uint8Array` is `CALL_NATIVE Bytes.get/Bytes.set`
+rather than `ARRAY_GET`/`ARRAY_SET`, because the storage is not an `Array`.
+`Machine.Signal` queues a completion, so a handler runs on the scheduler's
+turn like any other host result.
+
 ## Execution model
 
 Stack-based, with frames on the VM's own heap. The interpreter loop is **not

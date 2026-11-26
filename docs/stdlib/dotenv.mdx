@@ -1,0 +1,96 @@
+---
+title: "dotenv e variáveis de ambiente"
+description: "config, parse e populate, a flag --env-file e a leitura tipada de process.env."
+---
+
+```typescript
+import { config, parse, populate } from "dotenv"
+```
+
+```typescript
+import { config } from "dotenv"
+config({ path: "d5.env" })
+console.log(process.env.int("PORT"), process.env.get("GREETING"), process.env.bool("DEBUG", false))
+try { process.env.required("SECRET") } catch (e) { console.log(e.message) }
+```
+
+Com o arquivo
+
+```text
+PORT=8080
+NAME="tsx vm"
+GREETING=hello ${NAME}
+```
+
+```text
+8080 hello tsx vm false
+Missing required environment variable SECRET
+```
+
+Um `.env` **nunca** é lido sozinho: só por `config()` no código ou por `--env-file`.
+
+## config, parse e populate
+
+- `config(options?)` lê `path` (uma `string` ou uma lista; padrão `.env`) e preenche
+  `process.env`. Devolve `{ parsed, error }`; um arquivo ausente vira `error`, sem lançar.
+- Com vários arquivos, **o último vence**, como em `--env-file` (o dotenv do npm deixa o primeiro vencer).
+- `override` (padrão `false`): nunca sobrescreve uma variável que já existe.
+- `processEnv`: um `Map<string, string>` a preencher no lugar de `process.env`.
+- `debug` escreve em `stderr`; `quiet` silencia. `encoding` é o do `Buffer.toString`.
+- `parse(texto)` devolve um `Map<string, string>`: sem assinaturas de índice, é a forma mais
+  próxima de um registro que continua sólida.
+- `populate(alvo, parsed, { override, debug })`.
+
+## Sintaxe
+
+`CHAVE=valor`, `export CHAVE=valor`, `CHAVE: valor`, comentários com `#` (em linha própria ou
+depois de um valor sem aspas), aspas simples e crase (literais), aspas duplas com os escapes
+`\n`, `\r`, `\t`, `\"`, `\\` e `\$`, e valores de várias linhas entre aspas. Uma linha que não
+casa é ignorada; se uma chave se repete, vale a última.
+
+## Expansão
+
+`${X}`, `$X`, `${X:-padrão}` (padrão se não definida **ou vazia**) e `${X-padrão}` (só se não
+definida), como no dotenv-expand; `\$` é um `$` literal e aspas simples não expandem. Uma
+referência vê a variável do ambiente do processo antes da do arquivo (o ambiente vence), e uma
+variável que cita a si mesma (`PATH=$PATH:/bin`) lê o ambiente. Um ciclo é erro:
+
+```text
+circular reference in the env file: A -> B -> A
+```
+
+## --env-file
+
+```bash
+tsv run --env-file=.env --env-file=.env.local --allow-env app.tsv
+```
+
+Repetível. A precedência é **ambiente do processo > arquivos > padrões**, e entre arquivos o
+último `--env-file` vence. O arquivo é lido antes do programa, por ordem do usuário, então
+não exige `--allow-read`; ler as variáveis dentro do programa continua exigindo
+`--allow-env`. Um arquivo que não abre aborta com `--env-file: ...`.
+
+## process.env
+
+| | |
+|---|---|
+| `get(nome)` | `string \| null` |
+| `has(nome)`, `set(nome, valor)`, `delete(nome)` | `set` e `delete` valem só para o programa: o ambiente do SO não muda |
+| `required(nome)` | a string ou `Error: Missing required environment variable NOME` |
+| `int(nome, padrão?)` | número inteiro; sem padrão e ausente, lança |
+| `bool(nome, padrão?)` | `true/false`, `1/0`, `yes/no`, `on/off` |
+
+Um valor presente mas inválido lança sempre, nomeando a variável:
+`Environment variable PORT must be an integer, found "x"`.
+
+## Permissões
+
+`config` precisa de `--allow-read` para o arquivo e de `--allow-env` para ler e gravar as
+variáveis; tudo passa pelo mesmo ponto de verificação (`Host.CheckPath` e `Host.CheckEnv`).
+Sem a permissão (de leitura ou de ambiente), `config` devolve o erro em `error` e `process.env.set` lança
+`PermissionDenied`.
+
+## Diferenças em relação ao dotenv
+
+Não há `DOTENV_KEY` (arquivos cifrados), `path` como URL, `multiline` nem `config` por
+variável de ambiente `DOTENV_CONFIG_*`.

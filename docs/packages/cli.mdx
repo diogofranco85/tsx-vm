@@ -18,8 +18,9 @@ tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 | Flag | Efeito |
 |---|---|
 | `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | libera `fs`, opcionalmente só sob os caminhos (`--allow-read=./data,./config`) |
-| `--allow-env[=nomes]` | libera `process.env.get`, opcionalmente só os nomes (`--allow-env=PORT,HOME`) |
+| `--allow-env[=nomes]` | libera `process.env` (leitura e escrita), opcionalmente só os nomes |
 | `--allow-all` | libera tudo |
+| `--env-file=<arquivo>` | carrega um `.env` antes do programa; repetível; o ambiente do processo vence os arquivos e o último arquivo vence os anteriores ([dotenv](/stdlib/dotenv#env-file)) |
 | `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
 | `--virtual-clock` | timers disparam na ordem certa sem esperar o tempo real; para programas cuja saída depende da ordem dos timers, e para testes |
 

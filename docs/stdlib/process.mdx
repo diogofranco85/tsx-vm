@@ -1,6 +1,6 @@
 ---
 title: "process e permissões"
-description: "argv, cwd, platform, exit e env, e o modelo de permissões negadas por padrão."
+description: "argv, cwd, platform, exit, env e sinais, e o modelo de permissões negadas por padrão."
 ---
 
 `process` é global.
@@ -10,6 +10,8 @@ description: "argv, cwd, platform, exit e env, e o modelo de permissões negadas
 | `process.argv` | nenhuma: o programa e seus argumentos |
 | `process.cwd()`, `process.platform`, `process.exit(code)` | nenhuma |
 | `process.env.get("NOME")` | `--allow-env`; devolve `string \| null` |
+| `process.env.set`, `has`, `delete`, `required`, `int`, `bool` | `--allow-env`; veja [dotenv](/stdlib/dotenv#process-env) |
+| `process.on(sinal, fn)`, `process.off(sinal, fn)` | nenhuma |
 
 A linguagem não tem assinaturas de índice, então o ambiente se lê com `get`, e não com
 `process.env.NOME`: uma leitura de propriedade não poderia ser conferida pelo checker nem
@@ -28,7 +30,7 @@ tsv run --allow-all app.tsv
 |---|---|
 | `--allow-read[=caminhos]` | leitura (`readFile`, `readdir`, `stat`, `exists`) |
 | `--allow-write[=caminhos]` | escrita (`writeFile`, `appendFile`, `mkdir`, `rm`) |
-| `--allow-env[=nomes]` | `process.env.get` |
+| `--allow-env[=nomes]` | `process.env` (leitura e escrita) |
 | `--allow-all` | tudo |
 
 Um escopo de caminho vale para o caminho e para tudo dentro dele, depois de resolver `..` e o
@@ -51,3 +53,18 @@ env access to "HOME" denied; run with --allow-env=HOME
 
 Toda E/S passa por um único ponto de verificação na VM (`Host.CheckPath` e `Host.CheckEnv`),
 que a etapa 26 estende com perfis e `tsv.package.json`.
+
+## Sinais
+
+`process.on("SIGTERM", fn)` registra um tratador para `SIGINT`, `SIGTERM` ou `SIGHUP`; `fn` não
+recebe argumentos e roda num fiber próprio, na vez do scheduler. Enquanto houver um tratador
+o sinal **não mata** o processo; sem nenhum, vale o comportamento padrão do sistema. `off`
+remove o tratador. Como no Node, um tratador sozinho não mantém o programa vivo: algo mais
+(um timer, um servidor) precisa estar pendente.
+
+```typescript
+process.on("SIGTERM", () => { console.log("shutting down") })
+const keep = setInterval(() => { }, 1000)
+```
+
+Outro nome de sinal lança `TypeError: unknown signal "X"; supported: SIGINT, SIGTERM, SIGHUP`.

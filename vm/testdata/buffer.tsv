@@ -1,0 +1,12 @@
+const b = Buffer.from("héllo €")
+console.log(b, b.length, Buffer.byteLength("héllo €"), b.toString())
+console.log(b.toString("hex"), b.toString("base64"), b.toString("base64url"), b.toString("utf8", 1, 3))
+console.log(Buffer.from("68656c6c6f", "hex").toString(), Buffer.from("aGVsbG8", "base64").toString(), Buffer.from("-_8", "base64url"))
+console.log(Buffer.from("zz", "hex").length, Buffer.from("abc", "hex"), Buffer.from("a b\nc=", "base64"))
+console.log(Buffer.from([256, 257, -1]), Buffer.alloc(3), Buffer.alloc(2, 7), Buffer.from("é", "latin1"), Buffer.from("é").toString("latin1"))
+const c = Buffer.concat([Buffer.from("ab"), new Uint8Array([99]), Buffer.alloc(0)])
+console.log(c, c.toString(), Buffer.concat([c, c], 4), Buffer.concat([c], 5))
+console.log(c.equals(Buffer.from("abc")), c.equals(Buffer.from("abd")), c.equals(new Uint8Array([97, 98, 99])))
+console.log(c instanceof Uint8Array, c.slice(1), c.subarray(1, 2))
+console.log(Buffer.alloc(52))
+try { Buffer.from("x", "nope") } catch (e) { console.log(e.name, e.message) }

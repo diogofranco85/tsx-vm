@@ -482,6 +482,7 @@ func (c *checker) checkParamNames(fn *FuncDecl) error {
 
 // checkFunc checks a top-level function or the module.
 func (c *checker) checkFunc(fn *FuncDecl) error {
+	defer c.inDecl(fn.Pos)()
 	sig := c.info.Sigs[c.info.FuncOf[fn]]
 	c.fn = &fnState{decl: fn, result: bodyResult(fn, sig.Result), upIndex: map[*symbol]int{}}
 	if fn == c.info.Module {
@@ -847,8 +848,20 @@ func (c *checker) forOf(x *ForOf) error {
 	if coll := c.stdCollection(t); coll != "" {
 		// A Map yields its [key, value] entries and a Set its values: the
 		// loop walks the snapshot array the library builds for it.
-		method := map[string]string{"Map": "entries", "Set": "values"}[coll]
+		method := map[string]string{"Map": "entries", "Set": "values", "URLSearchParams": "entries"}[coll]
 		m := &Member{Pos: x.Iter.Position(), Object: x.Iter, Name: method, NamePos: x.Iter.Position()}
+		call := &Call{Pos: x.Iter.Position(), Callee: m}
+		got, err := c.objectMethodCall(call, m, t)
+		if err != nil {
+			return err
+		}
+		c.info.Types[call] = got
+		x.Iter, t = call, got
+	}
+	if isBytes(t) {
+		// A Uint8Array yields its bytes: the loop walks the snapshot array
+		// that values() builds, as it does for a Map or a Set.
+		m := &Member{Pos: x.Iter.Position(), Object: x.Iter, Name: "values", NamePos: x.Iter.Position()}
 		call := &Call{Pos: x.Iter.Position(), Callee: m}
 		got, err := c.objectMethodCall(call, m, t)
 		if err != nil {
@@ -1040,7 +1053,7 @@ func (c *checker) varDecl(d *VarDecl) error {
 		if declared == TypeNever && valueType != TypeNever {
 			return c.neverMismatch(d, valueType)
 		}
-		if !assignable(valueType, declared) {
+		if !c.assignableTo(valueType, declared) {
 			return c.errAt(d.Value.Position(),
 				"cannot assign a value of type %s to %q of type %s", valueType, d.Name, declared)
 		}
@@ -1091,7 +1104,7 @@ func (c *checker) returnStmt(r *Return) error {
 	if want == TypeVoid {
 		return nil
 	}
-	if !assignable(got, want) {
+	if !c.assignableTo(got, want) {
 		return c.errAt(r.Value.Position(),
 			"cannot return a value of type %s from %s of type %s", got, fnLabel(fn), want)
 	}
@@ -1397,8 +1410,8 @@ func (c *checker) index(x *Index) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	if !t.IsArray() && !t.IsTuple() && t != TypeString {
-		return TypeInvalid, c.errAt(x.Pos, "type %s cannot be indexed; only arrays and strings can", t)
+	if !t.IsArray() && !t.IsTuple() && t != TypeString && !isBytes(t) {
+		return TypeInvalid, c.errAt(x.Pos, "type %s cannot be indexed; only arrays, strings and Uint8Array can", t)
 	}
 	it, err := c.value(x.Index, "indexing")
 	if err != nil {
@@ -1406,6 +1419,10 @@ func (c *checker) index(x *Index) (Type, error) {
 	}
 	if it != TypeNumber {
 		return TypeInvalid, c.errAt(x.Index.Position(), "an index must be number, found %s", it)
+	}
+	if isBytes(t) {
+		c.lower(x, &Lowering{Operands: []Expr{x.Object, x.Index}, Native: "Bytes.get"})
+		return TypeNumber, nil
 	}
 	if t == TypeString {
 		c.lower(x, &Lowering{Operands: []Expr{x.Object, x.Index}, Native: "String.index"})
@@ -1697,7 +1714,7 @@ func (c *checker) nullish(b *Binary) (Type, error) {
 		return right, nil
 	}
 	base := left.NonNull()
-	if !assignable(right, left) {
+	if !c.assignableTo(right, left) {
 		return TypeInvalid, c.errAt(b.Pos, "operator '??' cannot be applied to %s and %s", left, right)
 	}
 	if right.IsNullable() || right == TypeNull {
@@ -1761,7 +1778,7 @@ func (c *checker) assign(a *Assign) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	if !assignable(got, sym.Type) {
+	if !c.assignableTo(got, sym.Type) {
 		return TypeInvalid, c.errAt(a.Value.Position(),
 			"cannot assign a value of type %s to %q of type %s", got, sym.Name, sym.Type)
 	}
@@ -1817,7 +1834,7 @@ func (c *checker) assignElement(a *Assign, ix *Index) (Type, error) {
 			return TypeInvalid, err
 		}
 	}
-	if !assignable(got, elem) {
+	if !c.assignableTo(got, elem) {
 		return TypeInvalid, c.errAt(a.Value.Position(),
 			"cannot assign a value of type %s to an element of type %s", got, elem)
 	}
@@ -1937,6 +1954,7 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	if call.Optional {
 		return TypeInvalid, c.errAt(call.Pos, "function %q is never null; call it without '?.'", name)
 	}
+	fn = c.withEncoding(call, fn)
 	if fn.Native != "" {
 		return c.nativeCall(call, name, fn)
 	}
@@ -2389,7 +2407,7 @@ func (c *checker) exprBody(fn *FuncDecl) error {
 	case c.fn.infer && c.fn.hint == TypeVoid:
 		got = TypeVoid
 	case !c.fn.infer:
-		if !assignable(got, c.fn.result) {
+		if !c.assignableTo(got, c.fn.result) {
 			return c.errAt(fn.ExprBody.Position(),
 				"cannot return a value of type %s from %s of type %s", got, fnLabel(fn), c.fn.result)
 		}
@@ -2479,4 +2497,31 @@ func (c *checker) optChain(x *OptChain) (Type, error) {
 		return TypeInvalid, err
 	}
 	return t.OrNull(), nil
+}
+
+// withEncoding is how readFileSync(path) returns a Buffer and
+// readFileSync(path, "utf8") a string with one signature per name: a library
+// function that has a sibling called `name$text` is called through it when
+// the call gives a second argument. The sibling needs no export; it is found
+// in the module that declares the function.
+func (c *checker) withEncoding(call *Call, fn *FuncDecl) *FuncDecl {
+	if len(call.Args) != 2 || !isStdFile(fileName(fn.Pos.File)) {
+		return fn
+	}
+	if env := c.envs[fn.Pos.File]; env != nil {
+		if alt, ok := env.funcs[fn.Name+"$text"]; ok {
+			return alt
+		}
+	}
+	return fn
+}
+
+// assignableTo is assignable, except that only library code may pass a value
+// to a `$any` slot: a program could otherwise hand a native a value of the
+// wrong runtime type.
+func (c *checker) assignableTo(from, to Type) bool {
+	if to == typeOpaque && from != typeOpaque && (c.env == nil || !c.env.mod.Std) {
+		return false
+	}
+	return assignable(from, to)
 }

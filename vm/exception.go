@@ -42,6 +42,12 @@ func typeError(format string, args ...any) error {
 	return &kindError{kind: KindTypeError, msg: fmt.Sprintf(format, args...)}
 }
 
+// plainError is an error of class kind whose message is shown as written,
+// without the native's name in front (see kindError.plain).
+func plainError(kind, format string, args ...any) error {
+	return &kindError{kind: kind, plain: true, msg: fmt.Sprintf(format, args...)}
+}
+
 func syntaxError(format string, args ...any) error {
 	return &kindError{kind: KindSyntaxError, msg: fmt.Sprintf(format, args...)}
 }

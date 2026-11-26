@@ -162,7 +162,7 @@ func TestRunStdlibExample(t *testing.T) {
 func TestPermissions(t *testing.T) {
 	dir := project(t, map[string]string{"data/a.txt": "hi", "other/s.txt": "secret"})
 	src := `import { readFileSync, writeFileSync } from "fs"
-try { console.log(readFileSync("` + dir + `/data/a.txt")) } catch (e) { console.log(e.message) }
+try { console.log(readFileSync("` + dir + `/data/a.txt", "utf8")) } catch (e) { console.log(e.message) }
 try { readFileSync("` + dir + `/other/s.txt") } catch (e) { console.log(e.name + ": " + e.message) }
 try { writeFileSync("` + dir + `/data/new.txt", "x") } catch (e) { console.log(e.message) }
 try { console.log(process.env.get("TSV_TEST_VAR")) } catch (e) { console.log(e.message) }
@@ -212,7 +212,7 @@ func TestPermissionsDoNotFollowSymlinksOut(t *testing.T) {
 	src := `import { readFileSync, writeFileSync } from "fs"
 try { console.log(readFileSync("` + link + `")) } catch (e) { console.log(e.name) }
 try { writeFileSync("` + link + `", "PWNED") } catch (e) { console.log(e.name) }
-console.log(readFileSync("` + dir + `/data/ok.txt"))
+console.log(readFileSync("` + dir + `/data/ok.txt", "utf8"))
 writeFileSync("` + dir + `/data/new.txt", "n")
 console.log("wrote")
 `

@@ -95,12 +95,17 @@ passes `Host.CheckEnv`.
 | `process.tsv` | `Process.*`; `env` needs `--allow-env` |
 | `fs.tsv`, `fs_promises.tsv` | `Fs.*` blocking; `FsP.*` on the completion queue |
 | `path.tsv` | TSX-VM, POSIX |
+| `bytes.tsv` (`Uint8Array`, `Buffer`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`) | TSX-VM over `Bytes.*` (stage 16a) |
+| `crypto.tsv`, `webcrypto.tsv` | TSX-VM over `Crypto.*`; Argon2 on a goroutine |
+| `url.tsv` (`URL`, `URLSearchParams`) | TSX-VM over `Url.parse` |
+| `dotenv.tsv` | TSX-VM over `Dotenv.*`; `--env-file` uses the same parser |
+| `logger.tsv` | TSX-VM over `JSON.stringify` and `Logger.kind` |
 
-Natives declared there: `Date.iso`, `Date.make`, `Date.now`, `Date.parse`, `Date.part`, `Fs.appendFile`, `Fs.exists`, `Fs.mkdir`, `Fs.readFile`, `Fs.readdir`, `Fs.rm`, `Fs.stat`, `Fs.writeFile`, `FsP.appendFile`, `FsP.exists`, `FsP.mkdir`, `FsP.readFile`, `FsP.readdir`, `FsP.rm`, `FsP.stat`, `FsP.writeFile`, `Hash.code`, `Hash.same`, `Json.any`, `Json.parse`, `Json.stringify`, `Process.argv`, `Process.cwd`, `Process.env`, `Process.exit`, `Process.platform`.
+Natives declared there: `Bytes.alloc`, `Bytes.byteLength`, `Bytes.concat`, `Bytes.copy`, `Bytes.decode`, `Bytes.encode`, `Bytes.equals`, `Bytes.fill`, `Bytes.fromArray`, `Bytes.fromString`, `Bytes.get`, `Bytes.len`, `Bytes.set`, `Bytes.setArray`, `Bytes.setBytes`, `Bytes.slice`, `Bytes.toArray`, `Bytes.toString`, `Bytes.view`, `Crypto.argon2id`, `Crypto.fillRandom`, `Crypto.hash`, `Crypto.hmac`, `Crypto.randomBytes`, `Crypto.randomInt`, `Crypto.timingSafeEqual`, `Crypto.uuid`, `Date.iso`, `Date.make`, `Date.now`, `Date.parse`, `Date.part`, `Dotenv.expand`, `Dotenv.parse`, `Fs.appendFile`, `Fs.exists`, `Fs.mkdir`, `FsP.appendFile`, `FsP.exists`, `FsP.mkdir`, `FsP.readdir`, `FsP.readFile`, `FsP.rm`, `FsP.stat`, `FsP.writeFile`, `Fs.readdir`, `Fs.readFile`, `Fs.rm`, `Fs.stat`, `Fs.writeFile`, `Hash.code`, `Hash.same`, `Json.any`, `Json.parse`, `Json.stringify`, `Logger.kind`, `Process.argv`, `Process.cwd`, `Process.deleteEnv`, `Process.env`, `Process.exit`, `Process.hasEnv`, `Process.off`, `Process.on`, `Process.platform`, `Process.setEnv`, `Text.atob`, `Text.btoa`, `Url.decodeForm`, `Url.encodeForm`, `Url.parse`.
 
 ### Out of scope for now
 
-`net`, `http`, `RegExp`, `crypto`, `URL`. `RegExp` in particular is a whole
+`net`, `http` (stage 16b), `RegExp`. `RegExp` in particular is a whole
 engine; it is listed here so its absence is a decision rather than an
 oversight.
 

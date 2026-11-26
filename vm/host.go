@@ -40,6 +40,17 @@ type Host struct {
 	Now func() float64
 	// Exit stops the program with a code; nil exits the process.
 	Exit func(code int)
+	// EnvDefaults are the variables `--env-file` defines: they apply only
+	// where the environment itself defines nothing, so the process
+	// environment wins over files (spec/decisions.md, stage 16).
+	EnvDefaults map[string]string
+	// Watch is told when a signal gains its first handler (on) or loses its
+	// last; nil subscribes to the real OS signal. Tests set it to a no-op so
+	// no OS handler is installed.
+	Watch func(signal string, on bool)
+	// envSet holds what the program wrote with process.env.set and delete
+	// (a nil value): the real environment of the process is never changed.
+	envSet map[string]*string
 }
 
 // ExitError is how process.exit unwinds the interpreter: Run returns it, and
@@ -171,11 +182,34 @@ func (h *Host) CheckEnv(name string) error {
 	return denied("env", fmt.Sprintf("%q", name), "--allow-env="+name)
 }
 
+// lookupEnv reads a variable: what the program set, then the process
+// environment, then the --env-file defaults.
 func (h *Host) lookupEnv(name string) (string, bool) {
-	if h.Env != nil {
-		return h.Env(name)
+	if v, ok := h.envSet[name]; ok {
+		if v == nil {
+			return "", false
+		}
+		return *v, true
 	}
-	return os.LookupEnv(name)
+	var v string
+	var ok bool
+	if h.Env != nil {
+		v, ok = h.Env(name)
+	} else {
+		v, ok = os.LookupEnv(name)
+	}
+	if !ok {
+		v, ok = h.EnvDefaults[name]
+	}
+	return v, ok
+}
+
+// writeEnv sets a variable for the program (nil deletes it).
+func (h *Host) writeEnv(name string, v *string) {
+	if h.envSet == nil {
+		h.envSet = map[string]*string{}
+	}
+	h.envSet[name] = v
 }
 
 func (h *Host) now() float64 {

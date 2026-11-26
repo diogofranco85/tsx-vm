@@ -20,6 +20,10 @@ const (
 	typeOpaque
 )
 
+// A program never sees `$any`: it only shows up when user code reaches a
+// library-internal entry point, so its name says that.
+func init() { typeNames[typeOpaque] = "a library-internal value" }
+
 // libFunc is a standard-library function or method as the checker sees it.
 // It compiles to CALL_NATIVE native, or to ops when native is empty. For a
 // method the receiver is the first operand and is not listed in params.
@@ -265,7 +269,7 @@ func (c *checker) argument(arg Expr, want Type, i int, name string) error {
 	if err != nil {
 		return err
 	}
-	if !assignable(got, want) {
+	if !c.assignableTo(got, want) {
 		return c.errAt(arg.Position(), "argument %d of %q expects %s, found %s", i+1, name, want, got)
 	}
 	return nil
@@ -310,7 +314,7 @@ func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
 	switch {
 	case t.isObjectish() || t.IsUnion():
 		if m.Name == "forEach" {
-			if coll := c.stdCollection(t); coll != "" {
+			if coll := c.stdCollection(t); coll == "Map" || coll == "Set" {
 				return c.collectionForEach(call, m, t, coll)
 			}
 		}

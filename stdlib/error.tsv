@@ -63,3 +63,11 @@ class FsError extends Error {
     this.code = ""
   }
 }
+
+// Thrown by btoa and atob, as the Web's DOMException "InvalidCharacterError".
+class InvalidCharacterError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "InvalidCharacterError"
+  }
+}

@@ -52,13 +52,18 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`process`](/stdlib/process): `argv`, `cwd`, `platform`, `exit`, `env` | nativo; `env` exige `--allow-env` |
 | [`fs`, `fs/promises`](/stdlib/fs) | nativo; o assíncrono usa a fila de conclusões |
 | [`path`](/stdlib/path) | código TSX-VM, semântica POSIX |
+| [`Uint8Array`, `Buffer`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`](/stdlib/bytes) | código TSX-VM sobre um bloco de bytes do host |
+| [`crypto`](/stdlib/crypto): hashes, HMAC, aleatórios, Argon2id | nativo; o Argon2 roda numa goroutine |
+| [`URL`, `URLSearchParams`](/stdlib/url) | parser WHATWG no host; classes em TSX-VM |
+| [`logger`](/stdlib/logger) | código TSX-VM sobre `JSON.stringify` |
+| [`dotenv`](/stdlib/dotenv) e `process.env` tipado | código TSX-VM sobre o parser do host |
 
 Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "fs"`, com
-ou sem `node:`); `Map`, `Set`, `JSON`, `Date` e `process` são globais. Os módulos da
+ou sem `node:`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv` e `logger` se importam. Os módulos da
 biblioteca vivem em `stdlib/modules/*.tsv` e declaram os próprios nativos com
 `native "Chave" function f(...): T;`.
 
-Fora de escopo por enquanto: `net`, `http`, `RegExp`, `crypto` e `URL`.
+Fora de escopo por enquanto: `net` e `http` (etapa 16b) e `RegExp`.
 
 ## Diferenças em relação ao JavaScript
 

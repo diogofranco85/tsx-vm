@@ -64,6 +64,7 @@ type exportEntry struct {
 // the optional `node:` prefix, to the embedded module that provides them.
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
+	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
 }
 
 // stdModuleKey is the key of an embedded standard-library module.
@@ -198,7 +199,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		return l.std(name)
 	}
 	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
-		return nil, errAt("cannot import %q: only relative paths ('./x.tsv') and the standard modules (fs, fs/promises, path, process) are supported", spec)
+		return nil, errAt("cannot import %q: only relative paths ('./x.tsv') and the standard modules (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger) are supported", spec)
 	}
 	if !strings.HasSuffix(spec, ".tsv") {
 		return nil, errAt("import path %q must end with \".tsv\"; did you mean %q?", spec, spec+".tsv")

@@ -191,7 +191,7 @@ const d = "`+dir+`/x/y"
 mkdirSync(d, { recursive: true })
 writeFileSync(d + "/a.txt", "one")
 appendFileSync(d + "/a.txt", "two")
-console.log(readFileSync(d + "/a.txt"), existsSync(d), readdirSync(d), statSync(d + "/a.txt").isFile(), statSync(d).size > 0)
+console.log(readFileSync(d + "/a.txt", "utf8"), readFileSync(d + "/a.txt").length, existsSync(d), readdirSync(d), statSync(d + "/a.txt").isFile(), statSync(d).size > 0)
 try { readFileSync(d + "/none") } catch (e) { if (e instanceof FsError) { console.log(e.code, e.name) } }
 try { mkdirSync(d) } catch (e) { if (e instanceof FsError) { console.log(e.code) } }
 async function sibling(): Promise<void> {
@@ -203,7 +203,7 @@ async function main(): Promise<void> {
   setTimeout(() => console.log("timer"), 1)
   sibling()
   await writeFile(d + "/b.txt", "async")
-  console.log(await readFile(d + "/b.txt"), await readdir(d))
+  console.log(await readFile(d + "/b.txt", "utf8"), await readFile(d + "/b.txt"), await readdir(d))
   try { await readFile(d + "/zz") } catch (e) { if (e instanceof FsError) { console.log("rejected", e.code) } }
 }
 main()
@@ -211,7 +211,7 @@ rmSync(d + "/a.txt")
 rmSync(d + "/missing", { force: true })
 console.log("sync done", existsSync(d + "/a.txt"))
 `, h)
-	want := "onetwo true [ 'a.txt' ] true true\nENOENT FsError\nEEXIST\nsibling runs\nsync done false\nsibling again\nasync [ 'b.txt' ]\nrejected ENOENT\ntimer\n"
+	want := "onetwo 6 true [ 'a.txt' ] true true\nENOENT FsError\nEEXIST\nsibling runs\nsync done false\nsibling again\nasync <Buffer 61 73 79 6e 63> [ 'b.txt' ]\nrejected ENOENT\ntimer\n"
 	if err != nil || got != want {
 		t.Errorf("err %v\n got %q\nwant %q", err, got, want)
 	}
@@ -224,7 +224,7 @@ func TestPermissionScopes(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "data/a"), []byte("ok"), 0o644)
 	os.WriteFile(filepath.Join(dir, "database/b"), []byte("no"), 0o644)
 	src := `import { readFileSync } from "fs"
-console.log(readFileSync("` + dir + `/data/a"))
+console.log(readFileSync("` + dir + `/data/a", "utf8"))
 try { readFileSync("` + dir + `/database/b") } catch (e) { console.log(e.message) }
 try { readFileSync("` + dir + `/data/../database/b") } catch (e) { console.log("dotdot denied") }
 `
@@ -236,5 +236,23 @@ try { readFileSync("` + dir + `/data/../database/b") } catch (e) { console.log("
 	}
 	if _, err := runHost(t, src, &vm.Host{}); err == nil || !strings.Contains(err.Error(), "read access to") {
 		t.Errorf("no grant should deny, got %v", err)
+	}
+}
+
+// TestJSONOfMapAndSetIsEmptyObject: a Map or Set has no own enumerable
+// properties in JS, so JSON.stringify gives {} instead of its private fields.
+// A user class that happens to be called Map is serialized normally.
+func TestJSONOfMapAndSetIsEmptyObject(t *testing.T) {
+	for src, want := range map[string]string{
+		"const m = new Map<string, number>()\nm.set(\"k\", 1)\nconsole.log(JSON.stringify(m), JSON.stringify({ s: new Set<number>([1]) }))": "{} {\"s\":{}}\n",
+		"class Map { a = 1 }\nconsole.log(JSON.stringify(new Map()))":                                                                       "{\"a\":1}\n",
+	} {
+		got, err := runHost(t, src, &vm.Host{})
+		if err != nil {
+			t.Fatalf("%s: %v", src, err)
+		}
+		if got != want {
+			t.Errorf("%s\n got %q\nwant %q", src, got, want)
+		}
 	}
 }

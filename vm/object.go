@@ -185,6 +185,9 @@ func inspectObject(o *Object, path []Value) string {
 			return "[Circular]"
 		}
 	}
+	if text, ok := inspectBytes(o); ok {
+		return text
+	}
 	path = append(path, o)
 	prefix := ""
 	if o.Shape.Info.Kind == TypeClass {

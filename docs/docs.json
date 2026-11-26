@@ -53,7 +53,12 @@
               "stdlib/date",
               "stdlib/process",
               "stdlib/fs",
-              "stdlib/path"
+              "stdlib/path",
+              "stdlib/bytes",
+              "stdlib/crypto",
+              "stdlib/url",
+              "stdlib/logger",
+              "stdlib/dotenv"
             ]
           }
         ]

@@ -67,6 +67,8 @@ type methodInfo struct {
 	final  bool
 	owner  *classInfo
 	fn     *FuncDecl // nil when abstract
+	// optional counts trailing optional parameters (standard library only).
+	optional int
 }
 
 type staticField struct {
@@ -533,7 +535,8 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 		c.register(fn, sig)
 		return nil
 	}
-	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, final: m.Final, owner: k}
+	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, final: m.Final, owner: k,
+		optional: trailingOptional(fn)}
 	if !m.Abstract {
 		mi.fn = fn
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
@@ -781,7 +784,7 @@ func (c *checker) classStmt(s *ClassStmt) error {
 		if err != nil {
 			return err
 		}
-		if !assignable(got, st.sym.Type) {
+		if !c.assignableTo(got, st.sym.Type) {
 			return c.errAt(st.member.Value.Position(), "cannot assign a value of type %s to %q of type %s",
 				got, st.sym.Name, st.sym.Type)
 		}
@@ -1096,7 +1099,16 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 		fnType = mem.Type
 		acc = &Access{Kind: AccInterface, Type: t, Slot: slot}
 	}
+	if alt := c.textSibling(call, t, m.Name); alt != nil {
+		fnType, acc = alt.typ, &Access{Kind: AccVirtual, Type: t, Slot: alt.slot}
+		if !c.classOf2(t).overridden(alt.slot) && c.classOf2(t).vtable[alt.slot].fn != nil {
+			acc = &Access{Kind: AccDirect, Type: t, Slot: alt.slot, Func: c.info.FuncOf[c.classOf2(t).vtable[alt.slot].fn]}
+		}
+	}
 	params := fnType.Params()
+	if mi := c.methodOf(t, m.Name); mi != nil {
+		padOptional(call, len(params), mi.optional)
+	}
 	if len(call.Args) != len(params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", m.Name, len(params), len(call.Args))
 	}
@@ -1149,6 +1161,7 @@ func (c *checker) staticCall(call *Call, m *Member, k *classInfo) (Type, error) 
 	}
 	idx := c.info.FuncOf[fn]
 	sig := c.info.Sigs[idx]
+	padOptional(call, len(sig.Params), trailingOptional(fn))
 	if len(call.Args) != len(sig.Params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", fn.Name, len(sig.Params), len(call.Args))
 	}
@@ -1215,7 +1228,7 @@ func (c *checker) assignMember(a *Assign, m *Member) (Type, error) {
 			return TypeInvalid, err
 		}
 	}
-	if !assignable(got, want) {
+	if !c.assignableTo(got, want) {
 		return TypeInvalid, c.errAt(a.Value.Position(), "cannot assign a value of type %s to property '%s' of type %s",
 			got, m.Name, want)
 	}
@@ -1274,7 +1287,7 @@ func (c *checker) objectLit(x *ObjectLit, want Type) (Type, error) {
 		if err != nil {
 			return TypeInvalid, err
 		}
-		if !assignable(got, mem.Type) {
+		if !c.assignableTo(got, mem.Type) {
 			return TypeInvalid, c.errAt(p.Value.Position(), "property '%s' expects %s, found %s", p.Name, mem.Type, got)
 		}
 	}
@@ -1558,4 +1571,48 @@ func firstReturn(n Node) (Pos, bool) {
 		}
 	}
 	return Pos{}, false
+}
+
+// trailingOptional counts the trailing optional parameters of fn, which only
+// the standard library may declare on methods.
+func trailingOptional(fn *FuncDecl) int {
+	n := 0
+	for i := len(fn.Params) - 1; i >= 0 && fn.Params[i].Optional; i-- {
+		n++
+	}
+	return n
+}
+
+// padOptional appends a null for each optional parameter a call leaves out,
+// so code generation always passes every argument.
+func padOptional(call *Call, params, optional int) {
+	if len(call.Args) >= params-optional {
+		for len(call.Args) < params {
+			call.Args = append(call.Args, &NullLit{Pos: call.Pos})
+		}
+	}
+}
+
+// methodOf finds the class method called name of a class type, or nil.
+func (c *checker) methodOf(t Type, name string) *methodInfo {
+	if !t.IsClass() {
+		return nil
+	}
+	return t.obj().class.method(name)
+}
+
+func (c *checker) classOf2(t Type) *classInfo { return t.obj().class }
+
+// textSibling is how `h.digest()` returns a Buffer and `h.digest("hex")` a
+// string with one signature per name: a standard-library method `name$text`
+// is called instead when the call passes an argument.
+func (c *checker) textSibling(call *Call, t Type, name string) *methodInfo {
+	if !t.IsClass() || len(call.Args) == 0 {
+		return nil
+	}
+	k := t.obj().class
+	if !isStdFile(fileName(k.decl.Pos.File)) {
+		return nil
+	}
+	return k.method(name + "$text")
 }

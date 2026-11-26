@@ -1215,8 +1215,7 @@ func (g *gen) assign(x *Assign, keep bool) error {
 		}
 		g.reloads[ix] = func() error {
 			reload()
-			g.emit(vm.OpArrayGet)
-			g.pop(1)
+			g.getElement(ix)
 			return nil
 		}
 		defer delete(g.reloads, ix)
@@ -1224,12 +1223,24 @@ func (g *gen) assign(x *Assign, keep bool) error {
 	if err := g.expr(value); err != nil {
 		return err
 	}
-	return g.setElement(keep)
+	return g.setElement(ix, keep)
 }
 
-// setElement emits ARRAY_SET for `arr idx v` on the stack, keeping a copy
-// of v in a scratch slot when the expression's value is needed.
-func (g *gen) setElement(keep bool) error {
+// getElement emits the read of `obj idx` on the stack: ARRAY_GET, or the
+// native for a Uint8Array.
+func (g *gen) getElement(ix *Index) {
+	if isBytes(g.info.Types[ix.Object]) {
+		g.emitCall(vm.OpCallNative, g.nativeIndex("Bytes.get", 2, false), 2)
+	} else {
+		g.emit(vm.OpArrayGet)
+	}
+	g.pop(1)
+}
+
+// setElement emits the store of `obj idx v` on the stack (ARRAY_SET, or the
+// native for a Uint8Array), keeping a copy of v in a scratch slot when the
+// expression's value is needed.
+func (g *gen) setElement(ix *Index, keep bool) error {
 	var saved Ref
 	if keep {
 		saved = Ref{Slot: g.temp()}
@@ -1237,7 +1248,11 @@ func (g *gen) setElement(keep bool) error {
 		g.push(1)
 		g.store(saved)
 	}
-	g.emit(vm.OpArraySet)
+	if isBytes(g.info.Types[ix.Object]) {
+		g.emitCall(vm.OpCallNative, g.nativeIndex("Bytes.set", 3, false), 3)
+	} else {
+		g.emit(vm.OpArraySet)
+	}
 	g.pop(3)
 	if keep {
 		g.load(saved)
@@ -1345,18 +1360,18 @@ func (g *gen) update(x *Update, keep bool) error {
 	if m, isProp := x.Target.(*Member); isProp {
 		return g.updateMember(x, m, keep, step)
 	}
-	reload, err := g.element(x.Target.(*Index))
+	target := x.Target.(*Index)
+	reload, err := g.element(target)
 	if err != nil {
 		return err
 	}
 	reload()
-	g.emit(vm.OpArrayGet)
-	g.pop(1)
+	g.getElement(target)
 	if !keep || x.Prefix {
 		if err := step(); err != nil {
 			return err
 		}
-		return g.setElement(keep)
+		return g.setElement(target, keep)
 	}
 	// Postfix: the expression's value is the old element.
 	old := Ref{Slot: g.temp()}
@@ -1366,7 +1381,7 @@ func (g *gen) update(x *Update, keep bool) error {
 	if err := step(); err != nil {
 		return err
 	}
-	if err := g.setElement(false); err != nil {
+	if err := g.setElement(target, false); err != nil {
 		return err
 	}
 	g.load(old)

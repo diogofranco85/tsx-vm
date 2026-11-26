@@ -1,0 +1,63 @@
+---
+title: "crypto"
+description: "Hashes, HMAC, números aleatórios e senhas com Argon2id."
+---
+
+```typescript
+import * as crypto from "crypto"
+```
+
+Também se importa com `node:crypto`. Fora do módulo existem os globais `crypto.randomUUID()` e
+`crypto.getRandomValues(bytes)`, como na Web.
+
+```typescript
+import * as crypto from "crypto"
+console.log(crypto.createHash("sha256").update("abc").digest("hex"))
+console.log(crypto.createHmac("sha256", "Jefe").update("what do ya want for nothing?").digest("hex"))
+async function main(): Promise<void> {
+  const hash = await crypto.hashPassword("s3cret")
+  console.log(hash.slice(0, 31), await crypto.verifyPassword("s3cret", hash), await crypto.verifyPassword("x", hash))
+  try { await crypto.verifyPassword("x", "oops") } catch (e) { console.log(e.message) }
+}
+main()
+```
+
+```text
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+$argon2id$v=19$m=19456,t=2,p=1$ true false
+Malformed password hash: not an argon2id PHC string
+```
+
+| API | Observação |
+|---|---|
+| `createHash(alg)` | `sha256`, `sha512`, `sha1`, `md5`; um algoritmo desconhecido lança na criação |
+| `createHmac(alg, chave)` | a chave é `string` ou `Uint8Array` |
+| `.update(dados, encoding?)` | `string` ou `Uint8Array`; encadeável |
+| `.digest()` / `.digest(encoding)` | `Buffer` / `string`; uma segunda chamada lança `Digest already called` |
+| `randomBytes(n)`, `randomUUID()` | UUID v4 |
+| `randomInt(min, max)` | em `[min, max)`; `max <= min` lança `RangeError` |
+| `timingSafeEqual(a, b)` | tempo constante; tamanhos diferentes lançam `RangeError` |
+| `hashPassword(senha)` | `Promise<string>` |
+| `verifyPassword(senha, hash)` | `Promise<boolean>` |
+
+## Senhas
+
+`hashPassword` devolve uma string PHC Argon2id com os padrões da OWASP (`m=19456` KiB, `t=2`,
+`p=1`), sal aleatório de 16 bytes e chave de 32. `verifyPassword` lê os parâmetros da própria
+string, recalcula e compara em tempo constante. Uma string que não é Argon2id PHC lança
+`Error: Malformed password hash: ...` dizendo qual campo está errado. Os custos lidos de um
+hash têm teto (memória até 1 GiB, 64 passadas, 16 faixas) para que um hash malicioso não
+consuma a máquina.
+
+O trabalho do Argon2 roda numa goroutine e volta pela fila de conclusões: os outros fibers e
+os timers continuam andando enquanto a senha é calculada.
+
+## Diferenças em relação ao Node
+
+- `digest()` e `digest(encoding)` são duas assinaturas escolhidas pelo número de argumentos.
+- `update` guarda os blocos e calcula no `digest`, então uma entrada enorme fica toda em memória.
+- Não há `crypto.subtle`, cifras, assinaturas nem `scrypt` ou `pbkdf2`.
+- `hashPassword` e `verifyPassword` não existem no Node; vêm da decisão do projeto.
+- `verifyPassword` rejeita números com zero à esquerda (`t=02`) e custos fora do intervalo com `Malformed password hash: ...`.
+- `Hash.digest` junta os blocos guardados, então o pico de memória é cerca do dobro da entrada.

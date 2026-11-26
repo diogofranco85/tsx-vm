@@ -1,0 +1,83 @@
+---
+title: "Uint8Array, Buffer e codificação"
+description: "Bytes tipados, Buffer da API do Node, TextEncoder, TextDecoder, btoa e atob."
+---
+
+`Uint8Array`, `Buffer`, `TextEncoder`, `TextDecoder`, `btoa` e `atob` são **globais**. `Buffer`
+também se importa com `import { Buffer } from "buffer"`. Estão escritos em TSX-VM
+(`stdlib/modules/bytes.tsv`) sobre um bloco de bytes do host, que o GC conta e libera.
+
+```typescript
+const u = new Uint8Array([1, 2, 300])
+u[0] = 257
+console.log(u, u.length)
+const b = Buffer.from("héllo")
+console.log(b, b.toString("hex"), b.toString("base64"))
+console.log(new TextDecoder().decode(new TextEncoder().encode("€")), btoa("hi"), atob("aGk="))
+```
+
+```text
+Uint8Array(3) [ 1, 2, 44 ] 3
+<Buffer 68 c3 a9 6c 6c 6f> 68c3a96c6c6f aMOpbGxv
+€ aGk= hi
+```
+
+## Uint8Array
+
+Indexar lê e escreve números de 0 a 255; uma escrita dá a volta módulo 256 (`300` vira `44`),
+como no JS. Um índice fora do intervalo ou fracionário lança `RangeError`.
+
+| Membro | Observação |
+|---|---|
+| `new Uint8Array(n)`, `new Uint8Array(number[])`, `new Uint8Array(outro)` | a terceira forma copia |
+| `length`, `u[i]`, `u[i] = v`, `u[i]++` | |
+| `slice(inicio?, fim?)` | copia |
+| `subarray(inicio?, fim?)` | **compartilha memória**, como no JS |
+| `set(origem, deslocamento?)` | `number[]` ou `Uint8Array`; não cabendo, `RangeError` |
+| `fill(valor, inicio?, fim?)`, `values()` | `for...of` percorre os bytes |
+
+## Buffer
+
+`Buffer` estende `Uint8Array` e é `final`.
+
+| Membro | Observação |
+|---|---|
+| `Buffer.from(string, encoding?)`, `Buffer.from(number[])`, `Buffer.from(bytes)` | |
+| `Buffer.alloc(n, preenchimento?)`, `Buffer.concat(lista, total?)`, `Buffer.byteLength(s, encoding?)` | |
+| `buf.toString(encoding?, inicio?, fim?)` | `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii` |
+| `buf.equals(outro)` | |
+
+O decodificador de base64 é leniente como o do Node: aceita os dois alfabetos, ignora o que
+não é do alfabeto e para no `=`. `hex` para no primeiro par inválido. Um encoding
+desconhecido lança `TypeError: Unknown encoding: x`.
+
+`console.log` imprime como o Node: `Uint8Array(3) [ 1, 2, 3 ]` e `<Buffer 68 69>` (50 bytes
+no máximo, depois `... N more bytes`).
+
+## TextEncoder e TextDecoder
+
+`new TextEncoder().encode(s)` devolve um `Uint8Array` UTF-8. `new TextDecoder("utf-8",
+{ fatal, ignoreBOM })` segue o decodificador do padrão WHATWG: cada sequência inválida vira
+um único U+FFFD e, com `fatal`, lança `TypeError`. Só `utf-8` existe; outro rótulo lança
+`RangeError`. Um BOM no início é descartado, a menos que `ignoreBOM` seja `true`.
+
+## btoa e atob
+
+Semântica latin-1 da Web: `btoa` recusa caracteres acima de U+00FF e `atob` recusa entrada
+inválida, ambos com `InvalidCharacterError` (uma subclasse de `Error`).
+
+## fs devolve Buffer
+
+`readFileSync(path)` devolve um `Buffer`; `readFileSync(path, "utf8")` devolve uma `string`.
+Vale o mesmo para `readFile` em `fs/promises`. `writeFileSync` e `appendFileSync` aceitam
+`string | Uint8Array`. Veja [fs](/stdlib/fs).
+
+## Diferenças em relação ao Node
+
+- Só existe `Uint8Array`: não há `ArrayBuffer`, `Uint16Array`, `DataView` nem `buf.readUInt32LE`.
+- `new Uint8Array(buffer, deslocamento, tamanho)` não existe; use `subarray`.
+- A iteração percorre uma cópia (`values()`), como em `Map` e `Set`.
+- `Buffer` não tem `write*`, `indexOf`, `compare` nem `copy`.
+- `Buffer.concat(partes)` com `partes: Buffer[]` não compila (`expects Uint8Array[], found Buffer[]`), porque arrays são invariantes; monte um `Uint8Array[]`.
+- `JSON.stringify` escreve um `Buffer` como `{"type":"Buffer","data":[...]}` e um `Uint8Array` como objeto indexado, como o Node.
+- As variantes `nome$text` das funções de `fs` e `crypto` são detalhe de implementação; chamar `fs.readFileSync` por um valor de função (`const g = fs.readFileSync`) aceita só um argumento.

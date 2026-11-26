@@ -799,7 +799,7 @@ func TestStage8Rejects(t *testing.T) {
 			`a.tsv:1:37: cannot assign a value of type number to "s" of type string`},
 		{`const xs = [1]; xs[0] = "a";`, "a.tsv:1:25: cannot assign a value of type string to an element of type number"},
 		{`const xs = [1]; xs["0"];`, "a.tsv:1:20: an index must be number, found string"},
-		{`const n = 1; n[0];`, "a.tsv:1:15: type number cannot be indexed; only arrays and strings can"},
+		{`const n = 1; n[0];`, "a.tsv:1:15: type number cannot be indexed; only arrays, strings and Uint8Array can"},
 		{`let s = "a"; s[0] = "b";`, "a.tsv:1:15: cannot assign to a character of a string; strings are immutable"},
 		{`const s = "a"; s.foo();`, "a.tsv:1:18: property 'foo' does not exist on type string"},
 		{`const s = "a"; s.foo;`, "a.tsv:1:18: property 'foo' does not exist on type string"},

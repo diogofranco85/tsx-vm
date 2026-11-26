@@ -1,0 +1,116 @@
+// dotenv (stage 16a): config, parse and populate, as in the npm package, over
+// the parser and the expansion of vm/dotenv.go. The syntax is described there.
+//
+// parse returns a Map<string, string> (TSX-VM has no index signatures, so a
+// plain record cannot have arbitrary keys; a Map is the closest sound form).
+// Values are expanded with dotenv-expand: ${X}, $X, ${X:-default}, ${X-default}.
+//
+// config reads each file in `path` (default ".env"); with several, the last
+// file wins over the earlier ones (the owner's rule, the same as --env-file). A variable already present in
+// the target is kept unless `override` is true. Reading a file needs
+// --allow-read and touching the environment needs --allow-env.
+//
+// ponytail: `encoding` accepts any name Buffer.toString knows; the `DOTENV_KEY`
+// decryption, `path` as a URL and `multiline` are not implemented.
+
+import { readFileSync } from "fs"
+
+native "Dotenv.parse" function dotenvParse(texts: string[]): string[];
+native "Dotenv.expand" function dotenvExpand(pairs: string[], existing: string[] | null, override: boolean): string[];
+
+export interface DotenvConfigOptions {
+  path?: string | string[]
+  encoding?: string
+  override?: boolean
+  processEnv?: Map<string, string>
+  debug?: boolean
+  quiet?: boolean
+}
+
+export interface DotenvConfigOutput {
+  parsed: Map<string, string> | null
+  error: Error | null
+}
+
+export interface DotenvPopulateOptions {
+  override?: boolean
+  debug?: boolean
+}
+
+function toMap(flat: string[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (let i = 0; i + 1 < flat.length; i += 2) { out.set(flat[i], flat[i + 1]) }
+  return out
+}
+
+// parse reads text. Variables can refer to each other, and to the process
+// environment when --allow-env grants it; a reference to an unreadable or
+// unset variable expands to its default, or to "".
+export function parse(text: string): Map<string, string> {
+  return toMap(dotenvExpand(dotenvParse([text]), [], false))
+}
+
+function targetPairs(target: Map<string, string> | null): string[] | null {
+  if (target === null) { return null }
+  const out: string[] = []
+  for (const k of target.keys()) { out.push(k); out.push(target.get(k) ?? "") }
+  return out
+}
+
+// populate copies parsed into target (process.env when null), keeping the
+// variables the target already has unless override is true.
+export function populate(target: Map<string, string> | null, parsed: Map<string, string>, options?: DotenvPopulateOptions): void {
+  const override = options === null ? false : options.override ?? false
+  const debug = options === null ? false : options.debug ?? false
+  for (const k of parsed.keys()) {
+    const v = parsed.get(k) ?? ""
+    const present = target === null ? process.env.has(k) : target.has(k)
+    if (present && !override) {
+      if (debug) { console.error("[dotenv] \"" + k + "\" is already defined and was not overwritten") }
+      continue
+    }
+    if (target === null) { process.env.set(k, v) } else { target.set(k, v) }
+  }
+}
+
+export function config(options?: DotenvConfigOptions): DotenvConfigOutput {
+  let paths: string[] = [".env"]
+  let encoding = "utf8"
+  let override = false
+  let debug = false
+  let quiet = false
+  let target: Map<string, string> | null = null
+  if (options !== null) {
+    const p = options.path
+    if (typeof p === "string") { paths = [p] } else if (p !== null) { paths = p }
+    encoding = options.encoding ?? "utf8"
+    override = options.override ?? false
+    debug = options.debug ?? false
+    quiet = options.quiet ?? false
+    target = options.processEnv ?? null
+  }
+  const texts: string[] = []
+  let failure: Error | null = null
+  // The parser lets a later text win, so the files go in order.
+  for (let i = 0; i < paths.length; i++) {
+    try {
+      texts.push(readFileSync(paths[i], encoding))
+    } catch (e) {
+      if (e instanceof Error) { failure = e }
+      if (debug) { console.error("[dotenv] could not load " + paths[i] + ": " + (failure === null ? "" : failure.message)) }
+    }
+  }
+  if (failure !== null && texts.length === 0) { return { parsed: null, error: failure } }
+  let parsed = new Map<string, string>()
+  try {
+    parsed = toMap(dotenvExpand(dotenvParse(texts), targetPairs(target), override))
+    populate(target, parsed, { override: override, debug: debug })
+  } catch (e) {
+    // A denied permission is reported in `error`, as a missing file is.
+    return { parsed: null, error: e }
+  }
+  if (!quiet && debug) { console.error("[dotenv] loaded " + String(parsed.size) + " variable(s)") }
+  return { parsed: parsed, error: failure }
+}
+
+export default config

@@ -770,6 +770,28 @@ func writeList(sb *strings.Builder, elems []Value, indent, cur string, path []Va
 }
 
 func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, colon string, path []Value) error {
+	if bs, isBuf, ok := bytesJSON(o); ok {
+		// Node: a Buffer is {"type":"Buffer","data":[...]}, a Uint8Array
+		// an object keyed by index.
+		elems := make([]Value, len(bs.B))
+		for i, b := range bs.B {
+			elems[i] = float64(b)
+		}
+		if isBuf {
+			return writeEntries(sb, []Value{"type", "data"}, []Value{"Buffer", &Array{Elems: elems}}, indent, cur, next, nl, sep, colon, path)
+		}
+		keys := make([]Value, len(elems))
+		for i := range keys {
+			keys[i] = strconv.Itoa(i)
+		}
+		return writeEntries(sb, keys, elems, indent, cur, next, nl, sep, colon, path)
+	}
+	// A Map or Set has no own enumerable properties in JS, so it serializes
+	// as {} whatever it holds; its fields here are the implementation's.
+	if isCollection(o.Shape.Info) {
+		sb.WriteString("{}")
+		return nil
+	}
 	switch o.Shape.Info.Name {
 	case "JsonArray":
 		items, _, _ := o.field("items")
@@ -821,4 +843,23 @@ func jsonType(format string, a ...any) error {
 }
 func jsonRange(format string, a ...any) error {
 	return &kindError{kind: KindRangeError, msg: fmt.Sprintf(format, a...), plain: true}
+}
+
+// isCollection reports an instance of the standard Map or Set. The class
+// name carries its type arguments (`Map<string, number>`), and a user class
+// may also be called Map, so the standard classes are recognized by their
+// private layout (stdlib/modules/collections.tsv) as well as their name.
+//
+// ponytail: matching the layout ties this to collections.tsv; a "standard
+// library" flag in the type table would be exact, at the cost of a format
+// change.
+func isCollection(t *TypeInfo) bool {
+	base, _, _ := strings.Cut(t.Name, "<")
+	names := make([]string, len(t.Fields))
+	for i, f := range t.Fields {
+		names[i] = f.Name
+	}
+	layout := strings.Join(names, ",")
+	return (base == "Map" && layout == "ks,vs,live,table,dead,size") ||
+		(base == "Set" && layout == "m,size")
 }

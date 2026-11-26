@@ -33,6 +33,8 @@ func header(v Value) *gcHeader {
 		return &x.gcHeader
 	case *Promise:
 		return &x.gcHeader
+	case *Bytes:
+		return &x.gcHeader
 	}
 	return nil
 }
@@ -116,6 +118,8 @@ func sizeOf(v Value) int {
 		return cellSize
 	case *Promise:
 		return promiseSize + slotSize*len(x.reactions)
+	case *Bytes:
+		return bytesBase + len(x.B)
 	case *big.Int:
 		return bigBase + 8*len(x.Bits())
 	}
@@ -251,6 +255,8 @@ func (m *Machine) collect() {
 			if x.mark() {
 				work = append(work, x)
 			}
+		case *Bytes:
+			x.mark() // a leaf: it holds no references
 		case *big.Int:
 			h.bigMarked[x] = struct{}{}
 		}
@@ -308,6 +314,14 @@ func (m *Machine) collect() {
 	}
 	for _, t := range m.timers {
 		visit(t.cb)
+	}
+	for _, hs := range m.handlers {
+		for _, c := range hs {
+			visit(c)
+		}
+	}
+	for _, c := range m.pendingSignals {
+		visit(c)
 	}
 	for _, v := range m.globals {
 		visit(v)
@@ -398,6 +412,8 @@ func poison(v Value) {
 		x.V = nil
 	case *Promise:
 		x.value, x.reactions = nil, nil
+	case *Bytes:
+		x.B = nil
 	}
 }
 

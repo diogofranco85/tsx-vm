@@ -299,7 +299,10 @@ func (m *Machine) eventLoop() error {
 		if err := m.afterTurn(); err != nil {
 			return err
 		}
-		if m.drainCompletions() {
+		if m.drainCompletions() || len(m.pendingSignals) > 0 {
+			if err := m.runSignals(); err != nil {
+				return err
+			}
 			continue
 		}
 		if len(m.timers) > 0 && m.timers[0].due <= m.clock.Now() {
@@ -313,7 +316,7 @@ func (m *Machine) eventLoop() error {
 			due = m.timers[0].due
 		}
 		var io <-chan func(*Machine)
-		if m.pendingIO > 0 {
+		if m.pendingIO > 0 || m.awaitsSignal() {
 			io = m.completions
 		}
 		if io == nil && len(m.timers) == 0 {
@@ -368,4 +371,25 @@ func (m *Machine) beginAsync() (*Promise, func(Value, error)) {
 			m.resolve(p, m.hostValue(v))
 		}
 	}
+}
+
+// awaitsSignal reports whether the loop should also wait for a signal: some
+// handler is registered and something is pending that it may settle or cut
+// short, that is a timer or a blocked entry fiber. A virtual clock never
+// waits for a signal while a timer is pending, so a test that injects one does
+// it before Run or while the program waits on nothing else.
+func (m *Machine) awaitsSignal() bool {
+	if len(m.handlers) == 0 {
+		return false
+	}
+	if len(m.timers) > 0 {
+		_, virtual := m.clock.(*VirtualClock)
+		return !virtual
+	}
+	for _, f := range m.fibers {
+		if f.entry && f.state == fiberBlocked {
+			return true
+		}
+	}
+	return false
 }

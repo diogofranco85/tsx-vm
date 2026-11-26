@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -38,6 +39,14 @@ func init() {
 			}
 			return nil, nil
 		},
+		"Process.hasEnv": func(m *Machine, a []Value) (Value, error) {
+			name := a[0].(string)
+			if err := m.host.CheckEnv(name); err != nil {
+				return nil, err
+			}
+			_, ok := m.host.lookupEnv(name)
+			return ok, nil
+		},
 		"Date.now":   func(m *Machine, _ []Value) (Value, error) { return math.Floor(m.host.now()), nil },
 		"Date.parse": func(_ *Machine, a []Value) (Value, error) { return parseDate(a[0].(string)), nil },
 		"Date.iso": func(_ *Machine, a []Value) (Value, error) {
@@ -54,6 +63,25 @@ func init() {
 		"Process.exit": func(_ *Machine, a []Value) (Value, error) {
 			return nil, &ExitError{Code: int(toInteger(a[0].(float64)))}
 		},
+		"Process.setEnv": func(m *Machine, a []Value) (Value, error) {
+			name, v := a[0].(string), a[1].(string)
+			if err := m.host.CheckEnv(name); err != nil {
+				return nil, err
+			}
+			if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(v, 0) {
+				return nil, plainError(KindTypeError, "invalid environment variable name or value: %q", name)
+			}
+			m.host.writeEnv(name, &v)
+			return nil, nil
+		},
+		"Process.deleteEnv": func(m *Machine, a []Value) (Value, error) {
+			name := a[0].(string)
+			if err := m.host.CheckEnv(name); err != nil {
+				return nil, err
+			}
+			m.host.writeEnv(name, nil)
+			return nil, nil
+		},
 	}, false)
 	for name, op := range fsOps {
 		op := op
@@ -61,6 +89,7 @@ func init() {
 			if err := m.host.CheckPath(op.write, a[0].(string)); err != nil {
 				return nil, err
 			}
+			a = op.args(a)
 			v, err := op.do(m.host, a)
 			if err != nil {
 				return nil, fsError(err, op.syscall, a[0].(string))
@@ -71,6 +100,7 @@ func init() {
 			if err := m.host.CheckPath(op.write, a[0].(string)); err != nil {
 				return nil, err
 			}
+			a = op.args(a)
 			p, done := m.beginAsync()
 			host, path := m.host, a[0].(string)
 			go func() {
@@ -96,24 +126,28 @@ func platformName() string {
 // safe on a host goroutine (it never touches the VM heap).
 type fsOp struct {
 	write, void bool
-	syscall     string
-	do          func(h *Host, a []Value) (Value, error)
+	// data marks an operation whose second argument is the bytes to write: a
+	// string or a Uint8Array, copied to a []byte on the VM's turn before any
+	// host goroutine sees it.
+	data    bool
+	syscall string
+	do      func(h *Host, a []Value) (Value, error)
 }
 
 var fsOps = map[string]fsOp{
 	"readFile": {syscall: "open", do: func(h *Host, a []Value) (Value, error) {
 		b, err := os.ReadFile(h.resolvePath(a[0].(string)))
-		return string(b), err
+		return b, err
 	}},
-	"writeFile": {write: true, void: true, syscall: "open", do: func(h *Host, a []Value) (Value, error) {
-		return nil, os.WriteFile(h.resolvePath(a[0].(string)), []byte(a[1].(string)), 0o644)
+	"writeFile": {write: true, void: true, syscall: "open", data: true, do: func(h *Host, a []Value) (Value, error) {
+		return nil, os.WriteFile(h.resolvePath(a[0].(string)), a[1].([]byte), 0o644)
 	}},
-	"appendFile": {write: true, void: true, syscall: "open", do: func(h *Host, a []Value) (Value, error) {
+	"appendFile": {write: true, void: true, syscall: "open", data: true, do: func(h *Host, a []Value) (Value, error) {
 		f, err := os.OpenFile(h.resolvePath(a[0].(string)), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
 			return nil, err
 		}
-		_, err = f.WriteString(a[1].(string))
+		_, err = f.Write(a[1].([]byte))
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
@@ -159,6 +193,22 @@ var fsOps = map[string]fsOp{
 		}
 		return []float64{float64(st.Size()), float64(st.ModTime().UnixMilli()), b(st.Mode().IsRegular()), b(st.IsDir())}, nil
 	}},
+}
+
+// args is the argument list with the data operand turned into a private
+// []byte, so the goroutine of an async operation never reads VM memory.
+func (op fsOp) args(a []Value) []Value {
+	if !op.data {
+		return a
+	}
+	out := append([]Value(nil), a...)
+	switch d := a[1].(type) {
+	case string:
+		out[1] = []byte(d)
+	default:
+		out[1] = bytes.Clone(bytesOf(d).B)
+	}
+	return out
 }
 
 // fsError maps a Go error to the Node-style FsError: its code and the

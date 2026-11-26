@@ -1,0 +1,159 @@
+// Bytes (stage 16a): Uint8Array, Buffer, TextEncoder, TextDecoder, btoa and
+// atob. The storage is one host byte slice (vm/bytes.go) kept in the first
+// field of the class; the checker lowers `u[i]` and `u[i] = v` on a
+// Uint8Array to Bytes.get and Bytes.set, so indexing reads and writes numbers
+// 0-255, and a write wraps modulo 256 as in JS.
+//
+// ponytail: only Uint8Array exists, not the other typed arrays or
+// ArrayBuffer; `new Uint8Array(buffer, offset, length)` is `subarray`. Add
+// the others, with a shared ArrayBuffer, when a program needs them.
+// Iteration walks `values()`, a snapshot array, like Map and Set.
+
+native "Bytes.alloc" function bytesAlloc(n: number): $any;
+native "Bytes.fromArray" function bytesFromArray(xs: number[]): $any;
+native "Bytes.copy" function bytesCopy(u: Uint8Array): $any;
+native "Bytes.view" function bytesView(u: Uint8Array, start: number, end: number): $any;
+native "Bytes.slice" function bytesSlice(u: Uint8Array, start: number, end: number): $any;
+native "Bytes.concat" function bytesConcat(list: Uint8Array[], total: number | null): $any;
+native "Bytes.fromString" function bytesFromString(s: string, encoding: string | null): $any;
+native "Bytes.encode" function bytesEncode(s: string): $any;
+native "Bytes.get" function bytesGet(u: Uint8Array, i: number): number;
+native "Bytes.set" function bytesSet(u: Uint8Array, i: number, v: number): void;
+native "Bytes.len" function bytesLen(u: Uint8Array): number;
+native "Bytes.fill" function bytesFill(u: Uint8Array, v: number, start: number, end: number): void;
+native "Bytes.setBytes" function bytesSetBytes(u: Uint8Array, src: Uint8Array, offset: number): void;
+native "Bytes.setArray" function bytesSetArray(u: Uint8Array, src: number[], offset: number): void;
+native "Bytes.toArray" function bytesToArray(u: Uint8Array): number[];
+native "Bytes.equals" function bytesEquals(a: Uint8Array, b: Uint8Array): boolean;
+native "Bytes.toString" function bytesToString(u: Uint8Array, encoding: string | null, start: number, end: number): string;
+native "Bytes.byteLength" function bytesByteLength(s: string, encoding: string | null): number;
+native "Bytes.decode" function bytesDecode(u: Uint8Array, fatal: boolean, ignoreBOM: boolean): string;
+native "Text.btoa" function textBtoa(s: string): string;
+native "Text.atob" function textAtob(s: string): string;
+
+export class Uint8Array {
+  protected h: $any = bytesAlloc(0)
+  readonly length: number = 0
+
+  constructor(init: number | number[] | Uint8Array) {
+    if (typeof init === "number") {
+      this.h = bytesAlloc(init)
+    } else if (init instanceof Uint8Array) {
+      this.h = bytesCopy(init)
+    } else {
+      this.h = bytesFromArray(init)
+    }
+    this.length = bytesLen(this)
+  }
+
+  // adopt makes this instance own an already built byte slice. Only library
+  // code holds a `$any` value, so a program cannot call it.
+  // ponytail: the constructor allocates an empty slice first, replaced here;
+  // a constructor that takes the handle would need an overloaded signature.
+  adopt(h: $any): void {
+    this.h = h
+    this.length = bytesLen(this)
+  }
+
+  static from(xs: number[]): Uint8Array { return new Uint8Array(xs) }
+
+  slice(start?: number, end?: number): Uint8Array {
+    const out = new Uint8Array(0)
+    out.adopt(bytesSlice(this, start ?? 0, end ?? this.length))
+    return out
+  }
+
+  subarray(start?: number, end?: number): Uint8Array {
+    const out = new Uint8Array(0)
+    out.adopt(bytesView(this, start ?? 0, end ?? this.length))
+    return out
+  }
+
+  set(source: number[] | Uint8Array, offset?: number): void {
+    if (source instanceof Uint8Array) {
+      bytesSetBytes(this, source, offset ?? 0)
+    } else {
+      bytesSetArray(this, source, offset ?? 0)
+    }
+  }
+
+  fill(value: number, start?: number, end?: number): Uint8Array {
+    bytesFill(this, value, start ?? 0, end ?? this.length)
+    return this
+  }
+
+  values(): number[] { return bytesToArray(this) }
+}
+
+export final class Buffer extends Uint8Array {
+  constructor(init: number | number[] | Uint8Array) { super(init) }
+
+  // wrap is the Buffer that owns a host byte slice; only library code holds
+  // one (`$any` has no source form), so a program cannot call it.
+  static wrap(h: $any): Buffer {
+    const out = new Buffer(0)
+    out.adopt(h)
+    return out
+  }
+
+  static from(value: string | number[] | Uint8Array, encoding?: string): Buffer {
+    if (typeof value === "string") { return Buffer.wrap(bytesFromString(value, encoding)) }
+    return new Buffer(value)
+  }
+
+  static alloc(size: number, fill?: number): Buffer {
+    const out = new Buffer(size)
+    if (fill !== null) { out.fill(fill) }
+    return out
+  }
+
+  static concat(list: Uint8Array[], totalLength?: number): Buffer { return Buffer.wrap(bytesConcat(list, totalLength)) }
+
+  static byteLength(value: string, encoding?: string): number { return bytesByteLength(value, encoding) }
+
+  toString(encoding?: string, start?: number, end?: number): string {
+    return bytesToString(this, encoding, start ?? 0, end ?? this.length)
+  }
+
+  equals(other: Uint8Array): boolean { return bytesEquals(this, other) }
+
+  override slice(start?: number, end?: number): Buffer { return Buffer.wrap(bytesSlice(this, start ?? 0, end ?? this.length)) }
+
+  override subarray(start?: number, end?: number): Buffer { return Buffer.wrap(bytesView(this, start ?? 0, end ?? this.length)) }
+}
+
+export final class TextEncoder {
+  readonly encoding: string = "utf-8"
+
+  encode(input?: string): Uint8Array {
+    const out = new Uint8Array(0)
+    out.adopt(bytesEncode(input ?? ""))
+    return out
+  }
+}
+
+export final class TextDecoder {
+  readonly encoding: string = "utf-8"
+  readonly fatal: boolean = false
+  readonly ignoreBOM: boolean = false
+
+  constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean }) {
+    const l = (label ?? "utf-8").trim().toLowerCase()
+    if (l !== "utf-8" && l !== "utf8" && l !== "unicode-1-1-utf-8") {
+      throw new RangeError("The \"" + l + "\" encoding is not supported")
+    }
+    if (options !== null) {
+      this.fatal = options.fatal ?? false
+      this.ignoreBOM = options.ignoreBOM ?? false
+    }
+  }
+
+  decode(input?: Uint8Array): string {
+    if (input === null) { return "" }
+    return bytesDecode(input, this.fatal, this.ignoreBOM)
+  }
+}
+
+export function btoa(data: string): string { return textBtoa(data) }
+
+export function atob(data: string): string { return textAtob(data) }

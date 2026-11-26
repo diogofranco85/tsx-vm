@@ -19,6 +19,8 @@ usage:
                                    compile if needed, then execute
       --allow-read[=paths]  --allow-write[=paths]  --allow-env[=names]  --allow-all
                                    grant fs and process.env access (denied by default)
+      --env-file=<file>             load a .env file before the program runs (repeatable;
+                                   the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
       --virtual-clock               timers fire in due order without real waiting
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
@@ -81,7 +83,7 @@ func cmdRun(args []string) error {
 	var opts vm.Options
 	host := &vm.Host{}
 	var file string
-	var rest []string
+	var rest, envFiles []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if file != "" {
@@ -91,6 +93,16 @@ func cmdRun(args []string) error {
 		if class, scopes, ok := vm.ParsePermissionFlag(a); ok {
 			host.Perms.Grant(class, scopes)
 			continue
+		}
+		if path, ok := strings.CutPrefix(a, "--env-file="); ok {
+			if path == "" {
+				return errors.New("--env-file needs a file: --env-file=<file>")
+			}
+			envFiles = append(envFiles, path)
+			continue
+		}
+		if a == "--env-file" {
+			return errors.New("--env-file needs a file: --env-file=<file>")
 		}
 		switch a {
 		case "--allow-all":
@@ -123,6 +135,13 @@ func cmdRun(args []string) error {
 		return err
 	}
 	host.Args = append([]string{file}, rest...)
+	if len(envFiles) > 0 {
+		defaults, err := vm.EnvFileDefaults(envFiles)
+		if err != nil {
+			return fmt.Errorf("--env-file: %w", err)
+		}
+		host.EnvDefaults = defaults
+	}
 	opts.Host = host
 	err = vm.RunWith(p, os.Stdout, os.Stderr, opts)
 	var exit *vm.ExitError

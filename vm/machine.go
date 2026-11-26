@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"os"
 	"strings"
 )
 
@@ -132,6 +133,12 @@ type Machine struct {
 	hashIDs uint32
 	// schemas caches the parsed schema of each JSON.parse<T> call site.
 	schemas map[string]*jsonSchema
+	// handlers are the process.on registrations, by signal; pendingSignals
+	// are handlers a delivered signal has queued to run (signal.go).
+	handlers       map[string][]*Closure
+	pendingSignals []*Closure
+	sigs           chan os.Signal
+	sigDone        chan struct{}
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
@@ -141,7 +148,7 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
 		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),
-		host: &Host{}, schemas: map[string]*jsonSchema{}}
+		host: &Host{}, schemas: map[string]*jsonSchema{}, handlers: map[string][]*Closure{}, sigDone: make(chan struct{})}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -206,6 +213,10 @@ type Options struct {
 	StepBudget int
 	// Host is what the program may touch; nil denies every permission.
 	Host *Host
+	// Start, when set, runs on the built machine before the program does.
+	// Tests use it to inject signals (Machine.Signal) and to lower the GC
+	// threshold.
+	Start func(*Machine)
 }
 
 // RunWith is Run with options.
@@ -224,7 +235,11 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	if o.Host != nil {
 		m.host = o.Host
 	}
+	if o.Start != nil {
+		o.Start(m)
+	}
 	runErr := m.Run()
+	m.stopSignals()
 	if o.Stats != nil {
 		o.Stats(m.Stats())
 	}

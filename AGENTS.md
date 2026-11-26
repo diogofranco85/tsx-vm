@@ -31,6 +31,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
 ./bin/tsv run <arquivo.tsv>     # compila e executa
 ./bin/tsv run --gc-stats --max-memory <bytes> <arquivo.tsv>  # estatísticas do GC / limite de memória
+./bin/tsv run --env-file=.env --allow-env app.tsv   # carrega um .env antes do programa (repetível; o ambiente do processo vence)
 ./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
 ./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
@@ -95,7 +96,7 @@ esgota a memória e derruba a sessão.
 11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
 14. Exemplos maiores e revisão final da spec. *(feito: `examples/interpreter/`, `inventory.tsv`, `jobs.tsv`)*
 15. `override` obrigatório e regras de herança. *(feito)*
-16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`.
+16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`. *(16a concluída: `Uint8Array`/`Buffer`, `crypto` com Argon2id, `URL`, logger, dotenv, `--env-file`, sinais; 16b, `net` e `http`, pendente)*
 17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go).
 18. Decorators nativos.
 19. Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule).
@@ -113,13 +114,14 @@ Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases
 ## Módulos e permissões
 - `import`/`export` ES, caminhos relativos com `.tsv` obrigatório; ciclos são erro; `export internal` só é importável no mesmo diretório. O programa vira **um** `.tsvc` (`spec/types.md` §13).
 - `fs`, `process.env` e escrita exigem `--allow-read`, `--allow-write`, `--allow-env` (com escopo opcional) ou `--allow-all`. **Todo** native de E/S passa por `Host.CheckPath`/`Host.CheckEnv` em `vm/host.go`; não crie outro caminho de acesso à máquina.
+- `Uint8Array`/`Buffer` guardam os bytes num `*Bytes` do host (`vm/bytes.go`) rastreado pelo GC; `readFileSync(path)` devolve `Buffer` e `readFileSync(path, enc)` uma `string` (o checker escolhe o irmão `nome$text` pelo número de argumentos). Sinais (`process.on`) entram pela fila de conclusões (`Machine.Signal`); testes injetam sinais, nunca enviam sinais reais, exceto um e2e.
 - Módulos da stdlib vivem em `stdlib/modules/*.tsv` e declaram seus natives com `native "Chave" function f(...): T;`.
 
 ## O que NÃO fazer
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
 - Não acoplar a VM ao compilador (só via formato de bytecode).
-- Não adicionar dependências grandes sem alinhar antes. A única dependência externa autorizada é `golang.org/x/crypto` (argon2 e blake2b).
+- Não adicionar dependências grandes sem alinhar antes. A única dependência externa autorizada é `golang.org/x/crypto` (argon2 e blake2b); ela traz `golang.org/x/sys` (só para `cpu`) como dependência indireta.
 - Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
 
 Apos cada implementação finalizada se necessario atualize a documentação em ./docs

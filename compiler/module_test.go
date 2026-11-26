@@ -40,7 +40,7 @@ func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
 		{"import in a block", map[string]string{"m.tsv": "if (true) {\n  import { a } from \"./l.tsv\"\n}\n"},
 			"m.tsv:2:3: 'import' is only allowed at the top level of a file"},
 		{"remote path", map[string]string{"m.tsv": "import { a } from \"https://x.dev/a.tsv\"\n"},
-			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": only relative paths ('./x.tsv') and the standard modules (fs, fs/promises, path, process) are supported"},
+			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": only relative paths ('./x.tsv') and the standard modules (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger) are supported"},
 		{"type used as a value", map[string]string{"m.tsv": "import { T } from \"./l.tsv\"\nconst x = T\n", "l.tsv": "export interface T { a: number }\n"},
 			"m.tsv:2:11: undefined variable \"T\""},
 		// Two `export *` providing the same name are ambiguous, as in ES/TS.
