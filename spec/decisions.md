@@ -75,6 +75,22 @@ to match in stage 12.
 | `.env` precedence | process environment > files (the last `--env-file`, or the last entry of `path`, wins) > defaults, unless `override: true` |
 | Argon2 | `golang.org/x/crypto` is allowed, for argon2 and blake2b only; it is the single external dependency |
 
+## Stage 16 (continued): the rest of the native library
+
+Stage 16 is split in two parts, each reviewed and committed on its own:
+**16a** covers bytes, crypto, URL, the logger, `.env` and signals, with no
+network; **16b** covers `net` and `http`.
+
+| Topic | Decision |
+|---|---|
+| Network permission | `--allow-net`, **denied by default** like fs and env, optionally scoped (`--allow-net=api.example.com:443,localhost:8080`); the denial message names the exact flag; same single gate |
+| HTTP client | **`fetch`**, as in Node 18+: `fetch(url, { method, headers, body })` returns a `Response` with `status`, `headers`, `text()`, `json<T>()` (validated like `JSON.parse<T>`) and a streaming `body` |
+| HTTP server | **a `Request -> Response` handler**, Web/Deno style: `serve({ port }, async (req: Request) => new Response("ok", { status: 200 }))`, with the same `Request`/`Response` types as `fetch` |
+| Bytes | **`Uint8Array`** as the byte type (used by `TextEncoder`, `crypto` and `fetch`), and **`Buffer`** as a subclass with the Node API (`toString("base64")`, `Buffer.from`). `readFileSync(path)` without an encoding returns a `Buffer`, as in Node; with `"utf8"`, a `string` |
+| Logger | **pino style**: `createLogger({ level })`, `log.info({ userId: 1 }, "login")` writes one JSON line (`{"level":"info","time":...,"msg":"login","userId":1}`), levels trace/debug/info/warn/error/fatal, `log.child({ reqId })` |
+| Password hashing | **`await crypto.hashPassword(pw)`** returns a PHC-format Argon2id hash with OWASP default parameters; **`await crypto.verifyPassword(pw, hash)`** compares in constant time. Both are async and run off the VM thread |
+| Signals | **`process.on("SIGTERM", fn)`**, as in Node: the handler runs in a fiber; while a handler is registered the signal does not kill the process; without one, the system default applies |
+
 ## Stages 17 and 26: manifest, configuration, remote packages
 
 | Topic | Decision |
