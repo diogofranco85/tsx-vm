@@ -1,0 +1,112 @@
+---
+title: "Módulos"
+description: "import e export, ciclos proibidos, export internal e como os arquivos viram um só programa."
+---
+
+Um programa é o **arquivo de entrada** mais tudo que ele importa. O compilador segue os
+`import`s, checa cada arquivo com os nomes dele e gera **um único** `.tsvc`. `tsv run`,
+`tsv build` e `tsv disasm` recebem só o arquivo de entrada.
+
+```bash
+tsv run examples/modules/main.tsv
+```
+
+## Importar e exportar
+
+```typescript
+import { a, b as c } from "./x.tsv"   // nomeado, com renomeação
+import * as ns from "./x.tsv"         // namespace: ns.f(), ns.Tipo, new ns.Classe()
+import d from "./x.tsv"               // o export default
+import type { T } from "./x.tsv"      // só o tipo
+
+export const k = 1                    // function, class, interface, type, enum, const, let
+export { a, b as c }                  // uma lista
+export { a } from "./y.tsv"           // re-export
+export * from "./y.tsv"               // todos os exports nomeados de y (menos o default)
+export default function () {}         // também class, interface ou uma expressão
+```
+
+O caminho é **relativo** e termina em `.tsv`. Sem a extensão, ou com um arquivo que não
+existe, o erro cita o caminho:
+
+```text
+i.tsv:1:19: import path "./b" must end with ".tsv"; did you mean "./b.tsv"?
+```
+
+Pacotes remotos e aliases de caminho chegam na etapa 17. Os módulos da biblioteca padrão
+(`fs`, `fs/promises`, `path`, `process`, com ou sem o prefixo `node:`) são importados pelo
+nome.
+
+Um nome importado é **somente leitura** no arquivo que importa: atribuir a ele é erro.
+
+## Ciclos são proibidos
+
+Um ciclo de imports é um erro de compilação, e a mensagem mostra o ciclo inteiro:
+
+```text
+b.tsv:1:19: import cycle: a.tsv -> b.tsv -> a.tsv
+```
+
+A regra vale também para `import type`: dois arquivos cujas interfaces se referem uma à outra
+formam um ciclo, ao contrário do TS, que apaga os imports de tipo. Coloque os tipos que se
+referem mutuamente no mesmo arquivo, ou num terceiro arquivo que os dois importem.
+
+Dois `export *` que trazem o mesmo nome são ambíguos e também dão erro:
+
+```text
+star.tsv:2:15: module "./b.tsv" has already exported a member named "x"; the `export *` are ambiguous
+```
+
+Um export explícito com o mesmo nome continua vencendo o `export *`, como em ES.
+
+## `export internal`
+
+`export internal` restringe um export aos arquivos **do mesmo diretório** (hoje um pacote é
+um diretório; a partir da etapa 17 a raiz é o diretório do `tsv.package.json`):
+
+```typescript
+export internal function secret(): number { return 42 }
+```
+
+Importá-lo de outro diretório é erro e nomeia a regra:
+
+```text
+j.tsv:1:10: "k" is 'internal' to the directory of sub/lib.tsv: an internal export can only be imported by files in the same directory
+```
+
+Re-exportar um export `internal` mantém a restrição.
+
+## Como os arquivos se juntam
+
+- O código de topo de cada módulo roda **uma vez**, depois do código de topo de todos os
+  módulos que ele importa (percurso em profundidade, pós-ordem, como em ES modules sem ciclos).
+- Cada módulo tem os **seus** nomes: dois arquivos podem declarar `const x` ou `class K`, e
+  são coisas diferentes. No bytecode, uma variável de módulo vira o global `arquivo.tsv:nome`.
+- Mensagens de erro e rastros de pilha citam o arquivo certo, relativo ao diretório do
+  arquivo de entrada: `at boom (lib.tsv:3)`.
+
+```typescript examples/modules/main.tsv
+import greet, { Counter, add } from "./lib.tsv"
+import * as geometry from "./geometry.tsv"
+import type { Shape } from "./geometry.tsv"
+import { total } from "./reexport.tsv"
+```
+
+```text
+lib initialized
+sums initialized
+main starts
+hello modules 42 9 100 6
+area 9
+```
+
+## Diferenças do TypeScript
+
+| TypeScript | TSX-VM |
+|---|---|
+| `from "./x"` | a extensão `.tsv` é obrigatória |
+| ciclos de import funcionam | são erro de compilação |
+| `import()` dinâmico | recusado: `dynamic import is not supported; use a static 'import' at the top of the file` |
+| `export * as ns from` | não suportado |
+| `import`/`export` dentro de um bloco | `'import' is only allowed at the top level of a file` |
+| `export internal` não existe | restringe o export ao diretório |

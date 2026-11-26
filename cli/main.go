@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,8 +15,11 @@ import (
 const usage = `tsv - the TSX-VM toolchain
 
 usage:
-  tsv run [--gc-stats] [--max-memory <bytes>] <file.tsv|file.tsvc>
+  tsv run [flags] <file.tsv|file.tsvc> [args...]
                                    compile if needed, then execute
+      --allow-read[=paths]  --allow-write[=paths]  --allow-env[=names]  --allow-all
+                                   grant fs and process.env access (denied by default)
+      --gc-stats  --max-memory <bytes>
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
@@ -57,28 +59,41 @@ func run(args []string) error {
 // load produces a program from either a source file or a bytecode image,
 // deciding by extension so `tsv run` works on both.
 func load(path string) (*vm.Program, error) {
+	if !strings.HasSuffix(path, ".tsvc") {
+		// Diagnostics name the entry by its base name and every other file
+		// relative to the entry's directory, so they stay short and stable.
+		return compiler.BuildFile(path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-
-	if strings.HasSuffix(path, ".tsvc") {
-		p, err := vm.Unmarshal(data)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		return p, nil
+	p, err := vm.Unmarshal(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	// Diagnostics use the base name so they stay short and stable in tests.
-	return compiler.Build(string(data), filepath.Base(path))
+	return p, nil
 }
 
 func cmdRun(args []string) error {
-	const use = "usage: tsv run [--gc-stats] [--max-memory <bytes>] <file.tsv|file.tsvc>"
+	const use = "usage: tsv run [flags] <file.tsv|file.tsvc> [args...]"
 	var opts vm.Options
+	host := &vm.Host{}
 	var file string
+	var rest []string
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		a := args[i]
+		if file != "" {
+			rest = append(rest, a) // everything after the program is its own
+			continue
+		}
+		if class, scopes, ok := vm.ParsePermissionFlag(a); ok {
+			host.Perms.Grant(class, scopes)
+			continue
+		}
+		switch a {
+		case "--allow-all":
+			host.Perms = vm.AllowAll()
 		case "--gc-stats":
 			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
 		case "--max-memory":
@@ -92,20 +107,24 @@ func cmdRun(args []string) error {
 			opts.MemoryLimit = n
 			i++
 		default:
-			if file != "" {
-				return errors.New(use)
-			}
-			file = args[i]
+			file = a
 		}
 	}
 	if file == "" {
-		return fmt.Errorf(use)
+		return errors.New(use)
 	}
 	p, err := load(file)
 	if err != nil {
 		return err
 	}
-	return vm.RunWith(p, os.Stdout, os.Stderr, opts)
+	host.Args = append([]string{file}, rest...)
+	opts.Host = host
+	err = vm.RunWith(p, os.Stdout, os.Stderr, opts)
+	var exit *vm.ExitError
+	if errors.As(err, &exit) {
+		os.Exit(exit.Code)
+	}
+	return err
 }
 
 func cmdBuild(args []string) error {

@@ -34,6 +34,7 @@
               "language/generics",
               "language/errors",
               "language/async",
+              "language/modules",
               "language/diagnostics"
             ]
           },
@@ -45,7 +46,13 @@
               "stdlib/string",
               "stdlib/array",
               "stdlib/math",
-              "stdlib/number"
+              "stdlib/number",
+              "stdlib/collections",
+              "stdlib/json",
+              "stdlib/date",
+              "stdlib/process",
+              "stdlib/fs",
+              "stdlib/path"
             ]
           }
         ]

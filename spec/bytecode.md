@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 4. Little-endian. Signed integers are two's complement.
+Version 5. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -38,10 +38,11 @@ understand only by length, so every table is length-prefixed.
 | Field       | Type | Value                                      |
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
-| version     | u16  | `4`                                        |
+| version     | u16  | `5`                                        |
 | flags       | u16  | bit 0: debug info present; others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
 | globals     | vec  | `str` name of each module-level variable   |
+| files       | vec  | `str` name of each source file; index 0 is "no file" (`""`) |
 
 The entry point is the synthesized function `<module>` holding the module's
 top-level statements; the compiler always places it at index 0. There is no
@@ -196,8 +197,11 @@ block; the field stays for other producers. A `finally` block is compiled
 as a `typeIndex = 0` handler that rethrows after running (see
 "Exceptions"), so the interpreter needs no separate concept for it.
 
-Line table entry: `u32 offset`, `u32 line`. Sorted by increasing offset; the
-line for a PC is the one from the last entry with `offset <= pc`.
+Line table entry: `u32 offset`, `u32 line`, `u32 file`. Sorted by increasing
+offset; the line and the file for a PC are the ones from the last entry with
+`offset <= pc`. `file` indexes the header's `files` vec and must be in range;
+`0` means no file (code of the embedded preludes), and the frame then prints
+`line n` instead of `file:n`.
 
 `localNames` names the local slots, parameters first, for the disassembler
 and debuggers. It may be empty (no debug info) or shorter than `localCount`;
@@ -795,6 +799,25 @@ again through itself prints `[Circular]`, where Node writes
 are single-quoted with JavaScript escapes; Node's quote choice applies (double
 quotes when the string has `'` but no `"`, backticks when it has both). Output
 is always one line.
+
+## Changes from version 4
+
+Version 5 (stage 13) adds modules and the host library:
+
+- the header gains a `files` vec after `globals`, and every line table entry a
+  `u32 file` index into it: a linked program is one image made of many source
+  files, and a trace names the file of each frame, as `at f (lib.tsv:3)`;
+- a program is the entry file plus its imports, linked into one `<module>`
+  function that runs each module's top level once, in dependency order;
+  module-level variables are globals named `file.tsv:name`;
+- no opcode changed. New natives (`Hash.*`, `Json.*`, `Date.*`, `Process.*`,
+  `Fs.*`, `FsP.*`) are declared in `stdlib/modules/*.tsv`; the `FsP.*` ones are
+  marked `async` in the native table and answer with a `Promise` settled
+  through the completion queue;
+- every file-system and environment native passes the host's permission gate
+  (`Host.CheckPath`, `Host.CheckEnv`) before it acts; a refusal is a
+  `PermissionDenied` error, an I/O failure an `FsError` with a `code`;
+- the Error prelude gains `PermissionDenied` and `FsError`.
 
 ## Changes from version 3
 

@@ -214,6 +214,9 @@ func (p *Program) validateFunction(f *Function) error {
 		if int(l.Offset) > len(f.Code) {
 			return fmt.Errorf("line entry %d points at offset %d, past the code", i, l.Offset)
 		}
+		if int(l.File) >= max(len(p.Files), 1) {
+			return fmt.Errorf("line entry %d names file %d, but there are %d", i, l.File, len(p.Files))
+		}
 		if i > 0 && l.Offset < f.Lines[i-1].Offset {
 			return fmt.Errorf("line table is not sorted at entry %d", i)
 		}

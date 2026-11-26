@@ -12,10 +12,21 @@ make build    # gera bin/tsv
 ## `tsv run`
 
 ```bash
-tsv run <arquivo.tsv|arquivo.tsvc>
+tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 ```
 
-Compila se preciso e executa. A escolha é pela extensão: um `.tsvc` é carregado direto, sem
+| Flag | Efeito |
+|---|---|
+| `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | libera `fs`, opcionalmente só sob os caminhos (`--allow-read=./data,./config`) |
+| `--allow-env[=nomes]` | libera `process.env.get`, opcionalmente só os nomes (`--allow-env=PORT,HOME`) |
+| `--allow-all` | libera tudo |
+| `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
+
+As permissões são **negadas por padrão** ([detalhes](/stdlib/process#permissoes)). O que vem
+depois do arquivo `.tsv` são os argumentos do programa (`process.argv`).
+
+Compila se preciso e executa. O arquivo é a **entrada** do programa: os `import`s são
+seguidos e tudo vira uma imagem só ([módulos](/language/modules)). A escolha é pela extensão: um `.tsvc` é carregado direto, sem
 passar pelo compilador. A saída do programa vai para stdout, e `console.error`,
 `console.warn` e os erros vão para stderr.
 

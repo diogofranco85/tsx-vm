@@ -256,7 +256,7 @@ console.log(await a)
 	if !ok {
 		t.Fatalf("want a deadlock, got %v", err)
 	}
-	for _, want := range []string{"fiber #1 (entry) awaiting a promise created at <module> (line 2)", "fiber #2", "fiber #3", "at one (line 4)", "at two (line 5)"} {
+	for _, want := range []string{"fiber #1 (entry) awaiting a promise created at <module> (t.tsv:2)", "fiber #2", "fiber #3", "at one (t.tsv:4)", "at two (t.tsv:5)"} {
 		if !strings.Contains(d.Report, want) {
 			t.Errorf("report lacks %q:\n%s", want, d.Report)
 		}
@@ -269,7 +269,7 @@ async function bad(): Promise<void> { throw new Error("in fiber") }
 setTimeout(() => { bad() }, 1)
 setTimeout(() => console.log("not reached"), 50)
 `, 0, false)
-	if err == nil || !strings.Contains(err.Error(), "Uncaught Error: in fiber") || !strings.Contains(err.Error(), "at bad (line 2)") {
+	if err == nil || !strings.Contains(err.Error(), "Uncaught Error: in fiber") || !strings.Contains(err.Error(), "at bad (t.tsv:2)") {
 		t.Fatalf("got %v", err)
 	}
 	if out != "" {
@@ -305,7 +305,7 @@ async function middle(): Promise<number> { return await inner() }
 async function outer(): Promise<number> { return await middle() }
 outer()
 `, 0, false)
-	want := "Uncaught Error: x\n    at inner (line 2)\n    at async middle (line 3)\n    at async outer (line 4)"
+	want := "Uncaught Error: x\n    at inner (t.tsv:2)\n    at async middle (t.tsv:3)\n    at async outer (t.tsv:4)"
 	if err == nil || err.Error() != want {
 		t.Fatalf("got %v\nwant %s", err, want)
 	}

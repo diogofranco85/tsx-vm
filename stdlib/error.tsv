@@ -45,3 +45,21 @@ class ReferenceError extends Error {
     this.name = "ReferenceError"
   }
 }
+
+// Thrown by the host: a denied permission (spec/decisions.md, stage 13) and a
+// failed file-system call, whose `code` is Node's (ENOENT, EACCES...).
+class PermissionDenied extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "PermissionDenied"
+  }
+}
+
+class FsError extends Error {
+  code: string
+  constructor(message?: string) {
+    super(message)
+    this.name = "FsError"
+    this.code = ""
+  }
+}

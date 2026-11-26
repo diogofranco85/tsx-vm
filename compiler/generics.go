@@ -312,7 +312,7 @@ func (c *checker) instAlias(a *AliasDecl, args []Type, at Pos) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	key := "alias " + a.Name + typeKey(full)
+	key := "alias " + declKey(a.Pos, a.Name) + typeKey(full)
 	if c.resolving[key] {
 		return TypeInvalid, c.errAt(a.NamePos, "type %q refers to itself", a.Name)
 	}
@@ -323,6 +323,7 @@ func (c *checker) instAlias(a *AliasDecl, args []Type, at Pos) (Type, error) {
 	c.resolving[key] = true
 	defer delete(c.resolving, key)
 	defer c.withEnv(env, in)()
+	defer c.inDecl(a.Pos)()
 	return c.resolve(a.Type)
 }
 
@@ -368,7 +369,7 @@ func (c *checker) instIface(d *InterfaceDecl, args []Type, at Pos) (Type, error)
 	if err != nil {
 		return TypeInvalid, err
 	}
-	key := d.Name + typeKey(full)
+	key := declKey(d.Pos, d.Name) + typeKey(full)
 	if t, ok := c.iinst[key]; ok {
 		return t, nil
 	}
@@ -381,6 +382,7 @@ func (c *checker) instIface(d *InterfaceDecl, args []Type, at Pos) (Type, error)
 	c.iinst[key] = t
 	c.instOf[t] = instRec{d.Name, full}
 	defer c.withEnv(env, in)()
+	defer c.inDecl(d.Pos)()
 	inherited, err := c.baseMembers(name, d.Extends)
 	if err != nil {
 		return TypeInvalid, err
@@ -403,7 +405,7 @@ func (c *checker) instClass(d *ClassDecl, args []Type, at Pos) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	key := d.Name + typeKey(full)
+	key := declKey(d.Pos, d.Name) + typeKey(full)
 	if k, ok := c.cinst[key]; ok {
 		return k.typ, nil
 	}
@@ -412,7 +414,7 @@ func (c *checker) instClass(d *ClassDecl, args []Type, at Pos) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	p := &parser{file: c.file, toks: d.Toks}
+	p := &parser{file: fileName(d.Pos.File), toks: d.Toks, std: isStdFile(fileName(d.Pos.File))}
 	nd, err := p.classDecl()
 	if err != nil {
 		return TypeInvalid, err
@@ -425,6 +427,7 @@ func (c *checker) instClass(d *ClassDecl, args []Type, at Pos) (Type, error) {
 	c.instOf[k.typ] = instRec{d.Name, full}
 	func() {
 		defer c.withEnv(env, in)()
+		defer c.inDecl(d.Pos)()
 		if nd.Extends != nil {
 			var bt Type
 			if bt, err = c.resolve(nd.Extends); err != nil {
@@ -443,6 +446,7 @@ func (c *checker) instClass(d *ClassDecl, args []Type, at Pos) (Type, error) {
 	}
 	c.queue = append(c.queue, func() error {
 		defer c.withEnv(k.tenv, k.inst)()
+		defer c.inDecl(d.Pos)()
 		if err := c.checkImplements(k); err != nil {
 			return err
 		}
@@ -470,6 +474,7 @@ func (c *checker) ensureBuilt(k *classInfo) error {
 		}
 	}
 	defer c.withEnv(k.tenv, k.inst)()
+	defer c.inDecl(k.decl.Pos)()
 	if err := c.buildClass(k); err != nil {
 		return err
 	}
@@ -543,7 +548,7 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 	if name == "" {
 		name = instName(d.Name, full)
 	}
-	key := name + typeKey(full)
+	key := declKey(d.Pos, name) + typeKey(full)
 	if idx, ok := c.finst[key]; ok {
 		return idx, c.info.Sigs[idx], nil
 	}
@@ -551,7 +556,11 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 	if err != nil {
 		return 0, Signature{}, err
 	}
-	p := &parser{file: g.file, toks: d.Toks}
+	home := c.envs[d.Pos.File]
+	if g.std {
+		home = c.stdEnv
+	}
+	p := &parser{file: g.file, toks: d.Toks, std: g.std}
 	var fn *FuncDecl
 	if d.Arrow {
 		fn, err = p.genericArrowDecl()
@@ -563,7 +572,9 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 	}
 	fn.Name, fn.TypeParams, fn.Toks, fn.Synthetic = name, nil, nil, g.std
 	restore := c.withEnv(env, in)
+	back := c.use(home)
 	sig, err := c.signature(fn)
+	back()
 	restore()
 	if err != nil {
 		return 0, Signature{}, err
@@ -572,6 +583,7 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 	c.finst[key] = idx
 	c.queue = append(c.queue, func() error {
 		defer c.withEnv(env, in)()
+		defer c.use(home)()
 		if !g.std {
 			return c.checkFunc(fn)
 		}
@@ -600,7 +612,7 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 		return 0, Signature{}, err
 	}
 	name := instName(owner.name+"."+m.Name, full)
-	key := name + typeKey(full)
+	key := declKey(owner.decl.Pos, name) + typeKey(full)
 	if idx, ok := c.finst[key]; ok {
 		return idx, c.info.Sigs[idx], nil
 	}
@@ -611,12 +623,12 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 	// The method's tokens are parsed as the only member of a class.
 	first := m.Toks[0]
 	at0 := func(kind TokenKind, text string) Token {
-		return Token{Kind: kind, Text: text, Str: text, Line: first.Line, Col: first.Col}
+		return Token{Kind: kind, Text: text, Str: text, Line: first.Line, Col: first.Col, File: first.File}
 	}
 	toks := []Token{at0(KwClass, "class"), at0(TokIdent, "$m"), at0(PuncLBrace, "{")}
 	toks = append(toks, m.Toks[:len(m.Toks)-3]...)
 	toks = append(toks, at0(PuncRBrace, "}"), at0(TokEOF, ""), at0(TokEOF, ""), at0(TokEOF, ""))
-	p := &parser{file: c.file, toks: toks}
+	p := &parser{file: fileName(first.File), toks: toks, std: isStdFile(fileName(first.File))}
 	wrap, err := p.classDecl()
 	if err != nil {
 		return 0, Signature{}, err
@@ -624,6 +636,7 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 	member := wrap.Members[0]
 	fn := member.Fn
 	fn.Name, fn.TypeParams = name, nil
+	fn.Lib = isStdFile(fileName(owner.decl.Pos.File))
 	merged := map[string]Type{}
 	for k, v := range owner.tenv {
 		merged[k] = v
@@ -632,7 +645,9 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 		merged[k] = v
 	}
 	restore := c.withEnv(merged, in)
+	back := c.inDecl(owner.decl.Pos)
 	sig, err := c.methodSig(fn)
+	back()
 	restore()
 	if err != nil {
 		return 0, Signature{}, err
@@ -646,6 +661,7 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 	c.finst[key] = idx
 	c.queue = append(c.queue, func() error {
 		defer c.withEnv(merged, in)()
+		defer c.inDecl(owner.decl.Pos)()
 		savedClass, savedStatic := c.class, c.inStatic
 		c.class, c.inStatic = owner, m.Static
 		defer func() { c.class, c.inStatic = savedClass, savedStatic }()

@@ -29,8 +29,8 @@ declaration        = functionDecl
                    | typeAliasDecl
                    | enumDecl
                    | lexicalDecl
-                   | importDecl             (* [stage 13] *)
-                   | exportDecl ;           (* [stage 13] *)
+                   | importDecl             (* top level only *)
+                   | exportDecl ;           (* top level only *)
 
 (* ======================================================================
    Declarations
@@ -95,15 +95,23 @@ accessorDef        = ( "get" propertyName "(" ")" ":" type block )
    virtual and cannot be abstract (spec/types.md section 6). *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;
 
-importDecl         = "import" importClause "from" stringLiteral ";" ;
-importClause       = namedImports | identifier [ "," namedImports ] | namespaceImport ;
+(* Modules (stage 13). A path is relative ("./x.tsv", "../y.tsv", ".tsv"
+   mandatory) or the name of a standard module, with or without "node:". *)
+importDecl         = "import" [ "type" ] ( importClause "from" stringLiteral | stringLiteral ) ";" ;
+importClause       = namedImports | identifier [ "," ( namedImports | namespaceImport ) ] | namespaceImport ;
 namedImports       = "{" [ importSpec { "," importSpec } [ "," ] ] "}" ;
-importSpec         = identifier [ "as" identifier ] ;
+importSpec         = [ "type" ] name [ "as" identifier ] ;
 namespaceImport    = "*" "as" identifier ;
 
-exportDecl         = "export" ( declaration | "default" expression ";" | namedExports ) ;
+exportDecl         = "export" ( [ "internal" ] declaration
+                              | "default" ( functionDecl | classDecl | interfaceDecl | expression ";" )
+                              | [ "type" ] namedExports
+                              | "*" "from" stringLiteral ";" ) ;
 namedExports       = "{" [ exportSpec { "," exportSpec } [ "," ] ] "}" [ "from" stringLiteral ] ";" ;
-exportSpec         = identifier [ "as" identifier ] ;
+exportSpec         = name [ "as" name ] ;
+
+(* A type or a class written through a namespace import: `ns.Shape`. *)
+qualifiedName      = identifier { "." identifier } ;
 
 (* ======================================================================
    Statements

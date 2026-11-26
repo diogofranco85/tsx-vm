@@ -250,7 +250,7 @@ func TestOmittedConstructsExplainThemselves(t *testing.T) {
 		{"let x: unknown = 1;", "a.tsv:1:8: 'unknown' is not available; use a tagged union"},
 		{"var x = 1;", "a.tsv:1:1: 'var' is not available; use 'let' or 'const'"},
 		{"eval(\"1\")", "a.tsv:1:1: 'eval' is not available; there is no runtime compiler"},
-		{"import x from \"y\";", "a.tsv:1:1: 'import' is not available yet (stage 13)"},
+		{"with (x) {}", "a.tsv:1:1: 'with' is not available"},
 	}
 	for _, c := range cases {
 		if got := failure(t, c.src); got != c.want {

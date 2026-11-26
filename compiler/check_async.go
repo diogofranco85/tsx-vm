@@ -3,7 +3,6 @@ package compiler
 import (
 	"fmt"
 
-	"github.com/diogofranco85/tsx-vm/stdlib"
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
@@ -31,49 +30,6 @@ var (
 	}
 	timerFuncs = map[string]bool{"setTimeout": true, "setInterval": true, "clearTimeout": true, "clearInterval": true}
 )
-
-// addAsyncPrelude adds the classes, interfaces and aliases of
-// stdlib/promise.tsv to a program that uses Promise or a timer.
-func (c *checker) addAsyncPrelude(f *File) error {
-	if !f.UsesAsync {
-		return nil
-	}
-	clash := func(name string, at Pos) error {
-		if preludeAsync[name] {
-			return c.errAt(at, "cannot redeclare the built-in %q", name)
-		}
-		return nil
-	}
-	for _, d := range f.Classes {
-		if err := clash(d.Name, d.NamePos); err != nil {
-			return err
-		}
-	}
-	for _, d := range f.Interfaces {
-		if err := clash(d.Name, d.NamePos); err != nil {
-			return err
-		}
-	}
-	for _, d := range f.Aliases {
-		if err := clash(d.Name, d.NamePos); err != nil {
-			return err
-		}
-	}
-	for _, d := range f.Enums {
-		if err := clash(d.Name, d.NamePos); err != nil {
-			return err
-		}
-	}
-	pre, err := Parse(stdlib.PromiseLib, "promise.tsv")
-	if err != nil {
-		return fmt.Errorf("internal error: %w", err)
-	}
-	f.Classes = append(pre.Classes, f.Classes...)
-	f.Interfaces = append(pre.Interfaces, f.Interfaces...)
-	f.Aliases = append(pre.Aliases, f.Aliases...)
-	f.Stmts = append(pre.Stmts, f.Stmts...)
-	return nil
-}
 
 // bodyResult is the type a function body returns: for an async function the
 // T of its Promise<T>.

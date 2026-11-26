@@ -66,6 +66,15 @@ func (p *Program) Disassemble() string {
 	}
 	fmt.Fprintf(&sb, "TSX-VM bytecode v%d  entry=%s  globals=%d\n", Version, entry, len(p.Globals))
 
+	if len(p.Files) > 1 {
+		sb.WriteString("\nfiles:\n")
+		for i, name := range p.Files {
+			if i > 0 {
+				fmt.Fprintf(&sb, "  %%%-3d %s\n", i, name)
+			}
+		}
+	}
+
 	sb.WriteString("\nconstants:\n")
 	if len(p.Constants) == 0 {
 		sb.WriteString("  (none)\n")
@@ -132,6 +141,9 @@ func (p *Program) Disassemble() string {
 		}
 		if f.Async {
 			sb.WriteString(" async")
+		}
+		if file, _ := f.PosAt(len(f.Code)); file != 0 && int(file) < len(p.Files) {
+			fmt.Fprintf(&sb, " file=%s", p.Files[file])
 		}
 		sb.WriteString("\n")
 		p.disassembleCode(&sb, f)

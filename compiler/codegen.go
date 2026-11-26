@@ -15,8 +15,8 @@ func Compile(f *File, info *Info) (*vm.Program, error) {
 		info:       info,
 		pool:       map[poolKey]int{},
 		nativePool: map[string]int{},
-		prog:       &vm.Program{Entry: info.FuncIndex[ModuleName], Globals: info.Globals},
-		funcs:      info.FuncIndex,
+		prog:       &vm.Program{Entry: info.FuncIndex[ModuleName], Globals: info.Globals, Files: []string{""}},
+		fileIdx:    map[int]uint32{},
 		// Index 0 of the type table is the reserved "no type", so a zero type
 		// index can mean absent.
 		types:   []vm.TypeInfo{{Name: "<none>"}},
@@ -62,12 +62,13 @@ type gen struct {
 	nativePool map[string]int
 	types      []vm.TypeInfo
 	typeIdx    map[Type]int
-	funcs      map[string]int
+	fileIdx    map[int]uint32
 
 	// per-function emit state
 	code     []byte
 	lines    []vm.Line
 	lastLine int
+	lastFile uint32
 	stack    int
 	maxStack int
 
@@ -112,7 +113,11 @@ func (g *gen) innerLoop() *loopCtx {
 }
 
 func (g *gen) errAt(p Pos, format string, args ...any) error {
-	return newError(g.file, p.Line, p.Col, format, args...)
+	file := g.file
+	if p.File != 0 {
+		file = fileName(p.File)
+	}
+	return newError(file, p.Line, p.Col, format, args...)
 }
 
 // --- constant pool ---
@@ -160,11 +165,28 @@ func (g *gen) intern(k poolKey, c vm.Constant) (int, error) {
 // mark records the source line for the next instruction, skipping duplicates
 // so the line table stays small.
 func (g *gen) mark(p Pos) {
-	if g.synthetic || p.Line == 0 || p.Line == g.lastLine {
+	file := g.fileIndex(p.File)
+	if g.synthetic || p.Line == 0 || (p.Line == g.lastLine && file == g.lastFile) {
 		return
 	}
-	g.lines = append(g.lines, vm.Line{Offset: uint32(len(g.code)), Line: uint32(p.Line)})
-	g.lastLine = p.Line
+	g.lines = append(g.lines, vm.Line{Offset: uint32(len(g.code)), Line: uint32(p.Line), File: file})
+	g.lastLine, g.lastFile = p.Line, file
+}
+
+// fileIndex is the program's file-table index of an interned source file,
+// added on first use. A prelude chunk has no file (index 0): its frames print
+// `line n`, as the library has no source the user could open.
+func (g *gen) fileIndex(id int) uint32 {
+	if id == 0 || isPrelude(fileName(id)) {
+		return 0
+	}
+	if idx, ok := g.fileIdx[id]; ok {
+		return idx
+	}
+	g.prog.Files = append(g.prog.Files, fileName(id))
+	idx := uint32(len(g.prog.Files) - 1)
+	g.fileIdx[id] = idx
+	return idx
 }
 
 // push and pop track the operand stack so maxStack is exact, which lets the VM
@@ -221,7 +243,7 @@ func (g *gen) patchTo(at, target int) {
 func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	g.code = nil
 	g.lines = nil
-	g.lastLine = 0
+	g.lastLine, g.lastFile = 0, 0
 	g.stack = 0
 	g.maxStack = 0
 	g.loops = nil
@@ -247,7 +269,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		}
 		// A void function may fall off the end; the checker proved a
 		// non-void one cannot, so the trailing RET is only reachable for void.
-		g.mark(Pos{Line: lastLine(fn)})
+		g.mark(Pos{Line: lastLine(fn), File: fn.Pos.File})
 		g.emit(vm.OpRet)
 	}
 
@@ -898,11 +920,24 @@ func (g *gen) lowered(e Expr, l *Lowering) error {
 		}
 	}
 	n := len(l.Operands)
+	if l.Schema != TypeInvalid {
+		desc, err := g.schemaText(l.Schema)
+		if err != nil {
+			return err
+		}
+		idx, err := g.constString(desc)
+		if err != nil {
+			return err
+		}
+		g.emitU32(vm.OpPushConst, idx)
+		g.push(1)
+		n++
+	}
 	switch {
 	case l.IsCall:
 		g.emitCall(vm.OpCall, l.Func, n)
 	case l.Native != "":
-		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n), n)
+		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n, l.Async), n)
 	case l.Await:
 		g.emitU8(vm.OpAwait, vm.AwaitSettle)
 	}
@@ -1396,7 +1431,7 @@ func (g *gen) call(x *Call) error {
 			return err
 		}
 	}
-	idx, ok := g.funcs[callee.Name]
+	idx, ok := g.info.Called[x]
 	if !ok {
 		return g.errAt(callee.Pos, "internal error: unresolved function %q", callee.Name)
 	}
@@ -1427,13 +1462,13 @@ func (g *gen) closureCall(x *Call) error {
 
 // nativeIndex interns a native reference, keyed by name and arity because a
 // variadic builtin like console.log is a distinct entry per call shape.
-func (g *gen) nativeIndex(name string, argc int) int {
+func (g *gen) nativeIndex(name string, argc int, async bool) int {
 	key := fmt.Sprintf("%s/%d", name, argc)
 	if idx, ok := g.nativePool[key]; ok {
 		return idx
 	}
 	idx := len(g.natives)
-	g.natives = append(g.natives, vm.NativeRef{Name: name, ArgCount: uint8(argc)})
+	g.natives = append(g.natives, vm.NativeRef{Name: name, ArgCount: uint8(argc), IsAsync: async})
 	g.nativePool[key] = idx
 	return idx
 }

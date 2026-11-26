@@ -187,6 +187,68 @@ never written into the repository.
 - Stage 12. The library's `settle` and the combinators watch each input with
   a fiber of their own, so a deadlock report names those helper fibers too.
 
+- Stage 13. `internal` syntax: `export internal function f() {}`, a contextual
+  word between `export` and the declaration (also `class`, `const`, `let`,
+  `interface`, `type`, `enum`). Closest to TS, which has no such thing; the
+  alternative `@internal` JSDoc is a comment and cannot be enforced.
+- Stage 13. Paths and diagnostics: a file is named in messages and stack
+  frames by its path relative to the entry file's directory (the entry by its
+  base name), so output does not depend on where the project lives. A path to
+  a module in another tree uses `../`.
+- Stage 13. A module's globals are named `file.tsv:name` in the bytecode, so
+  two modules can both declare `const x`; the entry module keeps plain names.
+- Stage 13. `export default` of an expression declares a constant called
+  `default`; `export default function () {}` and `class {}` get that name too.
+  `export *` skips `default`, as in ES; an explicit export wins over `export *`.
+- Stage 13. `import type` and `type` specifiers are accepted and import the
+  same bindings (a type has no runtime value anyway). `export * as ns` is not
+  supported.
+- Stage 13. Standard globals link on mention: any file with the identifier
+  `Map`, `Set`, `JSON`, `Date` or `process` links that module; a declaration
+  of that name in the file shadows the library's. Reason: Map and Set must be
+  globals as in JS, and a program that never says them must not pay for them.
+- Stage 13. `process.env` is `process.env.get("NAME"): string | null`, not
+  `process.env.NAME`. Reason: TSX-VM has no index signatures, so a property
+  read of an unknown name cannot be checked and `string | null` per property
+  is impossible; `get` keeps the permission check per name and the null.
+- Stage 13. `JsonValue` = `null | boolean | number | string | JsonArray |
+  JsonObject`, two library classes, instead of `JsonValue[] | { [key: string]:
+  JsonValue }`. Reason: index signatures are not implemented; this is the
+  minimum that types a recursive JSON value. Narrow with `instanceof`.
+- Stage 13. `Map`/`Set` `keys()`, `values()`, `entries()` return arrays
+  (snapshots), not iterators, and `forEach` visits a snapshot; there are no
+  generators yet. `for...of` over a Map walks `entries()`, over a Set `values()`.
+- Stage 13. `Map` and `Set` are `final` classes; `new Map(entries)` takes an
+  array of `[K, V]` tuples (no iterable protocol). `Set.forEach` passes the
+  value as both arguments, as JS does.
+- Stage 13. `JSON.parse<T>` ignores extra fields, requires non-optional ones
+  (`$.f: missing field`, a message of ours; V8 has none), refuses classes and
+  recursive types at compile time. `stringify` writes a class instance's
+  fields in slot order, omits function-valued fields, `NaN` and infinities
+  become `null`, `bigint` throws `TypeError`; no replacer, no `toJSON` call.
+- Stage 13. `Date`: the local-time methods use the host time zone (`TZ`); the
+  UTC ones never do. `toISOString` of an invalid date throws `RangeError`;
+  only ISO 8601 strings parse. Years 0-99 are not remapped to 19xx.
+- Stage 13. Denied permission is a catchable `PermissionDenied extends Error`;
+  an I/O failure is `FsError extends Error` with `code`. The scope named in the
+  message is the path as the program wrote it. A scope matches a path or a
+  directory that contains it after resolving both against the working
+  directory and cleaning `..` and following symlinks, so a link cannot escape the grant.
+  Two `export *` providing the same name from different declarations is a
+  compile error, as in TS2308.
+- Stage 13. `fs` reads and writes UTF-8 strings only (no Buffer); the
+  `encoding` argument is accepted and ignored. `fs/promises` has `access`
+  (resolving to a boolean instead of rejecting), `readFile`, `writeFile`,
+  `appendFile`, `mkdir`, `readdir`, `rm`, `stat`.
+- Stage 13. Optional parameters (`x?: T`) and `...rest` parameters exist on
+  functions only inside the embedded standard library (`readFileSync(p,
+  encoding?)`, `path.join(...parts)`); user code keeps the earlier rule.
+- Stage 13. Bytecode version 5 adds the file table and a file index per line
+  entry. No opcode changed; the old `line n` frames remain for the preludes.
+- Stage 13. Standard module sources are embedded in `stdlib/modules/` and
+  declare their natives with `native "Key" function name(...): T;`, a form
+  only embedded sources may use; `stdlib/*.d.tsv` keep the older natives.
+
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*

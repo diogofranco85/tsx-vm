@@ -362,10 +362,10 @@ func (m *Machine) beginAsync() (*Promise, func(Value, error)) {
 			m.pendingIO--
 			delete(m.ioPromises, p)
 			if err != nil {
-				m.reject(p, m.errorValue(kindOf(err), err.Error()))
+				m.reject(p, m.errorFor(err))
 				return
 			}
-			m.resolve(p, v)
+			m.resolve(p, m.hostValue(v))
 		}
 	}
 }

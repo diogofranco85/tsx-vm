@@ -1,0 +1,110 @@
+package compiler
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func link(t *testing.T, files map[string]string, entry string) error {
+	t.Helper()
+	dir := t.TempDir()
+	for n, b := range files {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := BuildFile(filepath.Join(dir, entry))
+	return err
+}
+
+func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"parse error in an import", map[string]string{"m.tsv": "import { a } from \"./l.tsv\"\n", "l.tsv": "export const a = (\n"},
+			"l.tsv:2:1: expected an expression, found end of file"},
+		{"duplicate export", map[string]string{"m.tsv": "import { a } from \"./l.tsv\"\n", "l.tsv": "const a = 1\nexport { a }\nexport { a }\n"},
+			"l.tsv:3:10: duplicate export \"a\" (first exported at line 2)"},
+		{"export of nothing", map[string]string{"m.tsv": "import { a } from \"./l.tsv\"\n", "l.tsv": "export { nope }\n"},
+			"l.tsv:1:10: cannot export \"nope\": it is not declared in this file"},
+		{"import clashes with a declaration", map[string]string{"m.tsv": "import { a } from \"./l.tsv\"\nconst a = 2\n", "l.tsv": "export const a = 1\n"},
+			"m.tsv:1:10: \"a\" is already declared in this file"},
+		{"default missing", map[string]string{"m.tsv": "import d from \"./l.tsv\"\n", "l.tsv": "export const a = 1\n"},
+			"m.tsv:1:15: module \"./l.tsv\" has no default export"},
+		{"import in a block", map[string]string{"m.tsv": "if (true) {\n  import { a } from \"./l.tsv\"\n}\n"},
+			"m.tsv:2:3: 'import' is only allowed at the top level of a file"},
+		{"remote path", map[string]string{"m.tsv": "import { a } from \"https://x.dev/a.tsv\"\n"},
+			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": only relative paths ('./x.tsv') and the standard modules (fs, fs/promises, path, process) are supported"},
+		{"type used as a value", map[string]string{"m.tsv": "import { T } from \"./l.tsv\"\nconst x = T\n", "l.tsv": "export interface T { a: number }\n"},
+			"m.tsv:2:11: undefined variable \"T\""},
+		// Two `export *` providing the same name are ambiguous, as in ES/TS.
+		{"ambiguous export star", map[string]string{
+			"m.tsv": "import { x } from \"./star.tsv\"\n", "star.tsv": "export * from \"./a.tsv\"\nexport * from \"./b.tsv\"\n",
+			"a.tsv": "export const x = \"a\"\n", "b.tsv": "export const x = \"b\"\n"},
+			"star.tsv:2:15: module \"./b.tsv\" has already exported a member named \"x\"; the `export *` are ambiguous"},
+		// An internal declaration stays internal under every name its file exports it as.
+		{"internal re-exported under another name", map[string]string{
+			"m.tsv":       "import { pub } from \"./sub/lib.tsv\"\n",
+			"sub/lib.tsv": "export internal function secret(): number { return 1 }\nexport { secret as pub }\n"},
+			"m.tsv:1:10: \"pub\" is 'internal' to the directory of sub/lib.tsv: an internal export can only be imported by files in the same directory"},
+		{"internal re-exported as default", map[string]string{
+			"m.tsv":       "import d from \"./sub/lib.tsv\"\n",
+			"sub/lib.tsv": "export internal function secret(): number { return 1 }\nexport { secret as default }\n"},
+			"m.tsv:1:1: \"default\" is 'internal' to the directory of sub/lib.tsv: an internal export can only be imported by files in the same directory"},
+		{"internal through import star", map[string]string{
+			"m.tsv":       "import * as ns from \"./sub/lib.tsv\"\nconsole.log(ns.pub())\n",
+			"sub/lib.tsv": "export internal function secret(): number { return 1 }\nexport { secret as pub }\n"},
+			"m.tsv:2:13: \"ns\" is a module namespace and cannot be used as a value; access one of its exports, e.g. 'ns.name'"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := link(t, c.files, "m.tsv")
+			if err == nil || err.Error() != c.want {
+				t.Errorf("got  %v\nwant %s", err, c.want)
+			}
+		})
+	}
+}
+
+func TestSameNameInTwoModulesIsAllowed(t *testing.T) {
+	err := link(t, map[string]string{
+		"m.tsv": "import { f as fa } from \"./a.tsv\"\nimport { f as fb } from \"./b.tsv\"\nconst x = 1\nconsole.log(fa(), fb(), x)\n",
+		"a.tsv": "const x = 1\nclass K { n: number = 1 }\nexport function f(): number { return x + new K().n }\n",
+		"b.tsv": "const x = 20\nclass K { n: number = 2 }\nexport function f(): number { return x + new K().n }\n",
+	}, "m.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStdlibNamesAreGlobalsAndUserNamesWin(t *testing.T) {
+	if err := link(t, map[string]string{"m.tsv": "class Map { n: number = 1 }\nconsole.log(new Map().n)\n"}, "m.tsv"); err != nil {
+		t.Fatalf("a user class named Map must shadow the global: %v", err)
+	}
+	if err := link(t, map[string]string{"m.tsv": "const m = new Map<string, number>()\nm.set(1, 2)\n"}, "m.tsv"); err == nil ||
+		!strings.Contains(err.Error(), "m.tsv:2:7: argument 1 of \"set\" expects string, found number") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestStdModulesLoadWithAndWithoutNodePrefix(t *testing.T) {
+	for _, spec := range []string{"fs", "node:fs", "path", "node:path", "fs/promises", "node:fs/promises"} {
+		src := "import * as m from \"" + spec + "\"\n"
+		if err := link(t, map[string]string{"m.tsv": src}, "m.tsv"); err != nil {
+			t.Errorf("%s: %v", spec, err)
+		}
+	}
+}
+
+func TestNativeDeclarationsAreForTheLibraryOnly(t *testing.T) {
+	err := link(t, map[string]string{"m.tsv": "native \"Fs.readFile\" function r(p: string): string;\n"}, "m.tsv")
+	if err == nil {
+		t.Fatal("a user file must not declare natives")
+	}
+}

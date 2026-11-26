@@ -1,0 +1,30 @@
+---
+title: "Date"
+description: "Datas com relógio injetável, getters e setters em UTC e em horário local."
+---
+
+`Date` é um valor de tempo em milissegundos desde a época. O relógio é o da VM, que os
+testes substituem, então nada depende da hora real.
+
+```typescript
+const when = new Date("2024-02-29T12:30:00.000Z")
+console.log(when.toISOString(), when.getUTCDay(), new Date(when.getTime() + 86400000).toISOString())
+```
+
+```text
+2024-02-29T12:30:00.000Z 4 2024-03-01T12:30:00.000Z
+```
+
+- Construtores: `new Date()`, `new Date(ms)`, `new Date("2024-01-02T03:04:05.000Z")` e
+  `new Date(ano, mês, dia, horas, minutos, segundos, ms)` (horário local).
+- `getTime`, `valueOf`, `setTime`, `toISOString`, `toJSON`, `toString` e `Date.now()`.
+- `getUTC*` e `setUTC*` (ano, mês, dia, horas, minutos, segundos, milissegundos, dia da
+  semana) nunca dependem do fuso; `get*` e `set*` usam o fuso do host (`TZ`).
+- Estourar um campo rola para o seguinte, como em JS: `setUTCMonth(13)` é fevereiro do ano
+  seguinte.
+- Uma data inválida tem tempo `NaN`, `toString()` é `Invalid Date`, `toJSON()` é `null` e
+  `toISOString()` lança `RangeError`.
+
+## Diferenças do JavaScript
+
+Só strings ISO 8601 são lidas; anos de 0 a 99 não viram 1900 a 1999; não há `toLocale*`.

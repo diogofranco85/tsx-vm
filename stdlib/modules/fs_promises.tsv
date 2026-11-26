@@ -1,0 +1,66 @@
+// fs/promises (stage 13): the same operations as fs, run on a host goroutine
+// that posts its result to the completion queue, so every other fiber keeps
+// running while the file is read. The heap is only touched on the scheduler's
+// turn. A denied permission rejects the promise.
+
+native "FsP.readFile" function fsReadFile(path: string): Promise<string>;
+native "FsP.writeFile" function fsWriteFile(path: string, data: string): Promise<void>;
+native "FsP.appendFile" function fsAppendFile(path: string, data: string): Promise<void>;
+native "FsP.exists" function fsExists(path: string): Promise<boolean>;
+native "FsP.mkdir" function fsMkdir(path: string, recursive: boolean): Promise<void>;
+native "FsP.readdir" function fsReaddir(path: string): Promise<string[]>;
+native "FsP.rm" function fsRm(path: string, recursive: boolean): Promise<void>;
+native "FsP.stat" function fsStat(path: string): Promise<number[]>;
+
+export final class Stats {
+  readonly size: number
+  readonly mtimeMs: number
+  private file: boolean
+  private dir: boolean
+
+  constructor(size: number, mtimeMs: number, file: boolean, dir: boolean) {
+    this.size = size
+    this.mtimeMs = mtimeMs
+    this.file = file
+    this.dir = dir
+  }
+
+  isFile(): boolean { return this.file }
+
+  isDirectory(): boolean { return this.dir }
+}
+
+export async function readFile(path: string, encoding?: string): Promise<string> { return await fsReadFile(path) }
+
+export async function writeFile(path: string, data: string): Promise<void> { await fsWriteFile(path, data) }
+
+export async function appendFile(path: string, data: string): Promise<void> { await fsAppendFile(path, data) }
+
+export async function access(path: string): Promise<boolean> { return await fsExists(path) }
+
+export async function mkdir(path: string, options?: { recursive?: boolean }): Promise<void> {
+  let recursive = false
+  if (options !== null) { recursive = options.recursive ?? false }
+  await fsMkdir(path, recursive)
+}
+
+export async function readdir(path: string): Promise<string[]> { return await fsReaddir(path) }
+
+export async function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void> {
+  let recursive = false
+  let force = false
+  if (options !== null) {
+    recursive = options.recursive ?? false
+    force = options.force ?? false
+  }
+  try {
+    await fsRm(path, recursive)
+  } catch (e) {
+    if (!(force && e instanceof FsError && e.code === "ENOENT")) { throw e }
+  }
+}
+
+export async function stat(path: string): Promise<Stats> {
+  const s = await fsStat(path)
+  return new Stats(s[0], s[1], s[2] === 1, s[3] === 1)
+}

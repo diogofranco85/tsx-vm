@@ -31,6 +31,8 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
 ./bin/tsv run <arquivo.tsv>     # compila e executa
 ./bin/tsv run --gc-stats --max-memory <bytes> <arquivo.tsv>  # estatísticas do GC / limite de memória
+./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
+./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ```
@@ -89,7 +91,7 @@ esgota a memória e derruba a sessão.
 10. Exceções.
 11. Heap + GC mark-and-sweep. *(concluída: `vm/heap.go`, `tsv run --gc-stats --max-memory`)*
 12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop. *(concluída: `vm/fiber.go`, `vm/promise.go`, `stdlib/promise.tsv`)*
-13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
+13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos. *(concluída: `compiler/module.go`, `stdlib/modules/*.tsv`, permissões em `vm/host.go`, bytecode v5)*
 11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
 14. Exemplos maiores e revisão final da spec.
 15. `override` obrigatório e regras de herança. *(feito)*
@@ -108,6 +110,11 @@ esgota a memória e derruba a sessão.
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
+## Módulos e permissões
+- `import`/`export` ES, caminhos relativos com `.tsv` obrigatório; ciclos são erro; `export internal` só é importável no mesmo diretório. O programa vira **um** `.tsvc` (`spec/types.md` §14).
+- `fs`, `process.env` e escrita exigem `--allow-read`, `--allow-write`, `--allow-env` (com escopo opcional) ou `--allow-all`. **Todo** native de E/S passa por `Host.CheckPath`/`Host.CheckEnv` em `vm/host.go`; não crie outro caminho de acesso à máquina.
+- Módulos da stdlib vivem em `stdlib/modules/*.tsv` e declaram seus natives com `native "Chave" function f(...): T;`.
+
 ## O que NÃO fazer
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -27,6 +28,8 @@ type Value any
 type Trap struct {
 	Kind   string
 	Detail string
+	// Code is the `code` field of an FsError ("ENOENT").
+	Code   string
 	Frames []TraceEntry
 }
 
@@ -35,6 +38,7 @@ type Trap struct {
 // are waiting for the one that threw.
 type TraceEntry struct {
 	Function string
+	File     string
 	Line     int
 	Async    bool
 }
@@ -122,6 +126,12 @@ type Machine struct {
 	// steps counts instructions since the fiber was entered or last yielded;
 	// budget is how many a loop may run before YIELD checks for due work.
 	steps, budget int
+	// host is the machine the program runs on: clock, environment and the
+	// permission gate (host.go). hashIDs numbers the objects Hash.code sees.
+	host    *Host
+	hashIDs uint32
+	// schemas caches the parsed schema of each JSON.parse<T> call site.
+	schemas map[string]*jsonSchema
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
@@ -130,7 +140,8 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	m := &Machine{prog: p, out: bufio.NewWriter(out), errOut: errOut,
 		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
-		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock()}
+		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),
+		host: &Host{}, schemas: map[string]*jsonSchema{}}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -193,6 +204,8 @@ type Options struct {
 	// pass a VirtualClock. StepBudget is the YIELD budget; 0 is StepBudget.
 	Clock      Clock
 	StepBudget int
+	// Host is what the program may touch; nil denies every permission.
+	Host *Host
 }
 
 // RunWith is Run with options.
@@ -207,6 +220,9 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	}
 	if o.StepBudget > 0 {
 		m.SetStepBudget(o.StepBudget)
+	}
+	if o.Host != nil {
+		m.host = o.Host
 	}
 	runErr := m.Run()
 	if o.Stats != nil {
@@ -1097,7 +1113,16 @@ func (m *Machine) callNative(idx, argc int) error {
 	n := m.natives[idx]
 	result, err := n.fn(m, args)
 	if err != nil {
-		return m.trapKind(kindOf(err), "%s: %v", m.prog.Natives[idx].Name, err)
+		var exit *ExitError
+		if errors.As(err, &exit) {
+			return exit
+		}
+		t := m.trapKind(kindOf(err), "%v", err).(*Trap)
+		if !isPlain(err) {
+			t.Detail = m.prog.Natives[idx].Name + ": " + t.Detail
+		}
+		t.Code = codeOf(err)
+		return t
 	}
 	if before >= 0 {
 		if grown := len(args[0].(*Array).Elems) - before; grown > 0 {

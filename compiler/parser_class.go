@@ -61,7 +61,8 @@ func (p *parser) typeRefs() ([]*TypeNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		ref := &TypeNode{Pos: posOf(name), Name: name.Str}
+		p.i--
+		ref := &TypeNode{Pos: posOf(name), Name: p.qualifiedName()}
 		if p.at(PuncLt) {
 			if ref.Args, err = p.typeArgList(); err != nil {
 				return nil, err
@@ -180,7 +181,8 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 		if err != nil {
 			return nil, err
 		}
-		d.Extends = &TypeNode{Pos: posOf(base), Name: base.Str}
+		p.i--
+		d.Extends = &TypeNode{Pos: posOf(base), Name: p.qualifiedName()}
 		if p.at(PuncLt) {
 			if d.Extends.Args, err = p.typeArgList(); err != nil {
 				return nil, err
@@ -375,6 +377,8 @@ func (p *parser) newExpr() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.i--
+	class := p.qualifiedName()
 	var targs []*TypeNode
 	if p.at(PuncLt) {
 		if targs, err = p.typeArgList(); err != nil {
@@ -382,14 +386,14 @@ func (p *parser) newExpr() (Expr, error) {
 		}
 	}
 	if !p.at(PuncLParen) {
-		return nil, p.errorAt(p.peek(), "expected '(' after 'new %s', found %s", name.Str, describe(p.peek()))
+		return nil, p.errorAt(p.peek(), "expected '(' after 'new %s', found %s", class, describe(p.peek()))
 	}
 	p.advance()
 	args, err := p.list(PuncRParen)
 	if err != nil {
 		return nil, err
 	}
-	return &NewExpr{Pos: posOf(kw), Class: name.Str, ClassPos: posOf(name), Args: args, TypeArgs: targs}, nil
+	return &NewExpr{Pos: posOf(kw), Class: class, ClassPos: posOf(name), Args: args, TypeArgs: targs}, nil
 }
 
 // keyName consumes a property name in a literal or a type: a name, or a
@@ -526,4 +530,15 @@ func (p *parser) switchStmt() (Stmt, error) {
 		sw.Cases = append(sw.Cases, c)
 	}
 	return sw, nil
+}
+
+// qualifiedName consumes `a` or `ns.a.b`, a name that may go through a module
+// namespace (`import * as ns`), and returns it joined with dots.
+func (p *parser) qualifiedName() string {
+	name := p.advance().Str
+	for p.at(PuncDot) && p.toks[p.i+1].Kind == TokIdent {
+		p.advance()
+		name += "." + p.advance().Str
+	}
+	return name
 }

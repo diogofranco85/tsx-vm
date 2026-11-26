@@ -149,7 +149,7 @@ func TestArrayIndexOutOfRangeTraps(t *testing.T) {
 	}
 	for _, want := range []string{
 		"runtime error: index 3 is out of range for an array of length 3",
-		"at <module> (line 2)",
+		"at <module> (oob.tsv:2)",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr is missing %q:\n%s", want, stderr)
@@ -250,10 +250,10 @@ console.log(empty.reduce((s, x) => s + x))`
 		t.Fatal("an out-of-range index in a callback should exit non-zero")
 	}
 	want := "runtime error: index 2 is out of range for an array of length 2\n" +
-		"\tat at (line 3)\n" +
-		"\tat <anonymous> (line 5)\n" +
+		"\tat at (cb.tsv:3)\n" +
+		"\tat <anonymous> (cb.tsv:5)\n" +
 		"\tat <Array.map:(number) => number>\n" +
-		"\tat <module> (line 5)\n"
+		"\tat <module> (cb.tsv:5)\n"
 	if stderr != want {
 		t.Errorf("trace:\n got %q\nwant %q", stderr, want)
 	}
@@ -265,7 +265,7 @@ console.log(empty.reduce((s, x) => s + x))`
 	_, stderr, _ = tsv(t, "run", src)
 	want = "runtime error: Array.reduce: reduce of an empty array with no initial value\n" +
 		"\tat <Array.reduce:(number, number) => number>\n" +
-		"\tat <module> (line 2)\n"
+		"\tat <module> (cb.tsv:2)\n"
 	if stderr != want {
 		t.Errorf("reduce trace:\n got %q\nwant %q", stderr, want)
 	}
@@ -293,8 +293,8 @@ func TestReadingAGlobalBeforeItsDeclarationTraps(t *testing.T) {
 	}
 	for _, want := range []string{
 		`runtime error: cannot access "limit" before its declaration runs`,
-		"at show (line 4)",
-		"at <module> (line 1)",
+		"at show (tdz.tsv:4)",
+		"at <module> (tdz.tsv:1)",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr is missing %q:\n%s", want, stderr)
@@ -378,7 +378,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v4  entry=<module>  globals=0",
+		"TSX-VM bytecode v5  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",
@@ -498,10 +498,10 @@ main()`
 		t.Errorf("stderr does not explain the fault: %q", stderr)
 	}
 	// The trace is innermost first and resolves lines through the line table.
-	if !strings.Contains(stderr, "at down (line 2)") {
+	if !strings.Contains(stderr, "at down (boom.tsv:2)") {
 		t.Errorf("trace is missing the faulting frame: %q", stderr)
 	}
-	if !strings.Contains(stderr, "at main (line 7)") {
+	if !strings.Contains(stderr, "at main (boom.tsv:7)") {
 		t.Errorf("trace is missing the caller: %q", stderr)
 	}
 }
@@ -648,14 +648,14 @@ true index 3 is out of range for an array of length 3
 RangeError after deep recursion
 TypeError: Array.reduce: reduce of an empty array with no initial value
 TypeError: no twenties
-    at <anonymous> (line 94)
+    at <anonymous> (errors.tsv:94)
     at <Array.map:(number) => number>
-    at <module> (line 92)
+    at <module> (errors.tsv:92)
 outer saw: deep down
 RangeError: deep down
-    at inner (line 104)
-    at outer (line 108)
-    at <module> (line 115)
+    at inner (errors.tsv:104)
+    at outer (errors.tsv:108)
+    at <module> (errors.tsv:115)
 checked failed
 tries 3
 6 p 2
@@ -682,7 +682,7 @@ func TestUncaughtErrorStopsTheProgram(t *testing.T) {
 	if code != 1 || stdout != "before\n" {
 		t.Fatalf("exit %d, stdout %q", code, stdout)
 	}
-	if want := "Uncaught MyError: bad\n    at f (line 5)\n    at <module> (line 8)\n"; stderr != want {
+	if want := "Uncaught MyError: bad\n    at f (uncaught.tsv:5)\n    at <module> (uncaught.tsv:8)\n"; stderr != want {
 		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
 	}
 
@@ -694,7 +694,7 @@ func TestUncaughtErrorStopsTheProgram(t *testing.T) {
 	if code != 1 || stdout != "cleanup\n" {
 		t.Fatalf("exit %d, stdout %q", code, stdout)
 	}
-	if want := "runtime error: index 1 is out of range for an array of length 1\n\tat <module> (line 3)\n"; stderr != want {
+	if want := "runtime error: index 1 is out of range for an array of length 1\n\tat <module> (uncaught.tsv:3)\n"; stderr != want {
 		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
 	}
 }
@@ -767,7 +767,7 @@ func TestUnhandledRejectionExitsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, code := tsv(t, "run", src)
-	if code != 1 || !strings.Contains(stderr, "Uncaught Error: boom") || !strings.Contains(stderr, "at bad (line 1)") {
+	if code != 1 || !strings.Contains(stderr, "Uncaught Error: boom") || !strings.Contains(stderr, "at bad (r.tsv:1)") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }
@@ -779,7 +779,7 @@ func TestDeadlockExitsOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, code := tsv(t, "run", src)
-	if code != 1 || !strings.Contains(stderr, "deadlock: every fiber is blocked") || !strings.Contains(stderr, "fiber #1 (entry) awaiting a promise created at <module> (line 1)") {
+	if code != 1 || !strings.Contains(stderr, "deadlock: every fiber is blocked") || !strings.Contains(stderr, "fiber #1 (entry) awaiting a promise created at <module> (d.tsv:1)") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }

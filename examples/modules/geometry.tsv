@@ -1,0 +1,22 @@
+import { add } from "./lib.tsv"
+
+// Both modules declare `base`; the globals are namespaced per module.
+const base = 100
+
+export const UNIT = base
+
+export interface Shape {
+  area(): number
+}
+
+export class Square implements Shape {
+  constructor(private side: number) {}
+
+  area(): number {
+    return this.side * this.side
+  }
+}
+
+export function describe(s: Shape): string {
+  return `area ${add(s.area(), 0)}`
+}

@@ -100,10 +100,10 @@ o programa e imprime um stack trace montado a partir da tabela de linhas do byte
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
-	at f (line 2)
-	at f (line 2)
+	at f (app.tsv:2)
+	at f (app.tsv:2)
 	...
-	at <module> (line 4)
+	at <module> (app.tsv:4)
 ```
 
 Os traps que um programa consegue disparar hoje:
@@ -127,12 +127,13 @@ Os traps que um programa consegue disparar hoje:
 | recursão sem fim | `call stack overflow (more than 10000 frames); check for runaway recursion` |
 
 Um erro reportado por um nativo começa com o nome dele (`String.repeat: ...`). O trace mostra
-cada frame:
+cada frame, com o arquivo e a linha (`arquivo.tsv:linha`; num programa de vários módulos, cada frame
+cita o arquivo da função, como em `at boom (lib.tsv:3)`):
 
 ```text
 runtime error: index 1 is out of range for an array of length 1
-	at f (line 2)
-	at <module> (line 4)
+	at f (app.tsv:2)
+	at <module> (app.tsv:4)
 ```
 
 Os métodos com callback são funções geradas pelo compilador, com o nome
@@ -142,16 +143,16 @@ linha:
 ```text
 runtime error: Array.reduce: reduce of an empty array with no initial value
 	at <Array.reduce:(number, number) => number>
-	at soma (line 3)
-	at <module> (line 5)
+	at soma (app.tsv:3)
+	at <module> (app.tsv:5)
 ```
 
 Um `Error` lançado com `throw` e não capturado sai em outro formato, como no Node:
 
 ```text
 Uncaught RangeError: bad
-    at f (line 2)
-    at <module> (line 4)
+    at f (app.tsv:2)
+    at <module> (app.tsv:4)
 ```
 
 Dentro de uma função `async`, um trap ou um `throw` sem handler rejeita a `Promise` dela em

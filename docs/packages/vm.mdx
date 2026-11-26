@@ -137,10 +137,10 @@ A linha de cada frame vem da tabela de linhas da função.
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
-	at f (line 1)
-	at f (line 1)
+	at f (app.tsv:1)
+	at f (app.tsv:1)
 	...
-	at main (line 2)
+	at main (app.tsv:2)
 ```
 
 Ler uma global antes da declaração dela também é um trap

@@ -1,0 +1,20 @@
+// Each module's top level runs once, before the modules that import it.
+console.log("lib initialized")
+
+const base = 1
+
+export class Counter {
+  n: number = base - 1
+
+  inc(): void {
+    this.n++
+  }
+}
+
+export function add(a: number, b: number): number {
+  return a + b
+}
+
+export default function greet(name: string): string {
+  return "hello " + name
+}

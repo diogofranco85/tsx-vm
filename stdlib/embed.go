@@ -2,7 +2,9 @@
 // itself, embedded so the compiler needs no files at run time.
 package stdlib
 
-import _ "embed"
+import (
+	"embed"
+)
 
 // ErrorPrelude is error.tsv: the Error class hierarchy.
 //
@@ -20,3 +22,16 @@ var ArrayLib string
 //
 //go:embed promise.tsv
 var PromiseLib string
+
+// Standard modules written in TSX-VM, by file name without extension. The
+// compiler links one into a program when it imports it (`fs`, `path`...) or
+// mentions a global it declares (`Map`, `JSON`...).
+//
+//go:embed modules/*.tsv
+var modules embed.FS
+
+// Module returns the source of the standard module called name.
+func Module(name string) (string, bool) {
+	b, err := modules.ReadFile("modules/" + name + ".tsv")
+	return string(b), err == nil
+}

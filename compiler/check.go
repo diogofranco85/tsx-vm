@@ -30,6 +30,8 @@ type symbol struct {
 	initialized                   bool
 	// hoisted is the nested function declaration this name binds, if any.
 	hoisted *FuncDecl
+	// imported marks the local name of a binding another module exports.
+	imported bool
 }
 
 // isCell reports a variable stored in a heap cell shared by its frame and
@@ -135,10 +137,11 @@ type Info struct {
 	LocalNames map[*FuncDecl][]string
 	// Lowered says how each library call, property and constant compiles.
 	Lowered map[Expr]*Lowering
-	// Classes lists every class, bases before subclasses; Named maps every
-	// interface and class name to its type.
+	// Called is the function table index each call of a declared top-level
+	// function resolved to: a name is only unique inside its module.
+	Called map[*Call]int
+	// Classes lists every class, bases before subclasses.
 	Classes []*classInfo
-	Named   map[string]Type
 	// Access says how each property read, method call, `new` and
 	// `super(...)` compiles.
 	Access map[Expr]*Access
@@ -238,174 +241,19 @@ type checker struct {
 	class    *classInfo
 	ctorOf   *classInfo
 	inStatic bool
-}
 
-// Check resolves names and types for a parsed file. It returns the first error
-// found, so a program either type checks completely or not at all.
-func Check(f *File) (*Info, error) {
-	module := &FuncDecl{Pos: Pos{Line: 1, Col: 1}, Name: ModuleName, Body: &Block{Stmts: f.Stmts}}
-	c := &checker{
-		file: f.Name,
-		info: &Info{
-			Types:      map[Expr]Type{},
-			Refs:       map[Node]Ref{},
-			LocalCount: map[*FuncDecl]int{},
-			FuncIndex:  map[string]int{},
-			FuncOf:     map[*FuncDecl]int{},
-			Captures:   map[*FuncDecl][]Capture{},
-			FuncValues: map[Expr]int{},
-			ScopeSyms:  map[Node][]*symbol{},
-			OptTests:   map[Expr]bool{},
-			SelfRefs:   map[*FuncLit]*symbol{},
-			Module:     module,
-			LocalNames: map[*FuncDecl][]string{},
-			Lowered:    map[Expr]*Lowering{},
-			Access:     map[Expr]*Access{},
-			Bound:      map[*Member]*Bound{},
-			Shapes:     map[*ObjectLit]Type{},
-			InstanceOf: map[*Binary]Type{},
-			Casts:      map[*AsExpr]Type{},
-			ToStrings:  map[Expr]*Call{},
-			Exhaustive: map[*Switch]bool{},
-			TypeOfs:    map[*Binary]TypeOfTest{},
-			SwitchBase: map[*Switch]Type{},
-			CaseConsts: map[*Case]Type{},
-		},
-		funcs:     map[string]*FuncDecl{},
-		aliases:   map[string]*AliasDecl{},
-		resolving: map[string]bool{},
-		globals:   newScope(nil),
-
-		named:   map[string]Type{},
-		ifaces:  map[string]*InterfaceDecl{},
-		classes: map[string]*classInfo{},
-		enums:   map[string]*enumInfo{},
-		missing: map[*symbol]missingInfo{},
-
-		switchMissing: map[*Switch]string{},
-		generics:      newGenerics(),
-	}
-	if err := c.addPrelude(f); err != nil {
-		return nil, err
-	}
-	if err := c.addAsyncPrelude(f); err != nil {
-		return nil, err
-	}
-	c.info.UsesAsync = f.UsesAsync
-	c.collectAssignments(f)
-
-	for _, a := range f.Aliases {
-		if _, isBuiltin := builtinTypes[a.Name]; isBuiltin {
-			return nil, c.errAt(a.NamePos, "cannot redeclare the built-in type %q", a.Name)
-		}
-		if prev, ok := c.aliases[a.Name]; ok {
-			return nil, c.errAt(a.NamePos, "type %q is already declared at line %d", a.Name, prev.NamePos.Line)
-		}
-		c.aliases[a.Name] = a
-	}
-	if err := c.declareTypes(f); err != nil {
-		return nil, err
-	}
-	if err := c.declareEnums(f); err != nil {
-		return nil, err
-	}
-	for _, a := range f.Aliases {
-		if len(a.TypeParams) > 0 {
-			continue
-		}
-		if _, err := c.resolveAlias(a); err != nil {
-			return nil, err
-		}
-	}
-	for _, d := range f.Interfaces {
-		if len(d.TypeParams) > 0 {
-			continue
-		}
-		if err := c.resolveInterface(d, c.ifaceDone); err != nil {
-			return nil, err
-		}
-	}
-
-	// The module function comes first, so the entry index is always 0.
-	c.info.FuncIndex[ModuleName] = c.register(module, Signature{Name: ModuleName, Result: TypeVoid})
-
-	// Pass 1: collect signatures so functions can call each other in any
-	// order, including recursively.
-	for _, fn := range f.Funcs {
-		if isGlobalName(fn.Name) {
-			return nil, c.errAt(fn.NamePos, "cannot redeclare the builtin function %q", fn.Name)
-		}
-		if prev, ok := c.funcs[fn.Name]; ok {
-			return nil, c.errAt(fn.NamePos, "function %q is already declared at line %d",
-				fn.Name, prev.NamePos.Line)
-		}
-		if len(fn.TypeParams) > 0 {
-			if err := c.checkParamNames(fn); err != nil {
-				return nil, err
-			}
-			c.gfuncs[fn.Name] = &gfunc{decl: fn, file: f.Name}
-			c.funcs[fn.Name] = fn
-			continue
-		}
-		if err := c.checkParamNames(fn); err != nil {
-			return nil, err
-		}
-		sig, err := c.signature(fn)
-		if err != nil {
-			return nil, err
-		}
-		c.funcs[fn.Name] = fn
-		c.info.FuncIndex[fn.Name] = c.register(fn, sig)
-	}
-	ordered, err := c.orderClasses(f)
-	if err != nil {
-		return nil, err
-	}
-	c.classPhase = true
-	for _, k := range ordered {
-		if err := c.ensureBuilt(k); err != nil {
-			return nil, err
-		}
-	}
-	if err := c.drainPending(); err != nil {
-		return nil, err
-	}
-	for _, k := range ordered {
-		if err := c.checkImplements(k); err != nil {
-			return nil, err
-		}
-	}
-	if err := c.checkTemplates(); err != nil {
-		return nil, err
-	}
-	c.info.Named = c.named
-
-	// Pass 2: the module body first, so its declarations exist as globals
-	// before any function body refers to them.
-	if err := c.checkFunc(module); err != nil {
-		return nil, err
-	}
-	// What the module code proved about a global does not hold inside a
-	// function, which may run at any point of the module's execution.
-	c.globals.narrowed = map[*symbol]Type{}
-	for _, fn := range f.Funcs {
-		if len(fn.TypeParams) > 0 {
-			continue
-		}
-		if err := c.checkFunc(fn); err != nil {
-			return nil, err
-		}
-	}
-	for _, k := range ordered {
-		if err := c.checkClassBodies(k); err != nil {
-			return nil, err
-		}
-	}
-	if err := c.drain(); err != nil {
-		return nil, err
-	}
-	c.info.Classes = append(ordered, c.instClasses...)
-	return c.info, nil
+	// Modules (check_module.go): env is the name environment of the module
+	// being checked, envs finds the environment of the module that declares
+	// whatever stands at a position, stdEnv is the one the library templates
+	// are checked in, modFn the frame the modules' top-level code shares.
+	env        *modEnv
+	envs       map[int]*modEnv
+	stdEnv     *modEnv
+	modFn      *fnState
+	mods       []*Module
+	allClasses []*classInfo
+	// natives are the signatures of the standard library's host functions.
+	natives map[*FuncDecl]Signature
 }
 
 // register appends a function to the table and returns its index.
@@ -417,35 +265,42 @@ func (c *checker) register(fn *FuncDecl, sig Signature) int {
 	return idx
 }
 
-// collectAssignments fills assignedNames, closureAssigned and userMethods.
-func (c *checker) collectAssignments(f *File) {
+// collectAssignments fills assignedNames, closureAssigned and userMethods,
+// over every module at once: by name, so a name shared by two modules only
+// makes the answer more conservative, never wrong.
+func (c *checker) collectAssignments(mods []*Module) {
 	c.userMethods = map[string]bool{}
-	nodes := []Node{&Block{Stmts: f.Stmts}}
-	for _, fn := range f.Funcs {
-		if fn.ExprBody != nil {
-			nodes = append(nodes, fn.ExprBody)
-		} else {
-			nodes = append(nodes, fn.Body)
-		}
-	}
-	for _, d := range f.Interfaces {
-		for _, p := range d.Props {
-			c.userMethods[p.Name] = c.userMethods[p.Name] || p.Method
-		}
-	}
-	for _, d := range f.Classes {
-		if d.Ctor != nil {
-			nodes = append(nodes, d.Ctor.Body)
-		}
-		for _, m := range d.Members {
+	var nodes []Node
+	for _, m := range mods {
+		f := m.File
+		nodes = append(nodes, &Block{Stmts: f.Stmts})
+		for _, fn := range f.Funcs {
 			switch {
-			case m.Fn != nil && m.Fn.Body != nil:
-				nodes = append(nodes, m.Fn.Body)
-				c.userMethods[m.Name] = true
-			case m.Fn != nil:
-				c.userMethods[m.Name] = true
-			case m.Value != nil:
-				nodes = append(nodes, m.Value)
+			case fn.ExprBody != nil:
+				nodes = append(nodes, fn.ExprBody)
+			case fn.Body != nil:
+				nodes = append(nodes, fn.Body)
+			}
+		}
+		for _, d := range f.Interfaces {
+			for _, p := range d.Props {
+				c.userMethods[p.Name] = c.userMethods[p.Name] || p.Method
+			}
+		}
+		for _, d := range f.Classes {
+			if d.Ctor != nil {
+				nodes = append(nodes, d.Ctor.Body)
+			}
+			for _, mem := range d.Members {
+				switch {
+				case mem.Fn != nil && mem.Fn.Body != nil:
+					nodes = append(nodes, mem.Fn.Body)
+					c.userMethods[mem.Name] = true
+				case mem.Fn != nil:
+					c.userMethods[mem.Name] = true
+				case mem.Value != nil:
+					nodes = append(nodes, mem.Value)
+				}
 			}
 		}
 	}
@@ -462,7 +317,11 @@ func (c *checker) collectAssignments(f *File) {
 }
 
 func (c *checker) errAt(p Pos, format string, args ...any) *Error {
-	return newError(c.file, p.Line, p.Col, format, args...)
+	file := c.file
+	if p.File != 0 {
+		file = fileName(p.File)
+	}
+	return newError(file, p.Line, p.Col, format, args...)
 }
 
 // --- types ---
@@ -535,6 +394,9 @@ func (c *checker) resolveFunc(n *TypeNode) (Type, error) {
 func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if t, ok := c.tenv[tn.Name]; ok && len(tn.Args) == 0 {
 		return t, nil
+	}
+	if tn.Name == "$any" && c.env != nil && c.env.mod.Std {
+		return typeOpaque, nil
 	}
 	if tn.Name == "Promise" {
 		return c.resolvePromise(tn)
@@ -692,7 +554,7 @@ func (c *checker) declare(node Node, name string, t Type, isConst bool) *symbol 
 	if c.scope == c.globals {
 		sym.Global = true
 		sym.Slot = len(c.info.Globals)
-		c.info.Globals = append(c.info.Globals, name)
+		c.info.Globals = append(c.info.Globals, c.globalName(name))
 	} else {
 		f := c.fn
 		sym.Slot = f.nextSlot
@@ -979,6 +841,19 @@ func (c *checker) forOf(x *ForOf) error {
 		return err
 	}
 	elem := TypeInvalid
+	if coll := c.stdCollection(t); coll != "" {
+		// A Map yields its [key, value] entries and a Set its values: the
+		// loop walks the snapshot array the library builds for it.
+		method := map[string]string{"Map": "entries", "Set": "values"}[coll]
+		m := &Member{Pos: x.Iter.Position(), Object: x.Iter, Name: method, NamePos: x.Iter.Position()}
+		call := &Call{Pos: x.Iter.Position(), Callee: m}
+		got, err := c.objectMethodCall(call, m, t)
+		if err != nil {
+			return err
+		}
+		c.info.Types[call] = got
+		x.Iter, t = call, got
+	}
 	switch {
 	case t.IsArray():
 		elem = t.Elem()
@@ -1473,6 +1348,9 @@ func (c *checker) ident(x *Ident) (Type, error) {
 		c.info.Refs[x] = c.refTo(sym)
 		return c.flowType(sym), nil
 	}
+	if _, isNS := c.env.namespaces[x.Name]; isNS {
+		return TypeInvalid, c.errAt(x.Pos, "%q is a module namespace and cannot be used as a value; access one of its exports, e.g. '%s.name'", x.Name, x.Name)
+	}
 	if _, isEnum := c.enums[x.Name]; isEnum {
 		return TypeInvalid, c.errAt(x.Pos, "enum %q cannot be used as a value; use one of its members, e.g. '%s.%s'",
 			x.Name, x.Name, c.enums[x.Name].names[0])
@@ -1488,6 +1366,9 @@ func (c *checker) ident(x *Ident) (Type, error) {
 		return TypeInvalid, c.errAt(x.Pos, "generic function %q cannot be used as a value; call it, e.g. '%s<number>(...)'", x.Name, x.Name)
 	}
 	if fn, isFunc := c.funcs[x.Name]; isFunc {
+		if fn.Native != "" {
+			return TypeInvalid, c.errAt(x.Pos, "%q is a builtin function and cannot be used as a value", x.Name)
+		}
 		idx := c.info.FuncOf[fn]
 		sig := c.info.Sigs[idx]
 		c.info.FuncValues[x] = idx
@@ -1902,6 +1783,9 @@ func (c *checker) assignable(target *Ident) (*symbol, error) {
 		}
 		return nil, c.errAt(target.Pos, "undefined variable %q", target.Name)
 	}
+	if sym.imported {
+		return nil, c.errAt(target.Pos, "cannot assign to %q: it is imported from another module, and imported bindings are read-only", target.Name)
+	}
 	if sym.IsConst {
 		return nil, c.errAt(target.Pos, "cannot assign to constant %q", target.Name)
 	}
@@ -1989,6 +1873,13 @@ func (c *checker) call(call *Call) (Type, error) {
 		return c.superCall(call, sx)
 	}
 	if m, isMember := call.Callee.(*Member); isMember {
+		if name, ok := c.qualified(m); ok {
+			// `ns.f(x)` is a call of the function the import bound as "ns.f".
+			if _, isFn := c.funcs[name]; isFn {
+				call.Callee = &Ident{Pos: m.NamePos, Name: name}
+				return c.namedCall(call, call.Callee.(*Ident))
+			}
+		}
 		if call.Optional {
 			return TypeInvalid, c.errAt(call.Pos, "method '%s' is never null; call it without '?.'", m.Name)
 		}
@@ -2043,8 +1934,15 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	if call.Optional {
 		return TypeInvalid, c.errAt(call.Pos, "function %q is never null; call it without '?.'", name)
 	}
+	if fn.Native != "" {
+		return c.nativeCall(call, name, fn)
+	}
 	sig := c.info.Sigs[c.info.FuncOf[fn]]
+	c.info.Called[call] = c.info.FuncOf[fn]
 
+	if err := c.fillOptional(call, name, fn); err != nil {
+		return TypeInvalid, err
+	}
 	if len(call.Args) != len(fn.Params) {
 		return TypeInvalid, c.errAt(call.Pos,
 			"function %q expects %d argument(s), found %d", name, len(fn.Params), len(call.Args))
@@ -2524,7 +2422,7 @@ func (c *checker) callValue(call *Call, t Type) (Type, error) {
 		name = callee.Name
 	}
 	params := t.Params()
-	if c.fn.decl.Synthetic && len(call.Args) > len(params) {
+	if (c.fn.decl.Synthetic || c.fn.decl.Lib) && len(call.Args) > len(params) {
 		// The standard library passes a callback every argument its method
 		// has; the callback takes a prefix of them (spec/types.md section 6).
 		call.Args = call.Args[:len(params)]

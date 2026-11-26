@@ -118,14 +118,16 @@ func (c *checker) claimEnumName(f *File, d *EnumDecl) error {
 // enumOf resolves an identifier naming an enum, unless a variable shadows
 // it.
 func (c *checker) enumOf(e Expr) (*enumInfo, bool) {
-	id, ok := e.(*Ident)
+	name, ok := c.nameOf(e)
 	if !ok {
 		return nil, false
 	}
-	if _, isVar := c.scope.lookup(id.Name); isVar {
-		return nil, false
+	if id, plain := e.(*Ident); plain {
+		if _, isVar := c.scope.lookup(id.Name); isVar {
+			return nil, false
+		}
 	}
-	en, ok := c.enums[id.Name]
+	en, ok := c.enums[name]
 	return en, ok
 }
 

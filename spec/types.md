@@ -348,7 +348,7 @@ a typed bytecode.
 
 **What it costs.** Code size grows with the number of instantiations, and
 separate compilation becomes impossible. The second cost is already paid:
-`import`/`export` are resolved at compile time (stage 13), so the compiler
+`import`/`export` are resolved at compile time (stage 13, section 14), so the compiler
 always sees the whole program.
 
 **Rules.**
@@ -689,6 +689,81 @@ Narrowing is **sound across `await`**: it suspends the fiber, so the
 refinements of mutable globals and of variables some closure assigns are
 dropped after it, exactly as after a call to user code. A `let` that nothing
 else assigns keeps its refinement.
+
+## 14. Modules and the standard library
+
+### Modules
+
+A program is an entry file and the files it imports, linked into one
+bytecode image. Imports are static and resolved at compile time:
+
+```ts
+import { a, b as c } from "./x.tsv"      // named, renamed
+import * as ns from "./x.tsv"            // namespace: ns.f(), ns.T, new ns.C()
+import d from "./x.tsv"                  // the default export
+import type { T } from "./x.tsv"         // a type only
+export const k = 1                       // function, class, interface, type, enum, const, let
+export { a, b as c }                     // a list
+export { a } from "./y.tsv"              // a re-export
+export * from "./y.tsv"                  // every named export of y (not default)
+export default function () {}            // also a class, an interface or an expression
+```
+
+- The path is relative and ends in `.tsv`; a missing extension or file is an
+  error naming the path. Remote paths and aliases arrive in stage 17.
+- The standard modules `fs`, `fs/promises`, `path` and `process` are imported
+  by name, with or without the `node:` prefix.
+- An import cycle is a compile error that prints the whole cycle:
+  `import cycle: a.tsv -> b.tsv -> a.tsv`.
+- `export internal function f()` (any declaration) can be imported only by
+  files in the same directory (the package is the directory, spec/decisions.md).
+  Re-exporting keeps the restriction.
+- Each module has its own names: two modules may both declare `const x` or
+  `class K`, and they are different bindings. An import brings in a binding
+  that is read-only in the importer (`cannot assign to "a": it is imported...`).
+- A module's top level runs once, before the top level of every module that
+  imports it (post-order depth-first walk, the order of ES modules without
+  cycles). Module-level variables are globals named `file.tsv:name`.
+- `export default` of a value declares a constant called `default`.
+- Diagnostics and stack frames name the file that holds the code
+  (`lib.tsv:3`); the entry file is named by its base name and every other file
+  by its path relative to the entry file's directory.
+
+### Standard library
+
+`Map<K, V>`, `Set<T>`, `JSON`, `Date` and `process` are globals, as in JS: a
+file that mentions one links the module that declares it, and a declaration of
+the same name in the file wins. `fs`, `fs/promises` and `path` are imported.
+
+- `Map` and `Set` are classes written in TSX-VM. Keys use SameValueZero for
+  primitives (NaN equals NaN, -0 equals 0) and identity for objects; entries
+  keep insertion order. `get` returns `V | null`. `keys()`, `values()` and
+  `entries()` return arrays (snapshots, not iterators), `for (const e of map)`
+  walks `entries()` and `for (const v of set)` walks `values()`.
+- `JSON.parse<T>(text)` validates the text against `T`, builds the value and
+  throws `SyntaxError` for malformed JSON or `TypeError` with the path of the
+  bad field: `$.items[2].id: expected number, found string`. `T` may be
+  primitives, literals, unions, `T | null`, arrays, tuples, object types and
+  interfaces; a class is refused (`JSON.parse<P>: a class cannot be built from
+  JSON`). Extra fields are ignored; a missing non-optional field is
+  `$.f: missing field`.
+- `JSON.parse(text)` returns `JsonValue = null | boolean | number | string |
+  JsonArray | JsonObject`. TSX-VM has no index signatures, so the two
+  containers are classes (`JsonArray.items`, `JsonObject.get(key)`), the
+  minimum that makes the recursive type expressible. `JSON.stringify(value,
+  null, indent)` takes a number or a string indent; a replacer is not supported.
+- `Date` has `new Date()`, `new Date(ms)`, `new Date("iso")` and
+  `new Date(y, m, d, ...)`, `getTime`, `toISOString`, `toJSON`, the UTC and the
+  local getters and setters, and `Date.now()`. An invalid date has time `NaN`
+  and `toISOString` throws a `RangeError`. The clock is the VM's: tests inject one.
+- `process.argv`, `cwd()`, `platform`, `exit(code)` need no permission;
+  `process.env.get("NAME")` returns `string | null` and needs `--allow-env`.
+  Index signatures do not exist, so `process.env.NAME` cannot be checked.
+- `fs` functions are synchronous and block every fiber; `fs/promises` runs on
+  a host goroutine and posts to the completion queue. A failed call throws an
+  `FsError` whose `code` is Node's (`ENOENT: no such file or directory, open 'x'`).
+- A denied permission throws `PermissionDenied`, naming the flag that grants
+  it: `read access to "./s.txt" denied; run with --allow-read=./s.txt`.
 
 ## 11. Deliberately absent
 

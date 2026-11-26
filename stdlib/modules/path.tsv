@@ -1,0 +1,92 @@
+// path, POSIX semantics (stage 13), written in TSX-VM. resolve reads the
+// working directory through process.cwd(), which needs no permission.
+
+export const sep = "/"
+
+export const delimiter = ":"
+
+export function isAbsolute(p: string): boolean { return p.startsWith("/") }
+
+export function normalize(p: string): string {
+  if (p === "") { return "." }
+  const abs = isAbsolute(p)
+  const parts: string[] = []
+  for (const seg of p.split("/")) {
+    if (seg === "" || seg === ".") { continue }
+    if (seg === "..") {
+      if (parts.length > 0 && parts[parts.length - 1] !== "..") {
+        parts.pop()
+      } else if (!abs) {
+        parts.push("..")
+      }
+    } else {
+      parts.push(seg)
+    }
+  }
+  let out = parts.join("/")
+  if (abs) { out = "/" + out }
+  if (out === "") { out = "." }
+  if (p.endsWith("/") && out !== "/") { out = out + "/" }
+  return out
+}
+
+export function join(...parts: string[]): string {
+  const kept: string[] = []
+  for (const p of parts) { if (p !== "") { kept.push(p) } }
+  if (kept.length === 0) { return "." }
+  return normalize(kept.join("/"))
+}
+
+export function resolve(...parts: string[]): string {
+  let out = ""
+  for (let i = parts.length - 1; i >= 0 && !isAbsolute(out); i--) {
+    if (parts[i] === "") { continue }
+    out = out === "" ? parts[i] : parts[i] + "/" + out
+  }
+  if (!isAbsolute(out)) { out = out === "" ? process.cwd() : process.cwd() + "/" + out }
+  const n = normalize(out)
+  return n.length > 1 && n.endsWith("/") ? n.slice(0, n.length - 1) : n
+}
+
+function trimSlashes(p: string): string {
+  let end = p.length
+  while (end > 1 && p[end - 1] === "/") { end-- }
+  return p.slice(0, end)
+}
+
+export function dirname(p: string): string {
+  if (p === "") { return "." }
+  const t = trimSlashes(p)
+  const i = t.lastIndexOf("/")
+  if (i < 0) { return "." }
+  if (i === 0) { return "/" }
+  return trimSlashes(t.slice(0, i))
+}
+
+export function basename(p: string, ext?: string): string {
+  const t = trimSlashes(p)
+  if (t === "/") { return "" }
+  const base = t.slice(t.lastIndexOf("/") + 1)
+  if (ext !== null && ext !== "" && base !== ext && base.endsWith(ext)) {
+    return base.slice(0, base.length - ext.length)
+  }
+  return base
+}
+
+export function extname(p: string): string {
+  const base = basename(p)
+  const i = base.lastIndexOf(".")
+  if (i <= 0) { return "" }
+  return base.slice(i)
+}
+
+export function relative(from: string, to: string): string {
+  const a = resolve(from).split("/").filter(s => s !== "")
+  const b = resolve(to).split("/").filter(s => s !== "")
+  let common = 0
+  while (common < a.length && common < b.length && a[common] === b[common]) { common++ }
+  const out: string[] = []
+  for (let i = common; i < a.length; i++) { out.push("..") }
+  for (let i = common; i < b.length; i++) { out.push(b[i]) }
+  return out.join("/")
+}

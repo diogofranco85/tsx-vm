@@ -26,6 +26,10 @@ const (
 type kindError struct {
 	kind string
 	msg  string
+	// code is the `code` field of an FsError (ENOENT...); plain keeps the
+	// message as written, without the native's name in front of it.
+	code  string
+	plain bool
 }
 
 func (e *kindError) Error() string { return e.msg }
@@ -40,6 +44,21 @@ func typeError(format string, args ...any) error {
 
 func syntaxError(format string, args ...any) error {
 	return &kindError{kind: KindSyntaxError, msg: fmt.Sprintf(format, args...)}
+}
+
+// codeOf is the `code` an error carries, or "".
+func codeOf(err error) string {
+	var ke *kindError
+	if errors.As(err, &ke) {
+		return ke.code
+	}
+	return ""
+}
+
+// isPlain reports an error whose message is shown as written.
+func isPlain(err error) bool {
+	var ke *kindError
+	return errors.As(err, &ke) && ke.plain
 }
 
 // kindOf is the Error class an error maps to.
@@ -79,7 +98,7 @@ func (m *Machine) trace() []TraceEntry {
 			f := calls[i]
 			// pc already points past the current instruction, so step back
 			// into it for the line lookup.
-			out = append(out, TraceEntry{Function: f.fn.Name, Line: f.fn.LineAt(max(0, f.pc-1)), Async: async})
+			out = append(out, m.entryOf(f.fn, f.pc, async))
 		}
 	}
 	add(m.calls, false)
@@ -102,6 +121,18 @@ func (m *Machine) trace() []TraceEntry {
 		p = waiter.calls[0].promise
 	}
 	return out
+}
+
+// entryOf is the trace entry of a frame of fn whose pc is just past the
+// instruction it runs: its function, and the file and line of that
+// instruction.
+func (m *Machine) entryOf(fn *Function, pc int, async bool) TraceEntry {
+	file, line := fn.PosAt(max(0, pc-1))
+	e := TraceEntry{Function: fn.Name, Line: line, Async: async}
+	if int(file) < len(m.prog.Files) {
+		e.File = m.prog.Files[file]
+	}
+	return e
 }
 
 // stackText formats an Error's `stack`: the header, then one Node-style
@@ -190,6 +221,7 @@ func (m *Machine) materialize(t *Trap) *Object {
 	}
 	set("message", t.Detail)
 	set("name", s.Info.Name)
+	set("code", t.Code)
 	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))
 	m.origins[o] = t
 	m.heap.register(o)
@@ -198,7 +230,8 @@ func (m *Machine) materialize(t *Trap) *Object {
 
 // findErrorClasses indexes the Error classes of the type table by name. The
 // compiler's prelude declares them (spec/types.md §10); a program built
-// without them simply cannot catch a trap.
+// without them simply cannot catch a trap. Besides the JS classes it holds
+// the host's own (PermissionDenied, FsError), which natives throw by name.
 func (m *Machine) findErrorClasses() {
 	m.errorClasses = map[string]int{}
 	m.origins = map[*Object]*Trap{}
@@ -206,11 +239,8 @@ func (m *Machine) findErrorClasses() {
 		if i == 0 || s.Info.Kind != TypeClass || !isError(s) {
 			continue
 		}
-		switch name := s.Info.Name; name {
-		case KindError, KindTypeError, KindRangeError, KindReferenceError, KindSyntaxError:
-			if _, seen := m.errorClasses[name]; !seen {
-				m.errorClasses[name] = i
-			}
+		if _, seen := m.errorClasses[s.Info.Name]; !seen {
+			m.errorClasses[s.Info.Name] = i
 		}
 	}
 }

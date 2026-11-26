@@ -1,0 +1,106 @@
+// Date (stage 13): a time value in milliseconds since the epoch, with the
+// calendar arithmetic in the host (vm/hostnatives.go). Date.now() and new
+// Date() read the VM's injectable clock; local-time methods use the host's
+// time zone (TZ), the UTC ones never do.
+//
+// ponytail: the constructor takes one signature, as every TSX-VM function
+// does: new Date(), new Date(ms), new Date("iso") and new Date(y, m, d, ...).
+// Years 0-99 are not mapped to 1900-1999, and toLocale* methods do not exist.
+
+native "Date.now" function dateNow(): number;
+native "Date.parse" function dateParse(s: string): number;
+native "Date.iso" function dateIso(ms: number): string;
+native "Date.part" function datePart(ms: number, part: number, local: boolean): number;
+native "Date.make" function dateMake(y: number, mo: number, d: number, h: number, mi: number, s: number, ms: number, local: boolean): number;
+
+function timeClip(x: number): number {
+  if (Number.isNaN(x) || Math.abs(x) > 8.64e15) { return NaN }
+  return Math.trunc(x)
+}
+
+export final class Date {
+  private t: number = 0
+
+  constructor(value?: number | string, month?: number, day?: number, hours?: number, minutes?: number, seconds?: number, ms?: number) {
+    let t = 0
+    if (value === null) {
+      t = dateNow()
+    } else if (typeof value === "string") {
+      t = dateParse(value)
+    } else if (month === null) {
+      t = timeClip(value)
+    } else {
+      t = dateMake(value, month, day ?? 1, hours ?? 0, minutes ?? 0, seconds ?? 0, ms ?? 0, true)
+    }
+    this.t = t
+  }
+
+  static now(): number { return dateNow() }
+
+  static parse(s: string): number { return dateParse(s) }
+
+  getTime(): number { return this.t }
+
+  valueOf(): number { return this.t }
+
+  setTime(v: number): number {
+    this.t = timeClip(v)
+    return this.t
+  }
+
+  toISOString(): string { return dateIso(this.t) }
+
+  toJSON(): string | null {
+    if (Number.isNaN(this.t)) { return null }
+    return dateIso(this.t)
+  }
+
+  toString(): string {
+    if (Number.isNaN(this.t)) { return "Invalid Date" }
+    return dateIso(this.t)
+  }
+
+  private put(i: number, v: number, local: boolean): number {
+    if (Number.isNaN(this.t)) { return NaN }
+    const c: number[] = []
+    for (let k = 0; k < 7; k++) { c.push(datePart(this.t, k, local)) }
+    c[i] = v
+    this.t = dateMake(c[0], c[1], c[2], c[3], c[4], c[5], c[6], local)
+    return this.t
+  }
+
+  getUTCFullYear(): number { return datePart(this.t, 0, false) }
+  getUTCMonth(): number { return datePart(this.t, 1, false) }
+  getUTCDate(): number { return datePart(this.t, 2, false) }
+  getUTCHours(): number { return datePart(this.t, 3, false) }
+  getUTCMinutes(): number { return datePart(this.t, 4, false) }
+  getUTCSeconds(): number { return datePart(this.t, 5, false) }
+  getUTCMilliseconds(): number { return datePart(this.t, 6, false) }
+  getUTCDay(): number { return datePart(this.t, 7, false) }
+
+  getFullYear(): number { return datePart(this.t, 0, true) }
+  getMonth(): number { return datePart(this.t, 1, true) }
+  getDate(): number { return datePart(this.t, 2, true) }
+  getHours(): number { return datePart(this.t, 3, true) }
+  getMinutes(): number { return datePart(this.t, 4, true) }
+  getSeconds(): number { return datePart(this.t, 5, true) }
+  getMilliseconds(): number { return datePart(this.t, 6, true) }
+  getDay(): number { return datePart(this.t, 7, true) }
+  getTimezoneOffset(): number { return datePart(this.t, 8, true) }
+
+  setUTCFullYear(v: number): number { return this.put(0, v, false) }
+  setUTCMonth(v: number): number { return this.put(1, v, false) }
+  setUTCDate(v: number): number { return this.put(2, v, false) }
+  setUTCHours(v: number): number { return this.put(3, v, false) }
+  setUTCMinutes(v: number): number { return this.put(4, v, false) }
+  setUTCSeconds(v: number): number { return this.put(5, v, false) }
+  setUTCMilliseconds(v: number): number { return this.put(6, v, false) }
+
+  setFullYear(v: number): number { return this.put(0, v, true) }
+  setMonth(v: number): number { return this.put(1, v, true) }
+  setDate(v: number): number { return this.put(2, v, true) }
+  setHours(v: number): number { return this.put(3, v, true) }
+  setMinutes(v: number): number { return this.put(4, v, true) }
+  setSeconds(v: number): number { return this.put(5, v, true) }
+  setMilliseconds(v: number): number { return this.put(6, v, true) }
+}

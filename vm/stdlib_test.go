@@ -20,6 +20,11 @@ func declaredNatives(t *testing.T) map[string]string {
 	if err != nil {
 		t.Fatalf("globbing stdlib: %v", err)
 	}
+	mods, err := filepath.Glob("../stdlib/modules/*.tsv")
+	if err != nil {
+		t.Fatalf("globbing stdlib modules: %v", err)
+	}
+	files = append(files, mods...)
 	if len(files) == 0 {
 		t.Fatal("no stdlib/*.d.tsv declarations found")
 	}

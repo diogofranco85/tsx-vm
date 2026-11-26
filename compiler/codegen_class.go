@@ -30,8 +30,8 @@ func (g *gen) typeIndex(t Type) int {
 		if k.base != nil {
 			info.SuperIndex = uint32(g.typeIndex(k.base.typ))
 		}
-		for _, i := range k.decl.Implements {
-			info.Interfaces = append(info.Interfaces, uint32(g.typeIndex(g.info.Named[i.Name])))
+		for _, it := range k.impls {
+			info.Interfaces = append(info.Interfaces, uint32(g.typeIndex(it)))
 		}
 		for _, f := range k.fields {
 			info.Fields = append(info.Fields, vm.Field{Name: f.name, Slot: uint16(f.slot), Repr: vm.Repr(repr(f.typ))})

@@ -43,15 +43,20 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`Number(s)`, `parseInt`, `parseFloat`, `isNaN`, `isFinite`, `toFixed`, `BigInt(s)`](/stdlib/number) | nativo |
 | [`String(x)`, `x.toString()`, `BigInt(n)`, `i32(x)`, `i64(x)`](/language/types#conversoes) | opcodes de conversão |
 | [`Error`, `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`](/language/errors#a-hierarquia-error) | código TSX-VM (`stdlib/error.tsv`), sobre as tabelas de exceção |
-
 | [`Promise`, `then`, `catch`, `finally`, `Promise.all`, `allSettled`, `race`, `any`, `resolve`, `reject`](/language/async) | código TSX-VM (`stdlib/promise.tsv`), sobre os opcodes `AWAIT` e `PROMISE_*` |
 | [`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`](/language/async#timers) | código TSX-VM sobre o heap de timers do scheduler |
 
-## Planejado
+| [`Map`, `Set`](/stdlib/collections) | código TSX-VM sobre `Hash.code` e `Hash.same` |
+| [`JSON.parse<T>`, `JSON.parse`, `JSON.stringify`](/stdlib/json) | validador e escritor no host; objetos tipados montados na VM |
+| [`Date`](/stdlib/date) | código TSX-VM sobre natives de calendário; relógio injetável |
+| [`process`](/stdlib/process): `argv`, `cwd`, `platform`, `exit`, `env` | nativo; `env` exige `--allow-env` |
+| [`fs`, `fs/promises`](/stdlib/fs) | nativo; o assíncrono usa a fila de conclusões |
+| [`path`](/stdlib/path) | código TSX-VM, semântica POSIX |
 
-| Etapa | API |
-|---|---|
-| 13 | `Map`, `Set`, `JSON`, `Date`, `process`, `fs`, `fs/promises`, `path` |
+Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "fs"`, com
+ou sem `node:`); `Map`, `Set`, `JSON`, `Date` e `process` são globais. Os módulos da
+biblioteca vivem em `stdlib/modules/*.tsv` e declaram os próprios nativos com
+`native "Chave" function f(...): T;`.
 
 Fora de escopo por enquanto: `net`, `http`, `RegExp`, `crypto` e `URL`.
 
@@ -69,4 +74,6 @@ compilação:
 | `[3, 20, 100].sort()` ordena como texto | ordena como número, porque o tipo do elemento é conhecido |
 | `xs.pop()` num array vazio dá `undefined` | devolve `null`, e o tipo é `T \| null` |
 | `isNaN("x")` converte o argumento | erro de tipo; só aceita `number` |
-| `JSON.parse` devolve `any` | devolve um tipo declarado, ou não compila |
+| `JSON.parse` devolve `any` | `JSON.parse<T>` valida e devolve `T`; sem `T`, devolve `JsonValue` |
+| `process.env.NOME` | `process.env.get("NOME")`, que devolve `string \| null` e exige `--allow-env` |
+| `fs` e `process.env` funcionam sempre | exigem `--allow-read`, `--allow-write`, `--allow-env` |

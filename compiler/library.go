@@ -15,6 +15,9 @@ const (
 	typeElem Type = 0xf0 + iota
 	typeSelf
 	typePrintable
+	// typeOpaque is `$any`, the parameter type of a standard-library native
+	// that takes a value of any type (the hash primitive behind Map).
+	typeOpaque
 )
 
 // libFunc is a standard-library function or method as the checker sees it.
@@ -43,10 +46,13 @@ type Lowering struct {
 	IsCall   bool
 	Func     int
 	// Await emits AWAIT in settle mode after the operands (the library's
-	// `settle`).
+	// `settle`). Async marks a native that returns a Promise.
 	Await bool
-	// Lit is an enum member, a constant of this literal type.
-	Lit Type
+	Async bool
+	// Lit is an enum member, a constant of this literal type. Schema is the
+	// type JSON.parse<T> validates against: codegen appends its descriptor.
+	Lit    Type
+	Schema Type
 }
 
 func fn(native string, result Type, params ...Type) libFunc {
@@ -203,6 +209,9 @@ func (c *checker) namespaceOf(e Expr) (string, bool) {
 	if _, isVar := c.scope.lookup(id.Name); isVar {
 		return "", false
 	}
+	if _, isModNS := c.env.namespaces[id.Name]; isModNS {
+		return "", false
+	}
 	_, isNS := namespaces[id.Name]
 	return id.Name, isNS
 }
@@ -264,6 +273,13 @@ func (c *checker) argument(arg Expr, want Type, i int, name string) error {
 
 // memberCall checks `obj.name(args)`: a namespace function or a method.
 func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
+	if id, ok := m.Object.(*Ident); ok && id.Name == "JSON" && !m.Optional {
+		if _, isVar := c.scope.lookup("JSON"); !isVar {
+			if _, has := c.aliases["JsonValue"]; has {
+				return c.jsonCall(call, m)
+			}
+		}
+	}
 	if id, ok := m.Object.(*Ident); ok && id.Name == "Promise" && !m.Optional {
 		if _, isVar := c.scope.lookup("Promise"); !isVar {
 			return c.promiseStatic(call, m)
@@ -293,6 +309,11 @@ func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
 	}
 	switch {
 	case t.isObjectish() || t.IsUnion():
+		if m.Name == "forEach" {
+			if coll := c.stdCollection(t); coll != "" {
+				return c.collectionForEach(call, m, t, coll)
+			}
+		}
 		return c.objectMethodCall(call, m, t)
 	case t.IsArray():
 		return c.arrayMethod(call, m, t)
@@ -359,6 +380,11 @@ func (c *checker) noProperty(m *Member, on string) error {
 
 // member checks a property read: `.length`, or a namespace constant.
 func (c *checker) member(m *Member) (Type, error) {
+	if name, ok := c.qualified(m); ok {
+		if _, isEnum := c.enums[name]; !isEnum {
+			return c.qualifiedValue(m, name)
+		}
+	}
 	if ns, ok := c.namespaceOf(m.Object); ok && !m.Optional {
 		if v, ok := namespaceConsts[ns][m.Name]; ok {
 			c.lower(m, &Lowering{IsConst: true, Const: v})

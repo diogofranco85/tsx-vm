@@ -44,6 +44,11 @@ type parser struct {
 	// type parameters or type arguments, for the formatter: only the parser
 	// can tell `f<T>(x)` from `a < b > (c)`.
 	angles map[int]bool
+	// std marks a standard-library source, where `native` declarations and
+	// optional parameters on functions are allowed; native is the key of the
+	// declaration being parsed.
+	std    bool
+	native string
 }
 
 // angle consumes a '<' or '>' of a type list and records it.
@@ -79,7 +84,7 @@ func parseWithAngles(source, file string) (*File, map[int]bool, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &parser{file: file, toks: toks, angles: map[int]bool{}}
+	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file)}
 	f, err := p.parseFile()
 	return f, p.angles, err
 }
@@ -89,66 +94,80 @@ func (p *parser) parseFile() (*File, error) {
 	toks := p.toks
 	file := p.file
 
-	out := &File{Name: file, UsesErrors: usesErrors(toks), UsesAsync: usesAsync(toks)}
+	out := &File{Name: file, UsesErrors: usesErrors(toks), UsesAsync: usesAsync(toks), UsesStd: usesStd(toks)}
 	// Promises reject with Errors, so async code needs the Error prelude too.
-	out.UsesErrors = out.UsesErrors || out.UsesAsync
+	out.UsesErrors = out.UsesErrors || out.UsesAsync || len(out.UsesStd) > 0
 	for !p.at(TokEOF) {
-		switch {
-		case p.at(KwFunction) || p.atAsyncFunction():
-			fn, err := p.funcDecl()
-			if err != nil {
-				return nil, err
-			}
-			out.Funcs = append(out.Funcs, fn)
-		case p.atGenericArrow():
-			fn, err := p.genericArrowDecl()
-			if err != nil {
-				return nil, err
-			}
-			out.Funcs = append(out.Funcs, fn)
-		case p.atAlias():
-			a, err := p.aliasDecl()
-			if err != nil {
-				return nil, err
-			}
-			out.Aliases = append(out.Aliases, a)
-		case p.at(KwInterface):
-			d, err := p.interfaceDecl()
-			if err != nil {
-				return nil, err
-			}
-			out.Interfaces = append(out.Interfaces, d)
-		case p.atEnum():
-			d, err := p.enumDecl()
-			if err != nil {
-				return nil, err
-			}
-			out.Enums = append(out.Enums, d)
-		case p.atClass():
-			start := p.i
-			d, err := p.classDecl()
-			if err != nil {
-				return nil, err
-			}
-			out.Classes = append(out.Classes, d)
-			if len(d.TypeParams) > 0 {
-				// A generic class is a template: each instance parses
-				// these tokens again (spec/types.md section 6).
-				d.Toks = p.capture(start)
-				break
-			}
-			// The class stands among the statements where its static fields
-			// are initialized.
-			out.Stmts = append(out.Stmts, &ClassStmt{Decl: d})
-		default:
-			s, err := p.statement()
-			if err != nil {
-				return nil, err
-			}
-			out.Stmts = append(out.Stmts, s)
+		if err := p.topDecl(out); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// topDecl parses one top-level declaration or statement into out.
+func (p *parser) topDecl(out *File) error {
+	switch {
+	case p.at(KwImport):
+		return p.importDecl(out)
+	case p.at(KwExport):
+		return p.exportDecl(out)
+	case p.atNative():
+		return p.nativeDecl(out)
+	case p.at(KwFunction) || p.atAsyncFunction():
+		fn, err := p.funcDecl()
+		if err != nil {
+			return err
+		}
+		out.Funcs = append(out.Funcs, fn)
+	case p.atGenericArrow():
+		fn, err := p.genericArrowDecl()
+		if err != nil {
+			return err
+		}
+		out.Funcs = append(out.Funcs, fn)
+	case p.atAlias():
+		a, err := p.aliasDecl()
+		if err != nil {
+			return err
+		}
+		out.Aliases = append(out.Aliases, a)
+	case p.at(KwInterface):
+		d, err := p.interfaceDecl()
+		if err != nil {
+			return err
+		}
+		out.Interfaces = append(out.Interfaces, d)
+	case p.atEnum():
+		d, err := p.enumDecl()
+		if err != nil {
+			return err
+		}
+		out.Enums = append(out.Enums, d)
+	case p.atClass():
+		start := p.i
+		d, err := p.classDecl()
+		if err != nil {
+			return err
+		}
+		out.Classes = append(out.Classes, d)
+		if len(d.TypeParams) > 0 {
+			// A generic class is a template: each instance parses
+			// these tokens again (spec/types.md section 6).
+			d.Toks = p.capture(start)
+			break
+		}
+		// The class stands among the statements where its static fields
+		// are initialized.
+		out.Stmts = append(out.Stmts, &ClassStmt{Decl: d})
+	default:
+		s, err := p.statement()
+		if err != nil {
+			return err
+		}
+		out.Stmts = append(out.Stmts, s)
+	}
+	return nil
 }
 
 // usesErrors reports a token that needs the Error prelude.
@@ -228,7 +247,11 @@ func (p *parser) accept(k TokenKind) bool {
 }
 
 func (p *parser) errorAt(t Token, format string, args ...any) *Error {
-	return newError(p.file, t.Line, t.Col, format, args...)
+	file := p.file
+	if t.File != 0 {
+		file = fileName(t.File)
+	}
+	return newError(file, t.Line, t.Col, format, args...)
 }
 
 // describe names the current token the way a diagnostic should refer to it.
@@ -297,7 +320,7 @@ func (p *parser) capture(start int) []Token {
 	toks := append([]Token{}, p.toks[start:p.i]...)
 	last := toks[len(toks)-1]
 	for i := 0; i < 3; i++ {
-		toks = append(toks, Token{Kind: TokEOF, Line: last.Line, Col: last.Col})
+		toks = append(toks, Token{Kind: TokEOF, Line: last.Line, Col: last.Col, File: last.File})
 	}
 	return toks
 }
@@ -449,6 +472,10 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	if fn.Result, err = p.typeAnnotation(); err != nil {
 		return nil, err
 	}
+	if p.native != "" {
+		fn.Native = p.native
+		return fn, p.endStmt()
+	}
 
 	if !p.at(PuncLBrace) {
 		t := p.peek()
@@ -486,7 +513,11 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				}
 			}
 			if p.at(PuncEllipsis) {
-				return nil, p.errorAt(p.peek(), "rest parameters are not supported yet")
+				if !p.std {
+					return nil, p.errorAt(p.peek(), "rest parameters are not supported yet")
+				}
+				p.advance()
+				param.Rest = true
 			}
 			if p.at(PuncLBracket) || p.at(PuncLBrace) {
 				return nil, p.errorAt(p.peek(), "destructuring is not supported yet; take the value as one parameter")
@@ -500,12 +531,12 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				// ponytail: optional parameters exist for constructors only,
 				// where `new Error()` needs them; functions get them when
 				// call sites learn to fill in null.
-				if !ctor {
+				if !ctor && !p.std {
 					return nil, p.errorAt(p.peek(), "optional parameters are not supported yet outside constructors; use 'T | null'")
 				}
 				p.advance()
 				param.Optional = true
-			} else if ctor && len(params) > 0 && params[len(params)-1].Optional {
+			} else if (ctor || p.std) && len(params) > 0 && params[len(params)-1].Optional && !param.Rest {
 				return nil, p.errorAt(pname, "a required parameter cannot follow an optional parameter")
 			}
 			if typed || p.at(PuncColon) {
@@ -694,6 +725,17 @@ func (p *parser) primaryType() (*TypeNode, error) {
 			return nil, err
 		}
 		return &TypeNode{Pos: posOf(t), Name: t.Str, Args: args}, nil
+	case t.Kind == TokIdent && p.toks[p.i+1].Kind == PuncDot && p.toks[p.i+2].Kind == TokIdent:
+		name := p.qualifiedName()
+		node := &TypeNode{Pos: posOf(t), Name: name}
+		if p.at(PuncLt) {
+			args, err := p.typeArgList()
+			if err != nil {
+				return nil, err
+			}
+			node.Args = args
+		}
+		return node, nil
 	case t.Kind == PuncLBrace:
 		props, err := p.typeMembers()
 		if err != nil {
@@ -841,6 +883,13 @@ func (p *parser) statement() (Stmt, error) {
 		return p.tryStmt()
 	case KwDo:
 		return p.doWhileStmt()
+	case KwImport:
+		if p.toks[p.i+1].Kind == PuncLParen || p.toks[p.i+1].Kind == PuncDot {
+			return nil, p.errorAt(p.peek(), "dynamic import is not supported; use a static 'import' at the top of the file")
+		}
+		return nil, p.errorAt(p.peek(), "'import' is only allowed at the top level of a file")
+	case KwExport:
+		return nil, p.errorAt(p.peek(), "'export' is only allowed at the top level of a file")
 	case KwBreak:
 		t := p.advance()
 		return &Break{Pos: posOf(t)}, p.endStmt()

@@ -1,0 +1,53 @@
+---
+title: "process e permissões"
+description: "argv, cwd, platform, exit e env, e o modelo de permissões negadas por padrão."
+---
+
+`process` é global.
+
+| | Permissão |
+|---|---|
+| `process.argv` | nenhuma: o programa e seus argumentos |
+| `process.cwd()`, `process.platform`, `process.exit(code)` | nenhuma |
+| `process.env.get("NOME")` | `--allow-env`; devolve `string \| null` |
+
+A linguagem não tem assinaturas de índice, então o ambiente se lê com `get`, e não com
+`process.env.NOME`: uma leitura de propriedade não poderia ser conferida pelo checker nem
+devolver `null`.
+
+## Permissões
+
+`fs` e `process.env` são **negados por padrão**. Cada permissão aceita um escopo:
+
+```bash
+tsv run --allow-read=./data,./config --allow-write=./out --allow-env=PORT,HOME app.tsv
+tsv run --allow-all app.tsv
+```
+
+| Flag | Libera |
+|---|---|
+| `--allow-read[=caminhos]` | leitura (`readFile`, `readdir`, `stat`, `exists`) |
+| `--allow-write[=caminhos]` | escrita (`writeFile`, `appendFile`, `mkdir`, `rm`) |
+| `--allow-env[=nomes]` | `process.env.get` |
+| `--allow-all` | tudo |
+
+Um escopo de caminho vale para o caminho e para tudo dentro dele, depois de resolver `..` e o
+diretório de trabalho (`./dat` **não** cobre `./data`). Os argumentos depois do arquivo
+`.tsv` pertencem ao programa.
+
+Uma operação negada lança `PermissionDenied`, um `Error` que dá para capturar, e a mensagem
+diz a permissão e a flag exata:
+
+```typescript
+import { readFileSync } from "fs"
+try { readFileSync("./secret.txt") } catch (e) { console.log(e.name + ": " + e.message) }
+try { process.env.get("HOME") } catch (e) { console.log(e.message) }
+```
+
+```text
+PermissionDenied: read access to "./secret.txt" denied; run with --allow-read=./secret.txt
+env access to "HOME" denied; run with --allow-env=HOME
+```
+
+Toda E/S passa por um único ponto de verificação na VM (`Host.CheckPath` e `Host.CheckEnv`),
+que a etapa 26 estende com perfis e `tsv.package.json`.

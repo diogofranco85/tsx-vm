@@ -1,0 +1,17 @@
+---
+title: "path"
+description: "Caminhos com semântica POSIX, escritos em TSX-VM."
+---
+
+```typescript
+import * as path from "path"
+console.log(path.join("/srv", "app", "..", "data", "a.txt"), path.extname("report.final.pdf"))
+```
+
+```text
+/srv/data/a.txt .pdf
+```
+
+`join`, `resolve`, `dirname`, `basename(p, ext?)`, `extname`, `relative`, `normalize`,
+`isAbsolute` e `sep`. `resolve` usa `process.cwd()`, que não precisa de permissão. Só a
+semântica POSIX existe.

@@ -1,0 +1,69 @@
+// fs, synchronous (stage 13). Every call blocks the whole VM, every fiber
+// included, as Node's *Sync functions block the event loop. Each native
+// checks the permission first (Host.CheckPath) and fails with an FsError
+// whose `code` is Node's (ENOENT, EACCES, EEXIST...).
+//
+// ponytail: files are read and written as UTF-8 strings; there is no Buffer,
+// so the encoding argument is accepted and ignored.
+
+native "Fs.readFile" function fsReadFile(path: string): string;
+native "Fs.writeFile" function fsWriteFile(path: string, data: string): void;
+native "Fs.appendFile" function fsAppendFile(path: string, data: string): void;
+native "Fs.exists" function fsExists(path: string): boolean;
+native "Fs.mkdir" function fsMkdir(path: string, recursive: boolean): void;
+native "Fs.readdir" function fsReaddir(path: string): string[];
+native "Fs.rm" function fsRm(path: string, recursive: boolean): void;
+native "Fs.stat" function fsStat(path: string): number[];
+
+export final class Stats {
+  readonly size: number
+  readonly mtimeMs: number
+  private file: boolean
+  private dir: boolean
+
+  constructor(size: number, mtimeMs: number, file: boolean, dir: boolean) {
+    this.size = size
+    this.mtimeMs = mtimeMs
+    this.file = file
+    this.dir = dir
+  }
+
+  isFile(): boolean { return this.file }
+
+  isDirectory(): boolean { return this.dir }
+}
+
+export function readFileSync(path: string, encoding?: string): string { return fsReadFile(path) }
+
+export function writeFileSync(path: string, data: string): void { fsWriteFile(path, data) }
+
+export function appendFileSync(path: string, data: string): void { fsAppendFile(path, data) }
+
+export function existsSync(path: string): boolean { return fsExists(path) }
+
+export function mkdirSync(path: string, options?: { recursive?: boolean }): void {
+  let recursive = false
+  if (options !== null) { recursive = options.recursive ?? false }
+  fsMkdir(path, recursive)
+}
+
+export function readdirSync(path: string): string[] { return fsReaddir(path) }
+
+export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void {
+  let recursive = false
+  let force = false
+  if (options !== null) {
+    recursive = options.recursive ?? false
+    force = options.force ?? false
+  }
+  try {
+    fsRm(path, recursive)
+  } catch (e) {
+    if (!(force && e instanceof FsError && e.code === "ENOENT")) { throw e }
+  }
+}
+
+export function statSync(path: string): Stats {
+  const s = fsStat(path)
+  return new Stats(s[0], s[1], s[2] === 1, s[3] === 1)
+}

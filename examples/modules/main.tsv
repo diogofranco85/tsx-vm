@@ -1,0 +1,13 @@
+// Stage 13: modules. Run it with `tsv run examples/modules/main.tsv`.
+import greet, { Counter, add } from "./lib.tsv"
+import * as geometry from "./geometry.tsv"
+import type { Shape } from "./geometry.tsv"
+import { total } from "./reexport.tsv"
+
+console.log("main starts")
+const c = new Counter()
+c.inc()
+c.inc()
+const shape: Shape = new geometry.Square(3)
+console.log(greet("modules"), add(c.n, 40), shape.area(), geometry.UNIT, total)
+console.log(geometry.describe(shape))

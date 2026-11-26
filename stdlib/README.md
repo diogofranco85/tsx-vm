@@ -77,17 +77,26 @@ which only the library calls:
 | `Promise.failed`, `Promise.reason`, `Promise.value` | read a settled promise |
 | `Promise.forward` | settle one promise with the outcome of another |
 
-### Stage 13 — collections, JSON, I/O
+### Stage 13 — modules, collections, JSON, I/O
 
-| API | Implementation |
-|-----|----------------|
-| `Map<K,V>` | TSX-VM, over a native hash primitive |
-| `Set<T>` | TSX-VM, over `Map` |
-| `JSON.parse`, `JSON.stringify` | TSX-VM |
-| `Date` | native clock, formatting in TSX-VM |
-| `fs`, `fs/promises` | native, async through the completion queue |
-| `process.argv`, `env`, `exit` | native |
-| `path` | TSX-VM |
+These are modules in `stdlib/modules/*.tsv`, written in TSX-VM, linked into a
+program when it imports them (`fs`, `fs/promises`, `path`, `process`, with or
+without `node:`) or mentions a global they declare (`Map`, `Set`, `JSON`,
+`Date`, `process`). Their host functions are declared in the module itself,
+with `native "key" function name(...): T;`, a form only embedded sources may
+use. Every file-system native passes `Host.CheckPath`, and `process.env`
+passes `Host.CheckEnv`.
+
+| Module | Implementation |
+|--------|----------------|
+| `collections.tsv` (`Map`, `Set`) | TSX-VM over `Hash.code` and `Hash.same` |
+| `json.tsv` (`JSON`, `JsonValue`) | scanner, validator and writer in the host |
+| `date.tsv` (`Date`) | TSX-VM over `Date.*`; the clock is injectable |
+| `process.tsv` | `Process.*`; `env` needs `--allow-env` |
+| `fs.tsv`, `fs_promises.tsv` | `Fs.*` blocking; `FsP.*` on the completion queue |
+| `path.tsv` | TSX-VM, POSIX |
+
+Natives declared there: `Date.iso`, `Date.make`, `Date.now`, `Date.parse`, `Date.part`, `Fs.appendFile`, `Fs.exists`, `Fs.mkdir`, `Fs.readFile`, `Fs.readdir`, `Fs.rm`, `Fs.stat`, `Fs.writeFile`, `FsP.appendFile`, `FsP.exists`, `FsP.mkdir`, `FsP.readFile`, `FsP.readdir`, `FsP.rm`, `FsP.stat`, `FsP.writeFile`, `Hash.code`, `Hash.same`, `Json.any`, `Json.parse`, `Json.stringify`, `Process.argv`, `Process.cwd`, `Process.env`, `Process.exit`, `Process.platform`.
 
 ### Out of scope for now
 

@@ -1,0 +1,30 @@
+// process (stage 13). argv, cwd, platform and exit need no permission;
+// reading the environment needs --allow-env, optionally scoped by name.
+//
+// ponytail: the environment is read with process.env.get("NAME"), which
+// returns string | null, because TSX-VM has no index signatures: a property
+// read process.env.NAME cannot be checked statically. exit takes its code.
+
+native "Process.argv" function processArgv(): string[];
+native "Process.cwd" function processCwd(): string;
+native "Process.platform" function processPlatform(): string;
+native "Process.env" function processEnv(name: string): string | null;
+native "Process.exit" function processExit(code: number): void;
+
+export final class Env {
+  get(name: string): string | null { return processEnv(name) }
+}
+
+export final class Process {
+  readonly argv: string[] = processArgv()
+  readonly env: Env = new Env()
+  readonly platform: string = processPlatform()
+
+  cwd(): string { return processCwd() }
+
+  exit(code: number): void { processExit(code) }
+}
+
+export const process: Process = new Process()
+
+export { process as default }

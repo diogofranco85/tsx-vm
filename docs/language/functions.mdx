@@ -83,8 +83,8 @@ momento é erro de execução, como a *temporal dead zone* do JavaScript:
 
 ```text
 runtime error: cannot access "limite" before its declaration runs
-	at mostrar (line 4)
-	at <module> (line 1)
+	at mostrar (app.tsv:4)
+	at <module> (app.tsv:1)
 ```
 
 ## Pilha de chamadas
@@ -94,7 +94,7 @@ sem fim para com um erro claro em vez de derrubar o processo:
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
-	at f (line 1)
-	at f (line 1)
+	at f (app.tsv:1)
+	at f (app.tsv:1)
 	...
 ```

@@ -90,8 +90,8 @@ com o rastro do `throw` original e sai com código 1. O rastro atravessa o `awai
 
 ```text
 Uncaught Error: x
-    at inner (line 3)
-    at async outer (line 6)
+    at inner (app.tsv:3)
+    at async outer (app.tsv:6)
 ```
 
 ## Promise
@@ -152,8 +152,8 @@ console.log(await p)
 
 ```text
 deadlock: every fiber is blocked and nothing can make progress
-  fiber #1 (entry) awaiting a promise created at <module> (line 1)
-    at <module> (line 2)
+  fiber #1 (entry) awaiting a promise created at <module> (app.tsv:1)
+    at <module> (app.tsv:2)
 ```
 
 ## Narrowing e `await`

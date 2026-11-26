@@ -60,7 +60,7 @@ cmd_build_toolchain() {
 # sources, and falls back to `go run` otherwise, so no command needs an
 # explicit build step first.
 tsv() {
-  if [ -x "$BIN" ] && [ -z "$(find compiler vm cli go.mod -newer "$BIN" 2>/dev/null)" ]; then
+  if [ -x "$BIN" ] && [ -z "$(find compiler vm cli stdlib go.mod -newer "$BIN" 2>/dev/null)" ]; then
     "$BIN" "$@"
   else
     "$GO" run ./cli "$@"
@@ -73,7 +73,7 @@ cmd_test() {
 
   hr "gofmt"
   if [ -x "$GOFMT" ]; then
-    unformatted="$("$GOFMT" -l compiler vm cli)"
+    unformatted="$("$GOFMT" -l compiler vm cli stdlib)"
     if [ -n "$unformatted" ]; then
       echo "needs gofmt:" >&2
       echo "$unformatted" >&2
@@ -95,6 +95,12 @@ cmd_test() {
 cmd_examples() {
   for f in examples/*.tsv; do
     [ "$f" = examples/error.tsv ] && continue # deliberately invalid sample
+    hr "run $f"
+    tsv run "$f"
+  done
+  # A directory with a main.tsv is a multi-file program; main.tsv is its entry.
+  for f in examples/*/main.tsv; do
+    [ -f "$f" ] || continue
     hr "run $f"
     tsv run "$f"
   done

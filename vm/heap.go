@@ -8,7 +8,11 @@ import (
 // gcHeader is embedded in every heap value that carries identity: arrays,
 // objects, closures and cells. marked is the mark bit of the collector and
 // reg records that the heap's registry already holds the value.
-type gcHeader struct{ marked, reg bool }
+type gcHeader struct {
+	marked, reg bool
+	// id is the identity hash of Hash.code, assigned on first use.
+	id uint32
+}
 
 func (h *gcHeader) mark() bool {
 	was := h.marked

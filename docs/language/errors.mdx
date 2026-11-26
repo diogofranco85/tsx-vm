@@ -166,9 +166,9 @@ try {
 }
 // outer saw: deep down
 // RangeError: deep down
-//     at inner (line 2)
-//     at outer (line 6)
-//     at <module> (line 13)
+//     at inner (app.tsv:2)
+//     at outer (app.tsv:6)
+//     at <module> (app.tsv:13)
 ```
 
 ### Imprimir um Error
@@ -190,7 +190,7 @@ try {
 // true
 // Error: boom TypeError: t
 // Error: boom
-//     at <module> (line 5)
+//     at <module> (app.tsv:5)
 // [ [Error: boom] ] { err: [Error: boom] }
 ```
 
@@ -276,8 +276,8 @@ f()
 
 ```text
 Uncaught RangeError: bad
-    at f (line 2)
-    at <module> (line 4)
+    at f (app.tsv:2)
+    at <module> (app.tsv:4)
 ```
 
 Um trap não capturado mantém o formato `runtime error: ...`, mesmo quando um `finally`
@@ -295,7 +295,7 @@ try {
 ```text
 cleanup
 runtime error: index 3 is out of range for an array of length 3
-	at <module> (line 3)
+	at <module> (app.tsv:3)
 ```
 
 Veja também [Diagnósticos](/language/diagnostics#erros-de-execucao).

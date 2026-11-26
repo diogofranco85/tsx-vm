@@ -734,6 +734,7 @@ func (c *checker) checkImplements(k *classInfo) error {
 		if why := structuralMismatch(k.typ, t, map[typePair]bool{}); why != "" {
 			return c.errAt(i.Pos, "class %q does not implement %q: %s", k.name, i.Name, why)
 		}
+		k.impls = append(k.impls, t)
 	}
 	return nil
 }
@@ -908,14 +909,16 @@ func (c *checker) superExpr(x *SuperExpr) (Type, error) {
 // classOf resolves an identifier naming a class, unless a variable shadows
 // it.
 func (c *checker) classOf(e Expr) (*classInfo, bool) {
-	id, ok := e.(*Ident)
+	name, ok := c.nameOf(e)
 	if !ok {
 		return nil, false
 	}
-	if _, isVar := c.scope.lookup(id.Name); isVar {
-		return nil, false
+	if id, plain := e.(*Ident); plain {
+		if _, isVar := c.scope.lookup(id.Name); isVar {
+			return nil, false
+		}
 	}
-	k, ok := c.classes[id.Name]
+	k, ok := c.classes[name]
 	return k, ok
 }
 
@@ -1178,7 +1181,7 @@ func (c *checker) writableMember(m *Member) error {
 	if t.IsClass() {
 		f := t.obj().class.field(m.Name)
 		_, onThis := m.Object.(*ThisExpr)
-		readonly = f.readonly && !(onThis && c.ctorOf == f.owner && c.fn.decl == f.owner.ctor)
+		readonly = f.readonly && !(onThis && c.ctorOf == f.owner && c.fn.decl == f.owner.ctor) && !(onThis && c.env.mod.Std)
 	} else {
 		mem, _, found := viewSlot(t, m.Name)
 		readonly = mem.Readonly || !found // 'length' of an array or a string has no slot

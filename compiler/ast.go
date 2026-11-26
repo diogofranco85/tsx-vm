@@ -605,7 +605,7 @@ func assignable(from, to Type) bool { return assignableIn(from, to, map[typePair
 type typePair struct{ from, to Type }
 
 func assignableIn(from, to Type, seen map[typePair]bool) bool {
-	if from == to || from == TypeNever {
+	if from == to || from == TypeNever || (to == typeOpaque && from != TypeVoid) {
 		return true
 	}
 	if to.IsNullable() {
@@ -939,9 +939,11 @@ func (n *TypeNode) isVoid() bool { return n.Name == "void" }
 type Pos struct {
 	Line int
 	Col  int
+	// File is the interned id of the source file (files.go); 0 is unknown.
+	File int
 }
 
-func posOf(t Token) Pos { return Pos{Line: t.Line, Col: t.Col} }
+func posOf(t Token) Pos { return Pos{Line: t.Line, Col: t.Col, File: t.File} }
 
 // Node is any AST node.
 type Node interface {
@@ -1387,6 +1389,9 @@ type Param struct {
 	// Optional is `name?: T`, allowed in constructors only: its type is
 	// `T | null` and an omitted argument is null.
 	Optional bool
+	// Rest is `...name: T[]`, in the standard library only: the call site
+	// packs the trailing arguments into an array.
+	Rest bool
 }
 
 func (p *Param) Position() Pos { return p.Pos }
@@ -1406,6 +1411,12 @@ type FuncDecl struct {
 	Arrow     bool
 	Async     bool
 	Synthetic bool
+	// Native is the key of a host function declared with `native "key"
+	// function f(...)`, which has no body (standard library only).
+	Native string
+	// Lib marks a method of the standard library: a call through a function
+	// value may pass more arguments than the value takes.
+	Lib bool
 	// Method marks a class method or constructor, whose first parameter is
 	// the receiver `this`.
 	Method bool
@@ -1515,4 +1526,45 @@ type File struct {
 	UsesErrors bool
 	// UsesAsync makes the checker add the async prelude (stdlib/promise.tsv).
 	UsesAsync bool
+	// UsesStd lists the other prelude chunks the tokens ask for (Map, JSON...).
+	UsesStd map[string]bool
+	// Imports are the import statements; Exports every export clause:
+	// declarations, `export { }` lists and re-exports.
+	Imports []*ImportDecl
+	Exports []ExportSpec
+	// Stars are the `export * from` re-exports.
+	Stars []*ModuleRef
+}
+
+// ModuleRef is a string path naming another module.
+type ModuleRef struct {
+	Path string
+	Pos  Pos
+}
+
+// ImportDecl is one `import` statement.
+type ImportDecl struct {
+	Ref       *ModuleRef
+	Pos       Pos
+	Default   string
+	Namespace string
+	Names     []ImportSpec
+	TypeOnly  bool
+}
+
+// ImportSpec is `name` or `name as alias` in an import list.
+type ImportSpec struct {
+	Name, Alias string
+	Pos         Pos
+	TypeOnly    bool
+}
+
+// ExportSpec exports Local as Export. From is set for a re-export
+// (`export { x } from "./y.tsv"`), in which case Local names the binding of
+// that module. Internal restricts importers to the same directory.
+type ExportSpec struct {
+	Local, Export string
+	Pos           Pos
+	Internal      bool
+	From          *ModuleRef
 }

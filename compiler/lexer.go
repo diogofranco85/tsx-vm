@@ -67,6 +67,8 @@ const (
 	KwDo
 	KwAsync
 	KwAwait
+	KwImport
+	KwExport
 	// KwInstanceof stays the last keyword: isNameToken takes every kind from
 	// KwLet to it as a property name.
 	KwInstanceof
@@ -134,7 +136,7 @@ var kindNames = map[TokenKind]string{
 	KwSuper: "super", KwExtends: "extends", KwInstanceof: "instanceof",
 	KwTypeof: "typeof", KwSwitch: "switch", KwCase: "case", KwDefault: "default", KwEnum: "enum",
 	KwTry: "try", KwCatch: "catch", KwFinally: "finally", KwThrow: "throw", KwDo: "do",
-	KwAsync: "async", KwAwait: "await",
+	KwAsync: "async", KwAwait: "await", KwImport: "import", KwExport: "export",
 
 	PuncStarStarAssign: "**=", PuncAndAssign: "&&=", PuncOrAssign: "||=",
 	PuncNullishAssign: "??=", PuncStarStar: "**", PuncPlusPlus: "++", PuncMinusMinus: "--", PuncPlusAssign: "+=",
@@ -170,7 +172,7 @@ var Keywords = map[string]TokenKind{
 	"super": KwSuper, "extends": KwExtends, "instanceof": KwInstanceof,
 	"typeof": KwTypeof, "switch": KwSwitch, "case": KwCase, "default": KwDefault, "enum": KwEnum,
 	"try": KwTry, "catch": KwCatch, "finally": KwFinally, "throw": KwThrow, "do": KwDo,
-	"async": KwAsync, "await": KwAwait,
+	"async": KwAsync, "await": KwAwait, "import": KwImport, "export": KwExport,
 }
 
 // rejected names the constructs TSX-VM deliberately omits, mapped to the
@@ -190,8 +192,6 @@ var rejected = map[string]string{
 	"with":   "'with' is not available",
 	"void":   "", // a real keyword, listed here only to document the overlap
 	"yield":  "'yield' is not available; generators are out of scope",
-	"import": "'import' is not available yet (stage 13)",
-	"export": "'export' is not available yet (stage 13)",
 }
 
 // punctuators, longest first: the order implements maximal munch, so "===" is
@@ -240,6 +240,8 @@ type Token struct {
 	Col  int
 	Num  float64
 	Str  string
+	// File is the interned id of the file the token was read from.
+	File int
 
 	// NewlineBefore records whether a line break separates this token from the
 	// previous one. Semicolon insertion needs it (see spec/grammar.ebnf), and
@@ -324,7 +326,9 @@ func tokenize(source, file string) ([]Token, []Comment, error) {
 	// the whitespace and comment loops, for semicolon insertion.
 	pendingNewline := false
 	var tmpl []tmplFrame
+	fid := fileID(file)
 	emit := func(t Token) {
+		t.File = fid
 		t.NewlineBefore = pendingNewline
 		pendingNewline = false
 		toks = append(toks, t)
@@ -467,7 +471,7 @@ func tokenize(source, file string) ([]Token, []Comment, error) {
 		return nil, nil, newError(l.file, f.line, f.col, "unterminated template literal")
 	}
 	toks = append(toks, Token{
-		Kind: TokEOF, Line: l.line, Col: l.col(l.i), NewlineBefore: pendingNewline,
+		Kind: TokEOF, Line: l.line, Col: l.col(l.i), NewlineBefore: pendingNewline, File: fid,
 	})
 	return toks, comments, nil
 }

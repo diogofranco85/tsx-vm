@@ -17,10 +17,12 @@ type Constant struct {
 	Str  string
 }
 
-// Line maps a code offset to a source line.
+// Line maps a code offset to a source position: the line and the file, an
+// index into Program.Files (0 is "no file").
 type Line struct {
 	Offset uint32
 	Line   uint32
+	File   uint32
 }
 
 // Upvalue describes how a closure captures one variable.
@@ -106,14 +108,19 @@ type Function struct {
 // LineAt returns the source line for a program counter, using the last entry
 // whose offset is at or before pc.
 func (f *Function) LineAt(pc int) int {
-	line := 0
+	_, line := f.PosAt(pc)
+	return line
+}
+
+// PosAt is LineAt with the file index of the same line entry.
+func (f *Function) PosAt(pc int) (file uint32, line int) {
 	for _, e := range f.Lines {
 		if int(e.Offset) > pc {
 			break
 		}
-		line = int(e.Line)
+		file, line = e.File, int(e.Line)
 	}
-	return line
+	return file, line
 }
 
 // NativeRef is a native function this module calls. The VM resolves Name to a
@@ -130,7 +137,10 @@ type Program struct {
 	Entry int
 	// Globals names the module-level variables, addressed by index through
 	// LOAD_GLOBAL and STORE_GLOBAL. The names are for diagnostics only.
-	Globals   []string
+	Globals []string
+	// Files names the source files the line tables refer to; index 0 is the
+	// reserved "no file".
+	Files     []string
 	Flags     uint16
 	Constants []Constant
 	Types     []TypeInfo
@@ -176,6 +186,11 @@ func (p *Program) Marshal() ([]byte, error) {
 	w.u32(uint32(p.Entry))
 	w.u32(uint32(len(p.Globals)))
 	for _, name := range p.Globals {
+		w.str(name)
+	}
+
+	w.u32(uint32(len(p.Files)))
+	for _, name := range p.Files {
 		w.str(name)
 	}
 
@@ -245,6 +260,7 @@ func (p *Program) Marshal() ([]byte, error) {
 		for _, l := range f.Lines {
 			w.u32(l.Offset)
 			w.u32(l.Line)
+			w.u32(l.File)
 		}
 		w.u32(uint32(len(f.LocalNames)))
 		for _, name := range f.LocalNames {
@@ -392,6 +408,18 @@ func Unmarshal(data []byte) (*Program, error) {
 			return nil, fmt.Errorf("reading global %d: %w", i, err)
 		}
 		p.Globals = append(p.Globals, name)
+	}
+
+	nFiles, err := r.count(4)
+	if err != nil {
+		return nil, fmt.Errorf("reading file count: %w", err)
+	}
+	for i := 0; i < nFiles; i++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, fmt.Errorf("reading file %d: %w", i, err)
+		}
+		p.Files = append(p.Files, name)
 	}
 
 	if p.Constants, err = readConstants(r); err != nil {
@@ -633,7 +661,7 @@ func readFunction(r *reader) (*Function, error) {
 		f.Handlers = append(f.Handlers, h)
 	}
 
-	nLines, err := r.count(8)
+	nLines, err := r.count(12)
 	if err != nil {
 		return nil, err
 	}
@@ -646,7 +674,11 @@ func readFunction(r *reader) (*Function, error) {
 		if err != nil {
 			return nil, err
 		}
-		f.Lines = append(f.Lines, Line{Offset: off, Line: line})
+		file, err := r.u32()
+		if err != nil {
+			return nil, err
+		}
+		f.Lines = append(f.Lines, Line{Offset: off, Line: line, File: file})
 	}
 
 	nNames, err := r.count(4)

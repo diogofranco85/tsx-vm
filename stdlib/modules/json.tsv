@@ -1,0 +1,34 @@
+// JSON (stage 13). The scanner, the validator and the writer are host code
+// (vm/json.go); JSON.parse<T> and JSON.stringify compile to calls of the
+// natives below, with the descriptor of T as an extra argument.
+//
+// JsonValue is what JSON.parse returns without a type argument. TSX-VM has
+// no index signatures, so an array is a JsonArray and an object a JsonObject
+// (spec/types.md, section 14) instead of JsonValue[] and a keyed object.
+
+native "Json.parse" function jsonParse(text: string, schema: string): JsonValue;
+native "Json.any" function jsonAny(text: string): JsonValue;
+native "Json.stringify" function jsonStringify(value: $any, indent: $any): string;
+
+export type JsonValue = null | boolean | number | string | JsonArray | JsonObject
+
+export final class JsonArray {
+  items: JsonValue[] = []
+
+  get(i: number): JsonValue { return this.items[i] }
+
+  size(): number { return this.items.length }
+}
+
+export final class JsonObject {
+  keys: string[] = []
+  values: JsonValue[] = []
+
+  has(key: string): boolean { return this.keys.includes(key) }
+
+  get(key: string): JsonValue | null {
+    const i = this.keys.indexOf(key)
+    if (i < 0) { return null }
+    return this.values[i]
+  }
+}

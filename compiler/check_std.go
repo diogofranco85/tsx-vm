@@ -1,0 +1,216 @@
+package compiler
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Checks that give the standard library's Map, Set and JSON their JS shape
+// (stage 13): `for...of` and `forEach` over collections, and the JSON calls,
+// whose JSON.parse<T> compiles the static T into a validator descriptor.
+
+// stdCollection names "Map" or "Set" when t is an instance of the library's
+// class of that name, and "" for anything else, a user's own `class Map`
+// included.
+func (c *checker) stdCollection(t Type) string {
+	if !t.IsClass() || t.IsNullable() {
+		return ""
+	}
+	k := t.obj().class
+	if !isStdFile(fileName(k.decl.Pos.File)) {
+		return ""
+	}
+	if rec, ok := c.instOf[t]; ok && (rec.generic == "Map" || rec.generic == "Set") {
+		return rec.generic
+	}
+	return ""
+}
+
+// collectionForEach checks `map.forEach((value, key) => ...)` and
+// `set.forEach(value => ...)`. The callback takes a prefix of (value, key); a
+// third `map` argument is not passed.
+func (c *checker) collectionForEach(call *Call, m *Member, t Type, coll string) (Type, error) {
+	if len(call.Args) != 1 {
+		return TypeInvalid, c.errAt(call.Pos, "%q expects 1 argument(s), found %d", "forEach", len(call.Args))
+	}
+	args := c.instOf[t].args
+	params := []Type{args[0], args[0]}
+	if coll == "Map" {
+		params = []Type{args[1], args[0]}
+	}
+	fnType, err := c.callback(call.Args[0], "forEach", params, TypeVoid)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	owner, gm := t.obj().class.genericMethod("forEach", false)
+	idx, _, err := c.instMethod(owner, gm, []Type{fnType}, call.Pos)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	c.info.Access[call] = &Access{Kind: AccDirect, Type: t, Func: idx}
+	c.invalidateCalls()
+	return TypeVoid, nil
+}
+
+// jsonCall checks JSON.parse and JSON.stringify.
+func (c *checker) jsonCall(call *Call, m *Member) (Type, error) {
+	switch m.Name {
+	case "parse":
+		if len(call.Args) != 1 {
+			return TypeInvalid, c.errAt(call.Pos, "%q expects 1 argument(s), found %d", "JSON.parse", len(call.Args))
+		}
+		if err := c.argument(call.Args[0], TypeString, 0, "JSON.parse"); err != nil {
+			return TypeInvalid, err
+		}
+		if len(call.TypeArgs) == 0 {
+			t, err := c.resolve(&TypeNode{Pos: call.Pos, Name: "JsonValue"})
+			if err != nil {
+				return TypeInvalid, err
+			}
+			c.lower(call, &Lowering{Operands: call.Args, Native: "Json.any"})
+			return t, nil
+		}
+		if len(call.TypeArgs) != 1 {
+			return TypeInvalid, c.errAt(call.Pos, "'JSON.parse' expects 1 type argument, found %d", len(call.TypeArgs))
+		}
+		t, err := c.resolve(call.TypeArgs[0])
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if _, err := schemaOf(t, func(Type) int { return 0 }, map[Type]bool{}); err != nil {
+			return TypeInvalid, c.errAt(call.TypeArgs[0].Pos, "JSON.parse<%s>: %v", t, err)
+		}
+		c.lower(call, &Lowering{Operands: call.Args, Native: "Json.parse", Schema: t})
+		return t, nil
+	case "stringify":
+		if len(call.Args) < 1 || len(call.Args) > 3 {
+			return TypeInvalid, c.errAt(call.Pos, "%q expects 1 to 3 argument(s), found %d", "JSON.stringify", len(call.Args))
+		}
+		vt, err := c.expr(call.Args[0])
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if vt == TypeVoid {
+			return TypeInvalid, c.errAt(call.Args[0].Position(), "argument 1 of 'JSON.stringify' is void")
+		}
+		ops := []Expr{call.Args[0], &NullLit{Pos: call.Pos}}
+		if len(call.Args) >= 2 {
+			if _, ok := call.Args[1].(*NullLit); !ok {
+				return TypeInvalid, c.errAt(call.Args[1].Position(), "a replacer is not supported; pass null, then the indent")
+			}
+		}
+		if len(call.Args) == 3 {
+			if err := c.argument(call.Args[2], UnionOf([]Type{TypeNumber, TypeString, TypeNull}), 2, "JSON.stringify"); err != nil {
+				return TypeInvalid, err
+			}
+			ops[1] = call.Args[2]
+		}
+		c.lower(call, &Lowering{Operands: ops, Native: "Json.stringify"})
+		return TypeString, nil
+	}
+	return TypeInvalid, c.noProperty(m, "JSON")
+}
+
+// schema is the descriptor JSON.parse<T> hands the VM; see vm/json.go.
+type schema struct {
+	K string        `json:"k"`
+	E []*schema     `json:"e,omitempty"`
+	F []schemaField `json:"f,omitempty"`
+	T int           `json:"t,omitempty"`
+	L any           `json:"l,omitempty"`
+}
+
+type schemaField struct {
+	N string  `json:"n"`
+	O bool    `json:"o,omitempty"`
+	S *schema `json:"s"`
+}
+
+// schemaOf describes t for the validator. shape maps an object type to its
+// type table index (codegen), or 0 when only the check is wanted.
+func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, error) {
+	switch nn := t.NonNull(); {
+	case t == TypeNull:
+		return &schema{K: "z"}, nil
+	case t.IsNullable():
+		inner, err := schemaOf(nn, shape, active)
+		if err != nil {
+			return nil, err
+		}
+		return &schema{K: "u", E: []*schema{inner, {K: "z"}}}, nil
+	case t == TypeNumber:
+		return &schema{K: "n"}, nil
+	case t == TypeString:
+		return &schema{K: "s"}, nil
+	case t == TypeBool:
+		return &schema{K: "b"}, nil
+	case t.IsLiteral():
+		l := t.lit()
+		switch {
+		case l.base == TypeNumber:
+			return &schema{K: "l", L: l.num}, nil
+		case l.base == TypeString:
+			return &schema{K: "l", L: l.str}, nil
+		}
+		return &schema{K: "l", L: l.b}, nil
+	case t.IsUnion():
+		out := &schema{K: "u"}
+		for _, m := range t.Members() {
+			e, err := schemaOf(m, shape, active)
+			if err != nil {
+				return nil, err
+			}
+			out.E = append(out.E, e)
+		}
+		return out, nil
+	case t.IsArray():
+		e, err := schemaOf(t.Elem(), shape, active)
+		if err != nil {
+			return nil, err
+		}
+		return &schema{K: "a", E: []*schema{e}}, nil
+	case t.IsTuple():
+		out := &schema{K: "t"}
+		for _, el := range t.TupleElems() {
+			e, err := schemaOf(el, shape, active)
+			if err != nil {
+				return nil, err
+			}
+			out.E = append(out.E, e)
+		}
+		return out, nil
+	case t.IsClass():
+		return nil, fmt.Errorf("a class cannot be built from JSON; parse into an interface or a type with the same fields and construct the class from it")
+	case t.IsObject():
+		if active[t] {
+			return nil, fmt.Errorf("recursive types are not supported")
+		}
+		active[t] = true
+		defer delete(active, t)
+		out := &schema{K: "o"}
+		for _, mem := range t.obj().members {
+			if mem.Method {
+				return nil, fmt.Errorf("the method %q cannot be read from JSON", mem.Name)
+			}
+			f, err := schemaOf(mem.Type, shape, active)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %v", mem.Name, err)
+			}
+			out.F = append(out.F, schemaField{N: mem.Name, O: mem.Optional, S: f})
+		}
+		out.T = shape(ObjectOf(t.obj().members))
+		return out, nil
+	}
+	return nil, fmt.Errorf("the type %s cannot be read from JSON", t)
+}
+
+// schemaText is the descriptor of t as the VM reads it.
+func (g *gen) schemaText(t Type) (string, error) {
+	s, err := schemaOf(t, g.typeIndex, map[Type]bool{})
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(s)
+	return strings.TrimSpace(string(b)), err
+}

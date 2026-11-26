@@ -50,7 +50,7 @@ func (m *Machine) creationSite() TraceEntry {
 	var first *TraceEntry
 	for i := len(m.calls) - 1; i >= 0; i-- {
 		f := m.calls[i]
-		e := TraceEntry{Function: f.fn.Name, Line: f.fn.LineAt(max(0, f.pc-1))}
+		e := m.entryOf(f.fn, f.pc, false)
 		if e.Line != 0 {
 			return e
 		}
@@ -117,10 +117,40 @@ func (m *Machine) reject(p *Promise, err Value) {
 
 // errorValue builds an Error of a kind the way a trap would.
 func (m *Machine) errorValue(kind, detail string) Value {
-	if o := m.materialize(&Trap{Kind: kind, Detail: detail, Frames: m.trace()}); o != nil {
+	return m.errorFor(&kindError{kind: kind, msg: detail})
+}
+
+// errorFor builds the Error a host error becomes: of its class, with its
+// code, and the trace of where the scheduler is now.
+func (m *Machine) errorFor(err error) Value {
+	t := &Trap{Kind: kindOf(err), Detail: err.Error(), Code: codeOf(err), Frames: m.trace()}
+	if o := m.materialize(t); o != nil {
 		return o
 	}
 	return nil
+}
+
+// hostValue turns what a host goroutine produced into a heap value: the
+// goroutine must not allocate on the VM heap, so it hands over plain Go
+// slices, which become arrays here, on the scheduler's own turn.
+func (m *Machine) hostValue(v Value) Value {
+	switch x := v.(type) {
+	case []string:
+		a := &Array{Elems: make([]Value, len(x))}
+		for i, s := range x {
+			a.Elems[i] = s
+		}
+		m.heap.register(a)
+		return a
+	case []float64:
+		a := &Array{Elems: make([]Value, len(x))}
+		for i, f := range x {
+			a.Elems[i] = f
+		}
+		m.heap.register(a)
+		return a
+	}
+	return v
 }
 
 // settle fixes the outcome of a pending promise and schedules everything
@@ -237,7 +267,7 @@ func (m *Machine) deadlock() error {
 		report += fmt.Sprintf("\n  fiber #%d%s awaiting a promise created at %s", f.id, label, site)
 		for i := len(f.calls) - 1; i >= 0; i-- {
 			fr := f.calls[i]
-			report += fmt.Sprintf("\n    at %s", TraceEntry{Function: fr.fn.Name, Line: fr.fn.LineAt(max(0, fr.pc-1))})
+			report += fmt.Sprintf("\n    at %s", m.entryOf(fr.fn, fr.pc, false))
 		}
 	}
 	return &Deadlock{Report: report}
@@ -248,8 +278,11 @@ func (t TraceEntry) String() string {
 	if t.Async {
 		name = "async " + name
 	}
-	if t.Line == 0 {
+	switch {
+	case t.Line == 0:
 		return name
+	case t.File != "":
+		return fmt.Sprintf("%s (%s:%d)", name, t.File, t.Line)
 	}
 	return fmt.Sprintf("%s (line %d)", name, t.Line)
 }

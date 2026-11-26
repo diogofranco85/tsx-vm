@@ -5,8 +5,7 @@ description: "As etapas de desenvolvimento e o estado de cada uma."
 
 A linguagem é construída por etapas. A gramática completa já está escrita em
 `spec/grammar.ebnf`, e cada etapa só retira restrições. Construções de etapas futuras são
-reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemplo
-`'import' is not available yet (stage 13)`.
+reconhecidas e recusadas com uma mensagem clara.
 
 | # | Etapa | Estado |
 |---|---|---|
@@ -22,7 +21,7 @@ reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemp
 | 10 | Exceções (`try`, `catch`, `finally`, `throw`, hierarquia `Error`), `do...while` e tuplas | concluída |
 | 11 | Heap e GC mark-and-sweep, `--gc-stats`, `--max-memory` | concluída |
 | 12 | Fibers, scheduler, `Promise`, `async`/`await`, `setTimeout` | concluída |
-| 13 | Stdlib fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos | |
+| 13 | Módulos (`import`/`export`), stdlib fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`, `path`) e permissões | concluída |
 | 14 | Exemplos maiores e revisão final da spec | |
 | 23 | Formatter embutido (`tsv fmt`) | concluída |
 
@@ -38,7 +37,6 @@ reconhecidas e recusadas com uma mensagem que diz em que etapa chegam, por exemp
 | `catch` tipado (`catch (e: TypeError)`) | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` | recusado por desenho |
 | mapeamento reverso de enum (`E[0]`) | `enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist` | recusado por desenho |
 | `number \| i32`, `number \| i64` | `union type 'number \| i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart` | recusado por desenho |
-| `import`, `export` | `'import' is not available yet (stage 13)` | 13 |
 
 ## Diferenças do TypeScript
 

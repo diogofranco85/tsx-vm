@@ -1,7 +1,6 @@
 package compiler
 
 import (
-	"github.com/diogofranco85/tsx-vm/stdlib"
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
@@ -11,43 +10,6 @@ import (
 // names one, or uses `try` or `throw`, gets the prelude.
 var preludeClasses = map[string]bool{
 	"Error": true, "TypeError": true, "RangeError": true, "SyntaxError": true, "ReferenceError": true,
-}
-
-// addPrelude puts the Error hierarchy before the program's own classes. It
-// is written in TSX-VM (stdlib/error.tsv), as AGENTS.md asks of whatever the
-// language can express, and compiled with the program: there is one module,
-// so there is nothing to link.
-func (c *checker) addPrelude(f *File) error {
-	if !f.UsesErrors {
-		return nil
-	}
-	for _, d := range f.Classes {
-		if preludeClasses[d.Name] {
-			return c.errAt(d.NamePos, "cannot redeclare the built-in class %q", d.Name)
-		}
-	}
-	for _, d := range f.Interfaces {
-		if preludeClasses[d.Name] {
-			return c.errAt(d.NamePos, "cannot redeclare the built-in class %q", d.Name)
-		}
-	}
-	for _, d := range f.Aliases {
-		if preludeClasses[d.Name] {
-			return c.errAt(d.NamePos, "cannot redeclare the built-in class %q", d.Name)
-		}
-	}
-	for _, d := range f.Enums {
-		if preludeClasses[d.Name] {
-			return c.errAt(d.NamePos, "cannot redeclare the built-in class %q", d.Name)
-		}
-	}
-	pre, err := Parse(stdlib.ErrorPrelude, "error.tsv")
-	if err != nil {
-		return err
-	}
-	f.Classes = append(pre.Classes, f.Classes...)
-	f.Stmts = append(pre.Stmts, f.Stmts...)
-	return nil
 }
 
 // errorType is the class Error, present whenever a program can throw.

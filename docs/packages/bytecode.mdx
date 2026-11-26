@@ -8,12 +8,12 @@ description: "Resumo do formato .tsvc. A fonte da verdade é spec/bytecode.md."
   em [`spec/bytecode.md`](https://github.com/diogofranco85/tsx-vm/blob/main/spec/bytecode.md).
 </Info>
 
-Versão **4**, little-endian. Inteiros com sinal são em complemento de dois.
+Versão **5**, little-endian. Inteiros com sinal são em complemento de dois.
 
 ## Layout do arquivo
 
 ```text
-Header          magic "TSV\0", versão, flags, índice da entrada, nomes das globais
+Header          magic "TSV\0", versão, flags, índice da entrada, nomes das globais, nomes dos arquivos
 ConstantPool    number | i32 | i64 | string | bigint
 TypeTable       classes, interfaces e formas de objeto (índice 0 reservado)
 FunctionTable   async, params, locais, pilha máxima, código, handlers, linhas, nomes dos locais
@@ -24,7 +24,22 @@ As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho. A ent
 sintetizada `<module>`, com as instruções do topo do arquivo. As globais começam não
 inicializadas: ler uma antes da declaração é um trap.
 
-A VM recusa imagens das versões 1, 2 e 3 em vez de tentar reinterpretá-las.
+A VM recusa imagens das versões 1 a 4 em vez de tentar reinterpretá-las.
+
+## Versão 5: módulos
+
+A etapa 13 sobe a versão para 5. Nenhum opcode mudou:
+
+- o header ganha a tabela `files` (os nomes dos arquivos-fonte; o índice 0 é "sem arquivo"), e
+  cada entrada da tabela de linhas ganha o índice do arquivo (`offset`, `linha`, `arquivo`).
+  Um programa de vários módulos é **uma** imagem, e o rastro de pilha cita o arquivo de cada
+  frame: `at f (lib.tsv:3)`;
+- as variáveis de módulo viram globais chamadas `arquivo.tsv:nome`, então dois módulos podem
+  ter `const x`;
+- os nativos novos (`Hash.*`, `Json.*`, `Date.*`, `Process.*`, `Fs.*`, `FsP.*`) passam pelo
+  ponto único de permissões da VM; os `FsP.*` são marcados `async` na tabela de nativos.
+
+`tsv disasm` mostra a tabela `files:` e o arquivo de cada função (`file=lib.tsv`).
 
 ## Versão 4: fibers e promises
 
