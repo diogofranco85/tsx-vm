@@ -160,10 +160,10 @@ fiber finished, such as the losers of a `Promise.race`, are not an error.)
 
 ```
 deadlock: every fiber is blocked and nothing can make progress
-  fiber #1 (entry) awaiting a promise created at <module> (line 1)
-    at <module> (line 5)
-  fiber #2 awaiting a promise created at <module> (line 1)
-    at w (line 2)
+  fiber #1 (entry) awaiting a promise created at <module> (main.tsv:7)
+    at <module> (main.tsv:8)
+  fiber #2 awaiting a promise created at w (main.tsv:2)
+    at g (main.tsv:5)
 ```
 
 The report names each blocked fiber, where it is blocked, and where the promise

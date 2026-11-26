@@ -21,6 +21,7 @@ tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 | `--allow-env[=nomes]` | libera `process.env.get`, opcionalmente só os nomes (`--allow-env=PORT,HOME`) |
 | `--allow-all` | libera tudo |
 | `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
+| `--virtual-clock` | timers disparam na ordem certa sem esperar o tempo real; para programas cuja saída depende da ordem dos timers, e para testes |
 
 As permissões são **negadas por padrão** ([detalhes](/stdlib/process#permissoes)). O que vem
 depois do arquivo `.tsv` são os argumentos do programa (`process.argv`).

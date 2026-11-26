@@ -249,6 +249,30 @@ never written into the repository.
   declare their natives with `native "Key" function name(...): T;`, a form
   only embedded sources may use; `stdlib/*.d.tsv` keep the older natives.
 
+- Stage 14. Examples: `examples/interpreter/` (four modules), `examples/inventory.tsv`
+  and `examples/jobs.tsv`, each with an exact-output test in `cli/e2e_test.go`.
+  Reason: the task asked for them; the jobs queue uses the VM's timers, which
+  `tsv run` drives on the real clock, so its test runs it on a virtual clock and the delays are plain.
+- Stage 14. Bug fixed: an exported type alias was resolved with the importer's
+  names, so `export type U = A | B` failed with `unknown type "A"` when `A`
+  was not itself imported. An alias now resolves in its own module
+  (`compiler/check.go`, regression test in `compiler/module_test.go`).
+- Stage 14. Spec review: stale `[stage N]` markers in `grammar.ebnf` became
+  "not supported yet" (they marked features still refused), the disassembler
+  sample and trace samples in `bytecode.md` and `concurrency.md` now show the
+  `file:line` frames and the v5 header, and `opcode.go` says v5.
+
+## Gaps found by stage 14 examples
+
+| Idiom | Workaround used | Stage that should cover it |
+|---|---|---|
+| a field (`this.parent`) is never narrowed: `this.parent === null ? ... : this.parent.m()` is rejected | copy the field into a `const` first | none; by design (types.md §8 "Members") |
+| unannotated field initializers such as `private m = new Map<K, V>()` | annotate the field: `private m: Map<K, V> = new Map<K, V>()` | field inference from generic `new`, not scheduled |
+| `while (this.queue.length > 0) { const x = this.queue.shift() ... }` | `shift()` is `T \| null`, so test it for null and return | by design (honest return types) |
+| `a ? "x" : n` with a string and a number | `String(n)` | by design (no implicit unions in `?:`); `const s: string \| number = b ? "x" : n` also works, and `?:` between two classes does infer a union (types.md §8): the asymmetry is intended |
+| destructuring, spread, rest parameters, labels, `&` types, optional parameters outside constructors | not used | listed as "not supported yet" in `grammar.ebnf`; no stage is assigned |
+| a function named `eval` | renamed `evaluate` | by design (`eval` is banned) |
+
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*

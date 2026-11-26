@@ -1,0 +1,142 @@
+// Recursive-descent parser. Precedence: + - below * / %, unary minus on top.
+import { Token, LangError } from "./lexer.tsv"
+
+export interface NumNode { kind: "num"; value: number }
+export interface VarNode { kind: "var"; name: string; col: number }
+export interface BinNode { kind: "bin"; op: string; left: Expr; right: Expr; col: number }
+export interface NegNode { kind: "neg"; operand: Expr }
+export interface CallNode { kind: "call"; name: string; args: Expr[]; col: number }
+export type Expr = NumNode | VarNode | BinNode | NegNode | CallNode
+
+export interface LetStmt { kind: "let"; name: string; value: Expr }
+export interface FnStmt { kind: "fn"; name: string; params: string[]; body: Expr }
+export interface ExprStmt { kind: "expr"; value: Expr }
+export type Stmt = LetStmt | FnStmt | ExprStmt
+
+export class Parser {
+  private pos: number = 0
+
+  constructor(private tokens: Token[]) {}
+
+  private peek(): Token {
+    return this.tokens[this.pos]
+  }
+
+  private next(): Token {
+    const t = this.tokens[this.pos]
+    this.pos++
+    return t
+  }
+
+  private isOp(text: string): boolean {
+    const t = this.peek()
+    return t.kind === "op" && t.text === text
+  }
+
+  private expectOp(text: string): void {
+    const t = this.next()
+    if (t.kind !== "op" || t.text !== text) {
+      throw new LangError(t.col, `expected '${text}'`)
+    }
+  }
+
+  private expectName(): string {
+    const t = this.next()
+    if (t.kind !== "name") {
+      throw new LangError(t.col, "expected a name")
+    }
+    return t.text
+  }
+
+  parseStatement(): Stmt {
+    const stmt = this.parseHead()
+    const end = this.peek()
+    if (end.kind !== "end") {
+      throw new LangError(end.col, "unexpected token after statement")
+    }
+    return stmt
+  }
+
+  private parseHead(): Stmt {
+    const t = this.peek()
+    if (t.kind === "keyword" && t.text === "let") {
+      this.next()
+      const name = this.expectName()
+      this.expectOp("=")
+      return { kind: "let", name: name, value: this.parseExpr() }
+    } else if (t.kind === "keyword") {
+      this.next()
+      const name = this.expectName()
+      this.expectOp("(")
+      const params: string[] = []
+      while (!this.isOp(")")) {
+        if (params.length > 0) {
+          this.expectOp(",")
+        }
+        params.push(this.expectName())
+      }
+      this.expectOp(")")
+      this.expectOp("=")
+      return { kind: "fn", name: name, params: params, body: this.parseExpr() }
+    }
+    return { kind: "expr", value: this.parseExpr() }
+  }
+
+  private parseExpr(): Expr {
+    let left = this.parseTerm()
+    while (this.isOp("+") || this.isOp("-")) {
+      const op = this.next()
+      if (op.kind === "op") {
+        left = { kind: "bin", op: op.text, left: left, right: this.parseTerm(), col: op.col }
+      }
+    }
+    return left
+  }
+
+  private parseTerm(): Expr {
+    let left = this.parseUnary()
+    while (this.isOp("*") || this.isOp("/") || this.isOp("%")) {
+      const op = this.next()
+      if (op.kind === "op") {
+        left = { kind: "bin", op: op.text, left: left, right: this.parseUnary(), col: op.col }
+      }
+    }
+    return left
+  }
+
+  private parseUnary(): Expr {
+    if (this.isOp("-")) {
+      this.next()
+      return { kind: "neg", operand: this.parseUnary() }
+    }
+    return this.parsePrimary()
+  }
+
+  private parsePrimary(): Expr {
+    const t = this.next()
+    if (t.kind === "num") {
+      return { kind: "num", value: t.value }
+    }
+    if (t.kind === "name") {
+      if (!this.isOp("(")) {
+        return { kind: "var", name: t.text, col: t.col }
+      }
+      this.next()
+      const args: Expr[] = []
+      while (!this.isOp(")")) {
+        if (args.length > 0) {
+          this.expectOp(",")
+        }
+        args.push(this.parseExpr())
+      }
+      this.expectOp(")")
+      return { kind: "call", name: t.text, args: args, col: t.col }
+    }
+    if (t.kind === "op" && t.text === "(") {
+      const inner = this.parseExpr()
+      this.expectOp(")")
+      return inner
+    }
+    throw new LangError(t.col, "expected an expression")
+  }
+}

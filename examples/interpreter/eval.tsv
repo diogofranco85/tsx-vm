@@ -1,0 +1,109 @@
+// Tree-walking evaluator. Environments chain through `parent`.
+import { LangError } from "./lexer.tsv"
+import { Expr, Stmt } from "./parser.tsv"
+
+class Env<V> {
+  private vars: Map<string, V> = new Map<string, V>()
+
+  constructor(private parent: Env<V> | null) {}
+
+  lookup(name: string): V | null {
+    const own = this.vars.get(name)
+    if (own !== null) {
+      return own
+    }
+    // Narrowing works on locals, not on `this.parent`.
+    const up = this.parent
+    return up === null ? null : up.lookup(name)
+  }
+
+  define(name: string, value: V): void {
+    this.vars.set(name, value)
+  }
+}
+
+interface Fn { params: string[]; body: Expr }
+
+export class Interpreter {
+  private values: Env<number> = new Env<number>(null)
+  private fns: Map<string, Fn> = new Map<string, Fn>()
+  private depth: number = 0
+
+  private evaluate(e: Expr, env: Env<number>): number {
+    switch (e.kind) {
+      case "num":
+        return e.value
+      case "var": {
+        const v = env.lookup(e.name)
+        if (v === null) {
+          throw new LangError(e.col, `undefined variable '${e.name}'`)
+        }
+        return v
+      }
+      case "neg":
+        return -this.evaluate(e.operand, env)
+      case "bin": {
+        const a = this.evaluate(e.left, env)
+        const b = this.evaluate(e.right, env)
+        switch (e.op) {
+          case "+":
+            return a + b
+          case "-":
+            return a - b
+          case "*":
+            return a * b
+          case "/":
+            if (b === 0) {
+              throw new LangError(e.col, "division by zero")
+            }
+            return a / b
+          default:
+            return a % b
+        }
+      }
+      case "call":
+        return this.call(e.name, e.args.map((a: Expr): number => this.evaluate(a, env)), e.col)
+      default:
+        const _exhaustive: never = e
+        return _exhaustive
+    }
+  }
+
+  private call(name: string, args: number[], col: number): number {
+    const fn = this.fns.get(name)
+    if (fn === null) {
+      throw new LangError(col, `undefined function '${name}'`)
+    }
+    if (fn.params.length !== args.length) {
+      throw new LangError(col, `${name} expects ${fn.params.length} argument(s), got ${args.length}`)
+    }
+    if (this.depth >= 50) {
+      throw new LangError(col, "call stack too deep")
+    }
+    const frame = new Env<number>(this.values)
+    for (let i = 0; i < args.length; i++) {
+      frame.define(fn.params[i], args[i])
+    }
+    this.depth++
+    try {
+      return this.evaluate(fn.body, frame)
+    } finally {
+      this.depth--
+    }
+  }
+
+  run(s: Stmt): number | null {
+    switch (s.kind) {
+      case "let": {
+        const v = this.evaluate(s.value, this.values)
+        this.values.define(s.name, v)
+        return null
+      }
+      case "fn":
+        this.fns.set(s.name, { params: s.params, body: s.body })
+        return null
+      case "expr":
+        return this.evaluate(s.value, this.values)
+    }
+  }
+}

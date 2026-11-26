@@ -348,7 +348,7 @@ a typed bytecode.
 
 **What it costs.** Code size grows with the number of instantiations, and
 separate compilation becomes impossible. The second cost is already paid:
-`import`/`export` are resolved at compile time (stage 13, section 14), so the compiler
+`import`/`export` are resolved at compile time (stage 13, section 13), so the compiler
 always sees the whole program.
 
 **Rules.**
@@ -512,7 +512,7 @@ A function value is a pair of (code pointer, captured environment).
   alias may write it; copy it into a `const`. A union of classes has no
   members until narrowed with `instanceof`.
 - **Fields** have a type, an initializer or both. An unannotated field takes
-  its type from a literal or `new C(...)` initializer; anything else needs
+  its type from a literal or a non-generic `new C(...)` initializer; anything else needs
   the annotation. `field?: T` is `T | null` and starts as null. Parameter
   properties (`constructor(private x: number)`) are fields. Field
   initializers see `this` and the module scope, not the constructor's
@@ -656,6 +656,29 @@ Checked statically:
   call to a `never` function;
 - `break`/`continue` appear inside a loop (`break` also inside `switch`).
 
+## 11. Deliberately absent
+
+| Omitted | Why | Use instead |
+|---------|-----|-------------|
+| `any` | defeats the whole system | a union, a generic, or `never` |
+| `unknown` | needs runtime type tests | a tagged union |
+| `undefined` | two empty values is one too many | `null` |
+| `==` / `!=` | coercion | `===` / `!==` |
+| `typeof` as a value | types are static | `typeof x === "string"`, allowed only as a narrowing comparison (§4) |
+| truthiness | `if (0)` is a bug magnet | an explicit comparison |
+| prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
+| dynamic `this` | source of most JS confusion | `this` as a typed parameter |
+| overloading | complicates inference and dispatch | unions, distinct names |
+| getters and setters | deferred: the type table has no accessor slots yet | methods |
+| spread, rest, destructuring | deferred: not supported yet, with a dedicated diagnostic | index and loop explicitly |
+| generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
+| declaration merging | surprising at a distance | one declaration per name |
+| mapped and conditional types | a type-level language of its own | concrete types |
+| decorators | needs runtime metadata | plain functions |
+
+`as` exists only for narrowing a union to one of its members. It cannot
+reinterpret an unrelated type, so there is no escape hatch to be audited.
+
 ## 12. Async, `Promise<T>` and timers
 
 `Promise<T>` is a built-in generic type, invariant like an array, except that
@@ -690,7 +713,7 @@ refinements of mutable globals and of variables some closure assigns are
 dropped after it, exactly as after a call to user code. A `let` that nothing
 else assigns keeps its refinement.
 
-## 14. Modules and the standard library
+## 13. Modules and the standard library
 
 ### Modules
 
@@ -764,26 +787,3 @@ the same name in the file wins. `fs`, `fs/promises` and `path` are imported.
   `FsError` whose `code` is Node's (`ENOENT: no such file or directory, open 'x'`).
 - A denied permission throws `PermissionDenied`, naming the flag that grants
   it: `read access to "./s.txt" denied; run with --allow-read=./s.txt`.
-
-## 11. Deliberately absent
-
-| Omitted | Why | Use instead |
-|---------|-----|-------------|
-| `any` | defeats the whole system | a union, a generic, or `never` |
-| `unknown` | needs runtime type tests | a tagged union |
-| `undefined` | two empty values is one too many | `null` |
-| `==` / `!=` | coercion | `===` / `!==` |
-| `typeof` as a value | types are static | `typeof x === "string"`, allowed only as a narrowing comparison (§4) |
-| truthiness | `if (0)` is a bug magnet | an explicit comparison |
-| prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
-| dynamic `this` | source of most JS confusion | `this` as a typed parameter |
-| overloading | complicates inference and dispatch | unions, distinct names |
-| getters and setters | deferred: the type table has no accessor slots yet | methods |
-| spread, rest, destructuring | deferred: not supported yet, with a dedicated diagnostic | index and loop explicitly |
-| generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
-| declaration merging | surprising at a distance | one declaration per name |
-| mapped and conditional types | a type-level language of its own | concrete types |
-| decorators | needs runtime metadata | plain functions |
-
-`as` exists only for narrowing a union to one of its members. It cannot
-reinterpret an unrelated type, so there is no escape hatch to be audited.

@@ -268,14 +268,15 @@ func (c *checker) members(props []*PropSig, inherited []member) ([]member, error
 
 // resolveInterface fills an interface's members, its bases' first.
 func (c *checker) resolveInterface(d *InterfaceDecl, done map[string]bool) error {
-	if done[d.Name] {
+	key := "interface " + declKey(d.Pos, d.Name)
+	if done[key] {
 		return nil
 	}
-	if c.resolving[d.Name] {
+	if c.resolving[key] {
 		return c.errAt(d.NamePos, "interface %q extends itself", d.Name)
 	}
-	c.resolving[d.Name] = true
-	defer delete(c.resolving, d.Name)
+	c.resolving[key] = true
+	defer delete(c.resolving, key)
 	inherited, err := c.baseMembers(d.Name, d.Extends)
 	if err != nil {
 		return err
@@ -285,7 +286,7 @@ func (c *checker) resolveInterface(d *InterfaceDecl, done map[string]bool) error
 		return err
 	}
 	c.named[d.Name].obj().members = ms
-	done[d.Name] = true
+	done[key] = true
 	return nil
 }
 
@@ -367,7 +368,7 @@ func (c *checker) literalFieldType(m *ClassMember) (Type, error) {
 		}
 	}
 	return TypeInvalid, c.errAt(m.NamePos,
-		"field %q needs a type annotation; only a literal or 'new C(...)' initializer gives its type", m.Name)
+		"field %q needs a type annotation; only a literal or a non-generic 'new C(...)' initializer gives its type", m.Name)
 }
 
 func (c *checker) memberType(m *ClassMember) (Type, error) {

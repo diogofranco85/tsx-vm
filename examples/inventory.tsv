@@ -1,0 +1,163 @@
+// An inventory and order system: inheritance, interfaces, Map/Set, enums,
+// JSON with validation, and nullable narrowing.
+
+enum Category { Tool = "tool", Food = "food", Toy = "toy" }
+
+interface Priced {
+  price: number
+}
+
+interface ItemData {
+  sku: string
+  name: string
+  price: number
+  stock: number
+  category: Category
+}
+
+class StockError extends Error {
+  constructor(public sku: string, message: string) {
+    super(message)
+    this.name = "StockError"
+  }
+}
+
+abstract class Item implements Priced {
+  constructor(public readonly sku: string, public readonly name: string, public price: number, public stock: number) {}
+
+  abstract taxRate(): number
+
+  // final: no subclass may change how a total is computed.
+  final total(qty: number): number {
+    return qty * this.price * (1 + this.taxRate())
+  }
+
+  label(): string {
+    return `${this.name} (${this.sku})`
+  }
+}
+
+class Tool extends Item {
+  override taxRate(): number {
+    return 0.25
+  }
+}
+
+class Food extends Item {
+  override taxRate(): number {
+    return 0.05
+  }
+  override label(): string {
+    return "fresh " + super.label()
+  }
+}
+
+class Toy extends Item {
+  override taxRate(): number {
+    return 0.1
+  }
+}
+
+function build(d: ItemData): Item {
+  switch (d.category) {
+    case Category.Tool:
+      return new Tool(d.sku, d.name, d.price, d.stock)
+    case Category.Food:
+      return new Food(d.sku, d.name, d.price, d.stock)
+    case Category.Toy:
+      return new Toy(d.sku, d.name, d.price, d.stock)
+  }
+}
+
+class Inventory {
+  private items: Map<string, Item> = new Map<string, Item>()
+  private categories: Set<string> = new Set<string>()
+
+  load(json: string): number {
+    const data = JSON.parse<ItemData[]>(json)
+    for (const d of data) {
+      this.items.set(d.sku, build(d))
+      this.categories.add(d.category)
+    }
+    return data.length
+  }
+
+  find(sku: string): Item | null {
+    return this.items.get(sku)
+  }
+
+  take(sku: string, qty: number): Item {
+    const item = this.find(sku)
+    if (item === null) {
+      throw new StockError(sku, `unknown item ${sku}`)
+    }
+    if (item.stock < qty) {
+      throw new StockError(sku, `only ${item.stock} of ${item.name} left, wanted ${qty}`)
+    }
+    item.stock -= qty
+    return item
+  }
+
+  categoryNames(): string[] {
+    return this.categories.values().sort()
+  }
+}
+
+interface OrderLine { sku: string; qty: number }
+
+function placeOrder(inv: Inventory, lines: OrderLine[]): number {
+  let total = 0
+  for (const line of lines) {
+    total += inv.take(line.sku, line.qty).total(line.qty)
+  }
+  return total
+}
+
+const inv = new Inventory()
+const count = inv.load(`[
+  {"sku": "H1", "name": "hammer", "price": 12.5, "stock": 4, "category": "tool"},
+  {"sku": "A1", "name": "apple", "price": 0.5, "stock": 100, "category": "food"},
+  {"sku": "T1", "name": "robot", "price": 30, "stock": 2, "category": "toy"}
+]`)
+console.log("loaded", count, inv.categoryNames())
+
+const orders: OrderLine[][] = [
+  [{ sku: "H1", qty: 2 }, { sku: "A1", qty: 10 }],
+  [{ sku: "T1", qty: 3 }],
+  [{ sku: "Z9", qty: 1 }],
+  [{ sku: "H1", qty: 2 }, { sku: "T1", qty: 2 }]
+]
+let n = 1
+for (const order of orders) {
+  try {
+    console.log(`order ${n}: ${placeOrder(inv, order).toFixed(2)}`)
+  } catch (e) {
+    if (e instanceof StockError) {
+      console.log(`order ${n} failed on ${e.sku}: ${e.message}`)
+    } else {
+      throw e
+    }
+  }
+  n++
+}
+
+for (const sku of ["H1", "A1", "T1", "Z9"]) {
+  const item = inv.find(sku)
+  console.log(item === null ? `${sku}: missing` : `${item.label()}: ${item.stock} left`)
+}
+
+// Round trip through JSON, then a document that fails validation.
+const robot = inv.find("T1")
+if (robot !== null) {
+  console.log(JSON.stringify({ sku: robot.sku, name: robot.name, price: robot.price, stock: robot.stock, category: Category.Toy }))
+}
+for (const bad of [
+  `[{"sku": "X", "name": "x", "price": "free", "stock": 1, "category": "toy"}]`,
+  `[{"sku": "X", "name": "x", "price": 1, "category": "toy"}]`
+]) {
+  try {
+    inv.load(bad)
+  } catch (e) {
+    console.log(e.name + ": " + e.message)
+  }
+}

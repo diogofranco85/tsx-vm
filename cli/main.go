@@ -20,6 +20,7 @@ usage:
       --allow-read[=paths]  --allow-write[=paths]  --allow-env[=names]  --allow-all
                                    grant fs and process.env access (denied by default)
       --gc-stats  --max-memory <bytes>
+      --virtual-clock               timers fire in due order without real waiting
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
@@ -96,6 +97,10 @@ func cmdRun(args []string) error {
 			host.Perms = vm.AllowAll()
 		case "--gc-stats":
 			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
+		case "--virtual-clock":
+			// Timers jump to their due time instead of sleeping, so a program
+			// whose output depends on timer order is exact and instant.
+			opts.Clock = vm.NewVirtualClock()
 		case "--max-memory":
 			if i+1 >= len(args) {
 				return fmt.Errorf("--max-memory needs a number of bytes")

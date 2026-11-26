@@ -783,3 +783,85 @@ func TestDeadlockExitsOne(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }
+
+// Stage 14: the larger examples, with exact output.
+
+func TestRunInterpreterExample(t *testing.T) {
+	want := `1 + 2 * 3  =>  7
+(1 + 2) * 3  =>  9
+let x = 10 % 4  =>  ok
+fn sq(n) = n * n  =>  ok
+fn hyp(a, b) = sq(a) + sq(b)  =>  ok
+hyp(3, 4) - x  =>  23
+-sq(3) / 4  =>  -2.25
+fn loop(n) = loop(n + 1)  =>  ok
+loop(0)  =>  error at col 14: call stack too deep
+10 / (x - 2)  =>  error at col 4: division by zero
+y + 1  =>  error at col 1: undefined variable 'y'
+sq(1, 2)  =>  error at col 1: sq expects 1 argument(s), got 2
+3 $ 4  =>  error at col 3: unexpected character '$'
+let = 5  =>  error at col 5: expected a name
+(1 + 2  =>  error at col 7: expected ')'
+`
+	if got := runOK(t, "run", "examples/interpreter/main.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunInventoryExample(t *testing.T) {
+	want := `loaded 3 [ 'food', 'tool', 'toy' ]
+order 1: 36.50
+order 2 failed on T1: only 2 of robot left, wanted 3
+order 3 failed on Z9: unknown item Z9
+order 4: 97.25
+hammer (H1): 0 left
+fresh apple (A1): 90 left
+robot (T1): 0 left
+Z9: missing
+{"sku":"T1","name":"robot","price":30,"stock":0,"category":"toy"}
+TypeError: $[0].price: expected number, found string
+TypeError: $[0].stock: missing field
+`
+	if got := runOK(t, "run", "examples/inventory.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunJobsExample(t *testing.T) {
+	want := `batch 1: limit 2, 2 retries
+  job 1 attempt 1 starts
+  job 2 attempt 1 starts
+  job 2 flaked, retrying
+  job 2 attempt 2 starts
+  job 2 flaked, retrying
+  job 3 attempt 1 starts
+  job 2 attempt 3 starts
+  job 4 attempt 1 starts
+  job 5 attempt 1 starts
+  job 4 flaked, retrying
+  job 4 attempt 2 starts
+  job 5 flaked, retrying
+  job 4 flaked, retrying
+  job 5 attempt 2 starts
+  job 4 attempt 3 starts
+job 1 done after 1 attempt(s)
+job 3 done after 1 attempt(s)
+job 2 done after 3 attempt(s)
+Error: job 4 flaked
+job 5 done after 2 attempt(s)
+batch 2: cancelled after 25ms
+  job 10 attempt 1 starts
+  job 11 attempt 1 starts
+job 10 done after 1 attempt(s)
+job 11 done after 1 attempt(s)
+Cancelled: job 12 cancelled
+Cancelled: job 13 cancelled
+race and timeout
+fast
+timed out after 20ms
+`
+	// The output is the order of the timers, so it runs on the virtual clock.
+	if got := runOK(t, "run", "--virtual-clock", "examples/jobs.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

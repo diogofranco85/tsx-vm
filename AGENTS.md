@@ -16,7 +16,7 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
 /stdlib     declarações (.d.tsv) dos nativos + código escrito na própria linguagem
 /spec       gramática (EBNF), sistema de tipos, bytecode, modelo de concorrência
 /examples   programas .tsv de exemplo
-/tests      unitários e e2e
+(testes ficam junto de cada pacote)
 /cli        comandos: build, run, disasm, fmt
 ```
  
@@ -62,8 +62,8 @@ esgota a memória e derruba a sessão.
 - Nativos (I/O, fs, rede, math, hashing, operações básicas) ficam no host, registrados por `CALL_NATIVE id`, com assinaturas em `.d.tsv`.
 - O que puder ser escrito **na própria linguagem** (`map`, `filter`, `Set` sobre `Map`, `JSON`...) deve ser, para estressar o compilador.
 ## Convenções de código
-- TypeScript strict. **Sem `any`** no código do projeto. Prefira unions discriminadas para tokens, AST e instruções.
-- Funções pequenas e tipadas. Sem dependências pesadas; `vitest` para testes.
+- Go idiomático (`gofmt`, `go vet`). **Sem `any`/`interface{}` solto** no código do projeto. Prefira unions discriminadas para tokens, AST e instruções.
+- Funções pequenas e tipadas. Sem dependências pesadas; testes com o pacote `testing` do Go.
 - Mensagens de erro (sintaxe, tipo, runtime) **sempre com arquivo, linha e coluna**. Erros de runtime incluem stack trace por fiber, usando a tabela de linhas.
 - Não deixe código morto, TODOs soltos ou `console.log` de debug commitados.
 ## Testes
@@ -93,7 +93,7 @@ esgota a memória e derruba a sessão.
 12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop. *(concluída: `vm/fiber.go`, `vm/promise.go`, `stdlib/promise.tsv`)*
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos. *(concluída: `compiler/module.go`, `stdlib/modules/*.tsv`, permissões em `vm/host.go`, bytecode v5)*
 11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
-14. Exemplos maiores e revisão final da spec.
+14. Exemplos maiores e revisão final da spec. *(feito: `examples/interpreter/`, `inventory.tsv`, `jobs.tsv`)*
 15. `override` obrigatório e regras de herança. *(feito)*
 16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`.
 17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go).
@@ -111,7 +111,7 @@ esgota a memória e derruba a sessão.
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
 ## Módulos e permissões
-- `import`/`export` ES, caminhos relativos com `.tsv` obrigatório; ciclos são erro; `export internal` só é importável no mesmo diretório. O programa vira **um** `.tsvc` (`spec/types.md` §14).
+- `import`/`export` ES, caminhos relativos com `.tsv` obrigatório; ciclos são erro; `export internal` só é importável no mesmo diretório. O programa vira **um** `.tsvc` (`spec/types.md` §13).
 - `fs`, `process.env` e escrita exigem `--allow-read`, `--allow-write`, `--allow-env` (com escopo opcional) ou `--allow-all`. **Todo** native de E/S passa por `Host.CheckPath`/`Host.CheckEnv` em `vm/host.go`; não crie outro caminho de acesso à máquina.
 - Módulos da stdlib vivem em `stdlib/modules/*.tsv` e declaram seus natives com `native "Chave" function f(...): T;`.
 

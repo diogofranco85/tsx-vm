@@ -430,11 +430,14 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 }
 
 func (c *checker) resolveAlias(a *AliasDecl) (Type, error) {
-	if c.resolving[a.Name] {
+	key := "type " + declKey(a.Pos, a.Name)
+	if c.resolving[key] {
 		return TypeInvalid, c.errAt(a.NamePos, "type %q refers to itself", a.Name)
 	}
-	c.resolving[a.Name] = true
-	defer delete(c.resolving, a.Name)
+	c.resolving[key] = true
+	defer delete(c.resolving, key)
+	// The alias means what its own module's names say, not the importer's.
+	defer c.inDecl(a.Pos)()
 	return c.resolve(a.Type)
 }
 

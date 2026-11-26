@@ -108,3 +108,33 @@ func TestNativeDeclarationsAreForTheLibraryOnly(t *testing.T) {
 		t.Fatal("a user file must not declare natives")
 	}
 }
+
+// An exported alias is resolved with its own module's names, so it may use
+// interfaces its module does not export.
+func TestExportedAliasUsesItsModulesPrivateTypes(t *testing.T) {
+	err := link(t, map[string]string{
+		"m.tsv": "import { U } from \"./a.tsv\"\nconst u: U = { kind: \"a\" }\nconsole.log(u.kind)\n",
+		"a.tsv": "interface A { kind: \"a\" }\ninterface B { kind: \"b\" }\nexport type U = A | B\n",
+	}, "m.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Two modules may each declare an interface or alias of the same name.
+func TestSameNamedPrivateTypesDoNotCollide(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"interface": {
+			"m.tsv": "import { z } from \"./h.tsv\"\ninterface A { kind: string }\nconst w: A = { kind: \"x\" }\nconsole.log(w.kind, z)\n",
+			"h.tsv": "interface A { other: number }\nexport const z = 1\n",
+		},
+		"alias": {
+			"m.tsv": "import * as d from \"./d.tsv\"\ntype U = d.U\nconst u: U = null\nconsole.log(u)\n",
+			"d.tsv": "export type U = number | null\n",
+		},
+	} {
+		if err := link(t, files, "m.tsv"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

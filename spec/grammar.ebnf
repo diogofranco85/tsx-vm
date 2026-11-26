@@ -10,9 +10,10 @@
    non-nesting) are skipped. Semicolons are optional: see "Semicolon
    insertion" at the end of this file.
 
-   Sections marked [stage N] are not accepted by the parser until that stage
-   of the roadmap lands. The grammar is written whole so the shape of the
-   language is fixed up front and later stages only remove restrictions.
+   Productions marked "not supported yet" are part of the grammar but the
+   parser refuses them, most with a dedicated diagnostic (labels, `&` types and
+   a trailing comma in an array literal only fail with a generic syntax
+   error); a later stage removes the restriction.
 *)
 
 (* ======================================================================
@@ -40,8 +41,8 @@ lexicalDecl        = ( "let" | "const" ) bindingList ";" ;
 bindingList        = binding { "," binding } ;
 binding            = bindingTarget [ ":" type ] [ "=" expression ] ;
 bindingTarget      = identifier
-                   | arrayPattern           (* [stage 9] *)
-                   | objectPattern ;        (* [stage 9] *)
+                   | arrayPattern           (* not supported yet *)
+                   | objectPattern ;        (* not supported yet *)
 
 (* A `const` binding and a `let` without a type annotation both require an
    initializer: there is no `undefined` to fall back on. *)
@@ -95,7 +96,7 @@ accessorDef        = ( "get" propertyName "(" ")" ":" type block )
    virtual and cannot be abstract (spec/types.md section 6). *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;
 
-(* Modules (stage 13). A path is relative ("./x.tsv", "../y.tsv", ".tsv"
+(* Modules. A path is relative ("./x.tsv", "../y.tsv", ".tsv"
    mandatory) or the name of a standard module, with or without "node:". *)
 importDecl         = "import" [ "type" ] ( importClause "from" stringLiteral | stringLiteral ) ";" ;
 importClause       = namedImports | identifier [ "," ( namedImports | namespaceImport ) ] | namespaceImport ;
@@ -143,9 +144,9 @@ forStmt            = "for" "(" [ forInit ] ";" [ expression ] ";" [ expression ]
 forInit            = ( "let" | "const" ) bindingList | expression ;
 forOfStmt          = "for" "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
 (* for-of iterates an array by index, re-reading .length each iteration;
-   "of" is contextual. Destructuring targets: [stage 9]. *)
+   "of" is contextual. Destructuring targets: not supported yet. *)
 
-continueStmt       = "continue" [ identifier ] ";" ;   (* labels: [stage 9] *)
+continueStmt       = "continue" [ identifier ] ";" ;   (* labels: not supported yet *)
 breakStmt          = "break" [ identifier ] ";" ;
 returnStmt         = "return" [ expression ] ";" ;
 throwStmt          = "throw" expression ";" ;
@@ -233,7 +234,7 @@ exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associat
    is evaluated once: in "a[f()] += 1" the array and f() are computed a
    single time. *)
 
-unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr   (* await: stage 12 *)
+unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr
                    | ( "++" | "--" ) unaryExpr
                    | postfixExpr ;
 
@@ -257,7 +258,7 @@ postfixOp          = "." identifier
    chain is null. "?." needs a nullable left side. *)
 
 arguments          = argument { "," argument } ;
-argument           = expression | "..." expression ;           (* spread: [stage 9] *)
+argument           = expression | "..." expression ;           (* spread: not supported yet *)
 typeArgs           = "<" type { "," type } ">" ;
 
 primaryExpr        = literal
@@ -277,7 +278,7 @@ functionExpr       = [ "async" ] "function" [ identifier ] "(" [ arrowParamList 
    is hoisted to the start of that block. A function expression keeps the
    mandatory return type; its parameters may take their types from the
    context, like an arrow's. *)
-arrayLiteral       = "[" [ expression { "," expression } ] "]" ;   (* spread, trailing ",": [stage 9] *)
+arrayLiteral       = "[" [ expression { "," expression } ] "]" ;   (* spread, trailing ",": not supported yet *)
 objectLiteral      = "{" [ objectEntry { "," objectEntry } [ "," ] ] "}" ;
 objectEntry        = propertyName ":" expression
                    | identifier                                (* shorthand *)
@@ -301,7 +302,7 @@ propertyName       = identifier | stringLiteral | numberLiteral ;
 
 type               = unionType ;
 unionType          = intersectionType { "|" intersectionType } ;
-intersectionType   = postfixType { "&" postfixType } ;          (* [stage 9] *)
+intersectionType   = postfixType { "&" postfixType } ;          (* not supported yet *)
 postfixType        = primaryType { "[" "]" } ;                  (* T[] *)
 primaryType        = "Array" "<" type ">"                       (* same as T[] *)
                    | typeRef

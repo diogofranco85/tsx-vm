@@ -11,7 +11,7 @@ import (
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
-// Modules and linking (stage 13); see spec/types.md section 14.
+// Modules and linking (stage 13); see spec/types.md section 13.
 //
 // A program is the entry file plus every file it imports, parsed once each
 // and ordered by a post-order depth-first walk of the imports, so a module's

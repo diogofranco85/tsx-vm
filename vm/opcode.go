@@ -11,7 +11,7 @@ import "fmt"
 // Opcode is the byte identifying an instruction.
 type Opcode byte
 
-// Bytecode v4 opcodes. See spec/bytecode.md for stack effects and traps.
+// Bytecode v5 opcodes. See spec/bytecode.md for stack effects and traps.
 const (
 	// Stack and constants, 0x00-0x0F.
 	OpHalt      Opcode = 0x00

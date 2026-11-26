@@ -139,6 +139,10 @@ Uma rejeitada aparece como `Promise { <rejected> Error: x }`.
 tipado: `Timeout`, uma classe, e os `clear*` aceitam `Timeout | null`. O callback roda numa
 fibra, depois de todas as microtarefas, na ordem do prazo.
 
+`tsv run` usa o relógio real. Com `tsv run --virtual-clock`, cada timer dispara no seu instante
+sem espera real: um programa que dorme 10 segundos termina na hora, e a ordem dos timers não
+depende da carga da máquina. É o que os testes usam.
+
 ## Deadlock
 
 Se a fibra principal espera algo que nada mais pode acordar, o programa não trava: a VM

@@ -4,7 +4,7 @@
 //
 // JsonValue is what JSON.parse returns without a type argument. TSX-VM has
 // no index signatures, so an array is a JsonArray and an object a JsonObject
-// (spec/types.md, section 14) instead of JsonValue[] and a keyed object.
+// (spec/types.md, section 13) instead of JsonValue[] and a keyed object.
 
 native "Json.parse" function jsonParse(text: string, schema: string): JsonValue;
 native "Json.any" function jsonAny(text: string): JsonValue;

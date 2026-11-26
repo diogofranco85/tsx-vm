@@ -1,0 +1,38 @@
+// A calculator language: `let x = 2 * 3`, `fn sq(n) = n * n`, `sq(x) + 1`.
+// Run it with `tsv run examples/interpreter/main.tsv`.
+import { tokenize, LangError } from "./lexer.tsv"
+import { Parser } from "./parser.tsv"
+import { Interpreter } from "./eval.tsv"
+
+const program = [
+  "1 + 2 * 3",
+  "(1 + 2) * 3",
+  "let x = 10 % 4",
+  "fn sq(n) = n * n",
+  "fn hyp(a, b) = sq(a) + sq(b)",
+  "hyp(3, 4) - x",
+  "-sq(3) / 4",
+  "fn loop(n) = loop(n + 1)",
+  "loop(0)",
+  "10 / (x - 2)",
+  "y + 1",
+  "sq(1, 2)",
+  "3 $ 4",
+  "let = 5",
+  "(1 + 2"
+]
+
+const interp = new Interpreter()
+for (const line of program) {
+  try {
+    const stmt = new Parser(tokenize(line)).parseStatement()
+    const result = interp.run(stmt)
+    console.log(`${line}  =>  ${result === null ? "ok" : String(result)}`)
+  } catch (e) {
+    if (e instanceof LangError) {
+      console.log(`${line}  =>  error at col ${e.col}: ${e.message}`)
+    } else {
+      throw e
+    }
+  }
+}

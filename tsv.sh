@@ -96,7 +96,11 @@ cmd_examples() {
   for f in examples/*.tsv; do
     [ "$f" = examples/error.tsv ] && continue # deliberately invalid sample
     hr "run $f"
-    tsv run "$f"
+    if [ "$f" = examples/jobs.tsv ]; then
+      tsv run --virtual-clock "$f" # its output is the order of its timers
+    else
+      tsv run "$f"
+    fi
   done
   # A directory with a main.tsv is a multi-file program; main.tsv is its entry.
   for f in examples/*/main.tsv; do

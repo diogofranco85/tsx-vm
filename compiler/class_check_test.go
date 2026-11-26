@@ -150,7 +150,7 @@ func TestObjectsAndClassesReject(t *testing.T) {
 		{`interface I { x: number } class C implements I {}`, `a.tsv:1:46: class "C" does not implement "I": property 'x' is missing`},
 		{`class A { x = 1 } class B extends A { x = 2 }`, `a.tsv:1:39: field "x" is already declared in base class "A"`},
 		{`class A { x = 1; x = 2 }`, `a.tsv:1:18: member "x" is already declared at line 1`},
-		{`class A { x = foo() }`, `a.tsv:1:11: field "x" needs a type annotation; only a literal or 'new C(...)' initializer gives its type`},
+		{`class A { x = foo() }`, `a.tsv:1:11: field "x" needs a type annotation; only a literal or a non-generic 'new C(...)' initializer gives its type`},
 		{`class A extends A {}`, `a.tsv:1:7: class "A" extends itself`},
 		{`interface I extends I {}`, `a.tsv:1:11: interface "I" extends itself`},
 		{`class A {} class A {}`, `a.tsv:1:18: type "A" is already declared at line 1`},

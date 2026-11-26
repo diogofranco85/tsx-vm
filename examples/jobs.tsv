@@ -1,0 +1,139 @@
+// An async job queue with a concurrency limit, retries, cancellation and a timeout.
+// Its output depends only on the order of the timers. Run it with
+// `tsv run --virtual-clock` so timers fire in due order without real waiting.
+
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    setTimeout(() => resolve(), ms)
+  })
+}
+
+class Cancelled extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "Cancelled"
+  }
+}
+
+class Token {
+  cancelled: boolean = false
+  cancel(): void {
+    this.cancelled = true
+  }
+}
+
+interface Job {
+  id: number
+  duration: number
+  failures: number
+}
+
+class Queue {
+  private pending: Job[] = []
+  private attempts: Map<number, number> = new Map<number, number>()
+  results: string[] = []
+
+  constructor(private limit: number, private token: Token) {}
+
+  add(job: Job): void {
+    this.pending.push(job)
+  }
+
+  private async attempt(job: Job): Promise<string> {
+    const n = (this.attempts.get(job.id) ?? 0) + 1
+    this.attempts.set(job.id, n)
+    console.log(`  job ${job.id} attempt ${n} starts`)
+    await sleep(job.duration)
+    if (n <= job.failures) {
+      throw new Error(`job ${job.id} flaked`)
+    }
+    return `job ${job.id} done after ${n} attempt(s)`
+  }
+
+  private async runJob(job: Job, retries: number): Promise<string> {
+    for (let i = 0; i <= retries; i++) {
+      if (this.token.cancelled) {
+        throw new Cancelled(`job ${job.id} cancelled`)
+      }
+      try {
+        return await this.attempt(job)
+      } catch (e) {
+        if (e instanceof Cancelled || i === retries) {
+          throw e
+        }
+        console.log(`  ${e.message}, retrying`)
+        await sleep(5)
+      }
+    }
+    throw new Error("unreachable")
+  }
+
+  // A worker pulls jobs until the queue is empty; `limit` workers run at once.
+  private async worker(retries: number): Promise<void> {
+    while (true) {
+      const job = this.pending.shift()
+      if (job === null) {
+        return
+      }
+      try {
+        this.results.push(await this.runJob(job, retries))
+      } catch (e) {
+        this.results.push(`${e.name}: ${e.message}`)
+      }
+    }
+  }
+
+  async drain(retries: number): Promise<void> {
+    const workers: Promise<void>[] = []
+    for (let i = 0; i < this.limit; i++) {
+      workers.push(this.worker(retries))
+    }
+    await Promise.all(workers)
+  }
+}
+
+async function main(): Promise<void> {
+  console.log("batch 1: limit 2, 2 retries")
+  const q = new Queue(2, new Token())
+  q.add({ id: 1, duration: 30, failures: 0 })
+  q.add({ id: 2, duration: 10, failures: 2 })
+  q.add({ id: 3, duration: 10, failures: 0 })
+  q.add({ id: 4, duration: 10, failures: 5 })
+  q.add({ id: 5, duration: 23, failures: 1 })
+  await q.drain(2)
+  for (const r of q.results) {
+    console.log(r)
+  }
+
+  console.log("batch 2: cancelled after 25ms")
+  const token = new Token()
+  const q2 = new Queue(1, token)
+  for (let id = 10; id < 14; id++) {
+    q2.add({ id: id, duration: 20, failures: 0 })
+  }
+  setTimeout(() => token.cancel(), 25)
+  await q2.drain(0)
+  for (const r of q2.results) {
+    console.log(r)
+  }
+
+  console.log("race and timeout")
+  const winner = await Promise.race([
+    sleep(40).then(() => "slow"),
+    sleep(15).then(() => "fast")
+  ])
+  console.log(winner)
+  try {
+    await Promise.race([
+      sleep(50),
+      new Promise<void>((resolve, reject) => {
+        setTimeout(() => reject(new Error("timed out after 20ms")), 20)
+      })
+    ])
+  } catch (e) {
+    console.log(e.message)
+  }
+}
+
+main()

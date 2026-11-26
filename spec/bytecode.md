@@ -307,7 +307,7 @@ committed and the heap stays over the limit, so a later allocation traps again
 its last value alive until reused or the frame returns, even after its block
 scope ended.
 
-Stage 11 changes no opcode and no file format: the version stays 3.
+Stage 11 changed no opcode and no file format (the version was then 3).
 
 String length and indices count **UTF-16 code units**, as in JavaScript,
 although strings are stored as UTF-8: `"😀".length` is 2. An ASCII string
@@ -402,9 +402,12 @@ ordering beyond `LT_STR` is synthesized the same way.
 All comparisons take `a b` → `bool`. `LT_STR` orders by **UTF-16 code units**,
 like JavaScript, which differs from UTF-8 byte order where a character above
 U+FFFF meets one from U+E000 to U+FFFF. `EQ_REF`/`NE_REF` compare pointer
-identity (arrays, later objects); `null` equals `null`.
+identity (arrays and objects); `null` equals `null`.
 
 ### Logic and bitwise (0x70–0x7F)
+
+The bitwise opcodes are reserved: the VM runs them, but the compiler never
+emits them yet, because the language has no `&`, `|`, `~` or shift operators.
 
 | Opcode     | Byte | Stack            | Notes |
 |------------|------|------------------|-------|
@@ -577,14 +580,13 @@ dropping each frame that has no match. In the frame that matches it empties
 that frame's operand stack, pushes the error and continues at `handlerPC`.
 This is a loop over the frame stack, never a host-level recursion, and the
 interpreter loop resumes from the same place it left. With no handler
-anywhere the program ends (once fibers land, the fiber rejects: see
-`spec/concurrency.md`). A throw inside a compiler-generated callback helper
+anywhere the program ends (the fiber rejects: see `spec/concurrency.md`). A throw inside a compiler-generated callback helper
 (`<Array.map:...>`, an instance of `stdlib/array.tsv`) unwinds through the helper's frame like any other.
 Natives never call back into the interpreter, so a native error is simply
 a trap at its `CALL_NATIVE`.
 
 **`stack`.** An Error's `stack` is filled at its first `THROW`, not at
-construction: `Name: message`, then one `    at f (line n)` line per frame,
+construction: `Name: message`, then one `    at f (file:line)` line per frame,
 innermost first (a compiler-generated helper has no line). A rethrow keeps
 it, so the stack names where the error was first thrown, which is also what
 JavaScript shows. The VM finds `message`, `name` and `stack` by field name
@@ -676,6 +678,8 @@ and the trap ends it as before.
 | abstract slot, wrong closure arity, missing view members | (as worded) | `TypeError` | `x is not a function` |
 | reading a global or captured variable before its declaration runs | `cannot access "x" before its declaration runs` | `ReferenceError` | same (TDZ) |
 | native error | `<native>: <detail>` | per native: `RangeError` for `String.repeat`, `String.padStart`/`padEnd` lengths, `toFixed` digits; `TypeError` for `reduce` of an empty array; `SyntaxError` for `BigInt("x")`; `Error` otherwise | same as JS |
+| `fs` native error | the OS error, e.g. `ENOENT: no such file or directory, open 'x'` (no native prefix) | `FsError` | `Error` with `code` |
+| a denied `fs` or `env` access | e.g. `env access to "HOME" denied; run with --allow-env=HOME` | `PermissionDenied` | none |
 | anything else | | `Error` | |
 
 **Uncaught.** With no handler the program stops with exit code 1. A user
@@ -683,8 +687,8 @@ throw prints like Node, `Uncaught ` and the Error's stack:
 
 ```
 Uncaught MyError: bad
-    at f (line 5)
-    at <module> (line 8)
+    at f (main.tsv:5)
+    at <module> (main.tsv:8)
 ```
 
 A trap keeps its own format, even when a `finally` ran and rethrew it on
@@ -692,7 +696,7 @@ the way out, so existing output stays unchanged:
 
 ```
 runtime error: index 3 is out of range for an array of length 3
-	at <module> (line 2)
+	at <module> (main.tsv:2)
 ```
 
 An uncaught error in an async frame rejects its Promise and stays in that
@@ -718,8 +722,8 @@ Before any code runs, the loader checks:
 - `paramCount <= localCount` and `len(localNames) <= localCount`;
 - every bigint constant is well formed;
 - every array `repr` byte is `0` or `1`;
-- every opcode belongs to a roadmap stage this VM implements: stage 12, all
-  of it; an `AWAIT` mode is `0` or `1`;
+- every opcode belongs to a stage this VM implements (all of them, up to
+  the latest); an `AWAIT` mode is `0` or `1`;
 - every jump table has strictly increasing keys, string constants for
   `SWITCH_STR`, and every `TYPEOF_IS` kind is `0` to `5`;
 - every type entry has a known kind; its fields use slots `0..n-1` exactly
@@ -744,7 +748,10 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v3  entry=<module>  globals=1
+TSX-VM bytecode v5  entry=<module>  globals=1
+
+files:
+  %1   fib.tsv
 
 constants:
   #0  number 10
@@ -755,7 +762,7 @@ types:
   @2   class Circle extends Shape  fields=[name:0 ptr r:1 value]  methods=[area:0 Circle.area describe:1 Shape.describe]  vtable=2
   @3   interface Point  fields=[x:0 value y:1 value]  vtable=0
 
-function fib/1  locals=1 maxStack=3
+function fib/1  locals=1 maxStack=3 file=fib.tsv
   0000  line 2   LOAD_LOCAL    0          ; param n
   0003  line 2   PUSH_CONST    #0         ; number 2
   0008  line 2   LT_NUM
@@ -827,12 +834,12 @@ Version 4 (stage 12) adds fibers, promises and async functions:
   rejected;
 - `AWAIT` takes a `u8` mode immediate (0 value, 1 settle);
 - `AWAIT`, `SPAWN`, `PROMISE_NEW`, `PROMISE_RESOLVE`, `PROMISE_REJECT` and
-  `YIELD` are executable; stage 12 is the last implemented stage;
+  `YIELD` are executable;
 - a promise is a heap value the collector traces; the roots now include every
   fiber's stacks and frames, the microtask queue, the timers and the pending
   host operations;
 - stack traces gain `async` frames: the fibers waiting for the one that threw
-  follow it, as `at async f (line n)`;
+  follow it, as `at async f (file:line)`;
 - the VM gains an injectable clock (`vm.Clock`) and `tsv run` uses the real one.
 
 ## Changes from version 2
