@@ -343,9 +343,9 @@ func (m *Machine) popArr() *Array   { return asArr(m.pop()) }
 // immediate widths, jump targets and every index, so the body decodes without
 // bounds checks.
 func (m *Machine) exec() error {
+	f := &m.calls[len(m.calls)-1]
+	code := f.fn.Code
 	for {
-		f := &m.calls[len(m.calls)-1]
-		code := f.fn.Code
 
 		if f.pc >= len(code) {
 			return m.trap("execution ran past the end of function %q", f.fn.Name)
@@ -832,6 +832,13 @@ func (m *Machine) exec() error {
 			if err := m.call(m.prog.Functions[idx], argc); err != nil {
 				return err
 			}
+			// f and code are reloaded only after the opcodes that change
+			// m.calls: CALL, CALL_CLOSURE, INVOKE_VIRTUAL, INVOKE_INTERFACE
+			// (call appends, which may also move the slice), RET, RET_VAL
+			// (ret shrinks) and AWAIT (suspend's split shrinks). unwind,
+			// enter and leave also change it, but run outside exec.
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 
 		case OpMakeClosure:
 			target := m.prog.Functions[u32At(code, f.pc)]
@@ -846,6 +853,8 @@ func (m *Machine) exec() error {
 			if err := m.callClosure(argc); err != nil {
 				return err
 			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 
 		// --- objects ---
 		case OpNew:
@@ -909,6 +918,8 @@ func (m *Machine) exec() error {
 			if err := m.invoke(o.Shape.VTable[slot], argc); err != nil {
 				return err
 			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 		case OpInvokeInterface:
 			typ, slot, argc := u32At(code, f.pc), u16At(code, f.pc+4), int(code[f.pc+6])
 			f.pc += 7
@@ -931,6 +942,8 @@ func (m *Machine) exec() error {
 			if err != nil {
 				return err
 			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 		case OpTypeofIs:
 			k := TypeofKind(code[f.pc])
 			f.pc++
@@ -975,11 +988,15 @@ func (m *Machine) exec() error {
 			if done := m.ret(Null, false); done {
 				return nil
 			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 		case OpRetVal:
 			v := m.pop()
 			if done := m.ret(v, true); done {
 				return nil
 			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 
 		// --- concurrency ---
 		case OpAwait:
@@ -993,6 +1010,8 @@ func (m *Machine) exec() error {
 			if err := m.suspend(p, mode); err != nil {
 				return err
 			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 		case OpSpawn:
 			argc := int(code[f.pc])
 			f.pc++
