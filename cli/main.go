@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 
@@ -168,7 +169,20 @@ func cmdRun(args []string) error {
 		host.EnvDefaults = defaults
 	}
 	opts.Host = host
+	// TSV_CPUPROFILE=<file> writes a CPU profile for `go tool pprof`. It is
+	// stopped right after the run so os.Exit below cannot lose it.
+	if prof := os.Getenv("TSV_CPUPROFILE"); prof != "" {
+		f, err := os.Create(prof)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			return err
+		}
+	}
 	err = vm.RunWith(p, os.Stdout, os.Stderr, opts)
+	pprof.StopCPUProfile() // no-op when no profile is running
 	var exit *vm.ExitError
 	if errors.As(err, &exit) {
 		os.Exit(exit.Code)

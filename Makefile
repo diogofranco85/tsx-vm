@@ -6,7 +6,7 @@ export GOTOOLCHAIN = local
 
 BIN = bin/tsv
 
-.PHONY: build install test vet fmt check examples bench docs clean
+.PHONY: build install test vet fmt check examples bench pgo docs clean
 
 # build produces one static binary holding both the compiler and the VM.
 build:
@@ -56,10 +56,21 @@ bench: build
 		fi; \
 	done
 
+# pgo profiles every bench program into cli/default.pgo, which `go build`
+# picks up by itself (-pgo=auto).
+pgo: build
+	@for f in bench/*.tsv; do \
+		b=$${f%.tsv}; \
+		$(BIN) build $$f >/dev/null; \
+		TSV_CPUPROFILE=$$b.prof $(BIN) run $$b.tsvc >/dev/null; \
+	done
+	$(GO) tool pprof -proto bench/*.prof > cli/default.pgo
+	rm -f bench/*.prof
+
 # docs serves the Mintlify site in docs/ on http://localhost:3000.
 docs:
 	cd docs && npx -y mint@4.3.87 dev
 
 clean:
 	rm -rf bin
-	rm -f examples/*.tsvc bench/*.tsvc bench/*.ts
+	rm -f examples/*.tsvc bench/*.tsvc bench/*.ts bench/*.prof

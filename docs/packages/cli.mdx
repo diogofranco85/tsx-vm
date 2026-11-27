@@ -25,6 +25,8 @@ tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 | `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
 | `--virtual-clock` | timers disparam na ordem certa sem esperar o tempo real; para programas cuja saída depende da ordem dos timers, e para testes |
 
+Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perfil de CPU da execução para `go tool pprof`.
+
 As permissões são **negadas por padrão** ([detalhes](/stdlib/process#permissoes)). O que vem
 depois do arquivo `.tsv` são os argumentos do programa (`process.argv`).
 

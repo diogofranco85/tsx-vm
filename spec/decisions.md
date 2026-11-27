@@ -496,3 +496,9 @@ Added by the owner after stage 16. It runs after stage 28.
   valid only during the call: a native must neither retain nor append to it
   (an async native copies what its host goroutine reads). The arguments stay
   collector roots while the native runs.
+- Profile-guided optimization is adopted: `cli/default.pgo` is versioned and
+  `go build` picks it up by itself (`-pgo=auto`); regenerate it with
+  `make pgo`, which profiles every `bench/*.tsv` through `TSV_CPUPROFILE`.
+  Measured on `fib`: median 0.34 s -> 0.18 s sequentially (about 47 %) and
+  0.20 s -> 0.15 s wall in interleaved A/B runs (about 25 %); `objects` stayed
+  within noise (0.33 s -> 0.36 s sequential, A/B medians 0.48 s / 0.43 s).
