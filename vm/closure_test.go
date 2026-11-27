@@ -116,6 +116,10 @@ func TestLoaderChecksClosures(t *testing.T) {
 			{Name: "<module>", LocalCount: 1, Code: asm(OpCall, u32b(1), byte(0), OpRet)},
 			withUp(Upvalue{FromLocal: true, Index: 0})},
 			"has upvalues and needs MAKE_CLOSURE"},
+		{"CALL with the wrong argument count", []*Function{
+			{Name: "<module>", MaxStack: 3, Code: asm(OpPushI32_0, OpPushI32_0, OpCall, u32b(1), byte(2), OpRet)},
+			{Name: "f", ParamCount: 1, LocalCount: 1, Code: asm(OpRet)}},
+			`CALL at offset 2 passes 2 argument(s) to "f", which takes 1`},
 		{"entry with upvalues", []*Function{withUp(Upvalue{FromLocal: true, Index: 0})},
 			"entry function \"g\" has upvalues"},
 		{"AWAIT with an unknown mode", []*Function{{Name: "<module>", Code: asm(OpAwait, 9, OpRet)}},

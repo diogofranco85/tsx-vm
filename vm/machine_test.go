@@ -733,19 +733,21 @@ func TestCallClosureRestoresStackDepth(t *testing.T) {
 	id := &Function{Name: "id", ParamCount: 1, LocalCount: 1, MaxStack: 1,
 		Code: asm(OpLoadLocal, u16b(0), OpRetVal)}
 	p := load(t, []Constant{num(1), num(9)}, logTable(1), module, id)
-	var out, errOut strings.Builder
-	m, err := New(p, &out, &errOut)
+	m, err := New(p, &strings.Builder{}, &strings.Builder{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The fiber's stack is gone once <module> returns, so measure the depth
+	// from inside the final console.log: only its one argument is left.
+	sp := -1
+	m.natives[0].fn = func(m *Machine, _ []Value) (Value, error) {
+		sp = m.sp
+		return Null, nil
 	}
 	if err := m.Run(); err != nil {
 		t.Fatal(err)
 	}
-	m.Flush()
-	if out.String() != "9\n" {
-		t.Errorf("got %q", out.String())
-	}
-	if len(m.stack) > 64 {
-		t.Errorf("stack grew to %d slots", len(m.stack))
+	if sp != 1 {
+		t.Errorf("sp is %d at the final console.log, want 1", sp)
 	}
 }

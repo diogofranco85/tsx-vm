@@ -766,7 +766,8 @@ Before any code runs, the loader checks:
   `SET_FIELD` a class or shape; the view opcodes an interface or shape) and
   a field, vtable or view method slot that exists;
 - every `MAKE_CLOSURE` capture is in range, the entry function has no
-  upvalues, and no `CALL` targets a function that has upvalues.
+  upvalues, and no `CALL` targets a function that has upvalues;
+- every `CALL` passes exactly the callee's `paramCount` arguments.
 
 This is why the interpreter loop performs no bounds checks of its own. Stack
 depth and type consistency are **not** verified, because the compiler is the

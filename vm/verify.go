@@ -348,6 +348,10 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 			return fmt.Errorf("CALL at offset %d targets %q, which has upvalues and needs MAKE_CLOSURE",
 				ins.PC, p.Functions[idx].Name)
 		}
+		if argc := ins.u8(4); int(argc) != int(p.Functions[idx].ParamCount) {
+			return fmt.Errorf("CALL at offset %d passes %d argument(s) to %q, which takes %d",
+				ins.PC, argc, p.Functions[idx].Name, p.Functions[idx].ParamCount)
+		}
 
 	case OpCallNative:
 		if idx := int(ins.u32(0)); idx >= len(p.Natives) {
