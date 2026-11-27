@@ -109,6 +109,7 @@ esgota a memória e derruba a sessão.
 26. Tooling (LSP, REPL) e permissões estilo Deno.
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
+29. IDs Snowflake no pacote `crypto`.
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).

@@ -153,6 +153,16 @@ Added by the owner after stage 16. It runs after stage 27.
 | `tsv:` resolution | `tsv:fs`, `tsv:crypto` and the rest must resolve to the same standard modules, since that is what `tsv fix` writes |
 | The bare name | `"fs"` keeps working and is the same module as `"tsv:fs"` |
 
+## Stage 29: Snowflake IDs in `crypto`
+
+Added by the owner after stage 16. It runs after stage 28.
+
+| Topic | Decision |
+|---|---|
+| Format | **classic Twitter layout**, 64 bits: 41 bits of milliseconds since a configurable epoch (default 2020-01-01T00:00:00Z), 10 bits of machine id (0-1023), 12 bits of sequence (4096 ids per millisecond per machine) |
+| Type | **`gen.next()` returns a `bigint`**, exact; **`gen.nextString()`** returns the decimal string, the form APIs and JSON use |
+| Clock moving backwards | **wait until it catches up**: for a small step back the generator waits, without blocking other fibers, until it is past the last timestamp; for a large one it throws a clear error. It never repeats an id |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.
