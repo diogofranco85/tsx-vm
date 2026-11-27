@@ -68,3 +68,20 @@ func TestPointerInUnionSlotIsMarked(t *testing.T) {
 		t.Error("an array held in a mixed slot was freed")
 	}
 }
+
+// TestNativeArgsAreRootsDuringCollection: a native's args alias the stack,
+// so the arrays it receives stay roots while it runs and after.
+func TestNativeArgsAreRootsDuringCollection(t *testing.T) {
+	one := func(c int) []byte {
+		return asm(OpPushConst, u32b(c), OpArrayLit, byte(0), u32b(1))
+	}
+	code := asm(one(0), one(1), one(2), OpArrayLit, byte(0), u32b(3), OpPop,
+		one(0), OpArrayLit, byte(0), u32b(1), one(1), OpArrayLit, byte(0), u32b(1),
+		OpCallNative, u32b(1), byte(2), callLog(1), OpRet)
+	natives := []NativeRef{{Name: "console.log", ArgCount: 1}, {Name: "Array.concat", ArgCount: 2}}
+	p := load(t, []Constant{num(1), num(2), num(3)}, natives,
+		&Function{Name: "<module>", MaxStack: 4, Code: code})
+	if got := collectEveryAllocation(t, p); got != "[ [ 1 ], [ 2 ] ]\n" {
+		t.Errorf("got %q", got)
+	}
+}

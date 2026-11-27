@@ -27,7 +27,7 @@ A fiber is an independent execution context:
 
 | Field | Purpose |
 |-------|---------|
-| `frames` | its own call stack, on the heap |
+| `frames` | its own call stack, on the heap; each frame is a window of `stack` |
 | `stack` | its own operand stack |
 | `state` | `Runnable`, `Running`, `Blocked`, `Done` |
 | `promise` | the `Promise<T>` its root frame settles |

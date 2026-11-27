@@ -49,13 +49,18 @@ func (t *Trap) Error() string {
 // on the host stack, which is what lets the interpreter loop stay flat and
 // what will let a fiber keep its own stack in stage 12.
 type frame struct {
-	fn     *Function
-	locals []Value
+	fn *Function
 	// up holds the closure's upvalues: copied values, or *Cell.
 	up []Value
 	pc int
-	// base is where this frame's operands start in the shared operand stack.
+	// lbase is the fiber stack slot of local 0: the locals are a window of
+	// the operand stack, directly below the frame's operands.
+	lbase int
+	// base is where this frame's operands start: lbase + fn.LocalCount.
 	base int
+	// ret is where sp goes back when the frame leaves: lbase, or lbase-1
+	// after CALL_CLOSURE, whose closure value sits under the arguments.
+	ret int
 	// promise is the Promise this frame settles when it returns or throws:
 	// set on the frame of an async function, and on the root frame of a
 	// fiber made by SPAWN.
@@ -64,7 +69,9 @@ type frame struct {
 
 // NativeFunc is a host function callable through CALL_NATIVE. Arguments arrive
 // in declaration order, the receiver first for methods. A void native's
-// result is ignored; any other returns Null for null.
+// result is ignored; any other returns Null for null. `args` aliases the
+// operand stack: it is valid only during the call, and a native must neither
+// retain it nor append to it.
 type NativeFunc func(m *Machine, args []Value) (Value, error)
 
 // Machine executes a Program.
@@ -270,7 +277,9 @@ func (m *Machine) Run() error {
 	}
 	f := m.newFiber()
 	f.entry = true
-	f.calls = []frame{{fn: entry, locals: make([]Value, entry.LocalCount)}}
+	f.stack = make([]Value, entry.LocalCount, int(entry.LocalCount)+int(entry.MaxStack))
+	f.sp = int(entry.LocalCount)
+	f.calls = []frame{{fn: entry, base: f.sp}}
 	if err := m.run(f); err != nil {
 		return err
 	}
@@ -375,11 +384,11 @@ func (m *Machine) exec() error {
 		case OpLoadLocal:
 			slot := u16At(code, f.pc)
 			f.pc += 2
-			m.push(f.locals[slot])
+			m.push(m.stack[f.lbase+int(slot)])
 		case OpStoreLocal:
 			slot := u16At(code, f.pc)
 			f.pc += 2
-			f.locals[slot] = m.pop()
+			m.stack[f.lbase+int(slot)] = m.pop()
 
 		// --- number: IEEE-754, so no operation here can trap ---
 		case OpAddNum:
@@ -777,7 +786,7 @@ func (m *Machine) exec() error {
 			}
 			c := &Cell{V: tdz, name: name}
 			m.heap.register(Ref(c))
-			f.locals[slot] = Ref(c)
+			m.stack[f.lbase+int(slot)] = Ref(c)
 			if err := m.check(); err != nil {
 				return err
 			}
@@ -1087,12 +1096,17 @@ func (m *Machine) call(fn *Function, argc int) error {
 	if len(m.calls) >= MaxFrames {
 		return m.trapKind(KindRangeError, "call stack overflow (more than %d frames); check for runaway recursion", MaxFrames)
 	}
-	// Arguments were pushed left to right, so they already sit in slot order.
-	locals := make([]Value, fn.LocalCount)
-	copy(locals, m.stack[m.sp-argc:m.sp])
-	m.sp -= argc
+	// Arguments were pushed left to right, so they already sit in slot order:
+	// they become the first locals in place, and the rest start Null.
+	lbase := m.sp - argc
+	base := lbase + int(fn.LocalCount)
+	if need := base + int(fn.MaxStack); need > len(m.stack) {
+		m.stack = append(m.stack, make([]Value, need-len(m.stack))...)
+	}
+	clear(m.stack[m.sp:base])
+	m.sp = base
 
-	fr := frame{fn: fn, locals: locals, base: m.sp}
+	fr := frame{fn: fn, lbase: lbase, base: base, ret: lbase}
 	if fn.Async {
 		// Created before the frame exists, so the creation site is the call.
 		fr.promise = m.newPromise()
@@ -1105,9 +1119,9 @@ func (m *Machine) call(fn *Function, argc int) error {
 }
 
 func (m *Machine) callNative(idx, argc int) error {
-	args := make([]Value, argc)
-	copy(args, m.stack[m.sp-argc:m.sp])
-	m.sp -= argc
+	// A view of the stack, not a copy; capped so an append cannot write into
+	// it. The arguments stay roots while the native runs.
+	args := m.stack[m.sp-argc : m.sp : m.sp]
 
 	// A native may grow its receiver in place (unshift); account the growth.
 	before := -1
@@ -1135,6 +1149,7 @@ func (m *Machine) callNative(idx, argc int) error {
 			m.heap.track(slotSize * grown)
 		}
 	}
+	m.sp -= argc
 	if s, ok := tryStr(result); ok && n.returns {
 		if err := m.fits(len(s)); err != nil {
 			return err
@@ -1156,10 +1171,9 @@ func (m *Machine) callClosure(argc int) error {
 	if err := m.call(c.Fn, argc); err != nil {
 		return err
 	}
-	// The function value sat under its arguments; drop it too.
-	m.sp--
+	// The function value sits under its arguments; drop it on return too.
 	top := &m.calls[len(m.calls)-1]
-	top.base = m.sp
+	top.ret = top.lbase - 1
 	top.up = c.Up
 	return nil
 }
@@ -1177,7 +1191,7 @@ func (m *Machine) closure(f *frame, target *Function) *Closure {
 	up := make([]Value, len(target.Upvalues))
 	for i, u := range target.Upvalues {
 		if u.FromLocal {
-			up[i] = f.locals[u.Index]
+			up[i] = m.stack[f.lbase+int(u.Index)]
 		} else {
 			up[i] = f.up[u.Index]
 		}
@@ -1190,7 +1204,7 @@ func (m *Machine) closure(f *frame, target *Function) *Closure {
 // caller instead of a value; a void return settles it with null.
 func (m *Machine) ret(v Value, hasValue bool) bool {
 	f := m.calls[len(m.calls)-1]
-	m.sp = f.base // discard anything the callee left behind
+	m.sp = f.ret // discard the callee's locals and whatever it left behind
 	m.calls = m.calls[:len(m.calls)-1]
 	if f.promise != nil {
 		m.resolve(f.promise, v)

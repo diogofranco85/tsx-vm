@@ -486,3 +486,13 @@ Added by the owner after stage 16. It runs after stage 28.
 - Reading a value as the wrong kind panics (`vm: Num read on Str`), as the
   failed type assertion did; the typed bytecode makes it a VM bug, not a
   program error.
+- A frame's locals live on the fiber's operand stack, directly below its
+  operands (`lbase`, `base = lbase + localCount`); fresh non-parameter slots
+  are cleared to `null`. `ret` records where `sp` goes back when the frame
+  leaves: `lbase`, or `lbase - 1` after `CALL_CLOSURE`, whose closure value
+  sits under the arguments. An `AWAIT` split moves the frame's whole window to
+  the new fiber.
+- A native's `args` is a slice of the operand stack, capped at its length,
+  valid only during the call: a native must neither retain nor append to it
+  (an async native copies what its host goroutine reads). The arguments stay
+  collector roots while the native runs.

@@ -145,9 +145,11 @@ func (m *Machine) startFiber(c *Closure, args []Value, p *Promise) *Fiber {
 	if p == nil && c.Fn.Async {
 		p = m.newPromise()
 	}
-	locals := make([]Value, c.Fn.LocalCount)
-	copy(locals, args)
-	f.calls = []frame{{fn: c.Fn, locals: locals, up: c.Up, promise: p}}
+	n := int(c.Fn.LocalCount)
+	f.stack = make([]Value, n, n+int(c.Fn.MaxStack))
+	copy(f.stack, args)
+	f.sp = n
+	f.calls = []frame{{fn: c.Fn, base: n, up: c.Up, promise: p}}
 	f.promise = p
 	f.state = fiberRunnable
 	return f
@@ -171,12 +173,14 @@ func (m *Machine) suspend(on *Promise, mode byte) error {
 	if split {
 		fr := m.calls[top]
 		nf := m.newFiber()
-		nf.stack = append([]Value(nil), m.stack[fr.base:m.sp]...)
+		// The frame's window (locals and operands) moves to the new fiber.
+		nf.stack = append([]Value(nil), m.stack[fr.lbase:m.sp]...)
 		nf.sp = len(nf.stack)
-		fr.base = 0
+		fr.base -= fr.lbase
+		fr.lbase, fr.ret = 0, 0
 		nf.calls = []frame{fr}
 		nf.promise = fr.promise
-		m.sp = m.calls[top].base
+		m.sp = m.calls[top].ret
 		m.calls = m.calls[:top]
 		m.push(Ref(fr.promise))
 		f = nf

@@ -293,7 +293,7 @@ func (m *Machine) unwind(err error) (bool, error) {
 		// stays in this fiber, and the caller goes on with the promise.
 		m.reject(f.promise, value)
 		p := f.promise
-		m.sp = f.base
+		m.sp = f.ret
 		m.calls = m.calls[:i]
 		if i == 0 {
 			return false, nil

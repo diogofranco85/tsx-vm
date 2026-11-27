@@ -270,6 +270,11 @@ Each frame holds:
 - its upvalue array;
 - the return address.
 
+The `localCount` slots and the operand stack are one contiguous window of the
+fiber's operand stack: parameters are already in slot order when `CALL` runs,
+so a call allocates nothing; `maxStack` is what the VM reserves above the
+locals.
+
 Values are typed by construction: the checker proved the operand types, so no
 instruction inspects a tag to decide what it means. Representations:
 

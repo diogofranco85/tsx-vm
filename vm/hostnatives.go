@@ -102,6 +102,7 @@ func init() {
 			data := op.data(a)
 			p, done := m.beginAsync()
 			host, path := m.host, asStr(a[0])
+			a = append([]Value(nil), a...) // a aliases the VM stack
 			go func() {
 				v, err := op.do(host, a, data)
 				if err != nil {

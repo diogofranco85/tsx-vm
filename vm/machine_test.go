@@ -704,3 +704,48 @@ func TestGlobalReadBeforeDeclarationTraps(t *testing.T) {
 		t.Errorf("got %v, want a TDZ trap", err)
 	}
 }
+
+// TestFreshLocalsStartNull: locals live on the fiber stack, so a slot a
+// previous call wrote must not leak into the next call's fresh locals.
+func TestFreshLocalsStartNull(t *testing.T) {
+	module := &Function{Name: "<module>", MaxStack: 2, Code: asm(
+		OpCall, u32b(1), byte(0),
+		OpCall, u32b(2), byte(0), callLog(1), OpRet)}
+	leak := &Function{Name: "leak", LocalCount: 2, MaxStack: 1,
+		Code: asm(OpPushConst, u32b(0), OpStoreLocal, u16b(1), OpRet)}
+	read := &Function{Name: "read", LocalCount: 2, MaxStack: 1,
+		Code: asm(OpLoadLocal, u16b(1), OpRetVal)}
+	p := load(t, []Constant{num(7)}, logTable(1), module, leak, read)
+	if got := output(t, p); got != "null\n" {
+		t.Errorf("got %q, want %q", got, "null\n")
+	}
+}
+
+// TestCallClosureRestoresStackDepth: CALL_CLOSURE drops the closure slot
+// under the arguments on return, so repeated calls do not grow the stack.
+func TestCallClosureRestoresStackDepth(t *testing.T) {
+	var code []byte
+	for i := 0; i < 50; i++ {
+		code = append(code, asm(OpMakeClosure, u32b(1), OpPushConst, u32b(0), OpCallClosure, byte(1), OpPop)...)
+	}
+	code = append(code, asm(OpPushConst, u32b(1), callLog(1), OpRet)...)
+	module := &Function{Name: "<module>", MaxStack: 2, Code: code}
+	id := &Function{Name: "id", ParamCount: 1, LocalCount: 1, MaxStack: 1,
+		Code: asm(OpLoadLocal, u16b(0), OpRetVal)}
+	p := load(t, []Constant{num(1), num(9)}, logTable(1), module, id)
+	var out, errOut strings.Builder
+	m, err := New(p, &out, &errOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	m.Flush()
+	if out.String() != "9\n" {
+		t.Errorf("got %q", out.String())
+	}
+	if len(m.stack) > 64 {
+		t.Errorf("stack grew to %d slots", len(m.stack))
+	}
+}
