@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // Kind is the dynamic kind of a Value. The bytecode is typed, so the
@@ -29,127 +30,226 @@ const (
 	KindBytes
 )
 
-// uninitialized marks a global or cell whose declaration has not run yet. It
-// is distinct from null, which is an ordinary value a variable can hold.
-type uninitialized struct{}
+// Value is a runtime value: a 16-byte tagged word, built and read only
+// through this file. p == nil is null. A scalar (number, boolean, i32, i64,
+// tdz) points p at a static per-kind sentinel header and keeps its payload in
+// bits, so it never allocates. Every other value points p at its object,
+// whose first field is a gcHeader carrying the kind. p only ever holds nil or
+// a pointer to a live Go object, so Go's collector sees it. The bytecode is
+// typed, so the interpreter never inspects a kind to decide what an
+// instruction means; the asX readers only unbox what the opcode guarantees.
+type Value struct {
+	bits uint64
+	p    unsafe.Pointer
+}
 
-// Null is the zero Value; tdz marks a declaration that has not run yet.
+// gcHeader is embedded first in every heap value: kind (byte 0) is how
+// kindOf reads the kind through p; marked is the collector's mark bit and
+// reg records that the heap's registry already holds the value (a bigint
+// constant starts with reg set so it never enters the registry).
+type gcHeader struct {
+	kind        Kind
+	marked, reg bool
+	// id is the identity hash of Hash.code, assigned on first use.
+	id uint32
+}
+
+func (h *gcHeader) mark() bool {
+	was := h.marked
+	h.marked = true
+	return !was
+}
+
+// strBox is an immutable string. It stays outside the heap registry and has
+// no identity, as a Go string did.
+//
+// ponytail: every non-empty string allocates its box; a {data pointer,
+// length} encoding would not, at the cost of a second tag scheme. Add it
+// when a benchmark shows the box.
+type strBox struct {
+	gcHeader
+	s string
+}
+
+// bigBox is a bigint; it enters the heap registry like an array.
+type bigBox struct {
+	gcHeader
+	v *big.Int
+}
+
+// The sentinels scalars point at; only their address and kind matter.
+var (
+	numTag  = gcHeader{kind: KindNumber}
+	boolTag = gcHeader{kind: KindBool}
+	i32Tag  = gcHeader{kind: KindI32}
+	i64Tag  = gcHeader{kind: KindI64}
+	tdzTag  = gcHeader{kind: KindTDZ}
+
+	emptyStr = &strBox{gcHeader: gcHeader{kind: KindString}}
+)
+
+// Null is the zero Value; tdz marks a global or cell whose declaration has
+// not run yet, distinct from null, which a variable can hold.
 var (
 	Null Value
-	tdz  Value = uninitialized{}
+	tdz  = Value{p: unsafe.Pointer(&tdzTag)}
 )
 
 // Every Value is built and read through the functions below, so the
 // representation lives in this file alone.
 
-func Num(f float64) Value  { return f }
-func Str(s string) Value   { return s }
-func Bool(b bool) Value    { return b }
-func I32(v int32) Value    { return v }
-func I64(v int64) Value    { return v }
-func Big(b *big.Int) Value { return b }
+func Num(f float64) Value { return Value{math.Float64bits(f), unsafe.Pointer(&numTag)} }
+func I32(v int32) Value   { return Value{uint64(v), unsafe.Pointer(&i32Tag)} }
+func I64(v int64) Value   { return Value{uint64(v), unsafe.Pointer(&i64Tag)} }
+
+func Bool(b bool) Value {
+	v := Value{p: unsafe.Pointer(&boolTag)}
+	if b {
+		v.bits = 1
+	}
+	return v
+}
+
+func Str(s string) Value {
+	if s == "" {
+		return Value{p: unsafe.Pointer(emptyStr)}
+	}
+	return Value{p: unsafe.Pointer(&strBox{gcHeader{kind: KindString}, s})}
+}
+
+// Big wraps a bigint; a nil pointer is Null.
+func Big(b *big.Int) Value {
+	if b == nil {
+		return Null
+	}
+	return Value{p: unsafe.Pointer(&bigBox{gcHeader{kind: KindBigint}, b})}
+}
+
+// bigConst is Big for a pool constant: its box never enters the registry.
+func bigConst(b *big.Int) Value {
+	return Value{p: unsafe.Pointer(&bigBox{gcHeader{kind: KindBigint, reg: true}, b})}
+}
 
 type heapPtr interface {
 	*Array | *Object | *Closure | *Cell | *Promise | *Bytes
 }
 
-// Ref wraps a heap pointer; a nil pointer is Null.
+// Ref wraps a heap pointer; a nil pointer is Null. It stamps the kind on the
+// pointee's header (idempotent), so no literal has to.
 func Ref[T heapPtr](p T) Value {
 	if p == nil {
 		return Null
 	}
-	return p
+	var k Kind
+	switch any(p).(type) {
+	case *Array:
+		k = KindArray
+	case *Object:
+		k = KindObject
+	case *Closure:
+		k = KindClosure
+	case *Cell:
+		k = KindCell
+	case *Promise:
+		k = KindPromise
+	case *Bytes:
+		k = KindBytes
+	}
+	ptr := unsafe.Pointer(p)
+	(*gcHeader)(ptr).kind = k
+	return Value{p: ptr}
 }
 
 func kindOf(v Value) Kind {
-	switch v.(type) {
-	case nil:
+	if v.p == nil {
 		return KindNull
-	case float64:
-		return KindNumber
-	case bool:
-		return KindBool
-	case int32:
-		return KindI32
-	case int64:
-		return KindI64
-	case uninitialized:
-		return KindTDZ
-	case string:
-		return KindString
-	case *big.Int:
-		return KindBigint
-	case *Array:
-		return KindArray
-	case *Object:
-		return KindObject
-	case *Closure:
-		return KindClosure
-	case *Cell:
-		return KindCell
-	case *Promise:
-		return KindPromise
-	case *Bytes:
-		return KindBytes
 	}
-	panic("vm: value of unknown kind")
+	return (*gcHeader)(v.p).kind
 }
 
-func isNull(v Value) bool { return v == nil }
-
-func isTDZ(v Value) bool {
-	_, ok := v.(uninitialized)
-	return ok
-}
+func isNull(v Value) bool { return v.p == nil }
+func isTDZ(v Value) bool  { return v.p == unsafe.Pointer(&tdzTag) }
 
 // sameRef is identity (EQ_REF): the same reference, or both null.
 func sameRef(a, b Value) bool { return a == b }
 
+var kindNames = [...]string{
+	KindNull: "Null", KindNumber: "Num", KindBool: "Bool", KindI32: "I32",
+	KindI64: "I64", KindTDZ: "TDZ", KindString: "Str", KindBigint: "Big",
+	KindArray: "Array", KindObject: "Object", KindClosure: "Closure",
+	KindCell: "Cell", KindPromise: "Promise", KindBytes: "Bytes",
+}
+
+// want panics unless v has kind k, as a failed type assertion did.
+func want(v Value, k Kind) {
+	if kindOf(v) != k {
+		panic("vm: " + kindNames[k] + " read on " + kindNames[kindOf(v)])
+	}
+}
+
 // The asX readers panic on the wrong kind, as a type assertion did.
 
-func asNum(v Value) float64      { return v.(float64) }
-func asStr(v Value) string       { return v.(string) }
-func asBool(v Value) bool        { return v.(bool) }
-func asI32(v Value) int32        { return v.(int32) }
-func asI64(v Value) int64        { return v.(int64) }
-func asBig(v Value) *big.Int     { return v.(*big.Int) }
-func asArr(v Value) *Array       { return v.(*Array) }
-func asObj(v Value) *Object      { return v.(*Object) }
-func asClosure(v Value) *Closure { return v.(*Closure) }
-func asCell(v Value) *Cell       { return v.(*Cell) }
-func asPromise(v Value) *Promise { return v.(*Promise) }
-func asBytes(v Value) *Bytes     { return v.(*Bytes) }
+func asNum(v Value) float64 {
+	if v.p != unsafe.Pointer(&numTag) {
+		want(v, KindNumber)
+	}
+	return math.Float64frombits(v.bits)
+}
+
+func asStr(v Value) string       { want(v, KindString); return (*strBox)(v.p).s }
+func asBool(v Value) bool        { want(v, KindBool); return v.bits != 0 }
+func asI32(v Value) int32        { want(v, KindI32); return int32(v.bits) }
+func asI64(v Value) int64        { want(v, KindI64); return int64(v.bits) }
+func asBig(v Value) *big.Int     { want(v, KindBigint); return (*bigBox)(v.p).v }
+func asArr(v Value) *Array       { want(v, KindArray); return (*Array)(v.p) }
+func asObj(v Value) *Object      { want(v, KindObject); return (*Object)(v.p) }
+func asClosure(v Value) *Closure { want(v, KindClosure); return (*Closure)(v.p) }
+func asCell(v Value) *Cell       { want(v, KindCell); return (*Cell)(v.p) }
+func asPromise(v Value) *Promise { want(v, KindPromise); return (*Promise)(v.p) }
+func asBytes(v Value) *Bytes     { want(v, KindBytes); return (*Bytes)(v.p) }
 
 // The tryX readers are the checked form of `x, ok := v.(T)`.
 
 func tryNum(v Value) (float64, bool) {
-	x, ok := v.(float64)
-	return x, ok
+	if v.p != unsafe.Pointer(&numTag) {
+		return 0, false
+	}
+	return math.Float64frombits(v.bits), true
 }
 
 func tryStr(v Value) (string, bool) {
-	x, ok := v.(string)
-	return x, ok
+	if kindOf(v) != KindString {
+		return "", false
+	}
+	return (*strBox)(v.p).s, true
 }
 
 func tryObj(v Value) (*Object, bool) {
-	x, ok := v.(*Object)
-	return x, ok
+	if kindOf(v) != KindObject {
+		return nil, false
+	}
+	return (*Object)(v.p), true
 }
 
 func tryArr(v Value) (*Array, bool) {
-	x, ok := v.(*Array)
-	return x, ok
+	if kindOf(v) != KindArray {
+		return nil, false
+	}
+	return (*Array)(v.p), true
 }
 
 func tryClosure(v Value) (*Closure, bool) {
-	x, ok := v.(*Closure)
-	return x, ok
+	if kindOf(v) != KindClosure {
+		return nil, false
+	}
+	return (*Closure)(v.p), true
 }
 
 func tryBytes(v Value) (*Bytes, bool) {
-	x, ok := v.(*Bytes)
-	return x, ok
+	if kindOf(v) != KindBytes {
+		return nil, false
+	}
+	return (*Bytes)(v.p), true
 }
 
 // Array is the runtime form of every T[]. Arrays are reference types: two
@@ -359,10 +459,22 @@ func quoteJS(s string) string {
 }
 
 // strictEqual is === on runtime values: numbers by IEEE-754 (so NaN is never
-// equal), bigints by value, arrays by identity, everything else by Go ==.
+// equal and -0 equals 0), strings by content, bigints by value, the other
+// scalars by payload and heap values by identity.
 func strictEqual(a, b Value) bool {
-	if kindOf(a) == KindBigint {
-		return kindOf(b) == KindBigint && asBig(a).Cmp(asBig(b)) == 0
+	k := kindOf(a)
+	if k != kindOf(b) {
+		return false
+	}
+	switch k {
+	case KindNumber:
+		return asNum(a) == asNum(b)
+	case KindString:
+		return asStr(a) == asStr(b)
+	case KindBigint:
+		return asBig(a).Cmp(asBig(b)) == 0
+	case KindNull, KindBool, KindI32, KindI64, KindTDZ:
+		return a.bits == b.bits
 	}
 	return a == b
 }

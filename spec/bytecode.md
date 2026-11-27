@@ -303,8 +303,9 @@ slot, is handled.)
 ## Memory
 
 The VM owns a heap (`vm/heap.go`). Arrays, objects, closures, cells and
-bigints are registered in it when allocated; strings stay Go strings
-(immutable, no identity). Collection is **stop-the-world mark and sweep**,
+bigints are registered in it when allocated; strings are immutable host
+values outside the registry (no identity). A value is 16 bytes; scalars carry
+their payload inline and never allocate. Collection is **stop-the-world mark and sweep**,
 marked with an explicit worklist (never host recursion). Roots: the operand
 stack, every frame's locals and upvalues, the globals, the cache of plain
 closures, and, through the Errors they annotate, the traps of caught

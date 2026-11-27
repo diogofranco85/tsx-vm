@@ -236,8 +236,8 @@ func TestBigintConstantsParseOnceAtLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.bigConsts[0] == nil || m.bigConsts[0].Cmp(big.NewInt(-12)) != 0 {
-		t.Errorf("bigint constant was not pre-parsed: %v", m.bigConsts[0])
+	if b := asBig(m.consts[0]); b.Cmp(big.NewInt(-12)) != 0 {
+		t.Errorf("bigint constant was not pre-parsed: %v", b)
 	}
 }
 

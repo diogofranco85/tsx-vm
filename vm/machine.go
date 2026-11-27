@@ -11,17 +11,6 @@ import (
 	"strings"
 )
 
-// Value is a runtime value. Every Value is built and read through value.go,
-// which alone knows the representation. The bytecode is typed, so the
-// interpreter never inspects a dynamic type to decide what an instruction
-// means; the asX readers only unbox a value the opcode already guarantees.
-//
-// ponytail: an interface box costs an allocation for float64 and the integer
-// types. The upgrade is a struct of {8-byte word, pointer} or NaN-boxing.
-// The collector scans every slot by dynamic type, so a pointer stored in a
-// slot the compiler marked as a value (a union) is still found.
-type Value any
-
 // Trap is a runtime error carrying a stack trace built from the line tables.
 // Kind is the Error class it becomes when a handler may catch it
 // (spec/bytecode.md, "Runtime errors"); uncaught, it terminates the program
@@ -88,8 +77,9 @@ type Machine struct {
 	calls   []frame
 	natives []native
 	globals []Value
-	// bigConsts holds each bigint constant parsed once at load, by pool index.
-	bigConsts []*big.Int
+	// consts holds every pool constant as a Value built once at load, by
+	// pool index.
+	consts []Value
 	// plain caches the closure of each function without upvalues, so a
 	// top-level function used twice as a value is the same value (===).
 	plain map[*Function]*Closure
@@ -161,7 +151,7 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	if err := m.bindNatives(); err != nil {
 		return nil, err
 	}
-	if err := m.parseBigConsts(); err != nil {
+	if err := m.loadConsts(); err != nil {
 		return nil, err
 	}
 	m.buildShapes()
@@ -169,19 +159,28 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	return m, nil
 }
 
-// parseBigConsts parses every bigint constant once. Unmarshal already rejects
-// a malformed one; this also covers a Program built in memory by the compiler.
-func (m *Machine) parseBigConsts() error {
-	m.bigConsts = make([]*big.Int, len(m.prog.Constants))
+// loadConsts builds every constant's Value once, parsing each bigint.
+// Unmarshal already rejects a malformed bigint; this also covers a Program
+// built in memory by the compiler.
+func (m *Machine) loadConsts() error {
+	m.consts = make([]Value, len(m.prog.Constants))
 	for i, c := range m.prog.Constants {
-		if c.Kind != ConstBigint {
-			continue
+		switch c.Kind {
+		case ConstNumber:
+			m.consts[i] = Num(c.Num)
+		case ConstI32:
+			m.consts[i] = I32(c.I32)
+		case ConstI64:
+			m.consts[i] = I64(c.I64)
+		case ConstBigint:
+			b, err := parseBigConst(c.Str)
+			if err != nil {
+				return fmt.Errorf("constant %d: %w", i, err)
+			}
+			m.consts[i] = bigConst(b)
+		default:
+			m.consts[i] = Str(c.Str)
 		}
-		b, err := parseBigConst(c.Str)
-		if err != nil {
-			return fmt.Errorf("constant %d: %w", i, err)
-		}
-		m.bigConsts[i] = b
 	}
 	return nil
 }
@@ -359,21 +358,8 @@ func (m *Machine) exec() error {
 			m.stack[m.sp-1], m.stack[m.sp-2] = m.stack[m.sp-2], m.stack[m.sp-1]
 
 		case OpPushConst:
-			idx := u32At(code, f.pc)
+			m.push(m.consts[u32At(code, f.pc)])
 			f.pc += 4
-			c := m.prog.Constants[idx]
-			switch c.Kind {
-			case ConstNumber:
-				m.push(Num(c.Num))
-			case ConstI32:
-				m.push(I32(c.I32))
-			case ConstI64:
-				m.push(I64(c.I64))
-			case ConstBigint:
-				m.push(Big(m.bigConsts[idx]))
-			default:
-				m.push(Str(c.Str))
-			}
 
 		case OpPushTrue:
 			m.push(Bool(true))

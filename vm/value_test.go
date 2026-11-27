@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/big"
 	"testing"
+	"unsafe"
 )
 
 func TestValueAPIRoundTrips(t *testing.T) {
@@ -32,4 +33,46 @@ func TestValueAPIRoundTrips(t *testing.T) {
 			t.Errorf("%s failed", c.name)
 		}
 	}
+}
+
+func TestValueIs16Bytes(t *testing.T) {
+	if n := unsafe.Sizeof(Value{}); n != 16 {
+		t.Fatalf("Sizeof(Value) = %d, want 16", n)
+	}
+}
+
+func TestZeroValueIsNull(t *testing.T) {
+	if !isNull(Value{}) || kindOf(make([]Value, 3)[1]) != KindNull || Inspect(Value{}) != "null" {
+		t.Fatal("the zero Value is not null")
+	}
+}
+
+var valueSink Value
+
+func TestScalarsDoNotAllocate(t *testing.T) {
+	n := testing.AllocsPerRun(1000, func() {
+		valueSink = Num(1.5)
+		valueSink = Bool(true)
+		valueSink = I64(7)
+	})
+	if n != 0 {
+		t.Fatalf("scalars allocate %v times per run", n)
+	}
+}
+
+func TestNumberKeepsEveryBit(t *testing.T) {
+	for _, x := range []float64{math.Copysign(0, -1), math.Float64frombits(0x7ff8000000000001), math.Inf(1), math.SmallestNonzeroFloat64} {
+		if got := math.Float64bits(asNum(Num(x))); got != math.Float64bits(x) {
+			t.Errorf("bits %#x became %#x", math.Float64bits(x), got)
+		}
+	}
+}
+
+func TestWrongKindReadPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("asNum on a string did not panic")
+		}
+	}()
+	asNum(Str("x"))
 }

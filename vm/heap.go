@@ -1,40 +1,13 @@
 package vm
 
-import (
-	"fmt"
-	"math/big"
-)
+import "fmt"
 
-// gcHeader is embedded in every heap value that carries identity: arrays,
-// objects, closures and cells. marked is the mark bit of the collector and
-// reg records that the heap's registry already holds the value.
-type gcHeader struct {
-	marked, reg bool
-	// id is the identity hash of Hash.code, assigned on first use.
-	id uint32
-}
-
-func (h *gcHeader) mark() bool {
-	was := h.marked
-	h.marked = true
-	return !was
-}
-
-// header returns the header of a collectable pointer value, or nil.
+// header returns the header of a collectable value, or nil (scalars and
+// strings, which stay outside the registry).
 func header(v Value) *gcHeader {
 	switch kindOf(v) {
-	case KindArray:
-		return &asArr(v).gcHeader
-	case KindObject:
-		return &asObj(v).gcHeader
-	case KindClosure:
-		return &asClosure(v).gcHeader
-	case KindCell:
-		return &asCell(v).gcHeader
-	case KindPromise:
-		return &asPromise(v).gcHeader
-	case KindBytes:
-		return &asBytes(v).gcHeader
+	case KindArray, KindObject, KindClosure, KindCell, KindPromise, KindBytes, KindBigint:
+		return (*gcHeader)(v.p)
 	}
 	return nil
 }
@@ -58,15 +31,13 @@ const (
 // dropped from the registry and poisoned (its contents are cleared), so a
 // missed root fails loudly in tests instead of hiding behind Go's GC.
 //
-// ponytail: handles are Go pointers kept alive by this registry, not indexes
-// into a flat arena, and strings stay Go strings; Go's allocator still backs
-// the memory. Move to an arena of slots with a NaN-boxed Value when a
+// ponytail: scalars live inline in a Value and never allocate, but handles
+// are Go pointers kept alive by this registry and Go's allocator still backs
+// the memory. The next step is an arena of slots addressed by index, when a
 // benchmark asks for it.
 type Heap struct {
-	objs      []Value
-	bigs      map[*big.Int]struct{}
-	bigMarked map[*big.Int]struct{}
-	work      []Value
+	objs []Value
+	work []Value
 	// live is the size after the last collection; since is what was
 	// allocated after it.
 	live, since int
@@ -87,7 +58,7 @@ type GCStats struct {
 }
 
 func newHeap() *Heap {
-	return &Heap{bigs: map[*big.Int]struct{}{}, minGC: minThreshold}
+	return &Heap{minGC: minThreshold}
 }
 
 // Stats returns the collector's counters.
@@ -204,14 +175,6 @@ func (h *Heap) add(v Value, counted bool) {
 			h.track(n)
 		}
 	}
-	if kindOf(v) == KindBigint {
-		b := asBig(v)
-		if _, seen := h.bigs[b]; !seen {
-			h.bigs[b] = struct{}{}
-			acct(sizeOf(v))
-		}
-		return
-	}
 	if hd := header(v); hd != nil && !hd.reg {
 		hd.reg = true
 		h.objs = append(h.objs, v)
@@ -231,7 +194,6 @@ func (m *Machine) pushAlloc(v Value) error {
 // worklist, so a deep or cyclic structure never recurses on the host stack.
 func (m *Machine) collect() {
 	h := m.heap
-	h.bigMarked = make(map[*big.Int]struct{}, len(h.bigs))
 	work := h.work[:0]
 	visit := func(v Value) {
 		h.add(v, false) // a value a native built and nobody registered yet
@@ -240,10 +202,8 @@ func (m *Machine) collect() {
 			if header(v).mark() {
 				work = append(work, v)
 			}
-		case KindBytes:
-			asBytes(v).mark() // a leaf: it holds no references
-		case KindBigint:
-			h.bigMarked[asBig(v)] = struct{}{}
+		case KindBytes, KindBigint:
+			header(v).mark() // a leaf: it holds no references
 		}
 	}
 	scan := func(stack []Value, calls []frame) {
@@ -371,22 +331,14 @@ func (m *Machine) sweep() {
 	}
 	clear(h.objs[len(kept):])
 	h.objs = kept
-	for b := range h.bigs {
-		if _, ok := h.bigMarked[b]; ok {
-			live += sizeOf(Big(b))
-			continue
-		}
-		delete(h.bigs, b)
-		freed++
-	}
-	h.bigMarked = nil
 	h.live, h.since = live, 0
 	h.stats.Collections++
 	h.stats.Freed += freed
 }
 
 // poison clears a dead value so that a root the collector missed shows up
-// as a crash or an empty value in tests.
+// as a crash or an empty value in tests. A bigint is left alone: constants
+// share its *big.Int.
 func poison(v Value) {
 	switch kindOf(v) {
 	case KindArray:

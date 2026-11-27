@@ -466,3 +466,23 @@ Added by the owner after stage 16. It runs after stage 28.
 - `envFiles` of the manifest are paths relative to it and apply to `tsv run`
   of a source file when no `--env-file` is given.
 - Pre-release semver tags compare as plain strings (`ponytail:` in the code).
+
+## Stage 11c: value representation (taken without consultation)
+
+- `Value` is a 16-byte struct `{bits uint64; p unsafe.Pointer}` instead of an
+  interface. `unsafe` is confined to `vm/value.go`; `p` only ever holds nil or
+  a pointer to a live Go object, so Go's collector keeps seeing every
+  reference.
+- Scalars (`number`, `boolean`, `i32`, `i64`, the TDZ marker) point `p` at a
+  static per-kind sentinel header and keep their payload in `bits`, so they
+  never allocate. `null` is the zero `Value` (`p == nil`).
+- Strings stay outside the heap registry, without identity, wrapped in an
+  immutable `*strBox` (the empty string shares one box). A `{data pointer,
+  length}` encoding that would not allocate is a `ponytail:` in the code.
+- Bigints enter the registry through `*bigBox` like any heap value, replacing
+  the separate bigint maps; `--gc-stats` counts them as before. A bigint
+  constant's box is built once at load, never enters the registry, and is
+  never poisoned (constants share the `*big.Int`).
+- Reading a value as the wrong kind panics (`vm: Num read on Str`), as the
+  failed type assertion did; the typed bytecode makes it a VM bug, not a
+  program error.
