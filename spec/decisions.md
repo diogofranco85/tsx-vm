@@ -500,5 +500,9 @@ Added by the owner after stage 16. It runs after stage 28.
   `go build` picks it up by itself (`-pgo=auto`); regenerate it with
   `make pgo`, which profiles every `bench/*.tsv` through `TSV_CPUPROFILE`.
   Measured on `fib`: median 0.34 s -> 0.18 s sequentially (about 47 %) and
-  0.20 s -> 0.15 s wall in interleaved A/B runs (about 25 %); `objects` stayed
+  about 21–35 % in interleaved A/B runs; `objects` stayed
   within noise (0.33 s -> 0.36 s sequential, A/B medians 0.48 s / 0.43 s).
+- Closing measurement (2026-11-27, median of three `make bench` runs, wall
+  time): `fib` 0.93 s -> 0.20 s, `objects` 0.76 s -> 0.35 s against 3b39d8b.
+  `strings` (0.12 s -> 0.08 s) and `async` (0.11 s -> 0.07 s) gained less;
+  strings still allocate a box.

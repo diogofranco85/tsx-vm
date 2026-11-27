@@ -182,14 +182,23 @@ Os nativos ficam registrados por nome em `vm/native.go`. Um nativo escreve com `
 
 `make bench` roda cada `bench/*.tsv` no tsv (sobre o `.tsvc` já compilado), no Node, no
 Python e no Go, e mostra o tempo de parede, o tempo de CPU (`user`/`sys`) e o pico de
-memória (RSS). Linha de base desta etapa (tempo de parede em segundos):
+memória (RSS). Tempo de parede em segundos, antes e depois da etapa 11c (mediana de três
+execuções de `make bench`):
 
-| programa | tsv | após 11c (valores) | após 11c (frames) | node | python | go |
-| --- | --- | --- | --- | --- | --- | --- |
-| fib | 0,93 | 0,49 | 0,22 | 0,16 | 0,21 | 0,34 |
-| hello | 0,00 | 0,00 | 0,00 | 0,20 | 0,03 | 0,33 |
-| strings | 0,12 | 0,06 | 0,08 | 0,18 | 0,06 | 0,20 |
-| objects | 0,76 | 0,37 | 0,37 | 0,22 | 0,26 | 0,28 |
-| async | 0,11 | 0,08 | 0,08 | 0,20 | 0,21 | 0,22 |
+| programa | antes (3b39d8b) | depois (11c) | node | python |
+| --- | --- | --- | --- | --- |
+| fib | 0,93 | 0,20 | 0,15 | 0,21 |
+| hello | 0,00 | 0,00 | 0,16 | 0,02 |
+| strings | 0,12 | 0,08 | 0,20 | 0,06 |
+| objects | 0,76 | 0,35 | 0,22 | 0,23 |
+| async | 0,11 | 0,07 | 0,18 | 0,17 |
 
-A coluna do Go inclui a compilação feita pelo `go run`.
+A máquina é ruidosa: rodando só o `fib` cinco vezes seguidas, a mediana foi 0,29 s.
+O caminho das strings não melhorou na 11c: cada string ainda aloca uma caixa (veja o
+`ponytail:` em `vm/value.go`).
+
+Próximos degraus, quando um benchmark pedir:
+
+- arrays de `number` guardados como `[]float64`, usando o byte `repr` de `NEW_ARRAY`;
+- *quickening* interno do bytecode em closures Go (sem mudar o `.tsvc`);
+- strings sem alocação (ponteiro de dados + tamanho em `bits`).
