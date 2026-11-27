@@ -103,6 +103,15 @@ network; **16b** covers `net` and `http`.
 | Hosts | any git repository over HTTPS; github.com, gitlab.com and codeberg.org need no configuration |
 | Permission precedence | command line overrides `tsv.package.json` |
 
+## Stage 17 (continued): resolving remote packages
+
+| Topic | Decision |
+|---|---|
+| Global cache | `$XDG_CACHE_HOME/tsv/pkg`, or `~/.cache/tsv/pkg`; overridable with `TSV_CACHE`. Cached files are read-only, as in Go |
+| What an import names | a package is a **directory with an `index.tsv`**: `"github.com/u/repo/pkg"` loads `pkg/index.tsv`; `"github.com/u/repo/pkg/util.tsv"` loads that file |
+| Where the version goes | **only in the manifest**, as in Go: code imports `"github.com/u/repo/pkg"` without a version, and `tsv.package.json` pins it. `tsv get github.com/u/repo@v1.2.3` writes the manifest and `tsv.sum` |
+| Tests | **local git repositories** in temporary directories, with tags; a test-only setting maps `github.com/...` to them. No test uses the network |
+
 ## Stage 18: decorators
 
 Decorators are typed TSX-VM functions that run **once, when the module is
