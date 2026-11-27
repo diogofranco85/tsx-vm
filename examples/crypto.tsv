@@ -26,5 +26,6 @@ async function main(): Promise<void> {
   console.log(hash.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"), hash.length)
   console.log(await crypto.verifyPassword("s3cret", hash), await crypto.verifyPassword("guess", hash))
   console.log(crypto.randomUUID().length, crypto.randomBytes(8).length)
+  console.log(crypto.randomUUID())
 }
 main()

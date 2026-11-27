@@ -20,6 +20,7 @@ async function main(): Promise<void> {
     return new Response("not found", { status: 404 })
   })
   stop = () => { server.close() }
+  console.log("http port", server.port )
   const base = "http://127.0.0.1:" + String(server.port)
 
   const ok = await fetch(base + "/greet", { method: "POST", body: JSON.stringify({ name: "tsx" }) })

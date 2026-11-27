@@ -1,13 +1,28 @@
 // Stage 13: modules. Run it with `tsv run examples/modules/main.tsv`.
+// import { config } from "dotenv"
 import greet, { Counter, add } from "./lib.tsv"
 import * as geometry from "./geometry.tsv"
 import type { Shape } from "./geometry.tsv"
 import { total } from "./reexport.tsv"
+import { createLogger } from "logger"
 
-console.log("main starts")
+// config({path:".env"})
+console.log(process.env.get("TSV_ENV"))
+
+const currentDateTime = new Date()
+const logger = createLogger({ level: "debug"})
+
+logger.info("main starts", currentDateTime.toISOString())
 const c = new Counter()
 c.inc()
 c.inc()
 const shape: Shape = new geometry.Square(3)
-console.log(greet("modules"), add(c.n, 40), shape.area(), geometry.UNIT, total)
-console.log(geometry.describe(shape))
+logger.info(greet("modules"), JSON.stringify({
+    add: add(c.n, 40), 
+    shape: shape.area(), 
+    geo: geometry.UNIT, 
+    total
+}))
+logger.debug("shape",geometry.describe(shape))
+console.log("process",process)
+console.log("buffer",new Uint8Array( [ 1, 2, 3 ]))

@@ -39,11 +39,11 @@ console.log(grid)
 
 // bigint never loses precision; number stops being exact past 2 ** 53.
 const exact = 2n ** 64n
-console.log("bigint",exact, 2 ** 64, Number(exact) === 2 ** 64)
+console.log("bigint", exact, 2 ** 64, Number(exact) === 2 ** 64)
 
 // Conversions are explicit, and the lossy ones say so.
 const count: i32 = i32(41)
 console.log(Number(count) + 1, String(count) + "!", parseInt("ff", 16))
 
 const flo = 2.11 + 0.33345
-console.log("float", flo +1)
+console.log("float", flo + 1)
