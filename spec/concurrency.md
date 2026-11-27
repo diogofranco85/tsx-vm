@@ -170,6 +170,25 @@ The report names each blocked fiber, where it is blocked, and where the promise
 it waits on was created. A hang with no output is the worst possible failure
 mode for this class of bug.
 
+### 7.1 Sockets, servers and the keep-alive rule (stage 16b)
+
+The deadlock report for a local socket read that can never complete appears only while the entry fiber is still waiting (`await main()`). With a bare `main()` the program ends silently once nothing else can run, like any other leftover blocked helper.
+
+An open **listener or server** keeps the process alive: a client may still
+connect, so the loop waits for a completion and it is not a deadlock, even
+with the entry fiber finished or blocked. The program ends when the last one
+is closed (and nothing else is pending), as in Node.
+
+A **read from a socket** is pending I/O. If every pending operation is a read
+whose peer is a socket or listener **of this same program** (the VM tracks the
+local addresses it owns), no listener is open, no timer is pending and no
+signal handler could wake the loop, then nobody can ever send: the loop waits
+100 ms for bytes already in the kernel and then reports a deadlock, adding
+`N socket read(s) wait for a peer in this same program, which has nothing left
+to send`. A read from a peer **outside** the program is never a deadlock; it
+waits for the network. Closing a socket makes its `read()` resolve to `null`
+(end of stream) and an `accept()` resolve to `null`.
+
 ## 8. Error propagation
 
 An error never crosses a fiber boundary implicitly:

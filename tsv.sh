@@ -98,6 +98,8 @@ cmd_examples() {
     hr "run $f"
     if [ "$f" = examples/jobs.tsv ]; then
       tsv run --virtual-clock "$f" # its output is the order of its timers
+    elif [ "$f" = examples/http.tsv ]; then
+      tsv run --allow-net=127.0.0.1 "$f" # its server listens on the loopback
     else
       tsv run "$f"
     fi

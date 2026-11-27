@@ -18,7 +18,8 @@ usage:
   tsv run [flags] <file.tsv|file.tsvc> [args...]
                                    compile if needed, then execute
       --allow-read[=paths]  --allow-write[=paths]  --allow-env[=names]  --allow-all
-                                   grant fs and process.env access (denied by default)
+      --allow-net[=host[:port],...]
+                                   grant fs, process.env and network access (denied by default)
       --env-file=<file>             load a .env file before the program runs (repeatable;
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
@@ -91,6 +92,11 @@ func cmdRun(args []string) error {
 			continue
 		}
 		if class, scopes, ok := vm.ParsePermissionFlag(a); ok {
+			if class == "net" {
+				if err := vm.ValidateNetScopes(scopes); err != nil {
+					return err
+				}
+			}
 			host.Perms.Grant(class, scopes)
 			continue
 		}

@@ -57,6 +57,8 @@
               "stdlib/bytes",
               "stdlib/crypto",
               "stdlib/url",
+              "stdlib/net",
+              "stdlib/http",
               "stdlib/logger",
               "stdlib/dotenv"
             ]

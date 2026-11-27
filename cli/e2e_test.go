@@ -617,7 +617,11 @@ func TestEveryExampleRuns(t *testing.T) {
 		}
 		found++
 		name := "examples/" + e.Name()
-		stdout, stderr, code := tsv(t, "run", name)
+		args := []string{"run", name}
+		if e.Name() == "http.tsv" {
+			args = []string{"run", "--allow-net=127.0.0.1", name} // its server listens on the loopback
+		}
+		stdout, stderr, code := tsv(t, args...)
 		if code != 0 {
 			t.Errorf("%s exited %d\nstderr: %s", name, code, stderr)
 		}

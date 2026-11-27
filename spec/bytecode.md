@@ -242,6 +242,18 @@ rather than `ARRAY_GET`/`ARRAY_SET`, because the storage is not an `Array`.
 `Machine.Signal` queues a completion, so a handler runs on the scheduler's
 turn like any other host result.
 
+### Stage 16b: no format change
+
+Stage 16b (`net`, `fetch`, `serve`, `--allow-net`) adds natives (`Net.*`,
+`Http.*`) and no opcode, no field and no version: an image still carries
+bytecode version 5. The VM keeps a table of open handles (sockets, listeners,
+servers, response bodies) addressed by number; the program's own object for a
+handle (`Socket`, `Listener`, `Server`) is a GC root while the handle is open
+and garbage once it is closed. `Http.*` natives that wait on the network are
+async natives and complete through the completion queue. Two Error classes
+join the prelude: `NetError` (with `code`) and `FetchError extends TypeError`
+(with `cause`).
+
 ## Execution model
 
 Stack-based, with frames on the VM's own heap. The interpreter loop is **not

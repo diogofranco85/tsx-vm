@@ -1,0 +1,566 @@
+// The Web Fetch API (stage 16b): Headers, Request, Response, fetch and the
+// HTTP server serve(options, handler). The wire (sockets, parsing, chunked
+// encoding, redirects) is Go's net/http behind the Http.* natives
+// (vm/http.go); everything else is TSX-VM. A native moves strings and bytes
+// only, so a handler always runs in a fiber of its own on the VM.
+//
+// Bodies: a Body is read once. text(), json<T>() and bytes() take the whole
+// body and a second call throws TypeError; read() hands out one chunk at a
+// time (null at the end) for streaming. A Response or Request without a body
+// still has an empty Body, where the Web has null.
+//
+// ponytail: only http and https URLs, no AbortSignal (cancellation arrives in
+// stage 21), no FormData, Blob or ReadableStream (the Body above is the
+// stream), no cookies, no cache, no keep-alive between fetches, no HTTP/2
+// server, no request body size limit besides --max-memory. A body that is
+// never read or cancelled keeps its connection open until the program ends.
+
+native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string): Promise<string[]>;
+native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>;
+native "Http.bodyClose" function httpBodyClose(id: number): void;
+native "Http.serve" function httpServe(host: string, port: number): string[];
+native "Http.next" function httpNext(id: number): Promise<string[]>;
+native "Http.respond" function httpRespond(id: number, status: number, headers: string[], body: Uint8Array | null): Promise<void>;
+native "Http.head" function httpHead(id: number, status: number, headers: string[]): Promise<void>;
+native "Http.write" function httpWrite(id: number, chunk: Uint8Array): Promise<void>;
+native "Http.end" function httpEnd(id: number): Promise<void>;
+native "Http.abort" function httpAbort(id: number): Promise<void>;
+native "Http.shutdown" function httpShutdown(id: number): Promise<void>;
+native "Http.hold" function httpHold(id: number, owner: $any): void;
+
+const TOKEN_PUNCT: string = "!#$%&'*+-.^_`|~"
+
+function isToken(name: string): boolean {
+  if (name.length === 0) { return false }
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i)
+    const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if (!alnum && !TOKEN_PUNCT.includes(name.charAt(i))) { return false }
+  }
+  return true
+}
+
+function cleanValue(value: string): string {
+  const v = value.trim()
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i)
+    if (c === 0 || c === 10 || c === 13) { throw new TypeError("Headers.append: \"" + JSON.stringify(v) + "\" is an invalid header value.") }
+  }
+  return v
+}
+
+// Headers: names are case-insensitive and kept lowercase; several values of
+// one name are joined with ", " by get(), as on the Web.
+export final class Headers {
+  private ks: string[] = []
+  private vs: string[] = []
+
+  constructor(init?: [string, string][] | Headers) {
+    if (init instanceof Headers) {
+      for (const e of init.entries()) { this.append(e[0], e[1]) }
+    } else if (init !== null) {
+      for (const e of init) { this.append(e[0], e[1]) }
+    }
+  }
+
+  private key(name: string): string {
+    if (!isToken(name)) { throw new TypeError("Headers: \"" + name + "\" is an invalid header name.") }
+    return name.toLowerCase()
+  }
+
+  append(name: string, value: string): void {
+    const k = this.key(name)
+    this.ks.push(k)
+    this.vs.push(cleanValue(value))
+  }
+
+  set(name: string, value: string): void {
+    const k = this.key(name)
+    const v = cleanValue(value)
+    const ns: string[] = []
+    const vs: string[] = []
+    let found = false
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] !== k) {
+        ns.push(this.ks[i])
+        vs.push(this.vs[i])
+      } else if (!found) {
+        found = true
+        ns.push(k)
+        vs.push(v)
+      }
+    }
+    if (!found) { ns.push(k); vs.push(v) }
+    this.ks = ns
+    this.vs = vs
+  }
+
+  delete(name: string): void {
+    const k = this.key(name)
+    const ns: string[] = []
+    const vs: string[] = []
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] !== k) { ns.push(this.ks[i]); vs.push(this.vs[i]) }
+    }
+    this.ks = ns
+    this.vs = vs
+  }
+
+  get(name: string): string | null {
+    const k = this.key(name)
+    let out: string | null = null
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] === k) { out = out === null ? this.vs[i] : out + ", " + this.vs[i] }
+    }
+    return out
+  }
+
+  has(name: string): boolean {
+    const k = this.key(name)
+    return this.ks.includes(k)
+  }
+
+  // entries lists every pair, sorted by name as the Web does, with the values
+  // of one name in the order they were added.
+  entries(): [string, string][] {
+    const names: string[] = []
+    for (const k of this.ks) { if (!names.includes(k)) { names.push(k) } }
+    names.sort((a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0)
+    const out: [string, string][] = []
+    for (const n of names) {
+      for (let i = 0; i < this.ks.length; i++) {
+        if (this.ks[i] === n) { out.push([n, this.vs[i]]) }
+      }
+    }
+    return out
+  }
+
+  keys(): string[] {
+    const out: string[] = []
+    for (const e of this.entries()) { out.push(e[0]) }
+    return out
+  }
+
+  values(): string[] {
+    const out: string[] = []
+    for (const e of this.entries()) { out.push(e[1]) }
+    return out
+  }
+
+  forEach(f: (value: string, name: string) => void): void {
+    for (const e of this.entries()) { f(e[1], e[0]) }
+  }
+}
+
+function flat(h: Headers): string[] {
+  const out: string[] = []
+  for (const e of h.entries()) { out.push(e[0]); out.push(e[1]) }
+  return out
+}
+
+function headersOf(pairs: string[], from: number): Headers {
+  const h = new Headers()
+  for (let i = from; i + 1 < pairs.length; i += 2) { h.append(pairs[i], pairs[i + 1]) }
+  return h
+}
+
+// Body is what a Request or Response carries. It is a stream of chunks that
+// can be read once: whole (text, json, bytes) or chunk by chunk (read).
+export final class Body {
+  private data: Uint8Array | null = null
+  private producer: (() => Promise<Uint8Array | null>) | null = null
+  private stream: number = 0
+  private whole: boolean = false
+  bodyUsed: boolean = false
+
+  // Only the library builds a non-empty Body: from bytes, from a producer or
+  // from a host stream (a fetch response, a server request).
+  constructor(data: Uint8Array | null, producer: (() => Promise<Uint8Array | null>) | null, stream: number) {
+    this.data = data
+    this.producer = producer
+    this.stream = stream
+  }
+
+  // buffered is true when the whole body is already in memory.
+  buffered(): boolean { return this.producer === null && this.stream === 0 }
+
+  // take hands over a buffered body's bytes and marks it used.
+  take(): Uint8Array | null {
+    const d = this.data
+    this.data = null
+    this.bodyUsed = true
+    return d
+  }
+
+  private async next(): Promise<Uint8Array | null> {
+    const d = this.data
+    if (d !== null) {
+      this.data = null
+      return d.length === 0 ? null : d
+    }
+    const p = this.producer
+    if (p !== null) {
+      const c = await p()
+      if (c === null) { this.producer = null }
+      return c
+    }
+    if (this.stream !== 0) {
+      const id = this.stream
+      try {
+        const c = Buffer.wrap(await httpBodyRead(id))
+        if (c.length > 0) { return c }
+      } catch (e) {
+        this.stream = 0
+        throw e
+      }
+      this.stream = 0
+    }
+    return null
+  }
+
+  // read resolves to the next chunk of the body, or null once it ended.
+  async read(): Promise<Uint8Array | null> {
+    if (this.whole) { throw new TypeError("Body is unusable: Body has already been read") }
+    this.bodyUsed = true
+    return await this.next()
+  }
+
+  async bytes(): Promise<Uint8Array> {
+    if (this.bodyUsed) { throw new TypeError("Body is unusable: Body has already been read") }
+    this.bodyUsed = true
+    this.whole = true
+    const chunks: Uint8Array[] = []
+    while (true) {
+      const c = await this.next()
+      if (c === null) { break }
+      chunks.push(c)
+    }
+    return Buffer.concat(chunks)
+  }
+
+  async text(): Promise<string> {
+    return new TextDecoder().decode(await this.bytes())
+  }
+
+  async json<T>(): Promise<T> {
+    return JSON.parse<T>(await this.text())
+  }
+
+  // cancel gives up on the rest of the body and closes its connection.
+  cancel(): void {
+    if (this.stream !== 0) { httpBodyClose(this.stream) }
+    this.stream = 0
+    this.data = null
+    this.producer = null
+    this.bodyUsed = true
+  }
+}
+
+function bodyOf(init: string | Uint8Array | null): Body {
+  if (init === null) { return new Body(null, null, 0) }
+  if (typeof init === "string") { return new Body(Buffer.from(init), null, 0) }
+  return new Body(init, null, 0)
+}
+
+export interface RequestInit {
+  method?: string
+  headers?: [string, string][] | Headers
+  body?: string | Uint8Array
+  redirect?: string
+}
+
+export interface ResponseInit {
+  status?: number
+  statusText?: string
+  headers?: [string, string][] | Headers
+}
+
+const TEXT_TYPE: string = "text/plain;charset=UTF-8"
+
+function withType(h: Headers, body: string | Uint8Array | null): void {
+  if (typeof body === "string" && !h.has("content-type")) { h.set("content-type", TEXT_TYPE) }
+}
+
+export final class Request {
+  readonly method: string
+  readonly url: string
+  readonly headers: Headers
+  readonly body: Body
+  readonly redirect: string
+
+  // The third parameter is the library's: a server request's body is a host
+  // stream. A program passes none.
+  constructor(url: string | URL, init?: RequestInit, source?: Body) {
+    const m = (init === null ? null : init.method) ?? "GET"
+    this.method = m.toUpperCase()
+    this.url = typeof url === "string" ? new URL(url).href : url.href
+    this.headers = new Headers(init === null ? null : init.headers)
+    this.redirect = (init === null ? null : init.redirect) ?? "follow"
+    if (this.redirect !== "follow" && this.redirect !== "manual" && this.redirect !== "error") {
+      throw new TypeError("Request: redirect must be \"follow\", \"manual\" or \"error\", found \"" + this.redirect + "\"")
+    }
+    const b = init === null ? null : init.body
+    if (b !== null && (this.method === "GET" || this.method === "HEAD")) {
+      throw new TypeError("Request with GET/HEAD method cannot have body.")
+    }
+    withType(this.headers, b)
+    this.body = source ?? bodyOf(b)
+  }
+
+  text(): Promise<string> { return this.body.text() }
+
+  bytes(): Promise<Uint8Array> { return this.body.bytes() }
+
+  json<T>(): Promise<T> { return this.body.json<T>() }
+}
+
+function checkStatus(status: number): void {
+  if (!Number.isInteger(status) || status < 200 || status > 599) {
+    throw new RangeError("init[\"status\"] must be in the range of 200 to 599, inclusive.")
+  }
+}
+
+function noBodyStatus(status: number): boolean { return status === 204 || status === 205 || status === 304 }
+
+export final class Response {
+  readonly status: number
+  readonly statusText: string
+  readonly ok: boolean
+  readonly headers: Headers
+  readonly body: Body
+  readonly url: string
+  readonly redirected: boolean
+
+  // source and the last two parameters are the library's (fetch builds a
+  // response over a host stream); a program passes only body and init.
+  constructor(body?: string | Uint8Array, init?: ResponseInit, source?: Body, url?: string, redirected?: boolean) {
+    const status = (init === null ? null : init.status) ?? 200
+    checkStatus(status)
+    if (body !== null && noBodyStatus(status)) {
+      throw new TypeError("Response constructor: Invalid response status code " + String(status))
+    }
+    this.status = status
+    this.statusText = (init === null ? null : init.statusText) ?? ""
+    this.ok = status >= 200 && status <= 299
+    this.headers = new Headers(init === null ? null : init.headers)
+    this.url = url ?? ""
+    this.redirected = redirected ?? false
+    withType(this.headers, body)
+    this.body = source ?? bodyOf(body)
+  }
+
+  text(): Promise<string> { return this.body.text() }
+
+  bytes(): Promise<Uint8Array> { return this.body.bytes() }
+
+  json<T>(): Promise<T> { return this.body.json<T>() }
+
+  // json builds a response whose body is value serialized as JSON.
+  static json<T>(value: T, init?: ResponseInit): Response {
+    const res = new Response(JSON.stringify(value), init)
+    res.headers.set("content-type", "application/json")
+    return res
+  }
+
+  // stream builds a response whose body is produced chunk by chunk: next is
+  // called until it resolves to null, and each chunk is sent as it arrives
+  // (chunked transfer encoding). If next throws, the connection is cut.
+  static stream(next: () => Promise<Uint8Array | null>, init?: ResponseInit): Response {
+    const res = new Response(null, init, new Body(null, next, 0))
+    return res
+  }
+
+  static redirect(url: string, status?: number): Response {
+    const code = status ?? 302
+    if (code !== 301 && code !== 302 && code !== 303 && code !== 307 && code !== 308) {
+      throw new RangeError("Response.redirect: invalid status code " + String(code))
+    }
+    const res = new Response(null, { status: code })
+    res.headers.set("location", new URL(url).href)
+    return res
+  }
+}
+
+// fetch performs an HTTP request. A network failure rejects with a
+// FetchError (a TypeError whose message is "fetch failed" and whose `cause`
+// says why); a denied permission rejects with PermissionDenied.
+export async function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  let method = "GET"
+  let url = ""
+  let headers = new Headers()
+  let body: Uint8Array | null = null
+  let redirect = "follow"
+  if (input instanceof Request) {
+    method = input.method
+    url = input.url
+    headers = new Headers(input.headers)
+    redirect = input.redirect
+    if (input.method !== "GET" && input.method !== "HEAD") { body = await input.bytes() }
+  } else {
+    url = typeof input === "string" ? input : input.href
+  }
+  if (init !== null) {
+    const req = new Request(url, init)
+    method = req.method
+    url = req.url
+    for (const e of req.headers.entries()) { headers.set(e[0], e[1]) }
+    redirect = req.redirect
+    if (init.body !== null) { body = await req.bytes() }
+  }
+  const target = new URL(url)
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    throw new FetchError("fetch failed", "unknown scheme " + JSON.stringify(target.protocol))
+  }
+  let info: string[] = []
+  try {
+    info = await httpFetch(method, target.href, flat(headers), body, redirect)
+  } catch (e) {
+    if (e instanceof NetError) { throw new FetchError("fetch failed", e.message) }
+    throw e
+  }
+  const status = Number(info[0])
+  let stream = Number(info[3])
+  if (method === "HEAD" || noBodyStatus(status)) {
+    httpBodyClose(stream)
+    stream = 0
+  }
+  return new Response(null, { status: status, statusText: info[1], headers: headersOf(info, 5) }, new Body(null, null, stream), info[2], info[4] === "1")
+}
+
+export interface ServeOptions {
+  port?: number
+  hostname?: string
+}
+
+export final class Server {
+  readonly port: number = 0
+  readonly hostname: string = ""
+  // finished resolves once the server was closed and every request in flight
+  // has been answered.
+  readonly finished: Promise<void> = new Promise<void>((resolve, reject) => { resolve() })
+  private id: number = 0
+  private handler: (req: Request) => Promise<Response>
+  private inflight: number = 0
+  private accepting: boolean = true
+  private closed: boolean = false
+  private settle: () => void = noop
+
+  constructor(info: string[], handler: (req: Request) => Promise<Response>) {
+    this.id = Number(info[0])
+    this.port = Number(info[1])
+    this.hostname = info[2]
+    this.handler = handler
+    this.finished = new Promise<void>((resolve, reject) => { this.settle = resolve })
+    httpHold(this.id, this)
+    this.loop()
+  }
+
+  // close stops accepting connections and resolves once the requests in
+  // flight are answered. Calling it again waits for the same shutdown.
+  async close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true
+      await httpShutdown(this.id)
+    }
+    await this.finished
+  }
+
+  private check(): void {
+    if (!this.accepting && this.inflight === 0) { this.settle() }
+  }
+
+  private async loop(): Promise<void> {
+    while (true) {
+      const info = await httpNext(this.id)
+      if (info.length === 0) { break }
+      this.inflight++
+      this.dispatch(info)
+    }
+    this.accepting = false
+    this.check()
+  }
+
+  // dispatch answers one request. It never throws: whatever goes wrong stays
+  // with this request, as the handler of one fiber must not end the others.
+  private async dispatch(info: string[]): Promise<void> {
+    const id = Number(info[0])
+    try {
+      if (!validTarget(info[3])) {
+        await httpRespond(id, 400, ["content-length", "0", "connection", "close"], null)
+        this.inflight--
+        this.check()
+        return
+      }
+      const req = new Request(info[3], { method: info[2] }, new Body(null, null, Number(info[1])))
+      for (let i = 4; i + 1 < info.length; i += 2) { req.headers.append(info[i], info[i + 1]) }
+      let res: Response = new Response("Internal Server Error", { status: 500 })
+      try {
+        const h = this.handler
+        res = await h(req)
+      } catch (e) {
+        console.error("serve: the handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
+      }
+      await send(id, res)
+    } catch (e) {
+      if (!(e instanceof NetError)) {
+        console.error("serve: could not answer a request: " + (e instanceof Error ? e.stack : "unknown error"))
+      }
+    }
+    this.inflight--
+    this.check()
+  }
+}
+
+function noop(): void {}
+
+function validTarget(url: string): boolean {
+  try {
+    new URL(url)
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+async function send(id: number, res: Response): Promise<void> {
+  const h = flat(res.headers)
+  if (res.body.buffered()) {
+    await httpRespond(id, res.status, h, res.body.take())
+    return
+  }
+  await httpHead(id, res.status, h)
+  try {
+    while (true) {
+      const chunk = await res.body.read()
+      if (chunk === null) { break }
+      await httpWrite(id, chunk)
+    }
+  } catch (e) {
+    await httpAbort(id)
+    if (!(e instanceof NetError)) {
+      console.error("serve: the response body failed, connection cut: " + (e instanceof Error ? e.stack : "unknown error"))
+    }
+    return
+  }
+  await httpEnd(id)
+}
+
+async function answer<R extends Response | Promise<Response>>(handler: (req: Request) => R, req: Request): Promise<Response> {
+  const r: Response | Promise<Response> = handler(req)
+  if (r instanceof Response) { return r }
+  return await r
+}
+
+// serve listens on options.hostname (default 127.0.0.1) and options.port
+// (default 0: the system picks one; Server.port tells which) and runs handler
+// for every request, each in a fiber of its own. A handler that throws gives a
+// 500 and is logged to stderr; the server and the other requests go on.
+export function serve<R extends Response | Promise<Response>>(options: ServeOptions | null, handler: (req: Request) => R): Server {
+  let port = 0
+  let hostname = "127.0.0.1"
+  if (options !== null) {
+    port = options.port ?? 0
+    hostname = options.hostname ?? "127.0.0.1"
+  }
+  return new Server(httpServe(hostname, port), (req: Request): Promise<Response> => answer<R>(handler, req))
+}

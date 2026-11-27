@@ -12,7 +12,9 @@ import (
 
 // TestExamplesSameOutputCollectingOnEveryAllocation runs every example that
 // builds with a collection after each allocation: a missed root would poison a
-// live value and change the output.
+// live value and change the output. Both runs use the virtual clock: GC stress
+// slows the program down, and on the real clock that alone can reorder close
+// timers (examples/jobs.tsv), which is not what this test is about.
 func TestExamplesSameOutputCollectingOnEveryAllocation(t *testing.T) {
 	files, _ := filepath.Glob("../examples/*.tsv")
 	run := func(p *vm.Program, every bool) string {
@@ -21,6 +23,7 @@ func TestExamplesSameOutputCollectingOnEveryAllocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		m.SetClock(vm.NewVirtualClock())
 		if every {
 			m.SetGCThreshold(1)
 		}

@@ -1,0 +1,125 @@
+---
+title: "net e --allow-net"
+description: "Sockets TCP com promessas, e a permissão de rede que também vale para fetch e serve."
+---
+
+```typescript
+import { connect, listen, Socket } from "net"
+```
+
+Também se importa com `node:net`. A API é **mínima e baseada em promessas**, e não nos
+emissores de eventos do Node: a linguagem não tem objetos de evento onde pendurar
+`on("data")`, e um laço `await socket.read()` num fiber faz o mesmo mantendo um único dono para
+cada byte.
+
+```typescript
+import { connect, listen, Socket } from "net"
+
+async function echo(s: Socket): Promise<void> {
+  while (true) {
+    const data = await s.read()
+    if (data === null) { break }
+    await s.write(data)
+  }
+  s.close()
+}
+
+async function main(): Promise<void> {
+  const listener = listen({ port: 0 })
+  async function acceptAll(): Promise<void> {
+    while (true) {
+      const s = await listener.accept()
+      if (s === null) { break }
+      echo(s)
+    }
+  }
+  const loop = acceptAll()
+  const client = await connect({ host: "127.0.0.1", port: listener.port })
+  await client.write("ping")
+  const reply = await client.read()
+  console.log(reply === null ? "null" : new TextDecoder().decode(reply))
+  client.close()
+  listener.close()
+  await loop
+  console.log("done")
+}
+main()
+```
+
+```text
+ping
+done
+```
+
+Rode com `tsv run --allow-net=127.0.0.1 eco.tsv`.
+
+| API | |
+|---|---|
+| `connect({ host, port })` | `Promise<Socket>` |
+| `listen({ port?, hostname? })` | `Listener`; liga na hora (`port` 0, o padrão, deixa o sistema escolher; `hostname` padrão `127.0.0.1`) |
+| `Listener.accept()` | `Promise<Socket \| null>`; `null` depois de `close()` |
+| `Listener.port`, `hostname`, `close()` | |
+| `Socket.read()` | `Promise<Uint8Array \| null>`; `null` no fim do fluxo |
+| `Socket.write(dados)` | `Promise<void>`, com `string` ou `Uint8Array`; resolve quando o sistema aceitou os bytes |
+| `Socket.close()`, `remoteAddress`, `remotePort` | |
+
+Os erros são `NetError` com `code` do Node (`ECONNREFUSED`, `ECONNRESET`, `EPIPE`,
+`EADDRINUSE`...). Nenhuma chamada trava os outros fibers: enquanto um socket espera, o resto roda.
+
+## Permissão
+
+A rede é **negada por padrão**, como `fs` e `process.env`. `--allow-net` aceita uma lista de
+destinos, cada um `host` ou `host:porta`:
+
+```bash
+tsv run --allow-net=api.example.com:443,localhost:8080,127.0.0.1 app.tsv
+tsv run --allow-net app.tsv        # qualquer destino
+tsv run --allow-all app.tsv        # inclui a rede
+```
+
+- Conectar confere o **host e a porta de destino**. Escutar confere o **endereço e a porta de
+  bind**. Um host sem porta libera todas as portas.
+- Um nome DNS é conferido **como foi escrito**. Uma concessão com nome libera só aquele nome, e
+  uma concessão com IP libera só aquele IP; o nome não libera o IP em que resolve. Quando só há
+  concessões de IP, o nome é resolvido e **cada endereço usado** precisa estar liberado.
+- IPv6 se escreve `[::1]` ou `[::1]:8080`. Uma porta fora de 0-65535 é recusada antes de o
+  programa rodar.
+- A negação lança `PermissionDenied` com a flag exata:
+
+```text
+PermissionDenied: net access to "127.0.0.1:8080" denied; run with --allow-net=127.0.0.1:8080
+PermissionDenied: net access to "127.0.0.1:0" (listen) denied; run with --allow-net=127.0.0.1
+```
+
+Como `listen` com porta `0` não sabe a porta escolhida, a flag sugerida é só o host. Tudo passa
+por um único portão (`Host.CheckNet`), o mesmo de `fetch` e `serve`.
+
+## O programa continua vivo, e o deadlock
+
+Um **listener ou servidor aberto mantém o processo vivo**: um cliente ainda pode conectar, então
+isso não é deadlock. O programa termina quando o último é fechado e não resta nada pendente.
+
+Uma leitura de socket **sem ninguém que possa escrever** não trava em silêncio. Se tudo que o
+programa espera são leituras cujo par é um socket do próprio programa, não há listener aberto,
+timer nem tratador de sinal, ninguém jamais enviará. Depois de 100 ms (o tempo de bytes que já
+estão no kernel chegarem), o agendador reporta o deadlock:
+
+```text
+deadlock: every fiber is blocked and nothing can make progress
+  1 socket read(s) wait for a peer in this same program, which has nothing left to send
+  fiber #1 (entry) awaiting a promise created at <module> (p.tsv:7)
+    at <module> (p.tsv:7)
+```
+
+Uma leitura de um par **fora** do programa nunca é deadlock: espera pela rede.
+
+## GC
+
+Um socket, listener ou servidor aberto é raiz do coletor enquanto estiver aberto, e vira lixo ao
+ser fechado. Um programa que atende milhares de requisições roda sob `--max-memory`.
+
+## Diferenças em relação ao Node
+
+- API de promessas, sem eventos (`on("data")`) nem `pipe`.
+- Sem TLS, UDP, `end()` (meio-fechamento), timeouts nem contrapressão além de `write`.
+- `read()` devolve `Uint8Array`, nunca `string`; use `TextDecoder`.

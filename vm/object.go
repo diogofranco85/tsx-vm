@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -189,6 +190,9 @@ func inspectObject(o *Object, path []Value) string {
 		return text
 	}
 	path = append(path, o)
+	if text, ok := inspectWeb(o, path); ok {
+		return text
+	}
 	prefix := ""
 	if o.Shape.Info.Kind == TypeClass {
 		prefix = o.Shape.Info.Name + " "
@@ -201,4 +205,58 @@ func inspectObject(o *Object, path []Value) string {
 		parts[i] = fmt.Sprintf("%s: %s", f.Name, inspectNested(o.Fields[f.Slot], path))
 	}
 	return prefix + "{ " + strings.Join(parts, ", ") + " }"
+}
+
+// inspectWeb prints the Fetch API classes like Node: Headers as its pairs,
+// Request and Response with their public fields and no internals. The classes
+// are recognized by name and private layout (stdlib/modules/http.tsv), so a
+// user's own `class Response` still prints its fields.
+func inspectWeb(o *Object, path []Value) (string, bool) {
+	names := make([]string, len(o.Shape.Info.Fields))
+	for i, f := range o.Shape.Info.Fields {
+		names[i] = f.Name
+	}
+	layout := strings.Join(names, ",")
+	get := func(n string) Value { v, _, _ := o.field(n); return v }
+	show := func(n string) string { return n + ": " + inspectNested(get(n), path) }
+	switch {
+	case o.Shape.Info.Name == "Headers" && layout == "ks,vs":
+		ks, vs := get("ks").(*Array), get("vs").(*Array)
+		merged := map[string]string{}
+		var order []string
+		for i, k := range ks.Elems {
+			key := k.(string)
+			if _, seen := merged[key]; seen {
+				merged[key] += ", " + vs.Elems[i].(string)
+				continue
+			}
+			merged[key] = vs.Elems[i].(string)
+			order = append(order, key)
+		}
+		sort.Strings(order)
+		if len(order) == 0 {
+			return "Headers {}", true
+		}
+		parts := make([]string, len(order))
+		for i, k := range order {
+			parts[i] = quoteJS(k) + ": " + quoteJS(merged[k])
+		}
+		return "Headers { " + strings.Join(parts, ", ") + " }", true
+	case o.Shape.Info.Name == "Request" && layout == "method,url,headers,body,redirect":
+		return "Request { " + strings.Join([]string{show("method"), show("url"), show("headers"), bodyUsed(o), show("redirect")}, ", ") + " }", true
+	case o.Shape.Info.Name == "Response" && layout == "status,statusText,ok,headers,body,url,redirected":
+		return "Response { " + strings.Join([]string{show("status"), show("statusText"), show("ok"), show("url"), show("redirected"), show("headers"), bodyUsed(o)}, ", ") + " }", true
+	}
+	return "", false
+}
+
+// bodyUsed renders the bodyUsed flag of a Request or Response's Body.
+func bodyUsed(o *Object) string {
+	b, _, _ := o.field("body")
+	if body, ok := b.(*Object); ok {
+		if used, _, ok := body.field("bodyUsed"); ok {
+			return "bodyUsed: " + Format(used)
+		}
+	}
+	return "bodyUsed: false"
 }

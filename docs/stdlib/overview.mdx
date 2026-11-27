@@ -55,6 +55,8 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`Uint8Array`, `Buffer`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`](/stdlib/bytes) | código TSX-VM sobre um bloco de bytes do host |
 | [`crypto`](/stdlib/crypto): hashes, HMAC, aleatórios, Argon2id | nativo; o Argon2 roda numa goroutine |
 | [`URL`, `URLSearchParams`](/stdlib/url) | parser WHATWG no host; classes em TSX-VM |
+| [`net`](/stdlib/net) | sockets TCP; `--allow-net` |
+| [`fetch`, `serve`, `Headers`, `Request`, `Response`](/stdlib/http) | `net/http` do Go no host; classes em TSX-VM |
 | [`logger`](/stdlib/logger) | código TSX-VM sobre `JSON.stringify` |
 | [`dotenv`](/stdlib/dotenv) e `process.env` tipado | código TSX-VM sobre o parser do host |
 

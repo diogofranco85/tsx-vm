@@ -19,7 +19,7 @@ devolver `null`.
 
 ## Permissões
 
-`fs` e `process.env` são **negados por padrão**. Cada permissão aceita um escopo:
+`fs`, `process.env` e a rede são **negados por padrão**. Cada permissão aceita um escopo:
 
 ```bash
 tsv run --allow-read=./data,./config --allow-write=./out --allow-env=PORT,HOME app.tsv
@@ -31,6 +31,7 @@ tsv run --allow-all app.tsv
 | `--allow-read[=caminhos]` | leitura (`readFile`, `readdir`, `stat`, `exists`) |
 | `--allow-write[=caminhos]` | escrita (`writeFile`, `appendFile`, `mkdir`, `rm`) |
 | `--allow-env[=nomes]` | `process.env` (leitura e escrita) |
+| `--allow-net[=destinos]` | rede: `net`, `fetch` e `serve` ([detalhes](/stdlib/net#permissao)) |
 | `--allow-all` | tudo |
 
 Um escopo de caminho vale para o caminho e para tudo dentro dele, depois de resolver `..` e o

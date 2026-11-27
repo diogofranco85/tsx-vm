@@ -374,3 +374,59 @@ Added by the owner after stage 16. It runs after stage 28.
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*
+
+## Stage 16b: taken without consultation
+
+- Stage 16b. No bytecode version bump (see `spec/bytecode.md`, "Stage 16b").
+- Stage 16b. `--allow-net` scopes are `host`, `host:port`, `[v6]` or
+  `[v6]:port`; the bare flag grants every destination. A malformed value
+  (`host:99999`) fails before the program runs. DNS names are checked as
+  written; a name is allowed by a grant naming that name, or, when only IP
+  grants exist, by every address it resolves to being granted. A name grant
+  never allows an IP and an IP grant never allows a name by itself.
+  Listening checks the bind address as written; a port 0 bind is allowed by a
+  grant for that host with any port. The denial of a bind to port 0 suggests
+  `--allow-net=<host>`. Redirects and each connection pass the same gate, and
+  the transport ignores the proxy environment variables.
+- Stage 16b. `net` is a minimal promise API (`connect`, `listen`,
+  `Socket.read/write/close`, `Listener.accept/close`), not Node's event
+  emitters: TSX-VM has no event objects, and `await socket.read()` in a fiber
+  reads the same while keeping one owner of every byte. `read()` and
+  `accept()` resolve to `null` at the end. `listen` binds at once and throws a
+  denied or busy address.
+- Stage 16b. `Body` is its own class: `read()` (one chunk, `null` at the end),
+  `bytes()`, `text()`, `json<T>()` (read once, a second call throws
+  `TypeError: Body is unusable: Body has already been read`), and
+  `bodyUsed`. `Request` and `Response` expose `text()/json<T>()/bytes()` and
+  `body`. There is no `bodyUsed` getter on them (getters do not exist yet):
+  read `res.body.bodyUsed`. A response without a body has an empty `Body`,
+  where the Web has `null`.
+- Stage 16b. Streaming responses are built with `Response.stream(next, init?)`
+  where `next(): Promise<Uint8Array | null>` yields chunks (chunked encoding);
+  if it throws, the connection is cut.
+- Stage 16b. `fetch` failures reject with `FetchError`, a `TypeError` subclass
+  whose message is `fetch failed` and whose `cause` is a string
+  (`connect ECONNREFUSED 127.0.0.1:1`); `PermissionDenied` is thrown as is.
+  `redirect: "error"` and more than 20 redirects also give `fetch failed`.
+  `AbortSignal` and a timeout wait for stage 21 cancellation.
+- Stage 16b. `serve(options, handler)` returns a `Server` with `port`,
+  `hostname`, `close()` and `finished`. `close()` stops accepting, finishes
+  the requests in flight, and `finished` resolves then. A throwing handler
+  gives a 500 `Internal Server Error` (no detail in the body) and the error
+  and trace go to stderr. `serve` is generic over `R extends Response |
+  Promise<Response>`, so a synchronous handler works.
+- Stage 16b. A static and an instance member of one class may now share a name
+  (`Response.json(v)` and `res.json<T>()`), as in JS.
+- Stage 16b. The loop flushes buffered stdout before it blocks, so a server
+  that prints "listening" is seen while it runs.
+- Stage 16b. Not done: TLS server, HTTP/2 server, `AbortSignal`, `FormData`,
+  `Blob`, `ReadableStream`, cookies, caching, keep-alive between fetches,
+  request size limits, UDP.
+
+- Stage 16b review: a request whose URL cannot be built (a malformed Host such
+  as `a:b`) is answered 400 at once. A request's `url` is built from the
+  request line when it is in absolute form, else from `http://` + Host + target.
+  `fetch` reads a response body whose declared length is at most 64 KiB right
+  away and closes its connection, so a program that checks only `res.status`
+  does not leak descriptors; larger or unsized bodies stay open until read or
+  closed (a limit). DNS failures report `getaddrinfo ENOTFOUND <name>`.

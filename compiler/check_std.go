@@ -10,7 +10,7 @@ import (
 // (stage 13): `for...of` and `forEach` over collections, and the JSON calls,
 // whose JSON.parse<T> compiles the static T into a validator descriptor.
 
-// stdCollection names "Map", "Set" or "URLSearchParams" when t is an instance of the library's
+// stdCollection names "Map", "Set", "URLSearchParams" or "Headers" when t is an instance of the library's
 // class of that name, and "" for anything else, a user's own `class Map`
 // included.
 func (c *checker) stdCollection(t Type) string {
@@ -24,7 +24,7 @@ func (c *checker) stdCollection(t Type) string {
 	if rec, ok := c.instOf[t]; ok && (rec.generic == "Map" || rec.generic == "Set") {
 		return rec.generic
 	}
-	if k.name == "URLSearchParams" {
+	if k.name == "URLSearchParams" || k.name == "Headers" {
 		return k.name
 	}
 	return ""

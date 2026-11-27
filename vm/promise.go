@@ -256,6 +256,9 @@ func (d *Deadlock) Error() string { return d.Report }
 // promise it waits for was created (spec/concurrency.md section 7).
 func (m *Machine) deadlock() error {
 	report := "deadlock: every fiber is blocked and nothing can make progress"
+	if m.pendingLocal > 0 {
+		report += fmt.Sprintf("\n  %d socket read(s) wait for a peer in this same program, which has nothing left to send", m.pendingLocal)
+	}
 	for _, f := range m.fibers {
 		if f.state != fiberBlocked {
 			continue

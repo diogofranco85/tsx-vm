@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"errors"
 	"math"
+	"time"
 )
 
 // Fibers and the scheduler (stage 12); see spec/concurrency.md.
@@ -316,8 +317,20 @@ func (m *Machine) eventLoop() error {
 			due = m.timers[0].due
 		}
 		var io <-chan func(*Machine)
-		if m.pendingIO > 0 || m.awaitsSignal() {
+		if m.pendingIO > 0 || m.net.listening > 0 || m.awaitsSignal() {
 			io = m.completions
+		}
+		if io != nil && len(m.timers) == 0 && m.onlyLocalIO() {
+			// Every pending operation waits for a peer inside this program.
+			// Data from a peer that already wrote is on its way through the
+			// kernel, so give it a moment before concluding nobody can send.
+			select {
+			case fn := <-m.completions:
+				fn(m)
+				continue
+			case <-time.After(localGrace):
+				io = nil
+			}
 		}
 		if io == nil && len(m.timers) == 0 {
 			// Nothing can wake anybody. Blocked helpers left behind once the
@@ -330,6 +343,9 @@ func (m *Machine) eventLoop() error {
 			}
 			return nil
 		}
+		// About to block: show what the program printed so far, so a server
+		// that logs "listening" is seen while it runs, not at exit.
+		m.out.Flush()
 		if fn := m.clock.WaitUntil(due, io); fn != nil {
 			fn(m)
 		}
@@ -357,18 +373,43 @@ func (m *Machine) drainCompletions() bool {
 // turns, so the heap is never touched from another goroutine; a value passed
 // to done must therefore not be a heap value.
 func (m *Machine) beginAsync() (*Promise, func(Value, error)) {
+	p, finish := m.beginAsyncWith(false)
+	return p, func(v Value, err error) {
+		finish(func(m *Machine) (Value, error) { return m.hostValue(v), err })
+	}
+}
+
+// beginAsyncWith is beginAsync for a host operation whose outcome needs the
+// heap or the VM's own tables to be built: the goroutine hands finish a
+// function that runs on the scheduler's turn and returns the value or error
+// the promise settles with. local marks an operation that only a peer inside
+// this program can complete (a read from a socket connected to one of our own
+// listeners), which the loop tells apart from real I/O when it looks for a
+// deadlock (spec/concurrency.md section 7). A goroutine that finishes after
+// the program ended gives up instead of blocking on a queue nobody drains.
+func (m *Machine) beginAsyncWith(local bool) (*Promise, func(func(*Machine) (Value, error))) {
 	p := m.newPromise()
 	m.pendingIO++
+	if local {
+		m.pendingLocal++
+	}
 	m.ioPromises[p] = struct{}{}
-	return p, func(v Value, err error) {
-		m.completions <- func(m *Machine) {
+	return p, func(build func(*Machine) (Value, error)) {
+		select {
+		case m.completions <- func(m *Machine) {
 			m.pendingIO--
+			if local {
+				m.pendingLocal--
+			}
 			delete(m.ioPromises, p)
+			v, err := build(m)
 			if err != nil {
 				m.reject(p, m.errorFor(err))
 				return
 			}
-			m.resolve(p, m.hostValue(v))
+			m.resolve(p, v)
+		}:
+		case <-m.quit:
 		}
 	}
 }

@@ -848,7 +848,7 @@ func (c *checker) forOf(x *ForOf) error {
 	if coll := c.stdCollection(t); coll != "" {
 		// A Map yields its [key, value] entries and a Set its values: the
 		// loop walks the snapshot array the library builds for it.
-		method := map[string]string{"Map": "entries", "Set": "values", "URLSearchParams": "entries"}[coll]
+		method := map[string]string{"Map": "entries", "Set": "values", "URLSearchParams": "entries", "Headers": "entries"}[coll]
 		m := &Member{Pos: x.Iter.Position(), Object: x.Iter, Name: method, NamePos: x.Iter.Position()}
 		call := &Call{Pos: x.Iter.Position(), Callee: m}
 		got, err := c.objectMethodCall(call, m, t)

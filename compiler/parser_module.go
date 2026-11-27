@@ -13,6 +13,7 @@ var stdNames = map[string]string{
 	"Uint8Array": "bytes", "Buffer": "bytes", "TextEncoder": "bytes", "TextDecoder": "bytes",
 	"btoa": "bytes", "atob": "bytes", "crypto": "webcrypto",
 	"URL": "url", "URLSearchParams": "url",
+	"fetch": "http", "serve": "http", "Server": "http", "Request": "http", "Response": "http", "Headers": "http",
 }
 
 // usesStd reports the implicit standard-library modules a token stream

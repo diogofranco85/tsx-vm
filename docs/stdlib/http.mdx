@@ -1,0 +1,235 @@
+---
+title: "fetch e serve"
+description: "A API Fetch da Web: Headers, Request, Response, fetch e um servidor HTTP com serve."
+---
+
+`fetch`, `Headers`, `Request`, `Response`, `serve` e `Server` são **globais**. `fetch` e as classes da
+Web são como no Node 18+; `serve` segue o Deno. Também se importam de `"http"`. Toda a rede precisa
+de [`--allow-net`](#permissao).
+
+```typescript
+interface Todo { id: number; title: string }
+
+async function main(): Promise<void> {
+  const server = serve({ port: 0 }, async (req: Request): Promise<Response> => {
+    const url = new URL(req.url)
+    if (req.method === "POST") {
+      const todo = await req.json<Todo>()
+      return Response.json({ id: todo.id + 1, title: todo.title.toUpperCase() }, { status: 201 })
+    }
+    return new Response("path " + url.pathname)
+  })
+  const base = "http://127.0.0.1:" + String(server.port)
+  const res = await fetch(base + "/todos", { method: "POST", body: JSON.stringify({ id: 1, title: "write docs" }) })
+  console.log(res.status, res.statusText, res.ok, res.headers.get("content-type"))
+  console.log(await res.json<Todo>())
+  console.log(await (await fetch(base + "/a/b")).text())
+  await server.close()
+  console.log("closed")
+}
+main()
+```
+
+```text
+201 Created true application/json
+{ id: 2, title: 'WRITE DOCS' }
+path /a/b
+closed
+```
+
+Rode com `tsv run --allow-net=127.0.0.1 programa.tsv`.
+
+## Headers
+
+Os nomes não diferenciam maiúsculas de minúsculas e são guardados em minúsculas. Vários valores
+do mesmo nome saem de `get` juntos, com `, `. `entries()` vem ordenado por nome. Um nome ou
+valor inválido lança `TypeError`.
+
+```typescript
+const pares: [string, string][] = [["Content-Type", "text/plain"], ["X-Id", "1"]]
+const h = new Headers(pares)
+h.append("x-id", "2")
+console.log(h.get("X-ID"), h.has("content-type"), h.get("falta"))
+console.log(h.entries())
+console.log(h)
+```
+
+```text
+1, 2 true null
+[ [ 'content-type', 'text/plain' ], [ 'x-id', '1' ], [ 'x-id', '2' ] ]
+Headers { 'content-type': 'text/plain', 'x-id': '1, 2' }
+```
+
+| Método | Efeito |
+|---|---|
+| `get(nome)` / `has(nome)` | `string \| null` / `boolean` |
+| `set(nome, valor)` / `append(nome, valor)` | substitui / acrescenta |
+| `delete(nome)` | remove todos os valores do nome |
+| `entries()`, `keys()`, `values()`, `forEach(f)` | listas (instantâneos), como em `Map`; `for (const e of h)` percorre `entries()` |
+
+## Request e Response
+
+| | `Request` | `Response` |
+|---|---|---|
+| construtor | `new Request(url, init?)`; `init`: `method`, `headers`, `body`, `redirect` | `new Response(body?, init?)`; `init`: `status`, `statusText`, `headers` |
+| campos | `method`, `url`, `headers`, `body`, `redirect` | `status`, `statusText`, `ok`, `headers`, `body`, `url`, `redirected` |
+| corpo | `text()`, `json<T>()`, `bytes()` | `text()`, `json<T>()`, `bytes()` |
+| estáticos | | `Response.json(valor, init?)`, `Response.stream(next, init?)`, `Response.redirect(url, status?)` |
+
+`json<T>()` valida como `JSON.parse<T>`: um corpo que não bate com `T` lança `TypeError`. Um
+`body` do tipo `string` ganha `content-type: text/plain;charset=UTF-8`; `Response.json` usa
+`application/json`.
+
+**O corpo é lido uma vez.** `text()`, `json<T>()` e `bytes()` consomem o corpo, e uma segunda
+leitura lança `TypeError: Body is unusable: Body has already been read`:
+
+```typescript
+const r = Response.json({ ok: true }, { status: 201 })
+console.log(r.status, r.ok, r.headers.get("content-type"))
+async function main(): Promise<void> {
+  console.log(await r.text(), r.body.bodyUsed)
+  try { await r.text() } catch (e) { console.log(e.name + ": " + e.message) }
+}
+main()
+```
+
+```text
+201 true application/json
+{"ok":true} true
+TypeError: Body is unusable: Body has already been read
+```
+
+### Corpo em pedaços
+
+`res.body` é um `Body`. `read(): Promise<Uint8Array | null>` entrega o próximo pedaço e `null`
+no fim, sem carregar tudo em memória. Para **enviar** em pedaços, `Response.stream(next)` chama
+`next()` até ele resolver `null` e manda cada pedaço assim que chega (`Transfer-Encoding:
+chunked`). Se `next` lançar, a conexão é cortada.
+
+```typescript
+let n = 0
+const server = serve({ port: 0 }, async (req: Request): Promise<Response> => {
+  return Response.stream(async (): Promise<Uint8Array | null> => {
+    n++
+    return n > 3 ? null : Buffer.from("parte " + String(n) + "\n")
+  })
+})
+const res = await fetch("http://127.0.0.1:" + String(server.port) + "/")
+let total = 0
+while (true) {
+  const chunk = await res.body.read()
+  if (chunk === null) { break }
+  total += chunk.length
+}
+console.log(total, res.body.bodyUsed)
+await server.close()
+```
+
+```text
+24 true
+```
+
+Os pedaços que o cliente recebe dependem da rede: some os tamanhos, não conte os pedaços.
+`body.cancel()` desiste do resto e fecha a conexão. Um corpo que nunca é lido nem cancelado
+mantém a conexão aberta até o programa acabar.
+
+## fetch
+
+```typescript
+fetch(url: string | URL | Request, init?: RequestInit): Promise<Response>
+```
+
+`init`: `method`, `headers`, `body` (`string` ou `Uint8Array`) e `redirect` (`"follow"`, o
+padrão, `"manual"` ou `"error"`). Até 20 redirecionamentos são seguidos; `res.redirected` e
+`res.url` dizem o que aconteceu. Só `http:` e `https:`.
+
+Um erro de rede rejeita com `FetchError`, uma subclasse de `TypeError` cuja mensagem é `fetch
+failed` e cuja `cause` (uma `string`) diz o motivo. Uma permissão negada rejeita com
+`PermissionDenied`:
+
+```typescript
+async function main(): Promise<void> {
+  try {
+    await fetch("http://127.0.0.1:1/")
+  } catch (e) {
+    console.log(e.name + ": " + e.message)
+    if (e instanceof FetchError) { console.log(e.cause) }
+    if (e instanceof PermissionDenied) { console.log("denied") }
+  }
+}
+main()
+```
+
+```text
+TypeError: fetch failed
+connect ECONNREFUSED 127.0.0.1:1
+```
+
+Sem `--allow-net`, o mesmo programa imprime:
+
+```text
+PermissionDenied: net access to "127.0.0.1:1" denied; run with --allow-net=127.0.0.1:1
+denied
+```
+
+## serve
+
+```typescript
+serve(options: ServeOptions | null, handler: (req: Request) => Response | Promise<Response>): Server
+```
+
+`options`: `port` (`0`, o padrão, deixa o sistema escolher) e `hostname` (padrão `127.0.0.1`).
+O servidor já está ouvindo quando `serve` volta (um endereço negado ou ocupado lança ali). Cada
+requisição roda **num fiber próprio**, então um handler lento não segura os outros.
+
+| `Server` | |
+|---|---|
+| `port`, `hostname` | o endereço real |
+| `close()` | `Promise<void>`: para de aceitar e termina as requisições em andamento |
+| `finished` | `Promise<void>` que resolve depois de `close()` e da última resposta |
+
+Um handler que lança dá **500** com o corpo genérico `Internal Server Error`, escreve o erro e o
+rastro em stderr e **não derruba** o servidor nem as outras requisições. O servidor mantém o
+programa vivo até ser fechado.
+
+### Desligamento com SIGTERM
+
+```typescript
+const server = serve({ port: 8099 }, (req: Request): Response => {
+  return new Response("ok")
+})
+process.on("SIGTERM", () => {
+  console.log("SIGTERM: closing")
+  server.close()
+})
+console.log("listening on", server.port)
+await server.finished
+console.log("bye")
+```
+
+Com `tsv run --allow-net=127.0.0.1:8099 servidor.tsv` e um `kill -TERM` depois de uma
+requisição:
+
+```text
+listening on 8099
+SIGTERM: closing
+bye
+```
+
+## Permissão
+
+Veja [`net`](/stdlib/net#permissao) para as regras de `--allow-net`; `fetch` e `serve` passam
+pelo mesmo portão. Cada conexão, a de um redirecionamento inclusive, é conferida, e as variáveis
+de proxy do ambiente são ignoradas para que não contornem o portão.
+
+## Diferenças em relação à Web, ao Deno e ao Node
+
+- Sem `AbortSignal` (cancelamento e timeout chegam com a etapa 21), `FormData`, `Blob` nem
+  `ReadableStream`: o `Body` com `read()` faz o papel do stream.
+- Sem getters: use `res.body.bodyUsed`, não `res.bodyUsed`.
+- Uma resposta sem corpo tem um `Body` vazio, onde a Web tem `null`.
+- `cause` é uma `string`, não um `Error` (não há cadeia de causas).
+- `serve(options, handler)` com `options` e `handler` separados, como o Deno antigo; o
+  `handler` não recebe um segundo argumento com o endereço do cliente.
+- Sem `keep-alive` entre `fetch`es, sem cookies nem cache, sem servidor HTTP/2 nem TLS.
+- O servidor não limita o tamanho do corpo de uma requisição além de `--max-memory`.

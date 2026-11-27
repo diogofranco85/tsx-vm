@@ -1,0 +1,404 @@
+package vm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Network natives (stage 16b): TCP sockets (Net.*) and the HTTP wire (Http.*,
+// in http.go). Everything follows the rules of the async natives
+// (spec/concurrency.md section 5): a native never blocks and never calls back
+// into the interpreter; blocking work runs on a goroutine that touches no VM
+// value and posts a completion, and the table of handles below is only ever
+// read or written on the scheduler's turn. The VM sees a socket as a number.
+//
+// Every operation that reaches the network passes Host.CheckNet, the single
+// gate, before any socket is created.
+
+// localGrace is how long the loop waits, when every pending operation is a
+// read from a peer inside this same program, before it calls that a
+// deadlock: bytes the peer already wrote are in the kernel and arrive within
+// microseconds, so this only delays reporting a real deadlock.
+const localGrace = 100 * time.Millisecond
+
+// readChunk is the most one read hands the program at a time.
+const readChunk = 64 << 10
+
+type sock struct {
+	conn net.Conn
+	// local is the address this end is bound to, remembered for the table of
+	// local addresses (a closed conn no longer reports it).
+	local string
+}
+
+type listener struct {
+	ln     net.Listener
+	addrs  []string
+	closed bool
+}
+
+// netState is the VM's table of open network handles. Open ones are in it for
+// as long as they live; a closed one is removed at once, so nothing keeps it
+// (or the memory it pointed to) from being collected.
+type netState struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	nextID int
+	conns  map[int]*sock
+	lns    map[int]*listener
+	// streams are the bodies being read (fetch responses, server requests).
+	streams map[int]io.ReadCloser
+	servers map[int]*httpServer
+	reqs    map[int]*httpReq
+	// addrs counts the addresses this program owns, to tell a read whose
+	// peer is in this same program from one that waits for the outside.
+	addrs map[string]int
+	// held keeps the program's own object for each open handle (a Socket, a
+	// Listener, a Server), so an open one is a GC root until it is closed and
+	// a closed one becomes garbage.
+	held map[int]Value
+	// listening counts the open listeners and servers: while one is open the
+	// program is not stuck, as a client may still connect.
+	listening int
+}
+
+func newNetState() *netState {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &netState{ctx: ctx, cancel: cancel, conns: map[int]*sock{}, lns: map[int]*listener{},
+		streams: map[int]io.ReadCloser{}, servers: map[int]*httpServer{}, reqs: map[int]*httpReq{},
+		addrs: map[string]int{}, held: map[int]Value{}}
+}
+
+// roots visits what open handles keep alive.
+func (n *netState) roots(visit func(Value)) {
+	for _, v := range n.held {
+		visit(v)
+	}
+}
+
+func (n *netState) id() int { n.nextID++; return n.nextID }
+
+func (n *netState) addAddr(a string, d int) {
+	if n.addrs[a]+d <= 0 {
+		delete(n.addrs, a)
+		return
+	}
+	n.addrs[a] += d
+}
+
+// isLocal reports a socket whose peer is a socket or listener of this program.
+func (n *netState) isLocal(s *sock) bool {
+	return n.addrs[s.conn.RemoteAddr().String()] > 0
+}
+
+// onlyLocalIO reports that everything the program waits for is a read from a
+// peer inside it, with no listener open and no signal handler that could
+// still wake it: nothing from outside can make progress.
+func (m *Machine) onlyLocalIO() bool {
+	return m.pendingLocal > 0 && m.pendingIO == m.pendingLocal && m.net.listening == 0 && !m.awaitsSignal()
+}
+
+// stopNet closes every open handle when the program ends and releases the
+// goroutines waiting to post a completion.
+func (m *Machine) stopNet() {
+	select {
+	case <-m.quit:
+		return
+	default:
+	}
+	close(m.quit)
+	m.net.cancel()
+	for _, s := range m.net.conns {
+		s.conn.Close()
+	}
+	for _, l := range m.net.lns {
+		l.ln.Close()
+	}
+	for _, rc := range m.net.streams {
+		rc.Close()
+	}
+	for _, s := range m.net.servers {
+		s.srv.Close()
+	}
+}
+
+// netErr maps a Go network error to a NetError with Node's code.
+func netErr(err error, call string) error {
+	code, text := "EIO", err.Error()
+	var ke *kindError
+	switch {
+	case errors.As(err, &ke):
+		return ke
+	case errors.Is(err, syscall.ECONNREFUSED):
+		code, text = "ECONNREFUSED", "connection refused"
+	case errors.Is(err, syscall.ECONNRESET):
+		code, text = "ECONNRESET", "connection reset by peer"
+	case errors.Is(err, syscall.EPIPE):
+		code, text = "EPIPE", "broken pipe"
+	case errors.Is(err, syscall.EADDRINUSE):
+		code, text = "EADDRINUSE", "address already in use"
+	case errors.Is(err, syscall.EACCES):
+		code, text = "EACCES", "permission denied"
+	case errors.Is(err, syscall.EADDRNOTAVAIL):
+		code, text = "EADDRNOTAVAIL", "address not available"
+	case errors.Is(err, net.ErrClosed):
+		code, text = "ERR_SOCKET_CLOSED", "socket closed"
+	default:
+		var dns *net.DNSError
+		if errors.As(err, &dns) {
+			code, text = "ENOTFOUND", "getaddrinfo ENOTFOUND "+dns.Name
+		}
+	}
+	return &kindError{kind: "NetError", code: code, plain: true, msg: fmt.Sprintf("%s: %s, %s", code, text, call)}
+}
+
+// closedErr reports the errors of an operation on a conn closed by its owner.
+func closedErr(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF)
+}
+
+// checkDest is the permission gate for a connection to host:port.
+func (h *Host) checkDest(host string, port int) (netVerdict, error) {
+	return h.CheckNet(false, host, port)
+}
+
+// dialChecked connects to addr ("host:port"), applying the gate to the name
+// as written and, when only an IP grant could allow it, to the addresses the
+// name resolves to. It runs on a goroutine, so it reads only the immutable
+// grants of the host.
+func dialChecked(ctx context.Context, h *Host, addr string) (net.Conn, error) {
+	host, ps, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	port, _ := strconv.Atoi(ps)
+	v, err := h.checkDest(host, port)
+	var d net.Dialer
+	switch v {
+	case netAllowed:
+		return d.DialContext(ctx, "tcp", addr)
+	case netNeedsIP:
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		var last error = h.netDenied(false, host, port)
+		for _, ip := range ips {
+			if !h.CheckNetIP(ip, port) {
+				continue
+			}
+			c, derr := d.DialContext(ctx, "tcp", netip.AddrPortFrom(ip, uint16(port)).String())
+			if derr == nil {
+				return c, nil
+			}
+			last = derr
+		}
+		return nil, last
+	}
+	return nil, err
+}
+
+// hostPort is the host and port of an address string a native received.
+func portArg(v Value) (int, error) {
+	p := v.(float64)
+	if p != float64(int(p)) || p < 0 || p > 65535 {
+		return 0, rangeError("port must be an integer from 0 to 65535, found %s", FormatNumber(p))
+	}
+	return int(p), nil
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// connect(host, port) resolves to [id, remoteAddress, remotePort].
+		"Net.connect": func(m *Machine, a []Value) (Value, error) {
+			host := a[0].(string)
+			port, err := portArg(a[1])
+			if err != nil {
+				return nil, err
+			}
+			if _, err := m.host.checkDest(host, port); err != nil {
+				return nil, err
+			}
+			p, done := m.beginAsyncWith(false)
+			h, ctx, addr := m.host, m.net.ctx, net.JoinHostPort(host, strconv.Itoa(port))
+			go func() {
+				c, err := dialChecked(ctx, h, addr)
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return nil, netErr(err, "connect "+addr)
+					}
+					return m.hostValue(m.net.addConn(c)), nil
+				})
+			}()
+			return p, nil
+		},
+		"Net.read": func(m *Machine, a []Value) (Value, error) {
+			id := int(a[0].(float64))
+			s := m.net.conns[id]
+			if s == nil {
+				return m.resolved([]byte{}), nil // closed: end of stream
+			}
+			p, done := m.beginAsyncWith(m.net.isLocal(s))
+			conn := s.conn
+			go func() {
+				buf := make([]byte, readChunk)
+				n, err := conn.Read(buf)
+				done(func(m *Machine) (Value, error) {
+					if n == 0 && (err == nil || closedErr(err)) {
+						return m.hostValue([]byte{}), nil
+					}
+					if n == 0 {
+						return nil, netErr(err, "read")
+					}
+					if err := m.fitsErr(bytesBase + n); err != nil {
+						return nil, err
+					}
+					return m.hostValue(buf[:n]), nil
+				})
+			}()
+			return p, nil
+		},
+		"Net.write": func(m *Machine, a []Value) (Value, error) {
+			s := m.net.conns[int(a[0].(float64))]
+			if s == nil {
+				return nil, netErr(net.ErrClosed, "write")
+			}
+			data := append([]byte(nil), bytesOf(a[1]).B...)
+			p, done := m.beginAsyncWith(false)
+			conn := s.conn
+			go func() {
+				_, err := conn.Write(data)
+				done(func(*Machine) (Value, error) {
+					if err != nil {
+						return nil, netErr(err, "write")
+					}
+					return nil, nil
+				})
+			}()
+			return p, nil
+		},
+		// listen(host, port) is [id, port, hostname].
+		"Net.listen": func(m *Machine, a []Value) (Value, error) {
+			host := a[0].(string)
+			port, err := portArg(a[1])
+			if err != nil {
+				return nil, err
+			}
+			if v, err := m.host.CheckNet(true, host, port); v != netAllowed {
+				return nil, err
+			}
+			ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+			if err != nil {
+				return nil, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
+			}
+			return m.hostValue(m.net.addListener(ln)), nil
+		},
+		// accept(id) resolves to [id, remoteAddress, remotePort], or [] once
+		// the listener is closed.
+		"Net.accept": func(m *Machine, a []Value) (Value, error) {
+			id := int(a[0].(float64))
+			l := m.net.lns[id]
+			if l == nil {
+				return m.resolved([]string{}), nil
+			}
+			p, done := m.beginAsyncWith(false)
+			go func() {
+				c, err := l.ln.Accept()
+				done(func(m *Machine) (Value, error) {
+					switch {
+					case err == nil && l.closed:
+						c.Close()
+						return m.hostValue([]string{}), nil
+					case err == nil:
+						return m.hostValue(m.net.addConn(c)), nil
+					case l.closed || errors.Is(err, net.ErrClosed):
+						return m.hostValue([]string{}), nil
+					}
+					return nil, netErr(err, "accept")
+				})
+			}()
+			return p, nil
+		},
+	}, true)
+	register(map[string]NativeFunc{
+		// hold(id, owner) makes the object that wraps an open handle a root
+		// until the handle is closed.
+		"Net.hold": func(m *Machine, a []Value) (Value, error) {
+			m.net.held[int(a[0].(float64))] = a[1]
+			return nil, nil
+		},
+		"Http.hold": func(m *Machine, a []Value) (Value, error) {
+			m.net.held[int(a[0].(float64))] = a[1]
+			return nil, nil
+		},
+		"Net.close": func(m *Machine, a []Value) (Value, error) {
+			id := int(a[0].(float64))
+			if s := m.net.conns[id]; s != nil {
+				delete(m.net.conns, id)
+				delete(m.net.held, id)
+				m.net.addAddr(s.local, -1)
+				s.conn.Close()
+			}
+			return nil, nil
+		},
+		"Net.closeListener": func(m *Machine, a []Value) (Value, error) {
+			id := int(a[0].(float64))
+			if l := m.net.lns[id]; l != nil {
+				delete(m.net.lns, id)
+				delete(m.net.held, id)
+				for _, ad := range l.addrs {
+					m.net.addAddr(ad, -1)
+				}
+				m.net.listening--
+				l.closed = true
+				l.ln.Close()
+			}
+			return nil, nil
+		},
+	}, false)
+}
+
+// resolved is an already fulfilled promise, for a native that has its answer
+// at once but is declared to return a Promise.
+func (m *Machine) resolved(v Value) *Promise {
+	p := m.newPromise()
+	m.resolve(p, m.hostValue(v))
+	return p
+}
+
+// addConn registers an open connection and describes it for the program:
+// [id, remoteAddress, remotePort].
+func (n *netState) addConn(c net.Conn) []string {
+	id := n.id()
+	s := &sock{conn: c, local: c.LocalAddr().String()}
+	n.conns[id] = s
+	n.addAddr(s.local, 1)
+	host, port, _ := net.SplitHostPort(c.RemoteAddr().String())
+	return []string{strconv.Itoa(id), host, port}
+}
+
+// addListener registers a listener: [id, port, hostname]. A listener bound
+// to every interface also owns the loopback addresses clients reach it by.
+func (n *netState) addListener(ln net.Listener) []string {
+	id := n.id()
+	addr := ln.Addr().String()
+	host, port, _ := net.SplitHostPort(addr)
+	addrs := []string{addr}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsUnspecified() {
+		addrs = append(addrs, net.JoinHostPort("127.0.0.1", port), net.JoinHostPort("::1", port))
+	}
+	n.lns[id] = &listener{ln: ln, addrs: addrs}
+	for _, ad := range addrs {
+		n.addAddr(ad, 1)
+	}
+	n.listening++
+	return []string{strconv.Itoa(id), port, strings.Trim(host, "[]")}
+}

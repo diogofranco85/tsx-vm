@@ -323,6 +323,7 @@ func (m *Machine) collect() {
 	for _, c := range m.pendingSignals {
 		visit(c)
 	}
+	m.net.roots(visit)
 	for _, v := range m.globals {
 		visit(v)
 	}

@@ -71,3 +71,25 @@ class InvalidCharacterError extends Error {
     this.name = "InvalidCharacterError"
   }
 }
+
+// Thrown by the net natives (stage 16b): `code` is Node's (ECONNREFUSED,
+// EADDRINUSE, EPIPE...).
+class NetError extends Error {
+  code: string
+  constructor(message?: string) {
+    super(message)
+    this.name = "NetError"
+    this.code = ""
+  }
+}
+
+// What a failed fetch rejects with: the Web's `TypeError: fetch failed`, with
+// the reason in `cause` as text (TSX-VM has no cause chain). Its name is
+// "TypeError", as in Node, so only `instanceof FetchError` tells it apart.
+class FetchError extends TypeError {
+  cause: string
+  constructor(message?: string, cause?: string) {
+    super(message)
+    this.cause = cause ?? ""
+  }
+}

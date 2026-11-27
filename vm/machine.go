@@ -29,7 +29,7 @@ type Value any
 type Trap struct {
 	Kind   string
 	Detail string
-	// Code is the `code` field of an FsError ("ENOENT").
+	// Code is the `code` field of an FsError or NetError ("ENOENT").
 	Code   string
 	Frames []TraceEntry
 }
@@ -123,7 +123,13 @@ type Machine struct {
 	// scheduler; pendingIO counts those outstanding (promise.go).
 	completions chan func(*Machine)
 	pendingIO   int
-	ioPromises  map[*Promise]struct{}
+	// pendingLocal counts the pending reads whose peer is a socket of this
+	// same program (net.go); quit is closed when the program ends, so a
+	// network goroutine never blocks on a queue nobody drains.
+	pendingLocal int
+	quit         chan struct{}
+	net          *netState
+	ioPromises   map[*Promise]struct{}
 	// steps counts instructions since the fiber was entered or last yielded;
 	// budget is how many a loop may run before YIELD checks for due work.
 	steps, budget int
@@ -148,7 +154,8 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
 		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),
-		host: &Host{}, schemas: map[string]*jsonSchema{}, handlers: map[string][]*Closure{}, sigDone: make(chan struct{})}
+		host: &Host{}, schemas: map[string]*jsonSchema{}, handlers: map[string][]*Closure{}, sigDone: make(chan struct{}),
+		quit: make(chan struct{}), net: newNetState()}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -240,6 +247,7 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	}
 	runErr := m.Run()
 	m.stopSignals()
+	m.stopNet()
 	if o.Stats != nil {
 		o.Stats(m.Stats())
 	}

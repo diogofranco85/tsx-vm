@@ -400,10 +400,17 @@ func (c *checker) buildClass(k *classInfo) error {
 	}
 	own := map[string]Pos{}
 	claim := func(name string, at Pos, static bool) error {
-		if prev, ok := own[name]; ok {
+		// A static member and an instance member may share a name, as in
+		// JS (`Response.json(v)` and `res.json()`): they live in different
+		// tables, so each kind is claimed on its own.
+		key := name
+		if static {
+			key = "static " + name
+		}
+		if prev, ok := own[key]; ok {
 			return c.errAt(at, "member %q is already declared at line %d", name, prev.Line)
 		}
-		own[name] = at
+		own[key] = at
 		if !static && k.base != nil && k.base.field(name) != nil {
 			return c.errAt(at, "field %q is already declared in base class %q", name, k.base.field(name).owner.name)
 		}

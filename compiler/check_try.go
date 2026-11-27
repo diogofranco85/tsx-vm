@@ -10,6 +10,7 @@ import (
 // names one, or uses `try` or `throw`, gets the prelude.
 var preludeClasses = map[string]bool{
 	"Error": true, "TypeError": true, "RangeError": true, "SyntaxError": true, "ReferenceError": true,
+	"NetError": true, "FetchError": true,
 }
 
 // errorType is the class Error, present whenever a program can throw.
