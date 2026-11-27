@@ -114,7 +114,7 @@ func (c *checker) bindExports(m *Module, prefix string) {
 	sort.Strings(names)
 	for _, n := range names {
 		e := m.exports[n]
-		if e.internal != "" && e.internal != c.env.mod.Dir {
+		if e.internal != "" && e.internal != c.env.mod.Pkg {
 			continue
 		}
 		local := n
@@ -152,7 +152,12 @@ func (c *checker) bindImports(m *Module, before []*Module) error {
 		return nil
 	}
 	internalErr := func(e *exportEntry, name string, at Pos) error {
-		if e.internal != "" && e.internal != m.Dir {
+		if e.internal != "" && e.internal != m.Pkg {
+			if e.mod.Pkg != e.mod.Dir {
+				return newError(m.Name, at.Line, at.Col,
+					"%q is 'internal' to the package of %s: an internal export can only be imported by files of the same package (the directory of its tsv.package.json)",
+					name, e.mod.Name)
+			}
 			return newError(m.Name, at.Line, at.Col,
 				"%q is 'internal' to the directory of %s: an internal export can only be imported by files in the same directory",
 				name, e.mod.Name)
@@ -466,8 +471,11 @@ func loadParsed(f *File) ([]*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &loader{read: osRead, entry: filepath.Dir(abs), mods: map[string]*Module{}}
-	m := &Module{Key: abs, Name: f.Name, Dir: filepath.Dir(abs), File: f}
+	l, err := newLoader(abs, osRead)
+	if err != nil {
+		return nil, err
+	}
+	m := &Module{Key: abs, Name: f.Name, Dir: filepath.Dir(abs), Pkg: filepath.Dir(abs), File: f, ctx: l.local}
 	l.mods[abs] = m
 	if err := l.visit(m); err != nil {
 		return nil, err

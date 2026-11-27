@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,11 @@ usage:
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
+  tsv get <module>[@<version>]     add or update a remote package in tsv.package.json and tsv.sum
+  tsv tidy                         add the packages the code imports, drop the unused, rewrite tsv.sum
+  tsv vendor                       copy every dependency into ./vendor
+  tsv mod why <module>             print the chain of requirements that needs a module
+  tsv mod graph                    print the requirement graph
 
 Source files use the .tsv extension; bytecode uses .tsvc.`
 
@@ -52,6 +58,14 @@ func run(args []string) error {
 		return cmdDisasm(args[1:])
 	case "fmt":
 		return cmdFmt(args[1:])
+	case "get":
+		return cmdGet(args[1:])
+	case "tidy":
+		return cmdTidy(args[1:])
+	case "vendor":
+		return cmdVendor(args[1:])
+	case "mod":
+		return cmdMod(args[1:])
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
@@ -141,6 +155,11 @@ func cmdRun(args []string) error {
 		return err
 	}
 	host.Args = append([]string{file}, rest...)
+	if len(envFiles) == 0 && !strings.HasSuffix(file, ".tsvc") {
+		if envFiles, err = manifestEnvFiles(file); err != nil {
+			return err
+		}
+	}
 	if len(envFiles) > 0 {
 		defaults, err := vm.EnvFileDefaults(envFiles)
 		if err != nil {
@@ -155,6 +174,20 @@ func cmdRun(args []string) error {
 		os.Exit(exit.Code)
 	}
 	return err
+}
+
+// manifestEnvFiles is the default for --env-file: the "envFiles" of the
+// tsv.package.json that governs the entry file, relative to that manifest.
+func manifestEnvFiles(entry string) ([]string, error) {
+	proj, err := compiler.FindProject(filepath.Dir(entry))
+	if err != nil || proj.Manifest == nil {
+		return nil, err
+	}
+	var out []string
+	for _, f := range proj.Manifest.TSV.EnvFiles {
+		out = append(out, filepath.Join(proj.Manifest.Dir, f))
+	}
+	return out, nil
 }
 
 func cmdBuild(args []string) error {

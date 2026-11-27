@@ -278,3 +278,43 @@ console.log("inside")
 		t.Error("a write through a dangling link created a file outside the grant")
 	}
 }
+
+func TestRunAliasesExample(t *testing.T) {
+	want := "hello aliases\n7 squared is 49\n"
+	if got := runOK(t, "run", "examples/aliases/main.tsv"); got != want {
+		t.Errorf("aliases example:\n got %q\nwant %q", got, want)
+	}
+	// Every command shares the resolver.
+	runOK(t, "disasm", "examples/aliases/main.tsv")
+	out := t.TempDir() + "/a.tsvc"
+	runOK(t, "build", "examples/aliases/main.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("aliases example from bytecode: %q", got)
+	}
+}
+
+func TestPackageCommandUsage(t *testing.T) {
+	for args, want := range map[string]string{
+		"get":        "usage: tsv get <module>[@<version>]",
+		"mod":        "usage: tsv mod why <module> | tsv mod graph",
+		"tidy extra": "usage: tsv tidy",
+		"vendor x":   "usage: tsv vendor",
+	} {
+		_, stderr, code := tsv(t, strings.Fields(args)...)
+		if code == 0 || !strings.Contains(stderr, want) {
+			t.Errorf("tsv %s: code %d, stderr %q", args, code, stderr)
+		}
+	}
+}
+
+func TestManifestEnvFiles(t *testing.T) {
+	dir := project(t, map[string]string{
+		"tsv.package.json": `{ "tsv": { "envFiles": [".env"] } }`,
+		".env":             "GREETING=hi\n",
+		"m.tsv":            "console.log(process.env.get(\"GREETING\"))\n",
+	})
+	stdout, stderr, code := tsv(t, "run", "--allow-env", dir+"/m.tsv")
+	if code != 0 || stdout != "hi\n" {
+		t.Errorf("manifest envFiles: %q %q %d", stdout, stderr, code)
+	}
+}

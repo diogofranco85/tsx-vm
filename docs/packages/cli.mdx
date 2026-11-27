@@ -21,7 +21,7 @@ tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 | `--allow-env[=nomes]` | libera `process.env` (leitura e escrita), opcionalmente só os nomes |
 | `--allow-net[=destinos]` | libera a rede (`net`, `fetch`, `serve`), opcionalmente só `host` ou `host:porta` (`--allow-net=api.example.com:443,127.0.0.1`); veja [net](/stdlib/net#permissao) |
 | `--allow-all` | libera tudo |
-| `--env-file=<arquivo>` | carrega um `.env` antes do programa; repetível; o ambiente do processo vence os arquivos e o último arquivo vence os anteriores ([dotenv](/stdlib/dotenv#env-file)) |
+| `--env-file=<arquivo>` | carrega um `.env` antes do programa (sem a flag, vale o `envFiles` do `tsv.package.json`); repetível; o ambiente do processo vence os arquivos e o último arquivo vence os anteriores ([dotenv](/stdlib/dotenv#env-file)) |
 | `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
 | `--virtual-clock` | timers disparam na ordem certa sem esperar o tempo real; para programas cuja saída depende da ordem dos timers, e para testes |
 
@@ -115,3 +115,16 @@ mensagens fiquem curtas e estáveis nos testes.
 O script na raiz encontra um Go instalado (no `PATH` ou nos locais de instalação comuns) e
 oferece atalhos: `./tsv.sh test`, `./tsv.sh examples` e `./tsv.sh demo <arquivo>`, que
 desmonta, compila e roda o programa a partir do bytecode.
+
+## `tsv get`, `tidy`, `vendor` e `mod`
+
+```bash
+tsv get <módulo>[@<versão>]
+tsv tidy
+tsv vendor
+tsv mod why <módulo>
+tsv mod graph
+```
+
+Gerenciam os pacotes remotos do projeto que contém o diretório atual ([detalhes](/language/modules#pacotes-remotos)).
+Os comandos usam o `git` do sistema e, sem argumentos válidos, mostram uma linha `usage: ...`.

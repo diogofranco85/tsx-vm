@@ -733,7 +733,7 @@ export default function () {}            // also a class, an interface or an exp
 ```
 
 - The path is relative and ends in `.tsv`; a missing extension or file is an
-  error naming the path. Remote paths and aliases arrive in stage 17.
+  error naming the path. Aliases and remote packages are in "Packages" below.
 - The standard modules `fs`, `fs/promises`, `path` and `process` are imported
   by name, with or without the `node:` prefix.
 - An import cycle is a compile error that prints the whole cycle:
@@ -751,6 +751,73 @@ export default function () {}            // also a class, an interface or an exp
 - Diagnostics and stack frames name the file that holds the code
   (`lib.tsv:3`); the entry file is named by its base name and every other file
   by its path relative to the entry file's directory.
+
+### Packages (stage 17)
+
+**Resolution order** of an import specifier, in one resolver
+(`compiler/module.go`, shared by build, run, disasm and fmt):
+1. relative (`./`, `../`): must end in `.tsv`;
+2. an alias of the importing package's `tsv.config.json`;
+3. a standard module (`fs`, `node:fs`...);
+4. a remote package `host/owner/repo[/path]`, from `vendor/` when it exists,
+   else from the global cache.
+
+**tsv.config.json** (JSONC: `//`, `/* */` and trailing commas allowed) is the
+first one found walking up from the entry file's directory. Keys:
+`compilerOptions.baseUrl` and `compilerOptions.paths`; any other key is an
+error with a "did you mean". Aliases follow TS `paths`: at most one `*`, targets
+tried in order, an exact pattern beats a wildcard, then the longest prefix
+wins; two wildcard patterns of equal prefix length that both match are an
+ambiguity error. A target (and `baseUrl`) outside the directory of the config
+is an error. The alias import must name a `.tsv` file (`@app/user.tsv`), or a
+path ending in `/` or naming a directory, which loads its `index.tsv`
+(`"@lib/"`); an exact alias maps to its target as written (`"@cfg"` ->
+`src/config.tsv`). Nothing is rewritten in the output. Aliases apply to the
+package whose config declares them; a remote package uses its own.
+
+**tsv.package.json** (strict JSON, since `tsv get` and `tidy` rewrite it):
+`name`, `version` and `"tsv": { dependencies, envFiles, permissions }`.
+`permissions` is parsed and kept, not enforced (stage 26). `envFiles` are the
+default of `--env-file` when the flag is absent. The directory of the nearest
+manifest is the **package root**: `export internal` is visible to every file
+under it (without a manifest, to the same directory, as before). A remote
+module's root is its own tree.
+
+**Module paths.** `github.com`, `gitlab.com` and `codeberg.org`: exactly
+`host/owner/repo`. Any other host: `host/owner/repo` with a dotted host is
+accepted and cloned from `https://<module>.git`; the module is the longest
+dependency of the manifest that prefixes the import path, so a deeper module
+path is declared by listing it. Versions are exact semver tags or a commit
+hash (7 to 40 hex digits) and live only in the manifest.
+
+**Cache and verification.** Trees are cloned over HTTPS with `git` into
+`$TSV_CACHE`, else `$XDG_CACHE_HOME/tsv/pkg`, else `~/.cache/tsv/pkg`, as
+`host/owner/repo@version`, without `.git` and read-only. `tsv.sum` (project
+root, committed) has one line `module version h1:<hash>` per module@version of
+the graph. The hash is Go's dirhash: SHA-256 of the sorted lines
+`<hex sha256 of file>  module@version/<path>\n`, base64, prefixed `h1:`. Every
+build recomputes it from the tree it reads (cache or vendor); a mismatch is a
+hard error naming module, version, expected and actual. A module missing from
+`tsv.sum` is an error suggesting `tsv get` or `tsv tidy`. A package missing
+from the manifest is an error suggesting `tsv get <module>@<version>`.
+
+**Minimal Version Selection.** The graph is the manifest's requirements plus,
+recursively, each downloaded module's own `tsv.package.json` requirements.
+For every module the selected version is the **highest** version any node
+requires (never newer). Commit hashes cannot be ordered: if one is among
+differing versions of a module, the project's manifest must name the module
+(its entry wins), else it is a conflict error. The nodes of the whole graph,
+not only the selected versions, are listed in `tsv.sum`.
+
+**Boundaries.** A remote package may import only its own files (a `../` that
+leaves its root is an error) and its own dependencies. Remote code is compiled
+from source; no bytecode is fetched. `loader.allowImport` is the single hook
+where stage 26's `import` permission will gate each remote module.
+
+Commands: `tsv get <module>[@<version>]` (no version: latest semver tag),
+`tsv tidy`, `tsv vendor` (copies the graph into `./vendor`; when it exists the
+resolver reads it instead of the cache, still verified), `tsv mod why
+<module>` (shortest chain of requirements), `tsv mod graph` (`from to` lines).
 
 ### Standard library
 

@@ -439,3 +439,30 @@ Added by the owner after stage 16. It runs after stage 28.
   away and closes its connection, so a program that checks only `res.status`
   does not leak descriptors; larger or unsized bodies stay open until read or
   closed (a limit). DNS failures report `getaddrinfo ENOTFOUND <name>`.
+
+## Stage 17: decisions taken without consultation
+
+- Alias import rule: an alias import names a `.tsv` file or a directory with
+  an `index.tsv` (a trailing `/` or a directory path); an exact alias maps to
+  its target as written. Consistent with the stage-13 extension rule.
+- Equal specificity means equal prefix length between two wildcard patterns;
+  an exact pattern always beats a wildcard.
+- `tsv.config.json` is JSONC; `tsv.package.json` is strict JSON, because the
+  commands rewrite it and would lose comments. Unknown keys are errors in both.
+- Hosts other than github.com, gitlab.com and codeberg.org: any dotted host
+  with `host/owner/repo`, cloned from `https://<module>.git`; no
+  longest-prefix discovery of the repository (the manifest names the module).
+- Test hook: the `TSV_GIT_REWRITE=<prefix>=<replacement>` environment variable
+  maps a module prefix to a local path. It is mentioned only as a testing note.
+- MVS with commit hashes: they cannot be ordered, so differing versions with a
+  hash are a conflict unless the project's own manifest settles it.
+- `tsv.sum` lists every node of the graph (go.sum style), and `tsv tidy` and
+  `tsv get` drop lines of nodes that left the graph.
+- `tsv get` without a version takes the highest semver tag of the repository
+  (`git ls-remote`); `tsv tidy` does the same for a newly found import.
+- `tsv get` creates a `tsv.package.json` in the current directory when none
+  exists above it. Vendor is read instead of the cache whenever `vendor/`
+  exists next to the manifest.
+- `envFiles` of the manifest are paths relative to it and apply to `tsv run`
+  of a source file when no `--env-file` is given.
+- Pre-release semver tags compare as plain strings (`ponytail:` in the code).

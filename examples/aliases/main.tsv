@@ -1,0 +1,5 @@
+import { greeting } from "@cfg"
+import { report } from "@app/report.tsv"
+
+console.log(greeting)
+console.log(report(7))

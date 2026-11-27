@@ -61,8 +61,9 @@ Um export explícito com o mesmo nome continua vencendo o `export *`, como em ES
 
 ## `export internal`
 
-`export internal` restringe um export aos arquivos **do mesmo diretório** (hoje um pacote é
-um diretório; a partir da etapa 17 a raiz é o diretório do `tsv.package.json`):
+`export internal` restringe um export aos arquivos **do mesmo diretório** (um pacote é
+um diretório; quando existe um `tsv.package.json`, a raiz do pacote é o diretório dele e
+`internal` vale para todos os arquivos abaixo dessa raiz):
 
 ```typescript
 export internal function secret(): number { return 42 }
@@ -75,6 +76,112 @@ j.tsv:1:10: "k" is 'internal' to the directory of sub/lib.tsv: an internal expor
 ```
 
 Re-exportar um export `internal` mantém a restrição.
+
+## Aliases de path
+
+Um `tsv.config.json` (JSONC: aceita `//`, `/* */` e vírgula final) no projeto, ou acima do
+arquivo de entrada, declara aliases com a semântica do `paths` do TS:
+
+```json
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@app/*": ["src/app/*"],
+      "@lib/*": ["src/lib/*"],
+      "@cfg": ["src/config.tsv"],
+    },
+  },
+}
+```
+
+```typescript
+import { greeting } from "@cfg"
+import { report } from "@app/report.tsv"
+```
+
+```text
+hello aliases
+7 squared is 49
+```
+
+- Um `*` no máximo; vários alvos são tentados em ordem; o padrão exato vence, depois o
+  prefixo mais longo. Dois padrões com `*` de mesmo prefixo que casam igualmente são erro de ambiguidade.
+- O import de um alias nomeia um arquivo `.tsv` (`@app/user.tsv`) ou um diretório com `index.tsv`
+  (`"@lib/"`). Sem isso: `alias "@app/*" has no existing target (tried src/app/user.tsv); an alias import names a ".tsv" file or a directory with an index.tsv`.
+- Um alvo fora da raiz do projeto, uma chave desconhecida em `compilerOptions` (com "did you mean")
+  e um erro de sintaxe no JSON dão erro com `arquivo:linha:coluna`.
+- Nada é reescrito na saída, e o mesmo resolvedor serve a `build`, `run`, `disasm` e `fmt`.
+- Os aliases valem só para o projeto atual: um pacote remoto usa o `tsv.config.json` dele.
+
+## Pacotes remotos
+
+O manifesto `tsv.package.json` (JSON estrito) lista o nome, a versão e as dependências:
+
+```json
+{
+  "name": "app",
+  "version": "1.0.0",
+  "tsv": {
+    "dependencies": { "github.com/u/repo": "v1.2.3" },
+    "envFiles": [".env"]
+  }
+}
+```
+
+O código importa sem versão; a versão vive só no manifesto:
+
+```typescript
+import { x } from "github.com/u/repo/pkg"          // carrega pkg/index.tsv
+import { y } from "github.com/u/repo/pkg/util.tsv" // um arquivo só
+```
+
+A versão é uma tag semver exata ou um hash de commit (sem faixas nem branches). O módulo é
+`host/owner/repo` em github.com, gitlab.com e codeberg.org; outro host com ponto também
+funciona, clonado de `https://<módulo>.git`.
+
+| Comando | O que faz |
+|---|---|
+| `tsv get <módulo>[@<versão>]` | adiciona ou atualiza a dependência no manifesto e no `tsv.sum` (sem versão, a última tag) |
+| `tsv tidy` | acrescenta o que os imports pedem, remove o que não é usado e reescreve o `tsv.sum` |
+| `tsv vendor` | copia as dependências para `./vendor`; quando existe, o compilador lê dele em vez do cache |
+| `tsv mod why <módulo>` | mostra a cadeia de requisitos que exige o módulo |
+| `tsv mod graph` | mostra o grafo de requisitos (`de para`) |
+
+O `tsv.sum`, que vai para o git, tem uma linha `módulo versão h1:<hash>` por versão. O hash é o
+dirhash do Go: SHA-256 de uma lista ordenada de `sha256-do-arquivo  módulo@versão/caminho`. **Toda
+compilação verifica** o hash; arquivos adulterados no cache ou no `vendor/` são erro:
+
+```text
+m.tsv:1:19: checksum mismatch for github.com/u/repo@v1.2.3
+  expected: h1:...
+  actual:   h1:...
+```
+
+Um pacote ausente do manifesto sugere `tsv get`:
+
+```text
+m.tsv:1:19: package "github.com/u/repo" is not listed in tsv.package.json; run `tsv get github.com/u/repo@<version>`
+```
+
+Um módulo ausente do `tsv.sum` sugere `tsv get` ou `tsv tidy`.
+
+As versões seguem **Minimal Version Selection**: vale a maior versão que algum requisito do grafo
+pede, nunca uma mais nova. Um pacote remoto só importa os próprios arquivos e as próprias
+dependências (um `../` que sai da raiz é erro). O cache fica em `$TSV_CACHE`, ou `$XDG_CACHE_HOME/tsv/pkg`,
+ou `~/.cache/tsv/pkg`, somente leitura. O código remoto é compilado do fonte; nunca se baixa bytecode.
+
+### Resolução
+
+Ordem: caminho relativo, alias, biblioteca padrão, pacote remoto (de `vendor/` quando existe,
+senão do cache).
+
+### Diferenças do TS `paths` e dos módulos do Go
+
+- No TS os aliases não reescrevem a saída e exigem configurar o bundler; aqui o compilador resolve e
+  a extensão `.tsv` continua obrigatória.
+- Como no Go: `tsv.sum` com hash de árvore, MVS e `vendor/`. Diferente do Go: sem `replace`,
+  sem versões major no caminho e sem proxy; clona com `git`.
 
 ## Como os arquivos se juntam
 

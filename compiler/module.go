@@ -28,6 +28,10 @@ type Module struct {
 	// Dir is the directory the `internal` rule compares; empty for the
 	// standard library, whose modules have no `internal` exports.
 	Dir string
+	// Pkg is the root `internal` is scoped to: the package root when a
+	// tsv.package.json governs the file (or the tree of a remote module), else
+	// Dir. Empty for the standard library.
+	Pkg string
 	// Std marks an embedded standard-library module or prelude chunk.
 	Std  bool
 	File *File
@@ -43,6 +47,18 @@ type Module struct {
 	exports map[string]*exportEntry
 	env     *modEnv
 	state   int // 1 visiting, 2 done
+	// ctx is the package the file belongs to: its aliases and its manifest.
+	ctx *pkgCtx
+}
+
+// pkgCtx is what a file's imports are resolved against: the project's
+// configuration and manifest for local files, the module's own for remote
+// ones. root bounds `internal`; a remote package's imports stay inside it.
+type pkgCtx struct {
+	cfg    *Config
+	man    *Manifest
+	root   string
+	remote *node // nil for the project itself
 }
 
 type resolvedImport struct {
@@ -80,6 +96,11 @@ type loader struct {
 	mods  map[string]*Module
 	order []*Module
 	stack []*Module
+	// local is the project of the entry file; remote the packages it needs,
+	// and pkgs the context of each one already opened.
+	local  *pkgCtx
+	remote *remoteSet
+	pkgs   map[node]*pkgCtx
 }
 
 // displayName is the name of a source file in diagnostics: the path relative
@@ -110,8 +131,11 @@ func LoadProgram(entry string, read ReadFunc) ([]*Module, error) {
 
 // loadFrom is LoadProgram for an entry whose source is already in hand.
 func loadFrom(abs, source string, read ReadFunc) ([]*Module, error) {
-	l := &loader{read: read, entry: filepath.Dir(abs), mods: map[string]*Module{}}
-	m, err := l.parse(abs, filepath.Base(abs), source)
+	l, err := newLoader(abs, read)
+	if err != nil {
+		return nil, err
+	}
+	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
 	if err != nil {
 		return nil, err
 	}
@@ -121,14 +145,34 @@ func loadFrom(abs, source string, read ReadFunc) ([]*Module, error) {
 	return l.finish()
 }
 
-func (l *loader) parse(key, name, source string) (*Module, error) {
+// newLoader opens the project the entry file belongs to.
+func newLoader(abs string, read ReadFunc) (*loader, error) {
+	dir := filepath.Dir(abs)
+	proj, err := FindProject(dir)
+	if err != nil {
+		return nil, err
+	}
+	l := &loader{read: read, entry: dir, mods: map[string]*Module{}, pkgs: map[node]*pkgCtx{},
+		local: &pkgCtx{cfg: proj.Config, man: proj.Manifest, root: dir}, remote: newRemoteSet(proj.Manifest, false)}
+	if proj.Manifest != nil {
+		l.local.root = proj.Manifest.Dir
+	}
+	return l, nil
+}
+
+// parse reads one file of the package ctx; ctx is nil for the standard library.
+func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 	f, err := Parse(source, name)
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Key: key, Name: name, File: f, Std: isStdFile(name)}
+	m := &Module{Key: key, Name: name, File: f, Std: isStdFile(name), ctx: ctx}
 	if !m.Std {
 		m.Dir = filepath.Dir(key)
+		m.Pkg = m.Dir
+		if ctx != nil && (ctx.remote != nil || ctx.man != nil) && within(ctx.root, m.Dir) {
+			m.Pkg = ctx.root
+		}
 	}
 	l.mods[key] = m
 	return m, nil
@@ -190,33 +234,192 @@ func (l *loader) cycle(from, again *Module, at Pos) error {
 	return newError(fileName(at.File), at.Line, at.Col, "import cycle: %s", strings.Join(chain, " -> "))
 }
 
-// resolve finds the module a path names, loading it when it is new.
+// resolve finds the module a path names, loading it when it is new. This is
+// the one resolver every command shares. The order is: a relative path, an
+// alias of the file's own package, the standard library, a remote package
+// (from vendor/ when it exists, else the cache).
 func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 	spec := ref.Path
 	errAt := func(format string, args ...any) error {
 		return newError(from.Name, ref.Pos.Line, ref.Pos.Col, format, args...)
 	}
+	if from.Std {
+		if name, ok := stdSpecifiers[strings.TrimPrefix(spec, "node:")]; ok {
+			return l.std(name)
+		}
+		return nil, errAt("a standard module can only import other standard modules")
+	}
+	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+		if !strings.HasSuffix(spec, ".tsv") {
+			return nil, errAt("import path %q must end with \".tsv\"; did you mean %q?", spec, spec+".tsv")
+		}
+		abs := filepath.Join(from.Dir, filepath.FromSlash(spec))
+		if from.ctx.remote != nil && !within(from.ctx.root, abs) {
+			return nil, errAt("import %q leaves the root of %s: a remote package can only import its own files and its dependencies", spec, from.ctx.remote.mod)
+		}
+		return l.load(from, abs, spec, errAt)
+	}
+	if cfg := from.ctx.cfg; cfg != nil {
+		rule, star, err := cfg.aliasMatch(spec)
+		if err != nil {
+			return nil, errAt("%v", err)
+		}
+		if rule != nil {
+			return l.viaAlias(from, rule, star, spec, errAt)
+		}
+	}
 	if name, ok := stdSpecifiers[strings.TrimPrefix(spec, "node:")]; ok {
 		return l.std(name)
 	}
-	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
-		return nil, errAt("cannot import %q: only relative paths ('./x.tsv') and the standard modules (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http) are supported", spec)
+	if remoteLike(spec) {
+		return l.viaRemote(from, spec, errAt)
 	}
-	if !strings.HasSuffix(spec, ".tsv") {
-		return nil, errAt("import path %q must end with \".tsv\"; did you mean %q?", spec, spec+".tsv")
+	return nil, errAt("cannot import %q: it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http)", spec)
+}
+
+// entryFile is the file a path names: itself when it ends in ".tsv", else
+// the index.tsv of the directory it names.
+func entryFile(path string) string {
+	if strings.HasSuffix(path, ".tsv") {
+		return path
 	}
-	if from.Std {
-		return nil, errAt("a standard module can only import other standard modules")
-	}
-	abs := filepath.Join(from.Dir, filepath.FromSlash(spec))
+	return filepath.Join(path, "index.tsv")
+}
+
+// load reads and parses the file at abs (a path inside the package of from)
+// unless it is already loaded.
+func (l *loader) load(from *Module, abs, spec string, errAt func(string, ...any) error) (*Module, error) {
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
 	src, err := l.read(abs)
 	if err != nil {
-		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.displayName(abs))
+		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(from.ctx, abs))
 	}
-	return l.parse(abs, l.displayName(abs), string(src))
+	return l.parse(abs, l.nameOf(from.ctx, abs), string(src), from.ctx)
+}
+
+// nameOf is how diagnostics call a file of package ctx.
+func (l *loader) nameOf(ctx *pkgCtx, abs string) string {
+	if ctx.remote != nil {
+		rel, _ := filepath.Rel(ctx.root, abs)
+		return ctx.remote.String() + "/" + filepath.ToSlash(rel)
+	}
+	return l.displayName(abs)
+}
+
+func (l *loader) rootName(ctx *pkgCtx) string {
+	if ctx.remote != nil {
+		return ctx.remote.mod
+	}
+	return "the project"
+}
+
+// aliasRoot bounds alias targets: the directory of the config that declares
+// them, which may sit above the entry file or the manifest.
+func aliasRoot(ctx *pkgCtx) string {
+	if ctx.remote == nil && ctx.cfg != nil {
+		return ctx.cfg.Dir
+	}
+	return ctx.root
+}
+
+// viaAlias tries the targets of an alias in order; the first file that exists wins.
+func (l *loader) viaAlias(from *Module, r *aliasRule, star, spec string, errAt func(string, ...any) error) (*Module, error) {
+	var tried []string
+	for _, t := range r.targets {
+		abs := entryFile(strings.Replace(t, "*", star, 1))
+		if !within(aliasRoot(from.ctx), abs) { // a "*" holding ".." must not climb out of the root
+			return nil, errAt("import %q leaves the root of %s", spec, l.rootName(from.ctx))
+		}
+		if m, ok := l.mods[abs]; ok {
+			return m, nil
+		}
+		if src, err := l.read(abs); err == nil {
+			return l.parse(abs, l.nameOf(from.ctx, abs), string(src), from.ctx)
+		}
+		tried = append(tried, l.nameOf(from.ctx, abs))
+	}
+	hint := ""
+	if !strings.HasSuffix(spec, ".tsv") {
+		hint = "; an alias import names a \".tsv\" file or a directory with an index.tsv"
+	}
+	return nil, errAt("cannot find module %q: alias %q has no existing target (tried %s)%s", spec, r.pattern, strings.Join(tried, ", "), hint)
+}
+
+// allowImport is the hook stage 26 fills in: the `import` permission gates
+// each remote module here before it is read. Today every import is allowed.
+func (l *loader) allowImport(from *Module, mod string) error { return nil }
+
+// viaRemote resolves host/owner/repo[/path] against the manifest of the
+// package that imports it: the longest listed module that prefixes the path.
+func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any) error) (*Module, error) {
+	mod, rest := "", ""
+	if man := from.ctx.man; man != nil {
+		for dep := range man.TSV.Dependencies {
+			if (spec == dep || strings.HasPrefix(spec, dep+"/")) && len(dep) > len(mod) {
+				mod, rest = dep, strings.TrimPrefix(strings.TrimPrefix(spec, dep), "/")
+			}
+		}
+	}
+	if mod == "" {
+		guess := moduleGuess(spec)
+		where := "tsv.package.json"
+		if from.ctx.man == nil {
+			where = "a tsv.package.json (there is none)"
+		}
+		return nil, errAt("package %q is not listed in %s; run `tsv get %s@<version>`", spec, where, guess)
+	}
+	if err := l.allowImport(from, mod); err != nil {
+		return nil, errAt("%v", err)
+	}
+	dir, ver, err := l.remote.selectedTree(mod)
+	if err != nil {
+		return nil, errAt("%v", err)
+	}
+	n := node{mod, ver}
+	ctx, err := l.packageOf(n, dir)
+	if err != nil {
+		return nil, err
+	}
+	abs := filepath.Join(dir, filepath.FromSlash(rest))
+	if !within(dir, abs) {
+		return nil, errAt("import %q leaves the root of %s", spec, mod)
+	}
+	abs = entryFile(abs)
+	if m, ok := l.mods[abs]; ok {
+		return m, nil
+	}
+	src, err := l.read(abs)
+	if err != nil {
+		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(ctx, abs))
+	}
+	return l.parse(abs, l.nameOf(ctx, abs), string(src), ctx)
+}
+
+// packageOf is the context of the remote package n: its own aliases and its
+// own manifest, whose dependencies its imports resolve against.
+func (l *loader) packageOf(n node, dir string) (*pkgCtx, error) {
+	if c, ok := l.pkgs[n]; ok {
+		return c, nil
+	}
+	c := &pkgCtx{root: dir, remote: &n}
+	var err error
+	if c.man, err = l.remote.manifest(n); err != nil {
+		return nil, err
+	}
+	if path := filepath.Join(dir, configFile); fileExists(path) {
+		if c.cfg, err = loadConfig(path, n.String()+"/"+configFile); err != nil {
+			return nil, err
+		}
+	}
+	l.pkgs[n] = c
+	return c, nil
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
 }
 
 // std loads an embedded standard-library module by file name.
@@ -229,7 +432,7 @@ func (l *loader) std(name string) (*Module, error) {
 	if !ok {
 		return nil, fmt.Errorf("internal error: no standard module %q", name)
 	}
-	return l.parse(key, key, src)
+	return l.parse(key, key, src, nil)
 }
 
 // implicitStd adds the standard modules m mentions by name (Map, JSON, ...)
@@ -289,7 +492,7 @@ func (l *loader) finish() ([]*Module, error) {
 
 func (l *loader) prelude(name, source string) (*Module, error) {
 	key := "<prelude:" + name + ">"
-	m, err := l.parse(key, key, source)
+	m, err := l.parse(key, key, source, nil)
 	if err != nil {
 		return nil, fmt.Errorf("internal error: %w", err)
 	}
@@ -370,7 +573,7 @@ func (l *loader) buildExports(m *Module) error {
 	for _, spec := range m.File.Exports {
 		e := &exportEntry{mod: m, name: spec.Local, pos: spec.Pos}
 		if spec.Internal || (spec.From == nil && internalLocal[spec.Local]) {
-			e.internal = m.Dir
+			e.internal = m.Pkg
 		}
 		switch {
 		case spec.From != nil:

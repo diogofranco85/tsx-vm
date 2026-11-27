@@ -1,0 +1,5 @@
+import { square } from "@lib/math.tsv"
+
+export function report(n: number): string {
+  return `${n} squared is ${square(n)}`
+}
