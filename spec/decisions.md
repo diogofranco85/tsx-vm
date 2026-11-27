@@ -143,6 +143,16 @@ without a database. An extra test runs against a real Postgres only when the
 environment variable `TSV_TEST_DATABASE_URL` is set. Connection details are
 never written into the repository.
 
+## Stage 28: the `tsv:` prefix and `tsv fix`
+
+Added by the owner after stage 16. It runs after stage 27.
+
+| Topic | Decision |
+|---|---|
+| Scope | **only the conversion tool**: `tsv fix` rewrites `node:` imports to `tsv:` in the project's files. Resolution does not change for the existing forms: `node:fs` and `fs` keep working, with no error and no warning |
+| `tsv:` resolution | `tsv:fs`, `tsv:crypto` and the rest must resolve to the same standard modules, since that is what `tsv fix` writes |
+| The bare name | `"fs"` keeps working and is the same module as `"tsv:fs"` |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.
