@@ -122,11 +122,11 @@ func (m *Machine) stopSignals() {
 func init() {
 	register(map[string]NativeFunc{
 		"Process.on": func(m *Machine, a []Value) (Value, error) {
-			return nil, m.onSignal(a[0].(string), a[1].(*Closure))
+			return Null, m.onSignal(asStr(a[0]), asClosure(a[1]))
 		},
 		"Process.off": func(m *Machine, a []Value) (Value, error) {
-			m.offSignal(a[0].(string), a[1].(*Closure))
-			return nil, nil
+			m.offSignal(asStr(a[0]), asClosure(a[1]))
+			return Null, nil
 		},
 	}, false)
 }

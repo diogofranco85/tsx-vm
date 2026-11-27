@@ -31,9 +31,9 @@ var arrayNatives = map[string]NativeFunc{
 // the interpreter.
 func reduceSeed(pick func(a *Array) Value) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		a := args[0].(*Array)
+		a := asArr(args[0])
 		if len(a.Elems) == 0 {
-			return nil, typeError("reduce of an empty array with no initial value")
+			return Null, typeError("reduce of an empty array with no initial value")
 		}
 		return pick(a), nil
 	}
@@ -42,24 +42,24 @@ func reduceSeed(pick func(a *Array) Value) NativeFunc {
 // arrFn adapts an array method: args[0] is the receiver.
 func arrFn(f func(a *Array, rest []Value) Value) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		return f(args[0].(*Array), args[1:]), nil
+		return f(asArr(args[0]), args[1:]), nil
 	}
 }
 
 func arrPop(a *Array, _ []Value) Value {
 	n := len(a.Elems)
 	if n == 0 {
-		return nil
+		return Null
 	}
 	v := a.Elems[n-1]
-	a.Elems[n-1] = nil // drop the reference for the collector
+	a.Elems[n-1] = Null // drop the reference for the collector
 	a.Elems = a.Elems[:n-1]
 	return v
 }
 
 func arrShift(a *Array, _ []Value) Value {
 	if len(a.Elems) == 0 {
-		return nil
+		return Null
 	}
 	v := a.Elems[0]
 	a.Elems = append(a.Elems[:0], a.Elems[1:]...)
@@ -67,19 +67,19 @@ func arrShift(a *Array, _ []Value) Value {
 }
 
 func arrUnshift(a *Array, rest []Value) Value {
-	a.Elems = append(a.Elems, nil)
+	a.Elems = append(a.Elems, Null)
 	copy(a.Elems[1:], a.Elems)
 	a.Elems[0] = rest[0]
-	return float64(len(a.Elems))
+	return Num(float64(len(a.Elems)))
 }
 
 func arrAt(a *Array, rest []Value) Value {
-	i := toInteger(rest[0].(float64))
+	i := toInteger(asNum(rest[0]))
 	if i < 0 {
 		i += float64(len(a.Elems))
 	}
 	if i < 0 || i >= float64(len(a.Elems)) {
-		return nil
+		return Null
 	}
 	return a.Elems[int(i)]
 }
@@ -89,78 +89,78 @@ func arrSlice(a *Array, rest []Value) Value {
 	from := relativeIndex(optNum(rest, 0, 0), n)
 	to := relativeIndex(optNum(rest, 1, math.Inf(1)), n)
 	if from >= to {
-		return &Array{Elems: []Value{}}
+		return Ref(&Array{Elems: []Value{}})
 	}
-	return &Array{Elems: append([]Value{}, a.Elems[from:to]...)}
+	return Ref(&Array{Elems: append([]Value{}, a.Elems[from:to]...)})
 }
 
 func arrConcat(a *Array, rest []Value) Value {
-	other := rest[0].(*Array)
+	other := asArr(rest[0])
 	elems := make([]Value, 0, len(a.Elems)+len(other.Elems))
-	return &Array{Elems: append(append(elems, a.Elems...), other.Elems...)}
+	return Ref(&Array{Elems: append(append(elems, a.Elems...), other.Elems...)})
 }
 
 func arrIndexOf(a *Array, rest []Value) Value {
 	for i, e := range a.Elems {
 		if strictEqual(e, rest[0]) {
-			return float64(i)
+			return Num(float64(i))
 		}
 	}
-	return float64(-1)
+	return Num(-1)
 }
 
 func arrLastIndexOf(a *Array, rest []Value) Value {
 	for i := len(a.Elems) - 1; i >= 0; i-- {
 		if strictEqual(a.Elems[i], rest[0]) {
-			return float64(i)
+			return Num(float64(i))
 		}
 	}
-	return float64(-1)
+	return Num(-1)
 }
 
 func arrIncludes(a *Array, rest []Value) Value {
 	for _, e := range a.Elems {
 		if sameValueZero(e, rest[0]) {
-			return true
+			return Bool(true)
 		}
 	}
-	return false
+	return Bool(false)
 }
 
 func arrJoin(a *Array, rest []Value) Value {
 	sep := ","
 	if len(rest) > 0 {
-		sep = rest[0].(string)
+		sep = asStr(rest[0])
 	}
-	return joinArray(a, sep, nil)
+	return Str(joinArray(a, sep, nil))
 }
 
 func arrReverse(a *Array, _ []Value) Value {
 	for i, j := 0, len(a.Elems)-1; i < j; i, j = i+1, j-1 {
 		a.Elems[i], a.Elems[j] = a.Elems[j], a.Elems[i]
 	}
-	return a
+	return Ref(a)
 }
 
 func arrFill(a *Array, rest []Value) Value {
 	for i := range a.Elems {
 		a.Elems[i] = rest[0]
 	}
-	return a
+	return Ref(a)
 }
 
 // arrSortNumbers sorts ascending with NaN last. The sort is stable, like JS.
 func arrSortNumbers(a *Array, _ []Value) Value {
 	sort.SliceStable(a.Elems, func(i, j int) bool {
-		x, y := a.Elems[i].(float64), a.Elems[j].(float64)
+		x, y := asNum(a.Elems[i]), asNum(a.Elems[j])
 		return x < y || (!math.IsNaN(x) && math.IsNaN(y))
 	})
-	return a
+	return Ref(a)
 }
 
 func arrSortStrings(a *Array, _ []Value) Value {
 	sort.SliceStable(a.Elems, func(i, j int) bool {
-		return LessUTF16(a.Elems[i].(string), a.Elems[j].(string))
+		return LessUTF16(asStr(a.Elems[i]), asStr(a.Elems[j]))
 	})
-	return a
+	return Ref(a)
 }

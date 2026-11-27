@@ -22,19 +22,19 @@ func (h *gcHeader) mark() bool {
 
 // header returns the header of a collectable pointer value, or nil.
 func header(v Value) *gcHeader {
-	switch x := v.(type) {
-	case *Array:
-		return &x.gcHeader
-	case *Object:
-		return &x.gcHeader
-	case *Closure:
-		return &x.gcHeader
-	case *Cell:
-		return &x.gcHeader
-	case *Promise:
-		return &x.gcHeader
-	case *Bytes:
-		return &x.gcHeader
+	switch kindOf(v) {
+	case KindArray:
+		return &asArr(v).gcHeader
+	case KindObject:
+		return &asObj(v).gcHeader
+	case KindClosure:
+		return &asClosure(v).gcHeader
+	case KindCell:
+		return &asCell(v).gcHeader
+	case KindPromise:
+		return &asPromise(v).gcHeader
+	case KindBytes:
+		return &asBytes(v).gcHeader
 	}
 	return nil
 }
@@ -107,21 +107,21 @@ func (m *Machine) SetMemoryLimit(n int) { m.heap.limit = n }
 
 // sizeOf is the accounted size of a heap value.
 func sizeOf(v Value) int {
-	switch x := v.(type) {
-	case *Array:
-		return arrayBase + slotSize*len(x.Elems)
-	case *Object:
-		return objectBase + slotSize*len(x.Fields)
-	case *Closure:
-		return closureBase + slotSize*len(x.Up)
-	case *Cell:
+	switch kindOf(v) {
+	case KindArray:
+		return arrayBase + slotSize*len(asArr(v).Elems)
+	case KindObject:
+		return objectBase + slotSize*len(asObj(v).Fields)
+	case KindClosure:
+		return closureBase + slotSize*len(asClosure(v).Up)
+	case KindCell:
 		return cellSize
-	case *Promise:
-		return promiseSize + slotSize*len(x.reactions)
-	case *Bytes:
-		return bytesBase + len(x.B)
-	case *big.Int:
-		return bigBase + 8*len(x.Bits())
+	case KindPromise:
+		return promiseSize + slotSize*len(asPromise(v).reactions)
+	case KindBytes:
+		return bytesBase + len(asBytes(v).B)
+	case KindBigint:
+		return bigBase + 8*len(asBig(v).Bits())
 	}
 	return 0
 }
@@ -204,10 +204,11 @@ func (h *Heap) add(v Value, counted bool) {
 			h.track(n)
 		}
 	}
-	if b, ok := v.(*big.Int); ok {
+	if kindOf(v) == KindBigint {
+		b := asBig(v)
 		if _, seen := h.bigs[b]; !seen {
 			h.bigs[b] = struct{}{}
-			acct(sizeOf(b))
+			acct(sizeOf(v))
 		}
 		return
 	}
@@ -234,31 +235,15 @@ func (m *Machine) collect() {
 	work := h.work[:0]
 	visit := func(v Value) {
 		h.add(v, false) // a value a native built and nobody registered yet
-		switch x := v.(type) {
-		case *Array:
-			if x.mark() {
-				work = append(work, x)
+		switch kindOf(v) {
+		case KindArray, KindObject, KindClosure, KindCell, KindPromise:
+			if header(v).mark() {
+				work = append(work, v)
 			}
-		case *Object:
-			if x.mark() {
-				work = append(work, x)
-			}
-		case *Closure:
-			if x.mark() {
-				work = append(work, x)
-			}
-		case *Cell:
-			if x.mark() {
-				work = append(work, x)
-			}
-		case *Promise:
-			if x.mark() {
-				work = append(work, x)
-			}
-		case *Bytes:
-			x.mark() // a leaf: it holds no references
-		case *big.Int:
-			h.bigMarked[x] = struct{}{}
+		case KindBytes:
+			asBytes(v).mark() // a leaf: it holds no references
+		case KindBigint:
+			h.bigMarked[asBig(v)] = struct{}{}
 		}
 	}
 	scan := func(stack []Value, calls []frame) {
@@ -278,7 +263,7 @@ func (m *Machine) collect() {
 				visit(v)
 			}
 			if f.promise != nil {
-				visit(f.promise)
+				visit(Ref(f.promise))
 			}
 		}
 	}
@@ -293,66 +278,67 @@ func (m *Machine) collect() {
 		}
 		scan(fb.stack[:fb.sp], fb.calls)
 		if fb.promise != nil {
-			visit(fb.promise)
+			visit(Ref(fb.promise))
 		}
 		if fb.awaiting != nil {
-			visit(fb.awaiting)
+			visit(Ref(fb.awaiting))
 		}
 	}
 	for _, j := range m.micro {
 		for _, p := range []*Promise{j.p, j.q} {
 			if p != nil {
-				visit(p)
+				visit(Ref(p))
 			}
 		}
 	}
 	for _, p := range m.unhandled {
-		visit(p)
+		visit(Ref(p))
 	}
 	for p := range m.ioPromises {
-		visit(p)
+		visit(Ref(p))
 	}
 	for _, t := range m.timers {
-		visit(t.cb)
+		visit(Ref(t.cb))
 	}
 	for _, hs := range m.handlers {
 		for _, c := range hs {
-			visit(c)
+			visit(Ref(c))
 		}
 	}
 	for _, c := range m.pendingSignals {
-		visit(c)
+		visit(Ref(c))
 	}
 	m.net.roots(visit)
 	for _, v := range m.globals {
 		visit(v)
 	}
 	for _, c := range m.plain {
-		visit(c)
+		visit(Ref(c))
 	}
 	for len(work) > 0 {
 		v := work[len(work)-1]
 		work = work[:len(work)-1]
-		switch x := v.(type) {
-		case *Array:
-			for _, e := range x.Elems {
+		switch kindOf(v) {
+		case KindArray:
+			for _, e := range asArr(v).Elems {
 				visit(e)
 			}
-		case *Object:
-			for _, e := range x.Fields {
+		case KindObject:
+			for _, e := range asObj(v).Fields {
 				visit(e)
 			}
-		case *Closure:
-			for _, e := range x.Up {
+		case KindClosure:
+			for _, e := range asClosure(v).Up {
 				visit(e)
 			}
-		case *Cell:
-			visit(x.V)
-		case *Promise:
+		case KindCell:
+			visit(asCell(v).V)
+		case KindPromise:
+			x := asPromise(v)
 			visit(x.value)
 			for _, r := range x.reactions {
 				if r.target != nil {
-					visit(r.target)
+					visit(Ref(r.target))
 				}
 			}
 		}
@@ -387,7 +373,7 @@ func (m *Machine) sweep() {
 	h.objs = kept
 	for b := range h.bigs {
 		if _, ok := h.bigMarked[b]; ok {
-			live += sizeOf(b)
+			live += sizeOf(Big(b))
 			continue
 		}
 		delete(h.bigs, b)
@@ -402,19 +388,20 @@ func (m *Machine) sweep() {
 // poison clears a dead value so that a root the collector missed shows up
 // as a crash or an empty value in tests.
 func poison(v Value) {
-	switch x := v.(type) {
-	case *Array:
-		x.Elems = nil
-	case *Object:
-		x.Fields = nil
-	case *Closure:
-		x.Up = nil
-	case *Cell:
-		x.V = nil
-	case *Promise:
-		x.value, x.reactions = nil, nil
-	case *Bytes:
-		x.B = nil
+	switch kindOf(v) {
+	case KindArray:
+		asArr(v).Elems = nil
+	case KindObject:
+		asObj(v).Fields = nil
+	case KindClosure:
+		asClosure(v).Up = nil
+	case KindCell:
+		asCell(v).V = Null
+	case KindPromise:
+		x := asPromise(v)
+		x.value, x.reactions = Null, nil
+	case KindBytes:
+		asBytes(v).B = nil
 	}
 }
 

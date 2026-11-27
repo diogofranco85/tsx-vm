@@ -38,12 +38,12 @@ func TestCollectFreesUnreachableCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b := &Array{}, &Array{}
-	a.Elems, b.Elems = []Value{b}, []Value{a}
-	m.heap.register(a)
-	m.heap.register(b)
-	keep := &Array{Elems: []Value{int32(1)}}
-	m.heap.register(keep)
-	m.globals = []Value{keep}
+	a.Elems, b.Elems = []Value{Ref(b)}, []Value{Ref(a)}
+	m.heap.register(Ref(a))
+	m.heap.register(Ref(b))
+	keep := &Array{Elems: []Value{I32(1)}}
+	m.heap.register(Ref(keep))
+	m.globals = []Value{Ref(keep)}
 	m.collect()
 	if s := m.Stats(); s.Freed != 2 || len(m.heap.objs) != 1 {
 		t.Errorf("freed %d, registry %d", s.Freed, len(m.heap.objs))
@@ -58,11 +58,11 @@ func TestPointerInUnionSlotIsMarked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inner := &Array{Elems: []Value{float64(1)}}
-	outer := &Array{Elems: []Value{float64(2), inner, "s", nil}}
-	m.heap.register(inner)
-	m.heap.register(outer)
-	m.globals = []Value{outer}
+	inner := &Array{Elems: []Value{Num(1)}}
+	outer := &Array{Elems: []Value{Num(2), Ref(inner), Str("s"), Null}}
+	m.heap.register(Ref(inner))
+	m.heap.register(Ref(outer))
+	m.globals = []Value{Ref(outer)}
 	m.collect()
 	if inner.Elems == nil {
 		t.Error("an array held in a mixed slot was freed")

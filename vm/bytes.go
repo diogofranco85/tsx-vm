@@ -31,7 +31,7 @@ type Bytes struct {
 const bytesBase = 32
 
 // bytesOf is the *Bytes of a Uint8Array instance (its first field).
-func bytesOf(v Value) *Bytes { return v.(*Object).Fields[0].(*Bytes) }
+func bytesOf(v Value) *Bytes { return asBytes(asObj(v).Fields[0]) }
 
 // toUint8 is ToUint8: truncate, then wrap modulo 256; NaN and infinities
 // are 0.
@@ -64,9 +64,9 @@ func newBytes(m *Machine, n float64) (*Bytes, error) {
 // ownBytes wraps b, checking the memory limit first.
 func ownBytes(m *Machine, b []byte) (Value, error) {
 	if err := m.fitsErr(bytesBase + len(b)); err != nil {
-		return nil, err
+		return Null, err
 	}
-	return &Bytes{B: b}, nil
+	return Ref(&Bytes{B: b}), nil
 }
 
 // --- encodings ---
@@ -84,7 +84,7 @@ const (
 
 // parseEncoding reads a Node encoding name; null means utf8.
 func parseEncoding(v Value) (encoding, error) {
-	s, ok := v.(string)
+	s, ok := tryStr(v)
 	if !ok {
 		return encUTF8, nil
 	}
@@ -270,22 +270,22 @@ func decodeUTF8(b []byte, fatal bool) (string, bool) {
 func init() {
 	register(map[string]NativeFunc{
 		"Bytes.alloc": func(m *Machine, a []Value) (Value, error) {
-			b, err := newBytes(m, a[0].(float64))
+			b, err := newBytes(m, asNum(a[0]))
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
-			return b, nil
+			return Ref(b), nil
 		},
 		"Bytes.fromArray": func(m *Machine, a []Value) (Value, error) {
-			src := a[0].(*Array).Elems
+			src := asArr(a[0]).Elems
 			b, err := newBytes(m, float64(len(src)))
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			for i, v := range src {
-				b.B[i] = toUint8(v.(float64))
+				b.B[i] = toUint8(asNum(v))
 			}
-			return b, nil
+			return Ref(b), nil
 		},
 		"Bytes.copy": func(m *Machine, a []Value) (Value, error) {
 			return ownBytes(m, bytes.Clone(bytesOf(a[0]).B))
@@ -293,114 +293,114 @@ func init() {
 		// view shares memory with the receiver: subarray.
 		"Bytes.view": func(m *Machine, a []Value) (Value, error) {
 			src := bytesOf(a[0]).B
-			from, to := relativeIndex(a[1].(float64), len(src)), relativeIndex(a[2].(float64), len(src))
+			from, to := relativeIndex(asNum(a[1]), len(src)), relativeIndex(asNum(a[2]), len(src))
 			to = max(from, to)
-			return &Bytes{B: src[from:to:to]}, nil
+			return Ref(&Bytes{B: src[from:to:to]}), nil
 		},
 		"Bytes.slice": func(m *Machine, a []Value) (Value, error) {
 			src := bytesOf(a[0]).B
-			from, to := relativeIndex(a[1].(float64), len(src)), relativeIndex(a[2].(float64), len(src))
+			from, to := relativeIndex(asNum(a[1]), len(src)), relativeIndex(asNum(a[2]), len(src))
 			to = max(from, to)
 			return ownBytes(m, bytes.Clone(src[from:to]))
 		},
 		"Bytes.get": func(_ *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
-			i, err := checkIndex(a[1].(float64), len(b), "a Uint8Array")
+			i, err := checkIndex(asNum(a[1]), len(b), "a Uint8Array")
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
-			return float64(b[i]), nil
+			return Num(float64(b[i])), nil
 		},
-		"Bytes.len": func(_ *Machine, a []Value) (Value, error) { return float64(len(bytesOf(a[0]).B)), nil },
+		"Bytes.len": func(_ *Machine, a []Value) (Value, error) { return Num(float64(len(bytesOf(a[0]).B))), nil },
 		"Bytes.toArray": func(m *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
 			out := &Array{Elems: make([]Value, len(b))}
 			for i, c := range b {
-				out.Elems[i] = float64(c)
+				out.Elems[i] = Num(float64(c))
 			}
-			return out, nil
+			return Ref(out), nil
 		},
 		"Bytes.concat": func(m *Machine, a []Value) (Value, error) {
 			sum := 0
-			for _, v := range a[0].(*Array).Elems {
+			for _, v := range asArr(a[0]).Elems {
 				sum += len(bytesOf(v).B)
 			}
 			if err := m.fitsErr(bytesBase + sum); err != nil {
-				return nil, err
+				return Null, err
 			}
 			out := make([]byte, 0, sum)
-			for _, v := range a[0].(*Array).Elems {
+			for _, v := range asArr(a[0]).Elems {
 				out = append(out, bytesOf(v).B...)
 			}
-			if total := a[1]; total != nil {
-				n, err := newBytes(m, total.(float64))
+			if total := a[1]; !isNull(total) {
+				n, err := newBytes(m, asNum(total))
 				if err != nil {
-					return nil, err
+					return Null, err
 				}
 				copy(n.B, out) // a longer total pads with zeros, a shorter one cuts
-				return n, nil
+				return Ref(n), nil
 			}
 			return ownBytes(m, out)
 		},
 		"Bytes.equals": func(_ *Machine, a []Value) (Value, error) {
-			return bytes.Equal(bytesOf(a[0]).B, bytesOf(a[1]).B), nil
+			return Bool(bytes.Equal(bytesOf(a[0]).B, bytesOf(a[1]).B)), nil
 		},
 		"Bytes.fromString": func(m *Machine, a []Value) (Value, error) {
 			enc, err := parseEncoding(a[1])
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			// ponytail: the bound is a worst case (2 bytes per input byte); exact sizes need a sizing pass per encoding.
-			if err := m.fitsErr(bytesBase + 2*len(a[0].(string))); err != nil {
-				return nil, err
+			if err := m.fitsErr(bytesBase + 2*len(asStr(a[0]))); err != nil {
+				return Null, err
 			}
-			return ownBytes(m, encodeString(a[0].(string), enc))
+			return ownBytes(m, encodeString(asStr(a[0]), enc))
 		},
 		"Bytes.toString": func(m *Machine, a []Value) (Value, error) {
 			enc, err := parseEncoding(a[1])
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			b := bytesOf(a[0]).B
-			from, to := relativeIndex(a[2].(float64), len(b)), relativeIndex(a[3].(float64), len(b))
+			from, to := relativeIndex(asNum(a[2]), len(b)), relativeIndex(asNum(a[3]), len(b))
 			to = max(from, to)
 			// ponytail: worst-case output is 3 bytes per input byte (hex 2, invalid UTF-8 3).
 			if err := m.fitsErr(3 * (to - from)); err != nil {
-				return nil, err
+				return Null, err
 			}
-			return decodeBytes(b[from:to], enc), nil
+			return Str(decodeBytes(b[from:to], enc)), nil
 		},
 		"Bytes.byteLength": func(_ *Machine, a []Value) (Value, error) {
 			enc, err := parseEncoding(a[1])
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
-			return float64(len(encodeString(a[0].(string), enc))), nil
+			return Num(float64(len(encodeString(asStr(a[0]), enc)))), nil
 		},
 		"Bytes.decode": func(_ *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
-			if !a[2].(bool) { // ignoreBOM false: a leading BOM is dropped
+			if !asBool(a[2]) { // ignoreBOM false: a leading BOM is dropped
 				b = bytes.TrimPrefix(b, []byte{0xef, 0xbb, 0xbf})
 			}
-			s, ok := decodeUTF8(b, a[1].(bool))
+			s, ok := decodeUTF8(b, asBool(a[1]))
 			if !ok {
-				return nil, plainError(KindTypeError, "The encoded data was not valid for encoding utf-8")
+				return Null, plainError(KindTypeError, "The encoded data was not valid for encoding utf-8")
 			}
-			return s, nil
+			return Str(s), nil
 		},
 		"Bytes.encode": func(m *Machine, a []Value) (Value, error) {
-			return ownBytes(m, []byte(a[0].(string)))
+			return ownBytes(m, []byte(asStr(a[0])))
 		},
 		"Text.btoa": func(_ *Machine, a []Value) (Value, error) {
-			s := a[0].(string)
+			s := asStr(a[0])
 			raw := make([]byte, 0, len(s))
 			for _, r := range s {
 				if r > 0xff {
-					return nil, plainError("InvalidCharacterError", "Invalid character")
+					return Null, plainError("InvalidCharacterError", "Invalid character")
 				}
 				raw = append(raw, byte(r))
 			}
-			return base64.StdEncoding.EncodeToString(raw), nil
+			return Str(base64.StdEncoding.EncodeToString(raw)), nil
 		},
 		"Text.atob": func(_ *Machine, a []Value) (Value, error) {
 			// The forgiving-base64 decode of the HTML spec: ASCII whitespace
@@ -411,58 +411,58 @@ func init() {
 					return -1
 				}
 				return r
-			}, a[0].(string))
+			}, asStr(a[0]))
 			if len(in)%4 == 0 {
 				in = strings.TrimSuffix(strings.TrimSuffix(in, "="), "=")
 			}
 			if len(in)%4 == 1 || strings.ContainsFunc(in, func(r rune) bool {
 				return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '/')
 			}) {
-				return nil, plainError("InvalidCharacterError", "The string to be decoded is not correctly encoded.")
+				return Null, plainError("InvalidCharacterError", "The string to be decoded is not correctly encoded.")
 			}
-			return decodeBytes(decodeBase64Lenient(in), encLatin1), nil
+			return Str(decodeBytes(decodeBase64Lenient(in), encLatin1)), nil
 		},
 	}, true)
 	register(map[string]NativeFunc{
 		"Bytes.set": func(_ *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
-			i, err := checkIndex(a[1].(float64), len(b), "a Uint8Array")
+			i, err := checkIndex(asNum(a[1]), len(b), "a Uint8Array")
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
-			b[i] = toUint8(a[2].(float64))
-			return nil, nil
+			b[i] = toUint8(asNum(a[2]))
+			return Null, nil
 		},
 		"Bytes.fill": func(_ *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
-			from, to := relativeIndex(a[2].(float64), len(b)), relativeIndex(a[3].(float64), len(b))
-			v := toUint8(a[1].(float64))
+			from, to := relativeIndex(asNum(a[2]), len(b)), relativeIndex(asNum(a[3]), len(b))
+			v := toUint8(asNum(a[1]))
 			for i := from; i < to; i++ {
 				b[i] = v
 			}
-			return nil, nil
+			return Null, nil
 		},
 		// setBytes and setArray are Uint8Array.prototype.set: they copy src
 		// at offset, and a source that does not fit is a RangeError.
 		"Bytes.setBytes": func(_ *Machine, a []Value) (Value, error) {
 			dst, src := bytesOf(a[0]).B, bytesOf(a[1]).B
-			off, err := setOffset(a[2].(float64), len(dst), len(src))
+			off, err := setOffset(asNum(a[2]), len(dst), len(src))
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			copy(dst[off:], src) // copy handles overlapping views
-			return nil, nil
+			return Null, nil
 		},
 		"Bytes.setArray": func(_ *Machine, a []Value) (Value, error) {
-			dst, src := bytesOf(a[0]).B, a[1].(*Array).Elems
-			off, err := setOffset(a[2].(float64), len(dst), len(src))
+			dst, src := bytesOf(a[0]).B, asArr(a[1]).Elems
+			off, err := setOffset(asNum(a[2]), len(dst), len(src))
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			for i, v := range src {
-				dst[off+i] = toUint8(v.(float64))
+				dst[off+i] = toUint8(asNum(v))
 			}
-			return nil, nil
+			return Null, nil
 		},
 	}, false)
 }
@@ -482,7 +482,7 @@ func bytesJSON(o *Object) (bs *Bytes, isBuffer, ok bool) {
 	if len(o.Fields) == 0 {
 		return nil, false, false
 	}
-	bs, ok = o.Fields[0].(*Bytes)
+	bs, ok = tryBytes(o.Fields[0])
 	if !ok {
 		return nil, false, false
 	}
@@ -500,7 +500,7 @@ func inspectBytes(o *Object) (string, bool) {
 	if len(o.Fields) == 0 {
 		return "", false
 	}
-	bs, ok := o.Fields[0].(*Bytes)
+	bs, ok := tryBytes(o.Fields[0])
 	if !ok {
 		return "", false
 	}

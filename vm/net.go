@@ -208,7 +208,7 @@ func dialChecked(ctx context.Context, h *Host, addr string) (net.Conn, error) {
 
 // hostPort is the host and port of an address string a native received.
 func portArg(v Value) (int, error) {
-	p := v.(float64)
+	p := asNum(v)
 	if p != float64(int(p)) || p < 0 || p > 65535 {
 		return 0, rangeError("port must be an integer from 0 to 65535, found %s", FormatNumber(p))
 	}
@@ -219,13 +219,13 @@ func init() {
 	register(map[string]NativeFunc{
 		// connect(host, port) resolves to [id, remoteAddress, remotePort].
 		"Net.connect": func(m *Machine, a []Value) (Value, error) {
-			host := a[0].(string)
+			host := asStr(a[0])
 			port, err := portArg(a[1])
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			if _, err := m.host.checkDest(host, port); err != nil {
-				return nil, err
+				return Null, err
 			}
 			p, done := m.beginAsyncWith(false)
 			h, ctx, addr := m.host, m.net.ctx, net.JoinHostPort(host, strconv.Itoa(port))
@@ -233,18 +233,18 @@ func init() {
 				c, err := dialChecked(ctx, h, addr)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
-						return nil, netErr(err, "connect "+addr)
+						return Null, netErr(err, "connect "+addr)
 					}
-					return m.hostValue(m.net.addConn(c)), nil
+					return m.strsValue(m.net.addConn(c)), nil
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 		"Net.read": func(m *Machine, a []Value) (Value, error) {
-			id := int(a[0].(float64))
+			id := int(asNum(a[0]))
 			s := m.net.conns[id]
 			if s == nil {
-				return m.resolved([]byte{}), nil // closed: end of stream
+				return Ref(m.resolved(m.bytesValue([]byte{}))), nil // closed: end of stream
 			}
 			p, done := m.beginAsyncWith(m.net.isLocal(s))
 			conn := s.conn
@@ -253,23 +253,23 @@ func init() {
 				n, err := conn.Read(buf)
 				done(func(m *Machine) (Value, error) {
 					if n == 0 && (err == nil || closedErr(err)) {
-						return m.hostValue([]byte{}), nil
+						return m.bytesValue([]byte{}), nil
 					}
 					if n == 0 {
-						return nil, netErr(err, "read")
+						return Null, netErr(err, "read")
 					}
 					if err := m.fitsErr(bytesBase + n); err != nil {
-						return nil, err
+						return Null, err
 					}
-					return m.hostValue(buf[:n]), nil
+					return m.bytesValue(buf[:n]), nil
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 		"Net.write": func(m *Machine, a []Value) (Value, error) {
-			s := m.net.conns[int(a[0].(float64))]
+			s := m.net.conns[int(asNum(a[0]))]
 			if s == nil {
-				return nil, netErr(net.ErrClosed, "write")
+				return Null, netErr(net.ErrClosed, "write")
 			}
 			data := append([]byte(nil), bytesOf(a[1]).B...)
 			p, done := m.beginAsyncWith(false)
@@ -278,36 +278,36 @@ func init() {
 				_, err := conn.Write(data)
 				done(func(*Machine) (Value, error) {
 					if err != nil {
-						return nil, netErr(err, "write")
+						return Null, netErr(err, "write")
 					}
-					return nil, nil
+					return Null, nil
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 		// listen(host, port) is [id, port, hostname].
 		"Net.listen": func(m *Machine, a []Value) (Value, error) {
-			host := a[0].(string)
+			host := asStr(a[0])
 			port, err := portArg(a[1])
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			if v, err := m.host.CheckNet(true, host, port); v != netAllowed {
-				return nil, err
+				return Null, err
 			}
 			ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 			if err != nil {
-				return nil, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
+				return Null, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
 			}
-			return m.hostValue(m.net.addListener(ln)), nil
+			return m.strsValue(m.net.addListener(ln)), nil
 		},
 		// accept(id) resolves to [id, remoteAddress, remotePort], or [] once
 		// the listener is closed.
 		"Net.accept": func(m *Machine, a []Value) (Value, error) {
-			id := int(a[0].(float64))
+			id := int(asNum(a[0]))
 			l := m.net.lns[id]
 			if l == nil {
-				return m.resolved([]string{}), nil
+				return Ref(m.resolved(m.strsValue([]string{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
 			go func() {
@@ -316,41 +316,41 @@ func init() {
 					switch {
 					case err == nil && l.closed:
 						c.Close()
-						return m.hostValue([]string{}), nil
+						return m.strsValue([]string{}), nil
 					case err == nil:
-						return m.hostValue(m.net.addConn(c)), nil
+						return m.strsValue(m.net.addConn(c)), nil
 					case l.closed || errors.Is(err, net.ErrClosed):
-						return m.hostValue([]string{}), nil
+						return m.strsValue([]string{}), nil
 					}
-					return nil, netErr(err, "accept")
+					return Null, netErr(err, "accept")
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 	}, true)
 	register(map[string]NativeFunc{
 		// hold(id, owner) makes the object that wraps an open handle a root
 		// until the handle is closed.
 		"Net.hold": func(m *Machine, a []Value) (Value, error) {
-			m.net.held[int(a[0].(float64))] = a[1]
-			return nil, nil
+			m.net.held[int(asNum(a[0]))] = a[1]
+			return Null, nil
 		},
 		"Http.hold": func(m *Machine, a []Value) (Value, error) {
-			m.net.held[int(a[0].(float64))] = a[1]
-			return nil, nil
+			m.net.held[int(asNum(a[0]))] = a[1]
+			return Null, nil
 		},
 		"Net.close": func(m *Machine, a []Value) (Value, error) {
-			id := int(a[0].(float64))
+			id := int(asNum(a[0]))
 			if s := m.net.conns[id]; s != nil {
 				delete(m.net.conns, id)
 				delete(m.net.held, id)
 				m.net.addAddr(s.local, -1)
 				s.conn.Close()
 			}
-			return nil, nil
+			return Null, nil
 		},
 		"Net.closeListener": func(m *Machine, a []Value) (Value, error) {
-			id := int(a[0].(float64))
+			id := int(asNum(a[0]))
 			if l := m.net.lns[id]; l != nil {
 				delete(m.net.lns, id)
 				delete(m.net.held, id)
@@ -361,7 +361,7 @@ func init() {
 				l.closed = true
 				l.ln.Close()
 			}
-			return nil, nil
+			return Null, nil
 		},
 	}, false)
 }
@@ -370,7 +370,7 @@ func init() {
 // at once but is declared to return a Promise.
 func (m *Machine) resolved(v Value) *Promise {
 	p := m.newPromise()
-	m.resolve(p, m.hostValue(v))
+	m.resolve(p, v)
 	return p
 }
 

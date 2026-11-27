@@ -98,20 +98,20 @@ func TestConsoleLogFormatsLikeJavaScript(t *testing.T) {
 		args []Value
 		want string
 	}{
-		{[]Value{float64(1)}, "1"}, // integral: no ".0"
-		{[]Value{float64(1.5)}, "1.5"},
-		{[]Value{math.Copysign(0, -1)}, "-0"}, // Node's inspect keeps the sign
-		{[]Value{math.Inf(1)}, "Infinity"},    // not Go's "+Inf"
-		{[]Value{math.Inf(-1)}, "-Infinity"},
-		{[]Value{math.NaN()}, "NaN"},
-		{[]Value{float64(1e21)}, "1e+21"},                 // exponent form above 1e21
-		{[]Value{float64(1e20)}, "100000000000000000000"}, // plain digits below it
-		{[]Value{true, false}, "true false"},              // space separated
-		{[]Value{nil}, "null"},                            // never "undefined"
-		{[]Value{"raw"}, "raw"},                           // strings are unquoted
-		{[]Value{"a", float64(1), nil, true}, "a 1 null true"},
-		{[]Value{int32(-7)}, "-7"},
-		{[]Value{int64(9007199254740993)}, "9007199254740993"}, // exact past 2^53
+		{vals(float64(1)), "1"}, // integral: no ".0"
+		{vals(float64(1.5)), "1.5"},
+		{vals(math.Copysign(0, -1)), "-0"}, // Node's inspect keeps the sign
+		{vals(math.Inf(1)), "Infinity"},    // not Go's "+Inf"
+		{vals(math.Inf(-1)), "-Infinity"},
+		{vals(math.NaN()), "NaN"},
+		{vals(float64(1e21)), "1e+21"},                 // exponent form above 1e21
+		{vals(float64(1e20)), "100000000000000000000"}, // plain digits below it
+		{vals(true, false), "true false"},              // space separated
+		{vals(nil), "null"},                            // never "undefined"
+		{vals("raw"), "raw"},                           // strings are unquoted
+		{vals("a", float64(1), nil, true), "a 1 null true"},
+		{vals(int32(-7)), "-7"},
+		{vals(int64(9007199254740993)), "9007199254740993"}, // exact past 2^53
 	}
 
 	for _, c := range cases {

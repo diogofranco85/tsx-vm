@@ -178,7 +178,7 @@ func (m *Machine) suspend(on *Promise, mode byte) error {
 		nf.promise = fr.promise
 		m.sp = m.calls[top].base
 		m.calls = m.calls[:top]
-		m.push(fr.promise)
+		m.push(Ref(fr.promise))
 		f = nf
 	}
 	f.state, f.awaiting, f.mode = fiberBlocked, on, mode
@@ -371,10 +371,10 @@ func (m *Machine) drainCompletions() bool {
 // back from the native, and the function the host goroutine calls, once, with
 // the outcome. The completion is queued and applied by the scheduler between
 // turns, so the heap is never touched from another goroutine; a value passed
-// to done must therefore not be a heap value.
-func (m *Machine) beginAsync() (*Promise, func(Value, error)) {
+// to done must therefore be a plain Go value, which hostValue converts.
+func (m *Machine) beginAsync() (*Promise, func(any, error)) {
 	p, finish := m.beginAsyncWith(false)
-	return p, func(v Value, err error) {
+	return p, func(v any, err error) {
 		finish(func(m *Machine) (Value, error) { return m.hostValue(v), err })
 	}
 }

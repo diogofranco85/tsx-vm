@@ -8,6 +8,150 @@ import (
 	"unicode/utf8"
 )
 
+// Kind is the dynamic kind of a Value. The bytecode is typed, so the
+// interpreter rarely asks; the collector, printing and natives over unions do.
+type Kind uint8
+
+const (
+	KindNull Kind = iota
+	KindNumber
+	KindBool
+	KindI32
+	KindI64
+	KindTDZ
+	KindString
+	KindBigint
+	KindArray
+	KindObject
+	KindClosure
+	KindCell
+	KindPromise
+	KindBytes
+)
+
+// uninitialized marks a global or cell whose declaration has not run yet. It
+// is distinct from null, which is an ordinary value a variable can hold.
+type uninitialized struct{}
+
+// Null is the zero Value; tdz marks a declaration that has not run yet.
+var (
+	Null Value
+	tdz  Value = uninitialized{}
+)
+
+// Every Value is built and read through the functions below, so the
+// representation lives in this file alone.
+
+func Num(f float64) Value  { return f }
+func Str(s string) Value   { return s }
+func Bool(b bool) Value    { return b }
+func I32(v int32) Value    { return v }
+func I64(v int64) Value    { return v }
+func Big(b *big.Int) Value { return b }
+
+type heapPtr interface {
+	*Array | *Object | *Closure | *Cell | *Promise | *Bytes
+}
+
+// Ref wraps a heap pointer; a nil pointer is Null.
+func Ref[T heapPtr](p T) Value {
+	if p == nil {
+		return Null
+	}
+	return p
+}
+
+func kindOf(v Value) Kind {
+	switch v.(type) {
+	case nil:
+		return KindNull
+	case float64:
+		return KindNumber
+	case bool:
+		return KindBool
+	case int32:
+		return KindI32
+	case int64:
+		return KindI64
+	case uninitialized:
+		return KindTDZ
+	case string:
+		return KindString
+	case *big.Int:
+		return KindBigint
+	case *Array:
+		return KindArray
+	case *Object:
+		return KindObject
+	case *Closure:
+		return KindClosure
+	case *Cell:
+		return KindCell
+	case *Promise:
+		return KindPromise
+	case *Bytes:
+		return KindBytes
+	}
+	panic("vm: value of unknown kind")
+}
+
+func isNull(v Value) bool { return v == nil }
+
+func isTDZ(v Value) bool {
+	_, ok := v.(uninitialized)
+	return ok
+}
+
+// sameRef is identity (EQ_REF): the same reference, or both null.
+func sameRef(a, b Value) bool { return a == b }
+
+// The asX readers panic on the wrong kind, as a type assertion did.
+
+func asNum(v Value) float64      { return v.(float64) }
+func asStr(v Value) string       { return v.(string) }
+func asBool(v Value) bool        { return v.(bool) }
+func asI32(v Value) int32        { return v.(int32) }
+func asI64(v Value) int64        { return v.(int64) }
+func asBig(v Value) *big.Int     { return v.(*big.Int) }
+func asArr(v Value) *Array       { return v.(*Array) }
+func asObj(v Value) *Object      { return v.(*Object) }
+func asClosure(v Value) *Closure { return v.(*Closure) }
+func asCell(v Value) *Cell       { return v.(*Cell) }
+func asPromise(v Value) *Promise { return v.(*Promise) }
+func asBytes(v Value) *Bytes     { return v.(*Bytes) }
+
+// The tryX readers are the checked form of `x, ok := v.(T)`.
+
+func tryNum(v Value) (float64, bool) {
+	x, ok := v.(float64)
+	return x, ok
+}
+
+func tryStr(v Value) (string, bool) {
+	x, ok := v.(string)
+	return x, ok
+}
+
+func tryObj(v Value) (*Object, bool) {
+	x, ok := v.(*Object)
+	return x, ok
+}
+
+func tryArr(v Value) (*Array, bool) {
+	x, ok := v.(*Array)
+	return x, ok
+}
+
+func tryClosure(v Value) (*Closure, bool) {
+	x, ok := v.(*Closure)
+	return x, ok
+}
+
+func tryBytes(v Value) (*Bytes, bool) {
+	x, ok := v.(*Bytes)
+	return x, ok
+}
+
 // Array is the runtime form of every T[]. Arrays are reference types: two
 // values holding the same *Array alias one another, which EQ_REF observes.
 //
@@ -45,24 +189,24 @@ func functionName(c *Closure) string {
 // Format is JavaScript's String(x), which TO_STR implements: -0 is "0", a
 // bigint has no "n" suffix, and an array is its elements joined with ",".
 func Format(v Value) string {
-	switch x := v.(type) {
-	case nil:
+	switch kindOf(v) {
+	case KindNull:
 		return "null"
-	case float64:
-		return FormatNumber(x)
-	case int32:
-		return strconv.FormatInt(int64(x), 10)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case bool:
-		return strconv.FormatBool(x)
-	case string:
-		return x
-	case *big.Int:
-		return x.String()
-	case *Array:
-		return joinArray(x, ",", nil)
-	case *Object:
+	case KindNumber:
+		return FormatNumber(asNum(v))
+	case KindI32:
+		return strconv.FormatInt(int64(asI32(v)), 10)
+	case KindI64:
+		return strconv.FormatInt(asI64(v), 10)
+	case KindBool:
+		return strconv.FormatBool(asBool(v))
+	case KindString:
+		return asStr(v)
+	case KindBigint:
+		return asBig(v).String()
+	case KindArray:
+		return joinArray(asArr(v), ",", nil)
+	case KindObject:
 		return "[object Object]"
 	default:
 		return "<unprintable>"
@@ -71,16 +215,16 @@ func Format(v Value) string {
 
 // typeofKind is JavaScript's typeof of a runtime value; null is "object".
 func typeofKind(v Value) TypeofKind {
-	switch v.(type) {
-	case string:
+	switch kindOf(v) {
+	case KindString:
 		return TypeofString
-	case float64, int32, int64:
+	case KindNumber, KindI32, KindI64:
 		return TypeofNumber
-	case *big.Int:
+	case KindBigint:
 		return TypeofBigint
-	case bool:
+	case KindBool:
 		return TypeofBoolean
-	case *Closure:
+	case KindClosure:
 		return TypeofFunction
 	}
 	return TypeofObject
@@ -98,12 +242,12 @@ func joinArray(a *Array, sep string, path []*Array) string {
 	path = append(path, a)
 	parts := make([]string, len(a.Elems))
 	for i, e := range a.Elems {
-		switch x := e.(type) {
-		case nil:
-		case *Array:
-			parts[i] = joinArray(x, ",", path)
+		switch kindOf(e) {
+		case KindNull:
+		case KindArray:
+			parts[i] = joinArray(asArr(e), ",", path)
 		default:
-			parts[i] = Format(x)
+			parts[i] = Format(e)
 		}
 	}
 	return strings.Join(parts, sep)
@@ -116,34 +260,36 @@ func joinArray(a *Array, sep string, path []*Array) string {
 // ponytail: always one line. Node wraps past 72 columns and elides past 100
 // items; add both when programs print large arrays.
 func Inspect(v Value) string {
-	if s, ok := v.(string); ok {
+	if s, ok := tryStr(v); ok {
 		return s
 	}
 	// An Error prints its stack, as in Node.
-	if o, ok := v.(*Object); ok && isError(o.Shape) {
+	if o, ok := tryObj(v); ok && isError(o.Shape) {
 		return errorText(o)
 	}
 	return inspectNested(v, nil)
 }
 
 func inspectNested(v Value, path []Value) string {
-	switch x := v.(type) {
-	case string:
-		return quoteJS(x)
-	case float64:
+	switch kindOf(v) {
+	case KindString:
+		return quoteJS(asStr(v))
+	case KindNumber:
+		x := asNum(v)
 		if x == 0 && math.Signbit(x) {
 			return "-0"
 		}
 		return FormatNumber(x)
-	case *big.Int:
-		return x.String() + "n"
-	case *Array:
-		return inspectArray(x, path)
-	case *Closure:
-		return functionName(x)
-	case *Promise:
-		return inspectPromise(x, path)
-	case *Object:
+	case KindBigint:
+		return asBig(v).String() + "n"
+	case KindArray:
+		return inspectArray(asArr(v), path)
+	case KindClosure:
+		return functionName(asClosure(v))
+	case KindPromise:
+		return inspectPromise(asPromise(v), path)
+	case KindObject:
+		x := asObj(v)
 		if isError(x.Shape) {
 			// ponytail: Node prints a nested Error's stack over several
 			// lines; output stays one line, so it shows `[Name: message]`.
@@ -157,14 +303,14 @@ func inspectNested(v Value, path []Value) string {
 
 func inspectArray(a *Array, path []Value) string {
 	for _, p := range path {
-		if p == Value(a) {
+		if sameRef(p, Ref(a)) {
 			return "[Circular]"
 		}
 	}
 	if len(a.Elems) == 0 {
 		return "[]"
 	}
-	path = append(path, a)
+	path = append(path, Ref(a))
 	parts := make([]string, len(a.Elems))
 	for i, e := range a.Elems {
 		parts[i] = inspectNested(e, path)
@@ -215,9 +361,8 @@ func quoteJS(s string) string {
 // strictEqual is === on runtime values: numbers by IEEE-754 (so NaN is never
 // equal), bigints by value, arrays by identity, everything else by Go ==.
 func strictEqual(a, b Value) bool {
-	if x, ok := a.(*big.Int); ok {
-		y, ok := b.(*big.Int)
-		return ok && x.Cmp(y) == 0
+	if kindOf(a) == KindBigint {
+		return kindOf(b) == KindBigint && asBig(a).Cmp(asBig(b)) == 0
 	}
 	return a == b
 }
@@ -225,8 +370,8 @@ func strictEqual(a, b Value) bool {
 // sameValueZero is strictEqual except that NaN equals NaN, which is what
 // Array.prototype.includes uses.
 func sameValueZero(a, b Value) bool {
-	if x, ok := a.(float64); ok && math.IsNaN(x) {
-		y, ok := b.(float64)
+	if x, ok := tryNum(a); ok && math.IsNaN(x) {
+		y, ok := tryNum(b)
 		return ok && math.IsNaN(y)
 	}
 	return strictEqual(a, b)

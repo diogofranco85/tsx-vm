@@ -23,94 +23,93 @@ func init() {
 		"Process.argv": func(m *Machine, _ []Value) (Value, error) {
 			a := &Array{Elems: make([]Value, len(m.host.Args))}
 			for i, s := range m.host.Args {
-				a.Elems[i] = s
+				a.Elems[i] = Str(s)
 			}
-			return a, nil
+			return Ref(a), nil
 		},
-		"Process.cwd":      func(m *Machine, _ []Value) (Value, error) { return m.host.cwd(), nil },
-		"Process.platform": func(_ *Machine, _ []Value) (Value, error) { return platformName(), nil },
+		"Process.cwd":      func(m *Machine, _ []Value) (Value, error) { return Str(m.host.cwd()), nil },
+		"Process.platform": func(_ *Machine, _ []Value) (Value, error) { return Str(platformName()), nil },
 		"Process.env": func(m *Machine, a []Value) (Value, error) {
-			name := a[0].(string)
+			name := asStr(a[0])
 			if err := m.host.CheckEnv(name); err != nil {
-				return nil, err
+				return Null, err
 			}
 			if v, ok := m.host.lookupEnv(name); ok {
-				return v, nil
+				return Str(v), nil
 			}
-			return nil, nil
+			return Null, nil
 		},
 		"Process.hasEnv": func(m *Machine, a []Value) (Value, error) {
-			name := a[0].(string)
+			name := asStr(a[0])
 			if err := m.host.CheckEnv(name); err != nil {
-				return nil, err
+				return Null, err
 			}
 			_, ok := m.host.lookupEnv(name)
-			return ok, nil
+			return Bool(ok), nil
 		},
-		"Date.now":   func(m *Machine, _ []Value) (Value, error) { return math.Floor(m.host.now()), nil },
-		"Date.parse": func(_ *Machine, a []Value) (Value, error) { return parseDate(a[0].(string)), nil },
+		"Date.now":   func(m *Machine, _ []Value) (Value, error) { return Num(math.Floor(m.host.now())), nil },
+		"Date.parse": func(_ *Machine, a []Value) (Value, error) { return Num(parseDate(asStr(a[0]))), nil },
 		"Date.iso": func(_ *Machine, a []Value) (Value, error) {
-			ms := a[0].(float64)
+			ms := asNum(a[0])
 			if math.IsNaN(ms) {
-				return nil, rangeError("Invalid time value")
+				return Null, rangeError("Invalid time value")
 			}
-			return time.UnixMilli(int64(ms)).UTC().Format("2006-01-02T15:04:05.000Z"), nil
+			return Str(time.UnixMilli(int64(ms)).UTC().Format("2006-01-02T15:04:05.000Z")), nil
 		},
 		"Date.part": datePart,
 		"Date.make": dateMake,
 	}, true)
 	register(map[string]NativeFunc{
 		"Process.exit": func(_ *Machine, a []Value) (Value, error) {
-			return nil, &ExitError{Code: int(toInteger(a[0].(float64)))}
+			return Null, &ExitError{Code: int(toInteger(asNum(a[0])))}
 		},
 		"Process.setEnv": func(m *Machine, a []Value) (Value, error) {
-			name, v := a[0].(string), a[1].(string)
+			name, v := asStr(a[0]), asStr(a[1])
 			if err := m.host.CheckEnv(name); err != nil {
-				return nil, err
+				return Null, err
 			}
 			if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(v, 0) {
-				return nil, plainError(KindTypeError, "invalid environment variable name or value: %q", name)
+				return Null, plainError(KindTypeError, "invalid environment variable name or value: %q", name)
 			}
 			m.host.writeEnv(name, &v)
-			return nil, nil
+			return Null, nil
 		},
 		"Process.deleteEnv": func(m *Machine, a []Value) (Value, error) {
-			name := a[0].(string)
+			name := asStr(a[0])
 			if err := m.host.CheckEnv(name); err != nil {
-				return nil, err
+				return Null, err
 			}
 			m.host.writeEnv(name, nil)
-			return nil, nil
+			return Null, nil
 		},
 	}, false)
 	for name, op := range fsOps {
 		op := op
 		register(map[string]NativeFunc{"Fs." + name: func(m *Machine, a []Value) (Value, error) {
-			if err := m.host.CheckPath(op.write, a[0].(string)); err != nil {
-				return nil, err
+			if err := m.host.CheckPath(op.write, asStr(a[0])); err != nil {
+				return Null, err
 			}
-			a = op.args(a)
-			v, err := op.do(m.host, a)
+			v, err := op.do(m.host, a, op.data(a))
 			if err != nil {
-				return nil, fsError(err, op.syscall, a[0].(string))
+				return Null, fsError(err, op.syscall, asStr(a[0]))
 			}
 			return m.hostValue(v), nil
 		}}, !op.void)
 		register(map[string]NativeFunc{"FsP." + name: func(m *Machine, a []Value) (Value, error) {
-			if err := m.host.CheckPath(op.write, a[0].(string)); err != nil {
-				return nil, err
+			if err := m.host.CheckPath(op.write, asStr(a[0])); err != nil {
+				return Null, err
 			}
-			a = op.args(a)
+			data := op.data(a)
 			p, done := m.beginAsync()
-			host, path := m.host, a[0].(string)
+			host, path := m.host, asStr(a[0])
 			go func() {
-				v, err := op.do(host, a)
+				v, err := op.do(host, a, data)
 				if err != nil {
 					err = fsError(err, op.syscall, path)
 				}
 				done(v, err)
 			}()
-			return p, nil
+			return Ref(p), nil
 		}}, true)
 	}
 }
@@ -122,66 +121,68 @@ func platformName() string {
 	return runtime.GOOS
 }
 
-// fsOp is one file-system operation: do runs on plain Go values, so it is
-// safe on a host goroutine (it never touches the VM heap).
+// fsOp is one file-system operation: do reads only immutable arguments
+// (paths, flags) and the private data copy, and answers a plain Go value that
+// hostValue converts, so it is safe on a host goroutine (it never touches the
+// VM heap).
 type fsOp struct {
 	write, void bool
-	// data marks an operation whose second argument is the bytes to write: a
-	// string or a Uint8Array, copied to a []byte on the VM's turn before any
-	// host goroutine sees it.
-	data    bool
+	// hasData marks an operation whose second argument is the bytes to
+	// write: a string or a Uint8Array, copied to a []byte on the VM's turn
+	// before any host goroutine sees it.
+	hasData bool
 	syscall string
-	do      func(h *Host, a []Value) (Value, error)
+	do      func(h *Host, a []Value, data []byte) (any, error)
 }
 
 var fsOps = map[string]fsOp{
-	"readFile": {syscall: "open", do: func(h *Host, a []Value) (Value, error) {
-		b, err := os.ReadFile(h.resolvePath(a[0].(string)))
+	"readFile": {syscall: "open", do: func(h *Host, a []Value, data []byte) (any, error) {
+		b, err := os.ReadFile(h.resolvePath(asStr(a[0])))
 		return b, err
 	}},
-	"writeFile": {write: true, void: true, syscall: "open", data: true, do: func(h *Host, a []Value) (Value, error) {
-		return nil, os.WriteFile(h.resolvePath(a[0].(string)), a[1].([]byte), 0o644)
+	"writeFile": {write: true, void: true, syscall: "open", hasData: true, do: func(h *Host, a []Value, data []byte) (any, error) {
+		return nil, os.WriteFile(h.resolvePath(asStr(a[0])), data, 0o644)
 	}},
-	"appendFile": {write: true, void: true, syscall: "open", data: true, do: func(h *Host, a []Value) (Value, error) {
-		f, err := os.OpenFile(h.resolvePath(a[0].(string)), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	"appendFile": {write: true, void: true, syscall: "open", hasData: true, do: func(h *Host, a []Value, data []byte) (any, error) {
+		f, err := os.OpenFile(h.resolvePath(asStr(a[0])), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
 			return nil, err
 		}
-		_, err = f.Write(a[1].([]byte))
+		_, err = f.Write(data)
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
 		return nil, err
 	}},
-	"exists": {syscall: "access", do: func(h *Host, a []Value) (Value, error) {
-		_, err := os.Stat(h.resolvePath(a[0].(string)))
+	"exists": {syscall: "access", do: func(h *Host, a []Value, data []byte) (any, error) {
+		_, err := os.Stat(h.resolvePath(asStr(a[0])))
 		return err == nil, nil
 	}},
-	"mkdir": {write: true, void: true, syscall: "mkdir", do: func(h *Host, a []Value) (Value, error) {
-		p := h.resolvePath(a[0].(string))
-		if a[1].(bool) {
+	"mkdir": {write: true, void: true, syscall: "mkdir", do: func(h *Host, a []Value, data []byte) (any, error) {
+		p := h.resolvePath(asStr(a[0]))
+		if asBool(a[1]) {
 			return nil, os.MkdirAll(p, 0o755)
 		}
 		return nil, os.Mkdir(p, 0o755)
 	}},
-	"readdir": {syscall: "scandir", do: func(h *Host, a []Value) (Value, error) {
-		ents, err := os.ReadDir(h.resolvePath(a[0].(string)))
+	"readdir": {syscall: "scandir", do: func(h *Host, a []Value, data []byte) (any, error) {
+		ents, err := os.ReadDir(h.resolvePath(asStr(a[0])))
 		names := make([]string, len(ents))
 		for i, e := range ents {
 			names[i] = e.Name()
 		}
 		return names, err
 	}},
-	"rm": {write: true, void: true, syscall: "rm", do: func(h *Host, a []Value) (Value, error) {
-		p := h.resolvePath(a[0].(string))
-		if a[1].(bool) {
+	"rm": {write: true, void: true, syscall: "rm", do: func(h *Host, a []Value, data []byte) (any, error) {
+		p := h.resolvePath(asStr(a[0]))
+		if asBool(a[1]) {
 			return nil, os.RemoveAll(p)
 		}
 		return nil, os.Remove(p)
 	}},
 	// stat answers [size, mtimeMs, isFile, isDirectory].
-	"stat": {syscall: "stat", do: func(h *Host, a []Value) (Value, error) {
-		st, err := os.Stat(h.resolvePath(a[0].(string)))
+	"stat": {syscall: "stat", do: func(h *Host, a []Value, data []byte) (any, error) {
+		st, err := os.Stat(h.resolvePath(asStr(a[0])))
 		if err != nil {
 			return nil, err
 		}
@@ -195,20 +196,16 @@ var fsOps = map[string]fsOp{
 	}},
 }
 
-// args is the argument list with the data operand turned into a private
-// []byte, so the goroutine of an async operation never reads VM memory.
-func (op fsOp) args(a []Value) []Value {
-	if !op.data {
-		return a
+// data is the data operand as a private []byte, so the goroutine of an async
+// operation never reads VM memory; nil for an operation without one.
+func (op fsOp) data(a []Value) []byte {
+	if !op.hasData {
+		return nil
 	}
-	out := append([]Value(nil), a...)
-	switch d := a[1].(type) {
-	case string:
-		out[1] = []byte(d)
-	default:
-		out[1] = bytes.Clone(bytesOf(d).B)
+	if s, ok := tryStr(a[1]); ok {
+		return []byte(s)
 	}
-	return out
+	return bytes.Clone(bytesOf(a[1]).B)
 }
 
 // fsError maps a Go error to the Node-style FsError: its code and the
@@ -257,9 +254,9 @@ func parseDate(s string) float64 {
 // 2 day, 3 hours, 4 minutes, 5 seconds, 6 milliseconds, 7 weekday, 8 the
 // offset of local time from UTC in minutes (JS's sign: UTC minus local).
 func datePart(_ *Machine, a []Value) (Value, error) {
-	ms, part, local := a[0].(float64), int(a[1].(float64)), a[2].(bool)
+	ms, part, local := asNum(a[0]), int(asNum(a[1])), asBool(a[2])
 	if math.IsNaN(ms) {
-		return math.NaN(), nil
+		return Num(math.NaN()), nil
 	}
 	t := time.UnixMilli(int64(ms)).UTC()
 	if local {
@@ -267,24 +264,24 @@ func datePart(_ *Machine, a []Value) (Value, error) {
 	}
 	switch part {
 	case 0:
-		return float64(t.Year()), nil
+		return Num(float64(t.Year())), nil
 	case 1:
-		return float64(t.Month() - 1), nil
+		return Num(float64(t.Month() - 1)), nil
 	case 2:
-		return float64(t.Day()), nil
+		return Num(float64(t.Day())), nil
 	case 3:
-		return float64(t.Hour()), nil
+		return Num(float64(t.Hour())), nil
 	case 4:
-		return float64(t.Minute()), nil
+		return Num(float64(t.Minute())), nil
 	case 5:
-		return float64(t.Second()), nil
+		return Num(float64(t.Second())), nil
 	case 6:
-		return float64(t.Nanosecond() / 1e6), nil
+		return Num(float64(t.Nanosecond() / 1e6)), nil
 	case 7:
-		return float64(t.Weekday()), nil
+		return Num(float64(t.Weekday())), nil
 	}
 	_, off := t.In(time.Local).Zone()
-	return float64(-off / 60), nil
+	return Num(float64(-off / 60)), nil
 }
 
 // dateMake builds a time value from components, with JS's overflow rules
@@ -292,20 +289,20 @@ func datePart(_ *Machine, a []Value) (Value, error) {
 func dateMake(_ *Machine, a []Value) (Value, error) {
 	var c [7]float64
 	for i := range c {
-		c[i] = a[i].(float64)
+		c[i] = asNum(a[i])
 		if math.IsNaN(c[i]) || math.IsInf(c[i], 0) {
-			return math.NaN(), nil
+			return Num(math.NaN()), nil
 		}
 	}
 	loc := time.UTC
-	if a[7].(bool) {
+	if asBool(a[7]) {
 		loc = time.Local
 	}
 	t := time.Date(int(c[0]), time.Month(int(c[1])+1), int(c[2]), int(c[3]), int(c[4]), int(c[5]),
 		int(c[6])*1e6, loc)
 	ms := float64(t.UnixMilli())
 	if math.Abs(ms) > 8.64e15 {
-		return math.NaN(), nil
+		return Num(math.NaN()), nil
 	}
-	return ms, nil
+	return Num(ms), nil
 }

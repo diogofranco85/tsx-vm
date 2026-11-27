@@ -374,15 +374,15 @@ func init() {
 		// host, hostname, port, pathname, search, hash, origin].
 		"Url.parse": func(m *Machine, a []Value) (Value, error) {
 			var base *parsedURL
-			if b, ok := a[1].(string); ok {
+			if b, ok := tryStr(a[1]); ok {
 				var good bool
 				if base, good = parseURL(b, nil); !good {
-					return nil, invalidURL(a[0].(string))
+					return Null, invalidURL(asStr(a[0]))
 				}
 			}
-			u, ok := parseURL(a[0].(string), base)
+			u, ok := parseURL(asStr(a[0]), base)
 			if !ok {
-				return nil, invalidURL(a[0].(string))
+				return Null, invalidURL(asStr(a[0]))
 			}
 			search, hash := "", ""
 			if u.query != nil && *u.query != "" {
@@ -391,15 +391,15 @@ func init() {
 			if u.frag != nil && *u.frag != "" {
 				hash = "#" + *u.frag
 			}
-			out := &Array{Elems: []Value{u.href(), u.scheme + ":", u.user, u.pass, u.hostport(), u.host, u.port, u.path, search, hash, u.origin()}}
-			return out, nil
+			out := &Array{Elems: []Value{Str(u.href()), Str(u.scheme + ":"), Str(u.user), Str(u.pass), Str(u.hostport()), Str(u.host), Str(u.port), Str(u.path), Str(search), Str(hash), Str(u.origin())}}
+			return Ref(out), nil
 		},
 		"Url.encodeForm": func(_ *Machine, a []Value) (Value, error) {
-			return formEncode(a[0].(string)), nil
+			return Str(formEncode(asStr(a[0]))), nil
 		},
 		"Url.decodeForm": func(_ *Machine, a []Value) (Value, error) {
-			s, _ := decodeUTF8([]byte(pctDecode(strings.ReplaceAll(a[0].(string), "+", " "))), false)
-			return s, nil
+			s, _ := decodeUTF8([]byte(pctDecode(strings.ReplaceAll(asStr(a[0]), "+", " "))), false)
+			return Str(s), nil
 		},
 	}, true)
 }

@@ -40,7 +40,7 @@ type Promise struct {
 // newPromise allocates a pending promise created at the current position.
 func (m *Machine) newPromise() *Promise {
 	p := &Promise{site: m.creationSite()}
-	m.heap.register(p)
+	m.heap.register(Ref(p))
 	return p
 }
 
@@ -94,11 +94,11 @@ func (m *Machine) resolve(p *Promise, v Value) {
 		return
 	}
 	p.locked = true
-	q, isPromise := v.(*Promise)
-	if !isPromise {
+	if kindOf(v) != KindPromise {
 		m.settle(p, promiseFulfilled, v)
 		return
 	}
+	q := asPromise(v)
 	if q == p {
 		m.settle(p, promiseRejected, m.errorValue(KindTypeError, "chaining cycle detected for promise"))
 		return
@@ -123,37 +123,60 @@ func (m *Machine) errorValue(kind, detail string) Value {
 // errorFor builds the Error a host error becomes: of its class, with its
 // code, and the trace of where the scheduler is now.
 func (m *Machine) errorFor(err error) Value {
-	t := &Trap{Kind: kindOf(err), Detail: err.Error(), Code: codeOf(err), Frames: m.trace()}
+	t := &Trap{Kind: errorKind(err), Detail: err.Error(), Code: codeOf(err), Frames: m.trace()}
 	if o := m.materialize(t); o != nil {
-		return o
+		return Ref(o)
 	}
-	return nil
+	return Null
 }
 
-// hostValue turns what a host goroutine produced into a heap value: the
+// hostValue turns what a host goroutine produced into a VM value: the
 // goroutine must not allocate on the VM heap, so it hands over plain Go
-// slices, which become arrays here, on the scheduler's own turn.
-func (m *Machine) hostValue(v Value) Value {
+// values, which become VM values here, on the scheduler's own turn. It is the
+// one boundary where an untyped Go value enters; code that knows the type
+// calls strsValue, numsValue or bytesValue directly.
+func (m *Machine) hostValue(v any) Value {
 	switch x := v.(type) {
+	case nil:
+		return Null
+	case bool:
+		return Bool(x)
+	case string:
+		return Str(x)
 	case []string:
-		a := &Array{Elems: make([]Value, len(x))}
-		for i, s := range x {
-			a.Elems[i] = s
-		}
-		m.heap.register(a)
-		return a
+		return m.strsValue(x)
 	case []float64:
-		a := &Array{Elems: make([]Value, len(x))}
-		for i, f := range x {
-			a.Elems[i] = f
-		}
-		m.heap.register(a)
-		return a
+		return m.numsValue(x)
 	case []byte:
-		b := &Bytes{B: x}
-		m.heap.register(b)
-		return b
+		return m.bytesValue(x)
 	}
+	panic(fmt.Sprintf("vm: a host operation produced a %T", v))
+}
+
+// strsValue is a string[] built from host strings, registered on the heap.
+func (m *Machine) strsValue(xs []string) Value {
+	a := &Array{Elems: make([]Value, len(xs))}
+	for i, s := range xs {
+		a.Elems[i] = Str(s)
+	}
+	m.heap.register(Ref(a))
+	return Ref(a)
+}
+
+// numsValue is a number[] built from host numbers, registered on the heap.
+func (m *Machine) numsValue(xs []float64) Value {
+	a := &Array{Elems: make([]Value, len(xs))}
+	for i, f := range xs {
+		a.Elems[i] = Num(f)
+	}
+	m.heap.register(Ref(a))
+	return Ref(a)
+}
+
+// bytesValue is a Uint8Array over b, registered on the heap.
+func (m *Machine) bytesValue(b []byte) Value {
+	v := Ref(&Bytes{B: b})
+	m.heap.register(v)
 	return v
 }
 
@@ -220,7 +243,7 @@ func (m *Machine) checkUnhandled() error {
 		if p.handled {
 			continue
 		}
-		if o, ok := p.value.(*Object); ok && m.origins[o] != nil {
+		if o, ok := tryObj(p.value); ok && m.origins[o] != nil {
 			return m.origins[o]
 		}
 		return &Uncaught{Value: p.value}
@@ -241,7 +264,7 @@ func inspectPromise(p *Promise, path []Value) string {
 	case promiseFulfilled:
 		return "Promise { " + inspectNested(p.value, path) + " }"
 	}
-	if o, ok := p.value.(*Object); ok && isError(o.Shape) {
+	if o, ok := tryObj(p.value); ok && isError(o.Shape) {
 		return "Promise { <rejected> " + errorHeader(o) + " }"
 	}
 	return "Promise { <rejected> " + inspectNested(p.value, path) + " }"

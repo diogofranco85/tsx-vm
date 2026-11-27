@@ -11,9 +11,10 @@ import (
 	"strings"
 )
 
-// Value is a runtime value. The bytecode is typed, so the interpreter never
-// inspects a dynamic type to decide what an instruction means; the assertions
-// below only unbox a value the opcode already guarantees.
+// Value is a runtime value. Every Value is built and read through value.go,
+// which alone knows the representation. The bytecode is typed, so the
+// interpreter never inspects a dynamic type to decide what an instruction
+// means; the asX readers only unbox a value the opcode already guarantees.
 //
 // ponytail: an interface box costs an allocation for float64 and the integer
 // types. The upgrade is a struct of {8-byte word, pointer} or NaN-boxing.
@@ -72,13 +73,9 @@ type frame struct {
 	promise *Promise
 }
 
-// uninitialized marks a global whose declaration has not run yet. It is
-// distinct from null, which is an ordinary value a global can hold.
-type uninitialized struct{}
-
 // NativeFunc is a host function callable through CALL_NATIVE. Arguments arrive
 // in declaration order, the receiver first for methods. A void native's
-// result is ignored; for any other, a nil Value is null.
+// result is ignored; any other returns Null for null.
 type NativeFunc func(m *Machine, args []Value) (Value, error)
 
 // Machine executes a Program.
@@ -159,7 +156,7 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
-		m.globals[i] = uninitialized{}
+		m.globals[i] = tdz
 	}
 	if err := m.bindNatives(); err != nil {
 		return nil, err
@@ -307,7 +304,7 @@ func (m *Machine) trapKind(kind, format string, args ...any) error {
 
 // trapErr builds a Trap from a helper's error, of the kind the error names.
 func (m *Machine) trapErr(err error) error {
-	return m.trapKind(kindOf(err), "%v", err)
+	return m.trapKind(errorKind(err), "%v", err)
 }
 
 func (m *Machine) push(v Value) {
@@ -324,13 +321,13 @@ func (m *Machine) pop() Value {
 	return m.stack[m.sp]
 }
 
-func (m *Machine) popNum() float64  { return m.pop().(float64) }
-func (m *Machine) popI32() int32    { return m.pop().(int32) }
-func (m *Machine) popI64() int64    { return m.pop().(int64) }
-func (m *Machine) popBool() bool    { return m.pop().(bool) }
-func (m *Machine) popStr() string   { return m.pop().(string) }
-func (m *Machine) popBig() *big.Int { return m.pop().(*big.Int) }
-func (m *Machine) popArr() *Array   { return m.pop().(*Array) }
+func (m *Machine) popNum() float64  { return asNum(m.pop()) }
+func (m *Machine) popI32() int32    { return asI32(m.pop()) }
+func (m *Machine) popI64() int64    { return asI64(m.pop()) }
+func (m *Machine) popBool() bool    { return asBool(m.pop()) }
+func (m *Machine) popStr() string   { return asStr(m.pop()) }
+func (m *Machine) popBig() *big.Int { return asBig(m.pop()) }
+func (m *Machine) popArr() *Array   { return asArr(m.pop()) }
 
 // exec is the interpreter. It is deliberately **not recursive**: a call pushes
 // a frame and continues the same loop, so recursion depth is bounded by
@@ -367,27 +364,27 @@ func (m *Machine) exec() error {
 			c := m.prog.Constants[idx]
 			switch c.Kind {
 			case ConstNumber:
-				m.push(c.Num)
+				m.push(Num(c.Num))
 			case ConstI32:
-				m.push(c.I32)
+				m.push(I32(c.I32))
 			case ConstI64:
-				m.push(c.I64)
+				m.push(I64(c.I64))
 			case ConstBigint:
-				m.push(m.bigConsts[idx])
+				m.push(Big(m.bigConsts[idx]))
 			default:
-				m.push(c.Str)
+				m.push(Str(c.Str))
 			}
 
 		case OpPushTrue:
-			m.push(true)
+			m.push(Bool(true))
 		case OpPushFalse:
-			m.push(false)
+			m.push(Bool(false))
 		case OpPushNull:
-			m.push(nil)
+			m.push(Null)
 		case OpPushI32_0:
-			m.push(int32(0))
+			m.push(I32(0))
 		case OpPushI32_1:
-			m.push(int32(1))
+			m.push(I32(1))
 
 		case OpLoadLocal:
 			slot := u16At(code, f.pc)
@@ -401,47 +398,47 @@ func (m *Machine) exec() error {
 		// --- number: IEEE-754, so no operation here can trap ---
 		case OpAddNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a + b)
+			m.push(Num(a + b))
 		case OpSubNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a - b)
+			m.push(Num(a - b))
 		case OpMulNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a * b)
+			m.push(Num(a * b))
 		case OpDivNum:
 			// Division by zero yields +Inf, -Inf or NaN, matching JavaScript.
 			b, a := m.popNum(), m.popNum()
-			m.push(a / b)
+			m.push(Num(a / b))
 		case OpRemNum:
 			// math.Mod is truncated with the sign of the dividend, which is
 			// exactly JavaScript's %.
 			b, a := m.popNum(), m.popNum()
-			m.push(math.Mod(a, b))
+			m.push(Num(math.Mod(a, b)))
 		case OpPowNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(math.Pow(a, b))
+			m.push(Num(math.Pow(a, b)))
 		case OpNegNum:
-			m.push(-m.popNum())
+			m.push(Num(-m.popNum()))
 
 		// --- i32: wraps on overflow, traps on division by zero ---
 		case OpAddI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a + b)
+			m.push(I32(a + b))
 		case OpSubI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a - b)
+			m.push(I32(a - b))
 		case OpMulI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a * b)
+			m.push(I32(a * b))
 		case OpDivI32:
 			b, a := m.popI32(), m.popI32()
 			if b == 0 {
 				return m.trapKind(KindRangeError, "integer division by zero")
 			}
 			if a == math.MinInt32 && b == -1 {
-				m.push(a) // wraps, rather than faulting like the hardware
+				m.push(I32(a)) // wraps, rather than faulting like the hardware
 			} else {
-				m.push(a / b)
+				m.push(I32(a / b))
 			}
 		case OpRemI32:
 			b, a := m.popI32(), m.popI32()
@@ -449,32 +446,32 @@ func (m *Machine) exec() error {
 				return m.trapKind(KindRangeError, "integer remainder by zero")
 			}
 			if a == math.MinInt32 && b == -1 {
-				m.push(int32(0))
+				m.push(I32(0))
 			} else {
-				m.push(a % b)
+				m.push(I32(a % b))
 			}
 		case OpNegI32:
-			m.push(-m.popI32())
+			m.push(I32(-m.popI32()))
 
 		// --- i64 ---
 		case OpAddI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a + b)
+			m.push(I64(a + b))
 		case OpSubI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a - b)
+			m.push(I64(a - b))
 		case OpMulI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a * b)
+			m.push(I64(a * b))
 		case OpDivI64:
 			b, a := m.popI64(), m.popI64()
 			if b == 0 {
 				return m.trapKind(KindRangeError, "integer division by zero")
 			}
 			if a == math.MinInt64 && b == -1 {
-				m.push(a)
+				m.push(I64(a))
 			} else {
-				m.push(a / b)
+				m.push(I64(a / b))
 			}
 		case OpRemI64:
 			b, a := m.popI64(), m.popI64()
@@ -482,27 +479,27 @@ func (m *Machine) exec() error {
 				return m.trapKind(KindRangeError, "integer remainder by zero")
 			}
 			if a == math.MinInt64 && b == -1 {
-				m.push(int64(0))
+				m.push(I64(0))
 			} else {
-				m.push(a % b)
+				m.push(I64(a % b))
 			}
 		case OpNegI64:
-			m.push(-m.popI64())
+			m.push(I64(-m.popI64()))
 
 		// --- bigint: exact; every result is a fresh *big.Int ---
 		case OpAddBig:
 			b, a := m.popBig(), m.popBig()
-			if err := m.pushAlloc(new(big.Int).Add(a, b)); err != nil {
+			if err := m.pushAlloc(Big(new(big.Int).Add(a, b))); err != nil {
 				return err
 			}
 		case OpSubBig:
 			b, a := m.popBig(), m.popBig()
-			if err := m.pushAlloc(new(big.Int).Sub(a, b)); err != nil {
+			if err := m.pushAlloc(Big(new(big.Int).Sub(a, b))); err != nil {
 				return err
 			}
 		case OpMulBig:
 			b, a := m.popBig(), m.popBig()
-			if err := m.pushAlloc(new(big.Int).Mul(a, b)); err != nil {
+			if err := m.pushAlloc(Big(new(big.Int).Mul(a, b))); err != nil {
 				return err
 			}
 		case OpDivBig, OpRemBig:
@@ -512,11 +509,11 @@ func (m *Machine) exec() error {
 				return m.trapKind(KindRangeError, "bigint division by zero")
 			}
 			if op == OpDivBig {
-				if err := m.pushAlloc(new(big.Int).Quo(a, b)); err != nil {
+				if err := m.pushAlloc(Big(new(big.Int).Quo(a, b))); err != nil {
 					return err
 				}
 			} else {
-				if err := m.pushAlloc(new(big.Int).Rem(a, b)); err != nil {
+				if err := m.pushAlloc(Big(new(big.Int).Rem(a, b))); err != nil {
 					return err
 				}
 			}
@@ -525,11 +522,11 @@ func (m *Machine) exec() error {
 			if b.Sign() < 0 {
 				return m.trapKind(KindRangeError, "bigint exponent must be non-negative")
 			}
-			if err := m.pushAlloc(new(big.Int).Exp(a, b, nil)); err != nil {
+			if err := m.pushAlloc(Big(new(big.Int).Exp(a, b, nil))); err != nil {
 				return err
 			}
 		case OpNegBig:
-			if err := m.pushAlloc(new(big.Int).Neg(m.popBig())); err != nil {
+			if err := m.pushAlloc(Big(new(big.Int).Neg(m.popBig()))); err != nil {
 				return err
 			}
 
@@ -539,7 +536,7 @@ func (m *Machine) exec() error {
 				return err
 			}
 			m.heap.track(len(a) + len(b))
-			m.push(a + b)
+			m.push(Str(a + b))
 			if err := m.check(); err != nil {
 				return err
 			}
@@ -547,102 +544,102 @@ func (m *Machine) exec() error {
 		// --- comparison ---
 		case OpEqNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a == b)
+			m.push(Bool(a == b))
 		case OpNeNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a != b)
+			m.push(Bool(a != b))
 		case OpLtNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a < b)
+			m.push(Bool(a < b))
 		case OpLeNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a <= b)
+			m.push(Bool(a <= b))
 		case OpGtNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a > b)
+			m.push(Bool(a > b))
 		case OpGeNum:
 			b, a := m.popNum(), m.popNum()
-			m.push(a >= b)
+			m.push(Bool(a >= b))
 
 		case OpEqI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a == b)
+			m.push(Bool(a == b))
 		case OpNeI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a != b)
+			m.push(Bool(a != b))
 		case OpLtI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a < b)
+			m.push(Bool(a < b))
 		case OpLeI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a <= b)
+			m.push(Bool(a <= b))
 		case OpGtI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a > b)
+			m.push(Bool(a > b))
 		case OpGeI32:
 			b, a := m.popI32(), m.popI32()
-			m.push(a >= b)
+			m.push(Bool(a >= b))
 
 		case OpEqI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a == b)
+			m.push(Bool(a == b))
 		case OpNeI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a != b)
+			m.push(Bool(a != b))
 		case OpLtI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a < b)
+			m.push(Bool(a < b))
 		case OpLeI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a <= b)
+			m.push(Bool(a <= b))
 		case OpGtI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a > b)
+			m.push(Bool(a > b))
 		case OpGeI64:
 			b, a := m.popI64(), m.popI64()
-			m.push(a >= b)
+			m.push(Bool(a >= b))
 
 		case OpEqBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(a.Cmp(b) == 0)
+			m.push(Bool(a.Cmp(b) == 0))
 		case OpNeBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(a.Cmp(b) != 0)
+			m.push(Bool(a.Cmp(b) != 0))
 		case OpLtBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(a.Cmp(b) < 0)
+			m.push(Bool(a.Cmp(b) < 0))
 		case OpLeBig:
 			b, a := m.popBig(), m.popBig()
-			m.push(a.Cmp(b) <= 0)
+			m.push(Bool(a.Cmp(b) <= 0))
 
 		case OpEqBool:
 			b, a := m.popBool(), m.popBool()
-			m.push(a == b)
+			m.push(Bool(a == b))
 		case OpNeBool:
 			b, a := m.popBool(), m.popBool()
-			m.push(a != b)
+			m.push(Bool(a != b))
 		case OpEqStr:
 			b, a := m.popStr(), m.popStr()
-			m.push(a == b)
+			m.push(Bool(a == b))
 		case OpNeStr:
 			b, a := m.popStr(), m.popStr()
-			m.push(a != b)
+			m.push(Bool(a != b))
 		case OpLtStr:
 			b, a := m.popStr(), m.popStr()
-			m.push(LessUTF16(a, b))
+			m.push(Bool(LessUTF16(a, b)))
 		case OpEqRef:
 			b, a := m.pop(), m.pop()
-			m.push(a == b)
+			m.push(Bool(sameRef(a, b)))
 		case OpNeRef:
 			b, a := m.pop(), m.pop()
-			m.push(a != b)
+			m.push(Bool(!sameRef(a, b)))
 		case OpEqNull:
-			m.push(m.pop() == nil)
+			m.push(Bool(isNull(m.pop())))
 		case OpNeNull:
-			m.push(m.pop() != nil)
+			m.push(Bool(!isNull(m.pop())))
 
 		case OpNot:
-			m.push(!m.popBool())
+			m.push(Bool(!m.popBool()))
 
 		// --- bitwise, on the integer types only ---
 		case OpBitAnd:
@@ -652,11 +649,11 @@ func (m *Machine) exec() error {
 		case OpBitXor:
 			m.binaryInt(func(a, b int32) int32 { return a ^ b }, func(a, b int64) int64 { return a ^ b })
 		case OpBitNot:
-			switch v := m.pop().(type) {
-			case int32:
-				m.push(^v)
+			switch v := m.pop(); kindOf(v) {
+			case KindI32:
+				m.push(I32(^asI32(v)))
 			default:
-				m.push(^v.(int64))
+				m.push(I64(^asI64(v)))
 			}
 		case OpShl:
 			m.binaryInt(
@@ -677,31 +674,31 @@ func (m *Machine) exec() error {
 			if v != math.Trunc(v) || math.IsNaN(v) || v < math.MinInt32 || v > math.MaxInt32 {
 				return m.trapKind(KindRangeError, "cannot convert %s to i32: it is not an integer in range", FormatNumber(v))
 			}
-			m.push(int32(v))
+			m.push(I32(int32(v)))
 		case OpNumToI64:
 			v := m.popNum()
 			if v != math.Trunc(v) || math.IsNaN(v) || v < math.MinInt64 || v > math.MaxInt64 {
 				return m.trapKind(KindRangeError, "cannot convert %s to i64: it is not an integer in range", FormatNumber(v))
 			}
-			m.push(int64(v))
+			m.push(I64(int64(v)))
 		case OpI32ToNum:
-			m.push(float64(m.popI32()))
+			m.push(Num(float64(m.popI32())))
 		case OpI64ToNum:
-			m.push(float64(m.popI64()))
+			m.push(Num(float64(m.popI64())))
 		case OpI32ToI64:
-			m.push(int64(m.popI32()))
+			m.push(I64(int64(m.popI32())))
 		case OpI64ToI32:
 			v := m.popI64()
 			if v < math.MinInt32 || v > math.MaxInt32 {
 				return m.trapKind(KindRangeError, "cannot convert %d to i32: out of range", v)
 			}
-			m.push(int32(v))
+			m.push(I32(int32(v)))
 		case OpToBig:
 			b, err := toBig(m.pop())
 			if err != nil {
 				return m.trapErr(err)
 			}
-			if err := m.pushAlloc(b); err != nil {
+			if err := m.pushAlloc(Big(b)); err != nil {
 				return err
 			}
 		case OpBigToI64:
@@ -709,9 +706,9 @@ func (m *Machine) exec() error {
 			if !b.IsInt64() {
 				return m.trapKind(KindRangeError, "cannot convert %sn to i64: out of range", b)
 			}
-			m.push(b.Int64())
+			m.push(I64(b.Int64()))
 		case OpToStr:
-			m.push(Format(m.pop()))
+			m.push(Str(Format(m.pop())))
 
 		// --- arrays ---
 		case OpNewArray:
@@ -723,7 +720,7 @@ func (m *Machine) exec() error {
 			if err := m.fits(arrayBase + slotSize*int(n)); err != nil {
 				return err
 			}
-			if err := m.pushAlloc(&Array{Elems: make([]Value, int(n))}); err != nil {
+			if err := m.pushAlloc(Ref(&Array{Elems: make([]Value, int(n))})); err != nil {
 				return err
 			}
 		case OpArrayLit:
@@ -732,7 +729,7 @@ func (m *Machine) exec() error {
 			elems := make([]Value, n)
 			copy(elems, m.stack[m.sp-n:m.sp])
 			m.sp -= n
-			if err := m.pushAlloc(&Array{Elems: elems}); err != nil {
+			if err := m.pushAlloc(Ref(&Array{Elems: elems})); err != nil {
 				return err
 			}
 		case OpArrayGet:
@@ -753,13 +750,13 @@ func (m *Machine) exec() error {
 			}
 			a.Elems[i] = v
 		case OpArrayLen:
-			m.push(float64(len(m.popArr().Elems)))
+			m.push(Num(float64(len(m.popArr().Elems))))
 		case OpArrayPush:
 			v := m.pop()
 			a := m.popArr()
 			a.Elems = append(a.Elems, v)
 			m.heap.track(slotSize)
-			m.push(float64(len(a.Elems)))
+			m.push(Num(float64(len(a.Elems))))
 			if err := m.check(); err != nil {
 				return err
 			}
@@ -792,27 +789,27 @@ func (m *Machine) exec() error {
 			if int(slot) < len(f.fn.LocalNames) {
 				name = f.fn.LocalNames[slot]
 			}
-			c := &Cell{V: uninitialized{}, name: name}
-			m.heap.register(c)
-			f.locals[slot] = c
+			c := &Cell{V: tdz, name: name}
+			m.heap.register(Ref(c))
+			f.locals[slot] = Ref(c)
 			if err := m.check(); err != nil {
 				return err
 			}
 		case OpLoadCell:
-			c := m.pop().(*Cell)
-			if _, dead := c.V.(uninitialized); dead {
+			c := asCell(m.pop())
+			if isTDZ(c.V) {
 				return m.trapKind(KindReferenceError, "cannot access %q before its declaration runs", c.name)
 			}
 			m.push(c.V)
 		case OpStoreCell:
-			c := m.pop().(*Cell)
+			c := asCell(m.pop())
 			c.V = m.pop()
 
 		case OpLoadGlobal:
 			idx := u32At(code, f.pc)
 			f.pc += 4
 			v := m.globals[idx]
-			if _, dead := v.(uninitialized); dead {
+			if isTDZ(v) {
 				return m.trapKind(KindReferenceError, "cannot access %q before its declaration runs", m.prog.Globals[idx])
 			}
 			m.push(v)
@@ -823,13 +820,13 @@ func (m *Machine) exec() error {
 		case OpJumpIfNull:
 			target := int(u32At(code, f.pc))
 			f.pc += 4
-			if m.pop() == nil {
+			if isNull(m.pop()) {
 				f.pc = target
 			}
 		case OpJumpIfNotNull:
 			target := int(u32At(code, f.pc))
 			f.pc += 4
-			if m.pop() != nil {
+			if !isNull(m.pop()) {
 				f.pc = target
 			}
 
@@ -844,7 +841,7 @@ func (m *Machine) exec() error {
 		case OpMakeClosure:
 			target := m.prog.Functions[u32At(code, f.pc)]
 			f.pc += 4
-			if err := m.pushAlloc(m.closure(f, target)); err != nil {
+			if err := m.pushAlloc(Ref(m.closure(f, target))); err != nil {
 				return err
 			}
 
@@ -859,7 +856,7 @@ func (m *Machine) exec() error {
 		case OpNew:
 			s := m.shapes[u32At(code, f.pc)]
 			f.pc += 4
-			if err := m.pushAlloc(&Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))}); err != nil {
+			if err := m.pushAlloc(Ref(&Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))})); err != nil {
 				return err
 			}
 		case OpGetField:
@@ -942,7 +939,7 @@ func (m *Machine) exec() error {
 		case OpTypeofIs:
 			k := TypeofKind(code[f.pc])
 			f.pc++
-			m.push(typeofKind(m.pop()) == k)
+			m.push(Bool(typeofKind(m.pop()) == k))
 		case OpSwitchI32:
 			v := m.popI32()
 			f.pc = switchTarget(code, f.pc, func(key uint32) int { return cmpInt(v, int32(key)) })
@@ -952,12 +949,12 @@ func (m *Machine) exec() error {
 		case OpIsType:
 			typ := u32At(code, f.pc)
 			f.pc += 4
-			o, ok := m.pop().(*Object)
-			m.push(ok && o.Shape.isA(int(typ)))
+			o, ok := tryObj(m.pop())
+			m.push(Bool(ok && o.Shape.isA(int(typ))))
 		case OpCast:
 			typ := u32At(code, f.pc)
 			f.pc += 4
-			if o, ok := m.stack[m.sp-1].(*Object); ok && !o.Shape.isA(int(typ)) {
+			if o, ok := tryObj(m.stack[m.sp-1]); ok && !o.Shape.isA(int(typ)) {
 				return m.trapKind(KindTypeError, "cannot convert an instance of %s to %s", o.Shape.Info.Name, m.prog.Types[typ].Name)
 			}
 
@@ -980,7 +977,7 @@ func (m *Machine) exec() error {
 			// range non-empty and the disassembly readable.
 
 		case OpRet:
-			if done := m.ret(nil, false); done {
+			if done := m.ret(Null, false); done {
 				return nil
 			}
 		case OpRetVal:
@@ -993,7 +990,7 @@ func (m *Machine) exec() error {
 		case OpAwait:
 			mode := code[f.pc]
 			f.pc++
-			p := m.pop().(*Promise)
+			p := asPromise(m.pop())
 			p.handled = true
 			// Even a settled promise gives the others a turn, as in
 			// JavaScript: the code after the call that made the promise
@@ -1007,23 +1004,23 @@ func (m *Machine) exec() error {
 			args := make([]Value, argc)
 			copy(args, m.stack[m.sp-argc:m.sp])
 			m.sp -= argc
-			c := m.pop().(*Closure)
+			c := asClosure(m.pop())
 			p := m.newPromise()
 			fb := m.startFiber(c, args, p)
 			m.enqueue(job{kind: jobStart, fiber: fb})
-			if err := m.pushAlloc(p); err != nil {
+			if err := m.pushAlloc(Ref(p)); err != nil {
 				return err
 			}
 		case OpPromiseNew:
-			if err := m.pushAlloc(m.newPromise()); err != nil {
+			if err := m.pushAlloc(Ref(m.newPromise())); err != nil {
 				return err
 			}
 		case OpPromiseResolve:
 			v := m.pop()
-			m.resolve(m.pop().(*Promise), v)
+			m.resolve(asPromise(m.pop()), v)
 		case OpPromiseReject:
 			e := m.pop()
-			m.reject(m.pop().(*Promise), e)
+			m.reject(asPromise(m.pop()), e)
 		case OpYield:
 			if err := m.yield(); err != nil {
 				return err
@@ -1040,13 +1037,13 @@ func (m *Machine) exec() error {
 // binaryInt applies whichever of the two integer widths is on the stack. The
 // checker guarantees both operands share a type, so peeking at one is enough.
 func (m *Machine) binaryInt(f32 func(a, b int32) int32, f64 func(a, b int64) int64) {
-	switch b := m.pop().(type) {
-	case int32:
+	switch b := m.pop(); kindOf(b) {
+	case KindI32:
 		a := m.popI32()
-		m.push(f32(a, b))
+		m.push(I32(f32(a, asI32(b))))
 	default:
 		a := m.popI64()
-		m.push(f64(a, b.(int64)))
+		m.push(I64(f64(a, asI64(b))))
 	}
 }
 
@@ -1129,7 +1126,7 @@ func (m *Machine) callNative(idx, argc int) error {
 	// A native may grow its receiver in place (unshift); account the growth.
 	before := -1
 	if argc > 0 {
-		if a, ok := args[0].(*Array); ok {
+		if a, ok := tryArr(args[0]); ok {
 			before = len(a.Elems)
 		}
 	}
@@ -1140,7 +1137,7 @@ func (m *Machine) callNative(idx, argc int) error {
 		if errors.As(err, &exit) {
 			return exit
 		}
-		t := m.trapKind(kindOf(err), "%v", err).(*Trap)
+		t := m.trapKind(errorKind(err), "%v", err).(*Trap)
 		if !isPlain(err) {
 			t.Detail = m.prog.Natives[idx].Name + ": " + t.Detail
 		}
@@ -1148,11 +1145,11 @@ func (m *Machine) callNative(idx, argc int) error {
 		return t
 	}
 	if before >= 0 {
-		if grown := len(args[0].(*Array).Elems) - before; grown > 0 {
+		if grown := len(asArr(args[0]).Elems) - before; grown > 0 {
 			m.heap.track(slotSize * grown)
 		}
 	}
-	if s, ok := result.(string); ok && n.returns {
+	if s, ok := tryStr(result); ok && n.returns {
 		if err := m.fits(len(s)); err != nil {
 			return err
 		}
@@ -1166,7 +1163,7 @@ func (m *Machine) callNative(idx, argc int) error {
 
 // callClosure is CALL_CLOSURE argc: the closure sits under its arguments.
 func (m *Machine) callClosure(argc int) error {
-	c := m.stack[m.sp-argc-1].(*Closure)
+	c := asClosure(m.stack[m.sp-argc-1])
 	if int(c.Fn.ParamCount) != argc {
 		return m.trapKind(KindTypeError, "%q takes %d argument(s), called with %d", c.Fn.Name, c.Fn.ParamCount, argc)
 	}
@@ -1214,7 +1211,7 @@ func (m *Machine) ret(v Value, hasValue bool) bool {
 		if len(m.calls) == 0 {
 			return true
 		}
-		m.push(f.promise)
+		m.push(Ref(f.promise))
 		return false
 	}
 	if len(m.calls) == 0 {
@@ -1229,13 +1226,13 @@ func (m *Machine) ret(v Value, hasValue bool) bool {
 // toBig is TO_BIG: an integer of any numeric type becomes a bigint, and a
 // float must be finite and integral.
 func toBig(v Value) (*big.Int, error) {
-	switch x := v.(type) {
-	case int32:
-		return big.NewInt(int64(x)), nil
-	case int64:
-		return big.NewInt(x), nil
+	switch kindOf(v) {
+	case KindI32:
+		return big.NewInt(int64(asI32(v))), nil
+	case KindI64:
+		return big.NewInt(asI64(v)), nil
 	default:
-		f := x.(float64)
+		f := asNum(v)
 		if math.IsInf(f, 0) || f != math.Trunc(f) {
 			return nil, rangeError("cannot convert %s to bigint: it is not an integer", FormatNumber(f))
 		}

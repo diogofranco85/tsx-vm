@@ -2,7 +2,6 @@ package vm
 
 import (
 	"math"
-	"math/big"
 )
 
 // Hash natives (stage 13): the primitive under Map and Set. Hash.key turns a
@@ -16,22 +15,23 @@ import (
 
 func init() {
 	register(map[string]NativeFunc{
-		"Hash.code": func(m *Machine, a []Value) (Value, error) { return float64(hashCode(m, a[0])), nil },
-		"Hash.same": func(_ *Machine, a []Value) (Value, error) { return sameValueZero(a[0], a[1]), nil },
+		"Hash.code": func(m *Machine, a []Value) (Value, error) { return Num(float64(hashCode(m, a[0]))), nil },
+		"Hash.same": func(_ *Machine, a []Value) (Value, error) { return Bool(sameValueZero(a[0], a[1])), nil },
 	}, true)
 }
 
 // hashCode is a 32-bit hash consistent with sameValueZero.
 func hashCode(m *Machine, v Value) uint32 {
-	switch x := v.(type) {
-	case nil:
+	switch kindOf(v) {
+	case KindNull:
 		return 0x9e3779b1
-	case bool:
-		if x {
+	case KindBool:
+		if asBool(v) {
 			return 1
 		}
 		return 2
-	case float64:
+	case KindNumber:
+		x := asNum(v)
 		if math.IsNaN(x) {
 			return 0x7ff80000
 		}
@@ -40,17 +40,20 @@ func hashCode(m *Machine, v Value) uint32 {
 		}
 		b := math.Float64bits(x)
 		return mix(uint32(b) ^ uint32(b>>32)*0x85ebca6b)
-	case int32:
-		return mix(uint32(x))
-	case int64:
+	case KindI32:
+		return mix(uint32(asI32(v)))
+	case KindI64:
+		x := asI64(v)
 		return mix(uint32(x) ^ uint32(x>>32)*0x85ebca6b)
-	case string:
+	case KindString:
+		x := asStr(v)
 		h := uint32(2166136261)
 		for i := 0; i < len(x); i++ {
 			h = (h ^ uint32(x[i])) * 16777619
 		}
 		return h
-	case *big.Int:
+	case KindBigint:
+		x := asBig(v)
 		return mix(uint32(x.Int64()) ^ uint32(x.BitLen()))
 	}
 	// Anything else is a heap value with identity: number it on first use.

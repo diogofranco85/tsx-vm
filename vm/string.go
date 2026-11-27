@@ -109,38 +109,38 @@ func unitsEqual(a, b []uint16) bool {
 }
 
 var stringNatives = map[string]NativeFunc{
-	"String.length":      strFn(func(u ustr, _ []Value) (Value, error) { return float64(u.len()), nil }),
+	"String.length":      strFn(func(u ustr, _ []Value) (Value, error) { return Num(float64(u.len())), nil }),
 	"String.index":       strFn(strIndex),
 	"String.at":          strFn(strAt),
 	"String.charAt":      strFn(strCharAt),
 	"String.charCodeAt":  strFn(strCharCodeAt),
 	"String.codePointAt": strFn(strCodePointAt),
 	"String.indexOf":     strFn(strIndexOf),
-	"String.lastIndexOf": strFn(func(u ustr, a []Value) (Value, error) { return float64(u.lastIndex(a[0].(string))), nil }),
-	"String.includes":    rawStrFn(func(s string, a []Value) Value { return strings.Contains(s, a[0].(string)) }),
-	"String.startsWith":  rawStrFn(func(s string, a []Value) Value { return strings.HasPrefix(s, a[0].(string)) }),
-	"String.endsWith":    rawStrFn(func(s string, a []Value) Value { return strings.HasSuffix(s, a[0].(string)) }),
+	"String.lastIndexOf": strFn(func(u ustr, a []Value) (Value, error) { return Num(float64(u.lastIndex(asStr(a[0])))), nil }),
+	"String.includes":    rawStrFn(func(s string, a []Value) Value { return Bool(strings.Contains(s, asStr(a[0]))) }),
+	"String.startsWith":  rawStrFn(func(s string, a []Value) Value { return Bool(strings.HasPrefix(s, asStr(a[0]))) }),
+	"String.endsWith":    rawStrFn(func(s string, a []Value) Value { return Bool(strings.HasSuffix(s, asStr(a[0]))) }),
 	"String.slice":       strFn(strSlice),
 	"String.substring":   strFn(strSubstring),
 	// ponytail: Go's simple case mapping; JS's special casing ("ß" to "SS",
 	// final sigma) differs. Add a SpecialCase table when a program needs it.
-	"String.toUpperCase": rawStrFn(func(s string, _ []Value) Value { return strings.ToUpper(s) }),
-	"String.toLowerCase": rawStrFn(func(s string, _ []Value) Value { return strings.ToLower(s) }),
-	"String.trim":        rawStrFn(func(s string, _ []Value) Value { return strings.TrimFunc(s, isJSSpace) }),
-	"String.trimStart":   rawStrFn(func(s string, _ []Value) Value { return strings.TrimLeftFunc(s, isJSSpace) }),
-	"String.trimEnd":     rawStrFn(func(s string, _ []Value) Value { return strings.TrimRightFunc(s, isJSSpace) }),
-	"String.repeat":      func(m *Machine, a []Value) (Value, error) { return strRepeat(m, newUstr(a[0].(string)), a[1:]) },
-	"String.padStart":    func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(a[0].(string)), a[1:], true) },
-	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(a[0].(string)), a[1:], false) },
+	"String.toUpperCase": rawStrFn(func(s string, _ []Value) Value { return Str(strings.ToUpper(s)) }),
+	"String.toLowerCase": rawStrFn(func(s string, _ []Value) Value { return Str(strings.ToLower(s)) }),
+	"String.trim":        rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimFunc(s, isJSSpace)) }),
+	"String.trimStart":   rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimLeftFunc(s, isJSSpace)) }),
+	"String.trimEnd":     rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimRightFunc(s, isJSSpace)) }),
+	"String.repeat":      func(m *Machine, a []Value) (Value, error) { return strRepeat(m, newUstr(asStr(a[0])), a[1:]) },
+	"String.padStart":    func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], true) },
+	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], false) },
 	"String.split":       strFn(strSplit),
-	"String.replace":     rawStrFn(func(s string, a []Value) Value { return replace(s, a[0].(string), a[1].(string), false) }),
-	"String.replaceAll":  rawStrFn(func(s string, a []Value) Value { return replace(s, a[0].(string), a[1].(string), true) }),
+	"String.replace":     rawStrFn(func(s string, a []Value) Value { return Str(replace(s, asStr(a[0]), asStr(a[1]), false)) }),
+	"String.replaceAll":  rawStrFn(func(s string, a []Value) Value { return Str(replace(s, asStr(a[0]), asStr(a[1]), true)) }),
 }
 
 // strFn adapts a method that needs UTF-16 indexing of its receiver.
 func strFn(f func(u ustr, rest []Value) (Value, error)) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		return f(newUstr(args[0].(string)), args[1:])
+		return f(newUstr(asStr(args[0])), args[1:])
 	}
 }
 
@@ -148,130 +148,130 @@ func strFn(f func(u ustr, rest []Value) (Value, error)) NativeFunc {
 // positions, so it can work on the UTF-8 bytes directly.
 func rawStrFn(f func(s string, rest []Value) Value) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		return f(args[0].(string), args[1:]), nil
+		return f(asStr(args[0]), args[1:]), nil
 	}
 }
 
 func strIndex(u ustr, a []Value) (Value, error) {
-	i, err := checkIndex(a[0].(float64), u.len(), "a string")
+	i, err := checkIndex(asNum(a[0]), u.len(), "a string")
 	if err != nil {
-		return nil, err
+		return Null, err
 	}
-	return u.sub(i, i+1), nil
+	return Str(u.sub(i, i+1)), nil
 }
 
 func strAt(u ustr, a []Value) (Value, error) {
-	i := toInteger(a[0].(float64))
+	i := toInteger(asNum(a[0]))
 	if i < 0 {
 		i += float64(u.len())
 	}
 	if i < 0 || i >= float64(u.len()) {
-		return nil, nil
+		return Null, nil
 	}
-	return u.sub(int(i), int(i)+1), nil
+	return Str(u.sub(int(i), int(i)+1)), nil
 }
 
 func strCharAt(u ustr, a []Value) (Value, error) {
 	i := toInteger(optNum(a, 0, 0))
 	if i < 0 || i >= float64(u.len()) {
-		return "", nil
+		return Str(""), nil
 	}
-	return u.sub(int(i), int(i)+1), nil
+	return Str(u.sub(int(i), int(i)+1)), nil
 }
 
 func strCharCodeAt(u ustr, a []Value) (Value, error) {
 	i := toInteger(optNum(a, 0, 0))
 	if i < 0 || i >= float64(u.len()) {
-		return math.NaN(), nil
+		return Num(math.NaN()), nil
 	}
-	return float64(u.unit(int(i))), nil
+	return Num(float64(u.unit(int(i)))), nil
 }
 
 func strCodePointAt(u ustr, a []Value) (Value, error) {
 	i := toInteger(optNum(a, 0, 0))
 	if i < 0 || i >= float64(u.len()) {
-		return nil, nil
+		return Null, nil
 	}
 	k := int(i)
 	first := rune(u.unit(k))
 	if utf16.IsSurrogate(first) && k+1 < u.len() {
 		if r := utf16.DecodeRune(first, rune(u.unit(k+1))); r != 0xfffd {
-			return float64(r), nil
+			return Num(float64(r)), nil
 		}
 	}
-	return float64(first), nil
+	return Num(float64(first)), nil
 }
 
 func strIndexOf(u ustr, a []Value) (Value, error) {
 	from := clampIndex(optNum(a, 1, 0), u.len())
-	return float64(u.index(a[0].(string), from)), nil
+	return Num(float64(u.index(asStr(a[0]), from))), nil
 }
 
 func strSlice(u ustr, a []Value) (Value, error) {
 	n := u.len()
-	from := relativeIndex(a[0].(float64), n)
+	from := relativeIndex(asNum(a[0]), n)
 	to := relativeIndex(optNum(a, 1, math.Inf(1)), n)
 	if from >= to {
-		return "", nil
+		return Str(""), nil
 	}
-	return u.sub(from, to), nil
+	return Str(u.sub(from, to)), nil
 }
 
 func strSubstring(u ustr, a []Value) (Value, error) {
 	n := u.len()
-	from := clampIndex(a[0].(float64), n)
+	from := clampIndex(asNum(a[0]), n)
 	to := clampIndex(optNum(a, 1, math.Inf(1)), n)
 	if from > to {
 		from, to = to, from
 	}
-	return u.sub(from, to), nil
+	return Str(u.sub(from, to)), nil
 }
 
 func strRepeat(m *Machine, u ustr, a []Value) (Value, error) {
-	raw := a[0].(float64)
+	raw := asNum(a[0])
 	count := toInteger(raw)
 	if count < 0 || math.IsInf(count, 0) {
-		return nil, rangeError("invalid count value: %s", FormatNumber(raw))
+		return Null, rangeError("invalid count value: %s", FormatNumber(raw))
 	}
 	if count > 0 && float64(u.len())*count > maxStringUnits {
-		return nil, errStringLength
+		return Null, errStringLength
 	}
 	if err := m.fitsErr(len(u.s) * int(count)); err != nil {
-		return nil, err
+		return Null, err
 	}
-	return strings.Repeat(u.s, int(count)), nil
+	return Str(strings.Repeat(u.s, int(count))), nil
 }
 
 func strPad(m *Machine, u ustr, a []Value, atStart bool) (Value, error) {
-	target := toInteger(a[0].(float64))
+	target := toInteger(asNum(a[0]))
 	fill := " "
 	if len(a) > 1 {
-		fill = a[1].(string)
+		fill = asStr(a[1])
 	}
 	n := u.len()
 	if target <= float64(n) || fill == "" {
-		return u.s, nil
+		return Str(u.s), nil
 	}
 	if target > maxStringUnits {
-		return nil, errStringLength
+		return Null, errStringLength
 	}
 	f := newUstr(fill)
 	need := int(target) - n
 	if err := m.fitsErr(len(fill) * (need/f.len() + 1)); err != nil {
-		return nil, err
+		return Null, err
 	}
 	pad := strings.Repeat(fill, need/f.len()) + f.sub(0, need%f.len())
 	if atStart {
-		return pad + u.s, nil
+		return Str(pad + u.s), nil
 	}
-	return u.s + pad, nil
+	return Str(u.s + pad), nil
 }
 
 func strSplit(u ustr, a []Value) (Value, error) {
 	if len(a) == 0 {
-		return &Array{Elems: []Value{u.s}}, nil
+		return Ref(&Array{Elems: []Value{Str(u.s)}}), nil
 	}
-	sep := a[0].(string)
+	sep := asStr(a[0])
 	var parts []string
 	if sep == "" {
 		parts = make([]string, u.len())
@@ -283,9 +283,9 @@ func strSplit(u ustr, a []Value) (Value, error) {
 	}
 	elems := make([]Value, len(parts))
 	for i, p := range parts {
-		elems[i] = p
+		elems[i] = Str(p)
 	}
-	return &Array{Elems: elems}, nil
+	return Ref(&Array{Elems: elems}), nil
 }
 
 // replace implements String.prototype.replace and replaceAll with a string

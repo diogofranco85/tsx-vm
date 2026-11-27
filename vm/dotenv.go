@@ -237,8 +237,8 @@ func init() {
 		// later text wins over an earlier one.
 		"Dotenv.parse": func(_ *Machine, a []Value) (Value, error) {
 			var texts []string
-			for _, t := range a[0].(*Array).Elems {
-				texts = append(texts, t.(string))
+			for _, t := range asArr(a[0]).Elems {
+				texts = append(texts, asStr(t))
 			}
 			var out []Value
 			for _, p := range ParseDotenvFiles(texts) {
@@ -246,25 +246,25 @@ func init() {
 				if p.Expand {
 					flag = "1"
 				}
-				out = append(out, p.Key, p.Value, flag)
+				out = append(out, Str(p.Key), Str(p.Value), Str(flag))
 			}
-			return &Array{Elems: out}, nil
+			return Ref(&Array{Elems: out}), nil
 		},
 		// Dotenv.expand(triples, existing, fileFirst) answers [key, value, ...].
 		// existing is the target's [name, value, ...] pairs, or null to read the
 		// process environment through the permission gate.
 		"Dotenv.expand": func(m *Machine, a []Value) (Value, error) {
 			var pairs []EnvPair
-			flat := a[0].(*Array).Elems
+			flat := asArr(a[0]).Elems
 			for i := 0; i+2 < len(flat); i += 3 {
-				pairs = append(pairs, EnvPair{Key: flat[i].(string), Value: flat[i+1].(string), Expand: flat[i+2] == "1"})
+				pairs = append(pairs, EnvPair{Key: asStr(flat[i]), Value: asStr(flat[i+1]), Expand: strictEqual(flat[i+2], Str("1"))})
 			}
 			var gateErr error
 			lookup := func(name string) (string, bool) {
-				if ex, ok := a[1].(*Array); ok {
+				if ex, ok := tryArr(a[1]); ok {
 					for i := 0; i+1 < len(ex.Elems); i += 2 {
-						if ex.Elems[i] == name {
-							return ex.Elems[i+1].(string), true
+						if strictEqual(ex.Elems[i], Str(name)) {
+							return asStr(ex.Elems[i+1]), true
 						}
 					}
 					return "", false
@@ -275,18 +275,18 @@ func init() {
 				}
 				return m.host.lookupEnv(name)
 			}
-			expanded, err := ExpandDotenv(pairs, lookup, a[2].(bool))
+			expanded, err := ExpandDotenv(pairs, lookup, asBool(a[2]))
 			if gateErr != nil {
-				return nil, gateErr
+				return Null, gateErr
 			}
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			out := &Array{}
 			for _, p := range expanded {
-				out.Elems = append(out.Elems, p.Key, p.Value)
+				out.Elems = append(out.Elems, Str(p.Key), Str(p.Value))
 			}
-			return out, nil
+			return Ref(out), nil
 		},
 	}, true)
 }
@@ -295,17 +295,17 @@ func init() {
 	register(map[string]NativeFunc{
 		// Logger.kind classifies a log argument (stdlib/modules/logger.tsv).
 		"Logger.kind": func(_ *Machine, a []Value) (Value, error) {
-			switch x := a[0].(type) {
-			case string:
-				return &Array{Elems: []Value{"s", x}}, nil
-			case *Object:
-				if isError(x.Shape) {
-					return &Array{Elems: []Value{"e", x.str("name"), x.str("message"), x.str("stack")}}, nil
+			switch kindOf(a[0]) {
+			case KindString:
+				return Ref(&Array{Elems: []Value{Str("s"), a[0]}}), nil
+			case KindObject:
+				if x := asObj(a[0]); isError(x.Shape) {
+					return Ref(&Array{Elems: []Value{Str("e"), Str(x.str("name")), Str(x.str("message")), Str(x.str("stack"))}}), nil
 				}
-				return &Array{Elems: []Value{"o"}}, nil
+				return Ref(&Array{Elems: []Value{Str("o")}}), nil
 			}
 			// A number, boolean, null or array has no fields to merge.
-			return &Array{Elems: []Value{"p"}}, nil
+			return Ref(&Array{Elems: []Value{Str("p")}}), nil
 		},
 	}, true)
 }

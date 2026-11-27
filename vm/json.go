@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -481,37 +480,37 @@ func init() {
 		// Json.parse(text, schema) validates text against the schema and
 		// builds the typed value; Json.any(text) builds a JsonValue.
 		"Json.parse": func(m *Machine, a []Value) (Value, error) {
-			n, err := scanJSON(a[0].(string))
+			n, err := scanJSON(asStr(a[0]))
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
-			key := a[1].(string)
+			key := asStr(a[1])
 			sch, ok := m.schemas[key]
 			if !ok {
 				if sch, err = parseSchema(key); err != nil {
-					return nil, err
+					return Null, err
 				}
 				m.schemas[key] = sch
 			}
 			if msg := sch.validate(n, "$"); msg != "" {
-				return nil, jsonType("%s", msg)
+				return Null, jsonType("%s", msg)
 			}
 			return m.build(sch, n), nil
 		},
 		"Json.any": func(m *Machine, a []Value) (Value, error) {
-			n, err := scanJSON(a[0].(string))
+			n, err := scanJSON(asStr(a[0]))
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			return m.buildAny(n)
 		},
 		"Json.stringify": func(m *Machine, a []Value) (Value, error) {
 			indent := ""
-			switch x := a[1].(type) {
-			case float64:
-				indent = strings.Repeat(" ", int(math.Max(0, math.Min(10, toInteger(x)))))
-			case string:
-				indent = x
+			switch kindOf(a[1]) {
+			case KindNumber:
+				indent = strings.Repeat(" ", int(math.Max(0, math.Min(10, toInteger(asNum(a[1]))))))
+			case KindString:
+				indent = asStr(a[1])
 				if len(indent) > 10 {
 					indent = indent[:10]
 				}
@@ -519,12 +518,12 @@ func init() {
 			var sb strings.Builder
 			ok, err := stringifyValue(&sb, a[0], indent, "", nil)
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			if !ok {
-				return nil, jsonType("a function cannot be converted to JSON")
+				return Null, jsonType("a function cannot be converted to JSON")
 			}
-			return sb.String(), nil
+			return Str(sb.String()), nil
 		},
 	}, true)
 }
@@ -541,13 +540,13 @@ func (m *Machine) shapeNamed(name string) *Shape {
 
 func (m *Machine) newObj(s *Shape) *Object {
 	o := &Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))}
-	m.heap.register(o)
+	m.heap.register(Ref(o))
 	return o
 }
 
 func (m *Machine) newArr(n int) *Array {
 	a := &Array{Elems: make([]Value, 0, n)}
-	m.heap.register(a)
+	m.heap.register(Ref(a))
 	return a
 }
 
@@ -556,13 +555,13 @@ func (m *Machine) newArr(n int) *Array {
 func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 	switch t.Kind {
 	case "n":
-		return n.num
+		return Num(n.num)
 	case "s":
-		return n.str
+		return Str(n.str)
 	case "b":
-		return n.bool
+		return Bool(n.bool)
 	case "z":
-		return nil
+		return Null
 	case "l":
 		return literalValue(t.Lit)
 	case "v":
@@ -573,13 +572,13 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 		for _, e := range n.elems {
 			a.Elems = append(a.Elems, m.build(t.Elems[0], e))
 		}
-		return a
+		return Ref(a)
 	case "t":
 		a := m.newArr(len(n.elems))
 		for i, e := range n.elems {
 			a.Elems = append(a.Elems, m.build(t.Elems[i], e))
 		}
-		return a
+		return Ref(a)
 	case "o":
 		o := m.newObj(m.shapes[t.Shape])
 		for _, f := range t.Fields {
@@ -587,7 +586,7 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 				o.Fields[fieldSlot(o.Shape, f.Name)] = m.build(f.Type, v)
 			}
 		}
-		return o
+		return Ref(o)
 	case "u":
 		for _, e := range t.Elems {
 			if e.validate(n, "$") == "" {
@@ -595,15 +594,20 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 			}
 		}
 	}
-	return nil
+	return Null
 }
 
+// literalValue is a schema literal, as encoding/json decoded it, as a Value.
 func literalValue(v any) Value {
 	switch x := v.(type) {
-	case float64, string, bool:
-		return x
+	case float64:
+		return Num(x)
+	case string:
+		return Str(x)
+	case bool:
+		return Bool(x)
 	}
-	return nil
+	return Null
 }
 
 func fieldSlot(s *Shape, name string) int {
@@ -620,48 +624,48 @@ func fieldSlot(s *Shape, name string) int {
 func (m *Machine) buildAny(n *jsonNode) (Value, error) {
 	switch n.kind {
 	case 'n':
-		return n.num, nil
+		return Num(n.num), nil
 	case 's':
-		return n.str, nil
+		return Str(n.str), nil
 	case 'b':
-		return n.bool, nil
+		return Bool(n.bool), nil
 	case 'z':
-		return nil, nil
+		return Null, nil
 	}
 	if n.kind == 'a' {
 		cls := m.shapeNamed("JsonArray")
 		if cls == nil {
-			return nil, jsonType("JsonArray is not part of this program")
+			return Null, jsonType("JsonArray is not part of this program")
 		}
 		items := m.newArr(len(n.elems))
 		o := m.newObj(cls)
-		o.Fields[fieldSlot(cls, "items")] = items
+		o.Fields[fieldSlot(cls, "items")] = Ref(items)
 		for _, e := range n.elems {
 			v, err := m.buildAny(e)
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			items.Elems = append(items.Elems, v)
 		}
-		return o, nil
+		return Ref(o), nil
 	}
 	cls := m.shapeNamed("JsonObject")
 	if cls == nil {
-		return nil, jsonType("JsonObject is not part of this program")
+		return Null, jsonType("JsonObject is not part of this program")
 	}
 	keys, vals := m.newArr(len(n.keys)), m.newArr(len(n.keys))
 	o := m.newObj(cls)
-	o.Fields[fieldSlot(cls, "keys")] = keys
-	o.Fields[fieldSlot(cls, "values")] = vals
+	o.Fields[fieldSlot(cls, "keys")] = Ref(keys)
+	o.Fields[fieldSlot(cls, "values")] = Ref(vals)
 	for i, k := range n.keys {
 		v, err := m.buildAny(n.values[i])
 		if err != nil {
-			return nil, err
+			return Null, err
 		}
-		keys.Elems = append(keys.Elems, k)
+		keys.Elems = append(keys.Elems, Str(k))
 		vals.Elems = append(vals.Elems, v)
 	}
-	return o, nil
+	return Ref(o), nil
 }
 
 // --- JSON.stringify ---
@@ -698,7 +702,7 @@ func jsonQuote(sb *strings.Builder, s string) {
 // (a function), which an object omits and an array writes as null.
 func stringifyValue(sb *strings.Builder, v Value, indent, cur string, path []Value) (bool, error) {
 	for _, p := range path {
-		if p == v {
+		if sameRef(p, v) {
 			return false, jsonType("Converting circular structure to JSON")
 		}
 	}
@@ -712,29 +716,29 @@ func stringifyValue(sb *strings.Builder, v Value, indent, cur string, path []Val
 	if indent != "" {
 		colon = ": "
 	}
-	switch x := v.(type) {
-	case nil:
+	switch kindOf(v) {
+	case KindNull:
 		sb.WriteString("null")
-	case bool:
-		sb.WriteString(strconv.FormatBool(x))
-	case float64:
-		if math.IsNaN(x) || math.IsInf(x, 0) {
+	case KindBool:
+		sb.WriteString(strconv.FormatBool(asBool(v)))
+	case KindNumber:
+		if x := asNum(v); math.IsNaN(x) || math.IsInf(x, 0) {
 			sb.WriteString("null")
 		} else {
 			sb.WriteString(FormatNumber(x))
 		}
-	case int32, int64:
-		sb.WriteString(Format(x))
-	case string:
-		jsonQuote(sb, x)
-	case *big.Int:
+	case KindI32, KindI64:
+		sb.WriteString(Format(v))
+	case KindString:
+		jsonQuote(sb, asStr(v))
+	case KindBigint:
 		return false, jsonType("Do not know how to serialize a BigInt")
-	case *Closure, *Promise:
+	case KindClosure, KindPromise:
 		return false, nil
-	case *Array:
-		return true, writeList(sb, x.Elems, indent, cur, path, v)
-	case *Object:
-		return true, writeObject(sb, x, indent, cur, next, nl, sep, colon, append(path, v))
+	case KindArray:
+		return true, writeList(sb, asArr(v).Elems, indent, cur, path, v)
+	case KindObject:
+		return true, writeObject(sb, asObj(v), indent, cur, next, nl, sep, colon, append(path, v))
 	}
 	return true, nil
 }
@@ -775,14 +779,14 @@ func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, col
 		// an object keyed by index.
 		elems := make([]Value, len(bs.B))
 		for i, b := range bs.B {
-			elems[i] = float64(b)
+			elems[i] = Num(float64(b))
 		}
 		if isBuf {
-			return writeEntries(sb, []Value{"type", "data"}, []Value{"Buffer", &Array{Elems: elems}}, indent, cur, next, nl, sep, colon, path)
+			return writeEntries(sb, []Value{Str("type"), Str("data")}, []Value{Str("Buffer"), Ref(&Array{Elems: elems})}, indent, cur, next, nl, sep, colon, path)
 		}
 		keys := make([]Value, len(elems))
 		for i := range keys {
-			keys[i] = strconv.Itoa(i)
+			keys[i] = Str(strconv.Itoa(i))
 		}
 		return writeEntries(sb, keys, elems, indent, cur, next, nl, sep, colon, path)
 	}
@@ -795,16 +799,16 @@ func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, col
 	switch o.Shape.Info.Name {
 	case "JsonArray":
 		items, _, _ := o.field("items")
-		return writeList(sb, items.(*Array).Elems, indent, cur, path[:len(path)-1], o)
+		return writeList(sb, asArr(items).Elems, indent, cur, path[:len(path)-1], Ref(o))
 	case "JsonObject":
 		ks, _, _ := o.field("keys")
 		vs, _, _ := o.field("values")
-		return writeEntries(sb, ks.(*Array).Elems, vs.(*Array).Elems, indent, cur, next, nl, sep, colon, path)
+		return writeEntries(sb, asArr(ks).Elems, asArr(vs).Elems, indent, cur, next, nl, sep, colon, path)
 	}
 	keys := make([]Value, 0, len(o.Shape.Info.Fields))
 	vals := make([]Value, 0, len(o.Shape.Info.Fields))
 	for _, f := range o.Shape.Info.Fields {
-		keys = append(keys, f.Name)
+		keys = append(keys, Str(f.Name))
 		vals = append(vals, o.Fields[f.Slot])
 	}
 	return writeEntries(sb, keys, vals, indent, cur, next, nl, sep, colon, path)
@@ -822,7 +826,7 @@ func writeEntries(sb *strings.Builder, keys, vals []Value, indent, cur, next, nl
 			continue // a function-valued property is omitted, as in JS
 		}
 		var key strings.Builder
-		jsonQuote(&key, k.(string))
+		jsonQuote(&key, asStr(k))
 		parts = append(parts, next+key.String()+colon+item.String())
 	}
 	if len(parts) == 0 {

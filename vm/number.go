@@ -10,7 +10,7 @@ import (
 
 var numberNatives = map[string]NativeFunc{
 	"Number.fromString":    strToNum(jsNumber),
-	"Number.fromBigInt":    func(_ *Machine, a []Value) (Value, error) { return bigToFloat(a[0].(*big.Int)), nil },
+	"Number.fromBigInt":    func(_ *Machine, a []Value) (Value, error) { return Num(bigToFloat(asBig(a[0]))), nil },
 	"Number.parseInt":      numParseInt,
 	"Number.parseFloat":    strToNum(jsParseFloat),
 	"Number.isNaN":         numPredicate(math.IsNaN),
@@ -22,11 +22,11 @@ var numberNatives = map[string]NativeFunc{
 }
 
 func strToNum(f func(string) float64) NativeFunc {
-	return func(_ *Machine, a []Value) (Value, error) { return f(a[0].(string)), nil }
+	return func(_ *Machine, a []Value) (Value, error) { return Num(f(asStr(a[0]))), nil }
 }
 
 func numPredicate(f func(float64) bool) NativeFunc {
-	return func(_ *Machine, a []Value) (Value, error) { return f(a[0].(float64)), nil }
+	return func(_ *Machine, a []Value) (Value, error) { return Bool(f(asNum(a[0]))), nil }
 }
 
 func isFinite(x float64) bool  { return !math.IsNaN(x) && !math.IsInf(x, 0) }
@@ -166,7 +166,7 @@ func jsParseFloat(s string) float64 {
 // numParseInt is parseInt(s, radix?): the longest run of digits after
 // whitespace and a sign, with 0x stripped when the radix is 16 or omitted.
 func numParseInt(_ *Machine, a []Value) (Value, error) {
-	s := strings.TrimLeftFunc(a[0].(string), isJSSpace)
+	s := strings.TrimLeftFunc(asStr(a[0]), isJSSpace)
 	neg := strings.HasPrefix(s, "-")
 	s = s[signLen(s):]
 
@@ -176,20 +176,20 @@ func numParseInt(_ *Machine, a []Value) (Value, error) {
 		radix = 10
 	}
 	if radix < 2 || radix > 36 {
-		return math.NaN(), nil
+		return Num(math.NaN()), nil
 	}
 	if stripPrefix && len(s) >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
 		s, radix = s[2:], 16
 	}
 	n := digitPrefix(s, radix)
 	if n == 0 {
-		return math.NaN(), nil
+		return Num(math.NaN()), nil
 	}
 	v := bigToFloat(parseDigits(s[:n], radix))
 	if neg {
 		v = -v
 	}
-	return v, nil
+	return Num(v), nil
 }
 
 // toInt32 is ECMAScript ToInt32: truncate, then wrap modulo 2^32.
@@ -204,13 +204,13 @@ func toInt32(x float64) int32 {
 // x, picking the larger magnitude on a tie, which is why (1.005).toFixed(2) is
 // "1.00": 1.005 is really 1.00499999999999989...
 func numToFixed(_ *Machine, a []Value) (Value, error) {
-	x := a[0].(float64)
+	x := asNum(a[0])
 	digits := toInteger(optNum(a, 1, 0))
 	if digits < 0 || digits > 100 {
-		return nil, rangeError("toFixed() digits argument must be between 0 and 100")
+		return Null, rangeError("toFixed() digits argument must be between 0 and 100")
 	}
 	if !isFinite(x) || math.Abs(x) >= 1e21 {
-		return Format(x), nil
+		return Str(Format(Num(x))), nil
 	}
 	f := int(digits)
 	sign := ""
@@ -225,31 +225,31 @@ func numToFixed(_ *Machine, a []Value) (Value, error) {
 
 	text := n.String()
 	if f == 0 {
-		return sign + text, nil
+		return Str(sign + text), nil
 	}
 	if len(text) <= f {
 		text = strings.Repeat("0", f+1-len(text)) + text
 	}
-	return sign + text[:len(text)-f] + "." + text[len(text)-f:], nil
+	return Str(sign + text[:len(text)-f] + "." + text[len(text)-f:]), nil
 }
 
 // bigFromString is BigInt(string): like Number(string) but integers only.
 func bigFromString(_ *Machine, a []Value) (Value, error) {
-	raw := a[0].(string)
+	raw := asStr(a[0])
 	s := strings.TrimFunc(raw, isJSSpace)
 	if s == "" {
-		return new(big.Int), nil
+		return Big(new(big.Int)), nil
 	}
 	if radix, digits := radixPrefix(s); radix != 10 {
 		if isDigits(digits, radix) {
-			return parseDigits(digits, radix), nil
+			return Big(parseDigits(digits, radix)), nil
 		}
 	} else if sign := signLen(s); isDigits(s[sign:], 10) {
 		b := parseDigits(s[sign:], 10)
 		if s[0] == '-' {
 			b.Neg(b)
 		}
-		return b, nil
+		return Big(b), nil
 	}
-	return nil, syntaxError("cannot convert %q to bigint", raw)
+	return Null, syntaxError("cannot convert %q to bigint", raw)
 }

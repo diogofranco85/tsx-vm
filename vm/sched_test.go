@@ -45,7 +45,7 @@ func TestHostCompletionResolvesAPromiseOnTheSchedulerThread(t *testing.T) {
 	m.clock = NewVirtualClock()
 	fn := m.clock.WaitUntil(0, m.completions)
 	fn(m)
-	if p.state != promiseFulfilled || p.value != "hello" || m.pendingIO != 0 {
+	if p.state != promiseFulfilled || !strictEqual(p.value, Str("hello")) || m.pendingIO != 0 {
 		t.Errorf("state %v value %v pending %d", p.state, p.value, m.pendingIO)
 	}
 }
@@ -56,12 +56,12 @@ func TestInspectPromise(t *testing.T) {
 		want string
 	}{
 		{&Promise{}, "Promise { <pending> }"},
-		{&Promise{state: promiseFulfilled, value: float64(1)}, "Promise { 1 }"},
-		{&Promise{state: promiseFulfilled, value: "s"}, "Promise { 's' }"},
-		{&Promise{state: promiseRejected, value: "plain"}, "Promise { <rejected> 'plain' }"},
+		{&Promise{state: promiseFulfilled, value: Num(1)}, "Promise { 1 }"},
+		{&Promise{state: promiseFulfilled, value: Str("s")}, "Promise { 's' }"},
+		{&Promise{state: promiseRejected, value: Str("plain")}, "Promise { <rejected> 'plain' }"},
 	}
 	for _, c := range cases {
-		if got := Inspect(c.p); got != c.want {
+		if got := Inspect(Ref(c.p)); got != c.want {
 			t.Errorf("got %q, want %q", got, c.want)
 		}
 	}

@@ -3,7 +3,7 @@ package vm
 import "strings"
 
 // native is one registry entry. returns is false for a void native, whose
-// result is discarded; it cannot be inferred from a nil result, because nil is
+// result is discarded; it cannot be inferred from a Null result, because Null is
 // also how a native returns null.
 type native struct {
 	fn      NativeFunc
@@ -48,19 +48,19 @@ func joinArgs(args []Value) string {
 
 func consoleLog(m *Machine, args []Value) (Value, error) {
 	m.Print(joinArgs(args) + "\n")
-	return nil, nil
+	return Null, nil
 }
 
 func consoleError(m *Machine, args []Value) (Value, error) {
 	m.PrintErr(joinArgs(args) + "\n")
-	return nil, nil
+	return Null, nil
 }
 
 // optNum returns the optional number argument at i, or def when it was
 // omitted.
 func optNum(args []Value, i int, def float64) float64 {
 	if i < len(args) {
-		return args[i].(float64)
+		return asNum(args[i])
 	}
 	return def
 }

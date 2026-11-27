@@ -57,10 +57,10 @@ func flatten(h http.Header) []string {
 }
 
 func stringsOf(v Value) []string {
-	arr := v.(*Array)
+	arr := asArr(v)
 	out := make([]string, len(arr.Elems))
 	for i, e := range arr.Elems {
-		out[i] = e.(string)
+		out[i] = asStr(e)
 	}
 	return out
 }
@@ -287,13 +287,13 @@ func init() {
 		// fetch(method, url, headers, body, redirect) resolves to
 		// [status, statusText, finalUrl, bodyId, redirected, name, value...].
 		"Http.fetch": func(m *Machine, a []Value) (Value, error) {
-			method, raw, redirect := a[0].(string), a[1].(string), a[4].(string)
+			method, raw, redirect := asStr(a[0]), asStr(a[1]), asStr(a[4])
 			if err := m.host.checkURL(raw); err != nil {
-				return nil, err
+				return Null, err
 			}
 			headers := stringsOf(a[2])
 			var body []byte
-			if a[3] != nil {
+			if !isNull(a[3]) {
 				body = bytes.Clone(bytesOf(a[3]).B)
 			}
 			p, done := m.beginAsyncWith(false)
@@ -305,7 +305,7 @@ func init() {
 				}
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
-						return nil, fetchError(err)
+						return Null, fetchError(err)
 					}
 					id := m.net.id()
 					m.net.streams[id] = resp.Body
@@ -314,17 +314,17 @@ func init() {
 					if redirected {
 						out[4] = "1"
 					}
-					return m.hostValue(append(out, flatten(resp.Header)...)), nil
+					return m.strsValue(append(out, flatten(resp.Header)...)), nil
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 		// bodyRead(id) resolves to the next chunk, empty at the end.
 		"Http.bodyRead": func(m *Machine, a []Value) (Value, error) {
-			id := int(a[0].(float64))
+			id := int(asNum(a[0]))
 			rc := m.net.streams[id]
 			if rc == nil {
-				return m.resolved([]byte{}), nil
+				return Ref(m.resolved(m.bytesValue([]byte{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
 			go func() {
@@ -334,32 +334,32 @@ func init() {
 					if n == 0 {
 						if err == io.EOF || closedErr(err) {
 							m.closeStream(id)
-							return m.hostValue([]byte{}), nil
+							return m.bytesValue([]byte{}), nil
 						}
 						m.closeStream(id)
-						return nil, &kindError{kind: "NetError", code: "ECONNRESET", plain: true, msg: "ECONNRESET: the body ended early, read"}
+						return Null, &kindError{kind: "NetError", code: "ECONNRESET", plain: true, msg: "ECONNRESET: the body ended early, read"}
 					}
 					if err := m.fitsErr(bytesBase + n); err != nil {
-						return nil, err
+						return Null, err
 					}
-					return m.hostValue(buf[:n]), nil
+					return m.bytesValue(buf[:n]), nil
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 		// serve(host, port) is [id, port, hostname].
 		"Http.serve": func(m *Machine, a []Value) (Value, error) {
-			host := a[0].(string)
+			host := asStr(a[0])
 			port, err := portArg(a[1])
 			if err != nil {
-				return nil, err
+				return Null, err
 			}
 			if v, err := m.host.CheckNet(true, host, port); v != netAllowed {
-				return nil, err
+				return Null, err
 			}
 			ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 			if err != nil {
-				return nil, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
+				return Null, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
 			}
 			s := &httpServer{ch: make(chan *httpReq), quit: m.quit, closing: make(chan struct{}), dead: make(chan struct{})}
 			s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 30 * time.Second}
@@ -370,21 +370,21 @@ func init() {
 			m.net.addAddr(addr, 1)
 			go s.srv.Serve(ln)
 			h, port2, _ := net.SplitHostPort(addr)
-			return m.hostValue([]string{strconv.Itoa(id), port2, strings.Trim(h, "[]")}), nil
+			return m.strsValue([]string{strconv.Itoa(id), port2, strings.Trim(h, "[]")}), nil
 		},
 		// next(id) resolves to [reqId, bodyId, method, url, name,
 		// value...] for the next request, or [] once the server is closed.
 		"Http.next": func(m *Machine, a []Value) (Value, error) {
-			s := m.net.servers[int(a[0].(float64))]
+			s := m.net.servers[int(asNum(a[0]))]
 			if s == nil {
-				return m.resolved([]string{}), nil
+				return Ref(m.resolved(m.strsValue([]string{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
 			go func() {
 				req := s.next()
 				done(func(m *Machine) (Value, error) {
 					if req == nil {
-						return m.hostValue([]string{}), nil
+						return m.strsValue([]string{}), nil
 					}
 					id, bodyID := m.net.id(), m.net.id()
 					req.bodyID = bodyID
@@ -396,38 +396,38 @@ func init() {
 						target = r.URL.String()
 					}
 					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target}
-					return m.hostValue(append(out, flatten(r.Header)...)), nil
+					return m.strsValue(append(out, flatten(r.Header)...)), nil
 				})
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 		// respond(id, status, headers, body) sends a whole response.
 		"Http.respond": func(m *Machine, a []Value) (Value, error) {
-			return m.respondOp(a, 'a'), nil
+			return Ref(m.respondOp(a, 'a')), nil
 		},
 		// head(id, status, headers) starts a streamed response.
 		"Http.head": func(m *Machine, a []Value) (Value, error) {
-			return m.respondOp([]Value{a[0], a[1], a[2], nil}, 'h'), nil
+			return Ref(m.respondOp([]Value{a[0], a[1], a[2], Null}, 'h')), nil
 		},
 		// write(id, chunk) sends one chunk of a streamed response.
 		"Http.write": func(m *Machine, a []Value) (Value, error) {
-			return m.respondOp([]Value{a[0], 0.0, &Array{}, a[1]}, 'w'), nil
+			return Ref(m.respondOp([]Value{a[0], Num(0), Ref(&Array{}), a[1]}, 'w')), nil
 		},
 		// end(id) finishes a streamed response.
 		"Http.end": func(m *Machine, a []Value) (Value, error) {
-			return m.respondOp([]Value{a[0], 0.0, &Array{}, nil}, 'e'), nil
+			return Ref(m.respondOp([]Value{a[0], Num(0), Ref(&Array{}), Null}, 'e')), nil
 		},
 		// abort(id) cuts the connection of a response that cannot be finished.
 		"Http.abort": func(m *Machine, a []Value) (Value, error) {
-			return m.respondOp([]Value{a[0], 0.0, &Array{}, nil}, 'x'), nil
+			return Ref(m.respondOp([]Value{a[0], Num(0), Ref(&Array{}), Null}, 'x')), nil
 		},
 		// shutdown(id) stops accepting and resolves once every request in
 		// flight has been answered.
 		"Http.shutdown": func(m *Machine, a []Value) (Value, error) {
-			id := int(a[0].(float64))
+			id := int(asNum(a[0]))
 			s := m.net.servers[id]
 			if s == nil {
-				return m.resolved(nil), nil
+				return Ref(m.resolved(Null)), nil
 			}
 			delete(m.net.servers, id)
 			delete(m.net.held, id)
@@ -436,15 +436,15 @@ func init() {
 			p, done := m.beginAsyncWith(false)
 			go func() {
 				s.srv.Shutdown(context.Background())
-				done(func(*Machine) (Value, error) { return nil, nil })
+				done(func(*Machine) (Value, error) { return Null, nil })
 			}()
-			return p, nil
+			return Ref(p), nil
 		},
 	}, true)
 	register(map[string]NativeFunc{
 		"Http.bodyClose": func(m *Machine, a []Value) (Value, error) {
-			m.closeStream(int(a[0].(float64)))
-			return nil, nil
+			m.closeStream(int(asNum(a[0])))
+			return Null, nil
 		},
 	}, false)
 }
@@ -460,15 +460,15 @@ func (m *Machine) closeStream(id int) {
 // respondOp runs one step of a response on the request's goroutine. An end
 // step (or a whole response) also forgets the request and its body.
 func (m *Machine) respondOp(a []Value, kind byte) *Promise {
-	id := int(a[0].(float64))
+	id := int(asNum(a[0]))
 	req := m.net.reqs[id]
 	if req == nil {
 		p := m.newPromise()
 		m.reject(p, m.errorFor(netErr(net.ErrClosed, "respond")))
 		return p
 	}
-	op := httpOp{kind: kind, status: int(a[1].(float64)), headers: stringsOf(a[2])}
-	if a[3] != nil {
+	op := httpOp{kind: kind, status: int(asNum(a[1])), headers: stringsOf(a[2])}
+	if !isNull(a[3]) {
 		op.data = bytes.Clone(bytesOf(a[3]).B)
 	}
 	if kind == 'e' || kind == 'a' || kind == 'x' {
@@ -481,9 +481,9 @@ func (m *Machine) respondOp(a []Value, kind byte) *Promise {
 		err := req.sendOp(op, quit)
 		done(func(*Machine) (Value, error) {
 			if err != nil {
-				return nil, netErr(err, "write")
+				return Null, netErr(err, "write")
 			}
-			return nil, nil
+			return Null, nil
 		})
 	}()
 	return p

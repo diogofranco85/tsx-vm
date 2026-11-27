@@ -6,17 +6,17 @@ package vm
 func init() {
 	register(map[string]NativeFunc{
 		"Timer.add": func(m *Machine, args []Value) (Value, error) {
-			cb := args[0].(*Closure)
+			cb := asClosure(args[0])
 			if cb.Fn.ParamCount != 0 {
-				return nil, typeError("a timer callback takes no arguments")
+				return Null, typeError("a timer callback takes no arguments")
 			}
-			return float64(m.addTimer(cb, args[1].(float64), args[2].(bool))), nil
+			return Num(float64(m.addTimer(cb, asNum(args[1]), asBool(args[2])))), nil
 		},
 	}, true)
 	register(map[string]NativeFunc{
 		"Timer.clear": func(m *Machine, args []Value) (Value, error) {
-			m.clearTimer(int(args[0].(float64)))
-			return nil, nil
+			m.clearTimer(int(asNum(args[0])))
+			return Null, nil
 		},
 	}, false)
 }
@@ -24,25 +24,25 @@ func init() {
 func init() {
 	register(map[string]NativeFunc{
 		"Promise.failed": func(m *Machine, args []Value) (Value, error) {
-			return args[0].(*Promise).state == promiseRejected, nil
+			return Bool(asPromise(args[0]).state == promiseRejected), nil
 		},
 		"Promise.reason": func(m *Machine, args []Value) (Value, error) {
-			return args[0].(*Promise).value, nil
+			return asPromise(args[0]).value, nil
 		},
 		"Promise.value": func(m *Machine, args []Value) (Value, error) {
-			return args[0].(*Promise).value, nil
+			return asPromise(args[0]).value, nil
 		},
 	}, true)
 	register(map[string]NativeFunc{
 		// forward settles out with the outcome of the settled promise p.
 		"Promise.forward": func(m *Machine, args []Value) (Value, error) {
-			out, p := args[0].(*Promise), args[1].(*Promise)
+			out, p := asPromise(args[0]), asPromise(args[1])
 			if p.state == promiseRejected {
 				m.reject(out, p.value)
 			} else {
 				m.resolve(out, p.value)
 			}
-			return nil, nil
+			return Null, nil
 		},
 	}, false)
 }

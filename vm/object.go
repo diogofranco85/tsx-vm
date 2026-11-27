@@ -136,7 +136,7 @@ func (s *Shape) isA(target int) bool {
 // objectAt checks the receiver of a member access, trapping on null with
 // the member's name.
 func (m *Machine) objectAt(v Value, typ uint32, slot uint16, methods bool) (*Object, error) {
-	if v == nil {
+	if isNull(v) {
 		t := m.prog.Types[typ]
 		name := "?"
 		if methods && int(slot) < len(t.Methods) {
@@ -149,7 +149,7 @@ func (m *Machine) objectAt(v Value, typ uint32, slot uint16, methods bool) (*Obj
 		}
 		return nil, m.trapKind(KindTypeError, "cannot read '%s' of null", name)
 	}
-	o, ok := v.(*Object)
+	o, ok := tryObj(v)
 	if !ok {
 		return nil, m.trapKind(KindTypeError, "a member access needs an object, found %s", Inspect(v))
 	}
@@ -182,14 +182,14 @@ func (m *Machine) itab(obj *Object, typ uint32) (*itable, error) {
 // class instance, `{ x: 1 }` for a literal, `{}` when empty.
 func inspectObject(o *Object, path []Value) string {
 	for _, p := range path {
-		if p == Value(o) {
+		if sameRef(p, Ref(o)) {
 			return "[Circular]"
 		}
 	}
 	if text, ok := inspectBytes(o); ok {
 		return text
 	}
-	path = append(path, o)
+	path = append(path, Ref(o))
 	if text, ok := inspectWeb(o, path); ok {
 		return text
 	}
@@ -221,16 +221,16 @@ func inspectWeb(o *Object, path []Value) (string, bool) {
 	show := func(n string) string { return n + ": " + inspectNested(get(n), path) }
 	switch {
 	case o.Shape.Info.Name == "Headers" && layout == "ks,vs":
-		ks, vs := get("ks").(*Array), get("vs").(*Array)
+		ks, vs := asArr(get("ks")), asArr(get("vs"))
 		merged := map[string]string{}
 		var order []string
 		for i, k := range ks.Elems {
-			key := k.(string)
+			key := asStr(k)
 			if _, seen := merged[key]; seen {
-				merged[key] += ", " + vs.Elems[i].(string)
+				merged[key] += ", " + asStr(vs.Elems[i])
 				continue
 			}
-			merged[key] = vs.Elems[i].(string)
+			merged[key] = asStr(vs.Elems[i])
 			order = append(order, key)
 		}
 		sort.Strings(order)
@@ -253,7 +253,7 @@ func inspectWeb(o *Object, path []Value) (string, bool) {
 // bodyUsed renders the bodyUsed flag of a Request or Response's Body.
 func bodyUsed(o *Object) string {
 	b, _, _ := o.field("body")
-	if body, ok := b.(*Object); ok {
+	if body, ok := tryObj(b); ok {
 		if used, _, ok := body.field("bodyUsed"); ok {
 			return "bodyUsed: " + Format(used)
 		}

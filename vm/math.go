@@ -35,16 +35,16 @@ var mathNatives = map[string]NativeFunc{
 	"Math.hypot":  variadic(jsHypot),
 	"Math.min":    variadic(func(xs []float64) float64 { return fold(xs, math.Inf(1), math.Min) }),
 	"Math.max":    variadic(func(xs []float64) float64 { return fold(xs, math.Inf(-1), math.Max) }),
-	"Math.random": func(*Machine, []Value) (Value, error) { return rand.Float64(), nil },
+	"Math.random": func(*Machine, []Value) (Value, error) { return Num(rand.Float64()), nil },
 }
 
 func unary(f func(float64) float64) NativeFunc {
-	return func(_ *Machine, args []Value) (Value, error) { return f(args[0].(float64)), nil }
+	return func(_ *Machine, args []Value) (Value, error) { return Num(f(asNum(args[0]))), nil }
 }
 
 func binaryNum(f func(a, b float64) float64) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		return f(args[0].(float64), args[1].(float64)), nil
+		return Num(f(asNum(args[0]), asNum(args[1]))), nil
 	}
 }
 
@@ -52,9 +52,9 @@ func variadic(f func([]float64) float64) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
 		xs := make([]float64, len(args))
 		for i, a := range args {
-			xs[i] = a.(float64)
+			xs[i] = asNum(a)
 		}
-		return f(xs), nil
+		return Num(f(xs)), nil
 	}
 }
 

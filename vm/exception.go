@@ -67,8 +67,8 @@ func isPlain(err error) bool {
 	return errors.As(err, &ke) && ke.plain
 }
 
-// kindOf is the Error class an error maps to.
-func kindOf(err error) string {
+// errorKind is the Error class an error maps to.
+func errorKind(err error) string {
 	var ke *kindError
 	if errors.As(err, &ke) {
 		return ke.kind
@@ -83,7 +83,7 @@ type Uncaught struct {
 }
 
 func (u *Uncaught) Error() string {
-	if o, ok := u.Value.(*Object); ok && isError(o.Shape) {
+	if o, ok := tryObj(u.Value); ok && isError(o.Shape) {
 		return "Uncaught " + errorText(o)
 	}
 	return "Uncaught " + Inspect(u.Value)
@@ -162,19 +162,19 @@ func isError(s *Shape) bool {
 	return false
 }
 
-// field returns the field called name, or nil and false.
+// field returns the field called name, or Null and false.
 func (o *Object) field(name string) (Value, int, bool) {
 	for _, f := range o.Shape.Info.Fields {
 		if f.Name == name && int(f.Slot) < len(o.Fields) {
 			return o.Fields[f.Slot], int(f.Slot), true
 		}
 	}
-	return nil, 0, false
+	return Null, 0, false
 }
 
 func (o *Object) str(name string) string {
 	v, _, _ := o.field(name)
-	s, _ := v.(string)
+	s, _ := tryStr(v)
 	return s
 }
 
@@ -199,12 +199,12 @@ func errorText(o *Object) string {
 // fillStack sets an Error's `stack` at its first THROW. A rethrown Error
 // keeps the stack of the point it was first thrown from.
 func (m *Machine) fillStack(v Value) {
-	o, ok := v.(*Object)
+	o, ok := tryObj(v)
 	if !ok || !isError(o.Shape) {
 		return
 	}
-	if s, slot, has := o.field("stack"); has && s == "" {
-		o.Fields[slot] = stackText(errorHeader(o), m.trace())
+	if s, slot, has := o.field("stack"); has && strictEqual(s, Str("")) {
+		o.Fields[slot] = Str(stackText(errorHeader(o), m.trace()))
 	}
 }
 
@@ -222,7 +222,7 @@ func (m *Machine) materialize(t *Trap) *Object {
 	o := &Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))}
 	set := func(name, v string) {
 		if _, slot, has := o.field(name); has {
-			o.Fields[slot] = v
+			o.Fields[slot] = Str(v)
 		}
 	}
 	set("message", t.Detail)
@@ -230,7 +230,7 @@ func (m *Machine) materialize(t *Trap) *Object {
 	set("code", t.Code)
 	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))
 	m.origins[o] = t
-	m.heap.register(o)
+	m.heap.register(Ref(o))
 	return o
 }
 
@@ -265,7 +265,7 @@ func (m *Machine) unwind(err error) (bool, error) {
 		value, err = e.value, &Uncaught{Value: e.value}
 		// A trap rethrown by a finally, or by a catch that gave up on it,
 		// still stops the program with the trap's own text.
-		if o, ok := e.value.(*Object); ok && m.origins[o] != nil {
+		if o, ok := tryObj(e.value); ok && m.origins[o] != nil {
 			err = m.origins[o]
 		}
 	case *Trap:
@@ -273,7 +273,7 @@ func (m *Machine) unwind(err error) (bool, error) {
 		if o == nil {
 			return false, err
 		}
-		value = o
+		value = Ref(o)
 	default:
 		return false, err
 	}
@@ -298,7 +298,7 @@ func (m *Machine) unwind(err error) (bool, error) {
 		if i == 0 {
 			return false, nil
 		}
-		m.push(p)
+		m.push(Ref(p))
 		return true, nil
 	}
 	return false, err
@@ -315,7 +315,7 @@ func (m *Machine) handlerFor(f *frame, value Value) (int, bool) {
 		if h.TypeIndex == 0 {
 			return int(h.HandlerPC), true
 		}
-		if o, ok := value.(*Object); ok && o.Shape.isA(int(h.TypeIndex)) {
+		if o, ok := tryObj(value); ok && o.Shape.isA(int(h.TypeIndex)) {
 			return int(h.HandlerPC), true
 		}
 	}
