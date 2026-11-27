@@ -46,8 +46,8 @@ func (t *Trap) Error() string {
 }
 
 // frame is one activation record. Frames live in a slice on the VM's heap, not
-// on the host stack, which is what lets the interpreter loop stay flat and
-// what will let a fiber keep its own stack in stage 12.
+// on the host stack, which is what lets the interpreter loop stay flat. A
+// frame's locals and operands are one window of its fiber's stack.
 type frame struct {
 	fn *Function
 	// up holds the closure's upvalues: copied values, or *Cell.
@@ -1223,6 +1223,10 @@ func (m *Machine) closure(f *frame, target *Function) *Closure {
 // caller instead of a value; a void return settles it with null.
 func (m *Machine) ret(v Value, hasValue bool) bool {
 	f := m.calls[len(m.calls)-1]
+	// ponytail: the dropped slots are not cleared, so a string (or poisoned
+	// handle) left there stays resident in Go until the slot is reused; the
+	// ceiling is the fiber stack's high-water mark. Clear stack[sp:oldSp]
+	// here if RSS matters.
 	m.sp = f.ret // discard the callee's locals and whatever it left behind
 	m.calls = m.calls[:len(m.calls)-1]
 	if f.promise != nil {

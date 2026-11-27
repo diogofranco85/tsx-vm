@@ -70,18 +70,43 @@ func TestPointerInUnionSlotIsMarked(t *testing.T) {
 }
 
 // TestNativeArgsAreRootsDuringCollection: a native's args alias the stack,
-// so the arrays it receives stay roots while it runs and after.
+// so a temporary passed straight to a native stays a root while the native
+// collects. Bytes.concat calls fitsErr and then reads its list again; were
+// the list popped before the call, the collection would poison it and the
+// result would be empty.
+//
+// Accounted sizes: each U wrapping 100 bytes is 48+132, the list 32+2*16,
+// the outer U 48: 472 live. 300 bytes of garbage bring it to 772 <= 850.
+// concat asks for 32+200: 1004 > 850 collects, the garbage goes, and
+// 472+232 = 704 fits. The threshold is out of reach, so that is the only
+// collection.
 func TestNativeArgsAreRootsDuringCollection(t *testing.T) {
-	one := func(c int) []byte {
-		return asm(OpPushConst, u32b(c), OpArrayLit, byte(0), u32b(1))
+	u8 := func() []byte { // new U(Bytes.alloc(100))
+		return asm(OpNew, u32b(1), OpDup, OpPushConst, u32b(0), OpCallNative, u32b(1), byte(1),
+			OpSetField, u32b(1), u16b(0))
 	}
-	code := asm(one(0), one(1), one(2), OpArrayLit, byte(0), u32b(3), OpPop,
-		one(0), OpArrayLit, byte(0), u32b(1), one(1), OpArrayLit, byte(0), u32b(1),
-		OpCallNative, u32b(1), byte(2), callLog(1), OpRet)
-	natives := []NativeRef{{Name: "console.log", ArgCount: 1}, {Name: "Array.concat", ArgCount: 2}}
-	p := load(t, []Constant{num(1), num(2), num(3)}, natives,
-		&Function{Name: "<module>", MaxStack: 4, Code: code})
-	if got := collectEveryAllocation(t, p); got != "[ [ 1 ], [ 2 ] ]\n" {
-		t.Errorf("got %q", got)
+	code := asm(OpNew, u32b(1), OpDup, // the U that will wrap the result
+		u8(), u8(), OpArrayLit, byte(ReprPtr), u32b(2), // the temporary list
+		OpPushConst, u32b(1), OpCallNative, u32b(1), byte(1), OpPop, // garbage
+		OpPushNull, OpCallNative, u32b(2), byte(2), OpSetField, u32b(1), u16b(0),
+		OpCallNative, u32b(3), byte(1), callLog(1), OpRet)
+	types := []TypeInfo{{Name: "<none>"}, {Kind: TypeClass, Name: "U", Fields: []Field{{Name: "b", Slot: 0, Repr: ReprPtr}}}}
+	natives := []NativeRef{{Name: "console.log", ArgCount: 1}, {Name: "Bytes.alloc", ArgCount: 1},
+		{Name: "Bytes.concat", ArgCount: 2}, {Name: "Bytes.len", ArgCount: 1}}
+	p := loadTyped(t, []Constant{num(100), num(268)}, types, natives,
+		&Function{Name: "<module>", MaxStack: 6, Code: code})
+	out := &sink{}
+	m, err := New(p, out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetGCThreshold(1 << 30)
+	m.SetMemoryLimit(850)
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	m.out.Flush()
+	if s := m.Stats(); out.s != "200\n" || s.Collections != 1 {
+		t.Errorf("got %q after %d collection(s)", out.s, s.Collections)
 	}
 }

@@ -95,7 +95,7 @@ esgota a memória e derruba a sessão.
 12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop. *(concluída: `vm/fiber.go`, `vm/promise.go`, `stdlib/promise.tsv`)*
 13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos. *(concluída: `compiler/module.go`, `stdlib/modules/*.tsv`, permissões em `vm/host.go`, bytecode v5)*
 11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
-11c. Representação de valores e frames sem alocação. *(feito: vm/value.go, make bench)*
+11c. Representação de valores e frames sem alocação. *(feito: `vm/value.go`, `make bench`)*
 14. Exemplos maiores e revisão final da spec. *(feito: `examples/interpreter/`, `inventory.tsv`, `jobs.tsv`)*
 15. `override` obrigatório e regras de herança. *(feito)*
 16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`. *(16a concluída: `Uint8Array`/`Buffer`, `crypto` com Argon2id, `URL`, logger, dotenv, `--env-file`, sinais; 16b concluída: `net` TCP, `fetch`, `serve`, `Headers`/`Request`/`Response`, `--allow-net`)*

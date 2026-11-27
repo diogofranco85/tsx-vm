@@ -62,7 +62,7 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 Representação dos valores (`Value`): uma struct de 16 bytes, `{bits uint64; p unsafe.Pointer}`.
 Os escalares guardam o valor em `bits` e apontam `p` para uma sentinela estática do tipo,
 então nunca alocam; os demais apontam `p` para o objeto, cujo primeiro campo é o
-`gcHeader` com o tipo. Só `vm/value.go` usa `unsafe`.
+`gcHeader` com o tipo. Só `vm/value.go` (e o teste de `Sizeof` em `vm/value_test.go`) usa `unsafe`.
 
 | Tipo | Representação |
 |---|---|

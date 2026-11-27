@@ -202,7 +202,8 @@ func (m *Machine) collect() {
 		}
 		for i := range calls {
 			f := &calls[i]
-			// Locals are a window of the stack above, already visited.
+			// Locals sit in stack[:sp] (lbase..base <= sp), which the loop
+			// above already visited.
 			// ponytail: every local slot is a root, including variables of
 			// block scopes that already ended, until the slot is reused or
 			// the frame returns. Add per-pc liveness maps if programs need a
