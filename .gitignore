@@ -1,3 +1,4 @@
 bin/
 *.tsvc
 .claude
+bench/*.ts

@@ -33,10 +33,10 @@ examples:
 # bench runs bench/*.tsv on tsv and, when installed, on Node, Python and Go,
 # reporting wall time, CPU time (user/sys) and peak memory (max RSS).
 # tsv is measured on the precompiled .tsvc so the number is the VM alone;
-# Node runs the .tsv with types stripped; Python and Go use the twins
-# bench/<name>.py and bench/<name>.go (Go time includes `go run` compilation).
-# ponytail: needs GNU time (/usr/bin/time); types are stripped with sed (only
-# ": number"); use a real stripper if benches grow.
+# Node runs a .ts copy of the .tsv (Node 24 strips the types natively);
+# Python and Go use the twins bench/<name>.py and bench/<name>.go (Go time
+# includes `go run` compilation).
+# ponytail: needs GNU time (/usr/bin/time).
 TIME = /usr/bin/time -f '%es wall  %Us user  %Ss sys  %MKB rss'
 bench: build
 	@for f in bench/*.tsv; do \
@@ -44,7 +44,9 @@ bench: build
 		$(BIN) build $$f >/dev/null; \
 		$(TIME) $(BIN) run $$b.tsvc 2>&1 >/dev/null | sed 's/^/tsv     /'; \
 		if command -v node >/dev/null; then \
-			sed 's/: number//g' $$f | $(TIME) node - 2>&1 >/dev/null | sed 's/^/node    /'; \
+			cp $$f $$b.ts; \
+			$(TIME) node $$b.ts 2>&1 >/dev/null | sed 's/^/node    /'; \
+			rm -f $$b.ts; \
 		fi; \
 		if [ -f $$b.py ] && command -v python3 >/dev/null; then \
 			$(TIME) python3 $$b.py 2>&1 >/dev/null | sed 's/^/python  /'; \
@@ -60,4 +62,4 @@ docs:
 
 clean:
 	rm -rf bin
-	rm -f examples/*.tsvc bench/*.tsvc
+	rm -f examples/*.tsvc bench/*.tsvc bench/*.ts

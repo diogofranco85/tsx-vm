@@ -1,0 +1,20 @@
+// Benchmark: async calls and await on two concurrent fibers.
+async function step(n: number): Promise<number> {
+  return n + 1
+}
+
+async function run(): Promise<number> {
+  let n = 0
+  for (let i = 0; i < 50000; i++) {
+    n = await step(n)
+  }
+  return n
+}
+
+async function main(): Promise<void> {
+  const a = run()
+  const b = run()
+  console.log((await a) + (await b))
+}
+
+main()

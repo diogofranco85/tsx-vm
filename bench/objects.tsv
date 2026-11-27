@@ -1,0 +1,26 @@
+// Benchmark: class instances, method calls, array push/for...of and Map writes.
+class Point {
+  x: number
+  y: number
+  constructor(x: number, y: number) {
+    this.x = x
+    this.y = y
+  }
+  add(o: Point): Point {
+    return new Point(this.x + o.x, this.y + o.y)
+  }
+}
+
+const points: Point[] = []
+for (let i = 0; i < 100000; i++) {
+  points.push(new Point(i, i + 1))
+}
+let sum = new Point(0, 0)
+for (const p of points) {
+  sum = sum.add(p)
+}
+const m = new Map<number, number>()
+for (let i = 0; i < 100000; i++) {
+  m.set(i % 1000, i)
+}
+console.log(sum.x, sum.y, m.size)
