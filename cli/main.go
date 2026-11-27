@@ -174,11 +174,11 @@ func cmdRun(args []string) error {
 	if prof := os.Getenv("TSV_CPUPROFILE"); prof != "" {
 		f, err := os.Create(prof)
 		if err != nil {
-			return err
+			return fmt.Errorf("TSV_CPUPROFILE: %w", err)
 		}
 		defer f.Close()
 		if err := pprof.StartCPUProfile(f); err != nil {
-			return err
+			return fmt.Errorf("TSV_CPUPROFILE: %w", err)
 		}
 	}
 	err = vm.RunWith(p, os.Stdout, os.Stderr, opts)

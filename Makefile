@@ -57,15 +57,18 @@ bench: build
 	done
 
 # pgo profiles every bench program into cli/default.pgo, which `go build`
-# picks up by itself (-pgo=auto).
+# picks up by itself (-pgo=auto). Any failure leaves the old profile intact
+# and no bench/*.prof behind.
 pgo: build
-	@for f in bench/*.tsv; do \
+	@set -e; rm -f bench/*.prof; \
+	trap 'rm -f bench/*.prof cli/default.pgo.tmp' EXIT; \
+	for f in bench/*.tsv; do \
 		b=$${f%.tsv}; \
 		$(BIN) build $$f >/dev/null; \
 		TSV_CPUPROFILE=$$b.prof $(BIN) run $$b.tsvc >/dev/null; \
-	done
-	$(GO) tool pprof -proto bench/*.prof > cli/default.pgo
-	rm -f bench/*.prof
+	done; \
+	$(GO) tool pprof -proto bench/*.prof > cli/default.pgo.tmp; \
+	mv cli/default.pgo.tmp cli/default.pgo
 
 # docs serves the Mintlify site in docs/ on http://localhost:3000.
 docs:
