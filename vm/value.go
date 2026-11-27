@@ -60,6 +60,16 @@ func (h *gcHeader) mark() bool {
 	return !was
 }
 
+// header returns the header of a collectable value, or nil (scalars and
+// strings, which stay outside the registry).
+func header(v Value) *gcHeader {
+	switch kindOf(v) {
+	case KindArray, KindObject, KindClosure, KindCell, KindPromise, KindBytes, KindBigint:
+		return (*gcHeader)(v.p)
+	}
+	return nil
+}
+
 // strBox is an immutable string. It stays outside the heap registry and has
 // no identity, as a Go string did.
 //

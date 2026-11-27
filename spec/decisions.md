@@ -480,9 +480,9 @@ Added by the owner after stage 16. It runs after stage 28.
   immutable `*strBox` (the empty string shares one box). A `{data pointer,
   length}` encoding that would not allocate is a `ponytail:` in the code.
 - Bigints enter the registry through `*bigBox` like any heap value, replacing
-  the separate bigint maps; `--gc-stats` counts them as before. A bigint
-  constant's box is built once at load, never enters the registry, and is
-  never poisoned (constants share the `*big.Int`).
+  the separate bigint maps. A bigint constant's box is built once at load,
+  never enters the registry, is never poisoned (constants share the
+  `*big.Int`), and is counted neither in `live` nor in `freed`.
 - Reading a value as the wrong kind panics (`vm: Num read on Str`), as the
   failed type assertion did; the typed bytecode makes it a VM bug, not a
   program error.

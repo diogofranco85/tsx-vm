@@ -2,16 +2,6 @@ package vm
 
 import "fmt"
 
-// header returns the header of a collectable value, or nil (scalars and
-// strings, which stay outside the registry).
-func header(v Value) *gcHeader {
-	switch kindOf(v) {
-	case KindArray, KindObject, KindClosure, KindCell, KindPromise, KindBytes, KindBigint:
-		return (*gcHeader)(v.p)
-	}
-	return nil
-}
-
 // Approximate sizes in bytes. They only need to be deterministic and
 // monotonic in the amount of data, not match Go's real footprint.
 const (
