@@ -296,22 +296,6 @@ func (a *Array) At(i int) Value {
 	return a.Elems[i]
 }
 
-func (a *Array) Set(i int, v Value) {
-	if a.nums != nil {
-		a.nums[i] = asNum(v)
-		return
-	}
-	a.Elems[i] = v
-}
-
-func (a *Array) Append(v Value) {
-	if a.nums != nil {
-		a.nums = append(a.nums, asNum(v))
-		return
-	}
-	a.Elems = append(a.Elems, v)
-}
-
 // Slots is the elements as values: a fresh boxed copy of the compact form,
 // or Elems itself.
 func (a *Array) Slots() []Value {

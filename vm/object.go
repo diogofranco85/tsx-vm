@@ -224,13 +224,13 @@ func inspectWeb(o *Object, path []Value) (string, bool) {
 		ks, vs := asArr(get("ks")), asArr(get("vs"))
 		merged := map[string]string{}
 		var order []string
-		for i, k := range ks.Elems {
-			key := asStr(k)
+		for i := 0; i < ks.Len(); i++ {
+			key := asStr(ks.At(i))
 			if _, seen := merged[key]; seen {
-				merged[key] += ", " + asStr(vs.Elems[i])
+				merged[key] += ", " + asStr(vs.At(i))
 				continue
 			}
-			merged[key] = asStr(vs.Elems[i])
+			merged[key] = asStr(vs.At(i))
 			order = append(order, key)
 		}
 		sort.Strings(order)

@@ -277,13 +277,13 @@ func init() {
 			return Ref(b), nil
 		},
 		"Bytes.fromArray": func(m *Machine, a []Value) (Value, error) {
-			src := asArr(a[0]).Elems
-			b, err := newBytes(m, float64(len(src)))
+			src := asArr(a[0])
+			b, err := newBytes(m, float64(src.Len()))
 			if err != nil {
 				return Null, err
 			}
-			for i, v := range src {
-				b.B[i] = toUint8(asNum(v))
+			for i := range b.B {
+				b.B[i] = toUint8(asNum(src.At(i)))
 			}
 			return Ref(b), nil
 		},
@@ -314,22 +314,22 @@ func init() {
 		"Bytes.len": func(_ *Machine, a []Value) (Value, error) { return Num(float64(len(bytesOf(a[0]).B))), nil },
 		"Bytes.toArray": func(m *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
-			out := &Array{Elems: make([]Value, len(b))}
+			out := newNumArray(len(b))
 			for i, c := range b {
-				out.Elems[i] = Num(float64(c))
+				out.nums[i] = float64(c)
 			}
 			return Ref(out), nil
 		},
 		"Bytes.concat": func(m *Machine, a []Value) (Value, error) {
 			sum := 0
-			for _, v := range asArr(a[0]).Elems {
+			for _, v := range asArr(a[0]).Slots() { // a Uint8Array[], never compact
 				sum += len(bytesOf(v).B)
 			}
 			if err := m.fitsErr(bytesBase + sum); err != nil {
 				return Null, err
 			}
 			out := make([]byte, 0, sum)
-			for _, v := range asArr(a[0]).Elems {
+			for _, v := range asArr(a[0]).Slots() {
 				out = append(out, bytesOf(v).B...)
 			}
 			if total := a[1]; !isNull(total) {
@@ -454,13 +454,13 @@ func init() {
 			return Null, nil
 		},
 		"Bytes.setArray": func(_ *Machine, a []Value) (Value, error) {
-			dst, src := bytesOf(a[0]).B, asArr(a[1]).Elems
-			off, err := setOffset(asNum(a[2]), len(dst), len(src))
+			dst, src := bytesOf(a[0]).B, asArr(a[1])
+			off, err := setOffset(asNum(a[2]), len(dst), src.Len())
 			if err != nil {
 				return Null, err
 			}
-			for i, v := range src {
-				dst[off+i] = toUint8(asNum(v))
+			for i := 0; i < src.Len(); i++ {
+				dst[off+i] = toUint8(asNum(src.At(i)))
 			}
 			return Null, nil
 		},

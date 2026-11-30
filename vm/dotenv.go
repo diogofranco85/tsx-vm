@@ -237,7 +237,7 @@ func init() {
 		// later text wins over an earlier one.
 		"Dotenv.parse": func(_ *Machine, a []Value) (Value, error) {
 			var texts []string
-			for _, t := range asArr(a[0]).Elems {
+			for _, t := range asArr(a[0]).Slots() {
 				texts = append(texts, asStr(t))
 			}
 			var out []Value
@@ -255,16 +255,16 @@ func init() {
 		// process environment through the permission gate.
 		"Dotenv.expand": func(m *Machine, a []Value) (Value, error) {
 			var pairs []EnvPair
-			flat := asArr(a[0]).Elems
+			flat := asArr(a[0]).Slots()
 			for i := 0; i+2 < len(flat); i += 3 {
 				pairs = append(pairs, EnvPair{Key: asStr(flat[i]), Value: asStr(flat[i+1]), Expand: strictEqual(flat[i+2], Str("1"))})
 			}
 			var gateErr error
 			lookup := func(name string) (string, bool) {
 				if ex, ok := tryArr(a[1]); ok {
-					for i := 0; i+1 < len(ex.Elems); i += 2 {
-						if strictEqual(ex.Elems[i], Str(name)) {
-							return asStr(ex.Elems[i+1]), true
+					for i := 0; i+1 < ex.Len(); i += 2 {
+						if strictEqual(ex.At(i), Str(name)) {
+							return asStr(ex.At(i + 1)), true
 						}
 					}
 					return "", false

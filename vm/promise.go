@@ -165,10 +165,7 @@ func (m *Machine) strsValue(xs []string) Value {
 
 // numsValue is a number[] built from host numbers, registered on the heap.
 func (m *Machine) numsValue(xs []float64) Value {
-	a := &Array{Elems: make([]Value, len(xs))}
-	for i, f := range xs {
-		a.Elems[i] = Num(f)
-	}
+	a := &Array{nums: append([]float64{}, xs...)}
 	m.heap.register(Ref(a))
 	return Ref(a)
 }

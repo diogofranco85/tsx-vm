@@ -57,9 +57,9 @@ func flatten(h http.Header) []string {
 }
 
 func stringsOf(v Value) []string {
-	arr := asArr(v)
-	out := make([]string, len(arr.Elems))
-	for i, e := range arr.Elems {
+	elems := asArr(v).Slots()
+	out := make([]string, len(elems))
+	for i, e := range elems {
 		out[i] = asStr(e)
 	}
 	return out

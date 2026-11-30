@@ -568,6 +568,15 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 		v, _ := m.buildAny(n)
 		return v
 	case "a":
+		if t.Elems[0].Kind == "n" {
+			// The node was validated, so every element is a number.
+			a := &Array{nums: make([]float64, len(n.elems))}
+			for i, e := range n.elems {
+				a.nums[i] = e.num
+			}
+			m.heap.register(Ref(a))
+			return Ref(a)
+		}
 		a := m.newArr(len(n.elems))
 		for _, e := range n.elems {
 			a.Elems = append(a.Elems, m.build(t.Elems[0], e))
@@ -736,7 +745,7 @@ func stringifyValue(sb *strings.Builder, v Value, indent, cur string, path []Val
 	case KindClosure, KindPromise:
 		return false, nil
 	case KindArray:
-		return true, writeList(sb, asArr(v).Elems, indent, cur, path, v)
+		return true, writeList(sb, asArr(v).Slots(), indent, cur, path, v)
 	case KindObject:
 		return true, writeObject(sb, asObj(v), indent, cur, next, nl, sep, colon, append(path, v))
 	}
@@ -799,11 +808,11 @@ func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, col
 	switch o.Shape.Info.Name {
 	case "JsonArray":
 		items, _, _ := o.field("items")
-		return writeList(sb, asArr(items).Elems, indent, cur, path[:len(path)-1], Ref(o))
+		return writeList(sb, asArr(items).Slots(), indent, cur, path[:len(path)-1], Ref(o))
 	case "JsonObject":
 		ks, _, _ := o.field("keys")
 		vs, _, _ := o.field("values")
-		return writeEntries(sb, asArr(ks).Elems, asArr(vs).Elems, indent, cur, next, nl, sep, colon, path)
+		return writeEntries(sb, asArr(ks).Slots(), asArr(vs).Slots(), indent, cur, next, nl, sep, colon, path)
 	}
 	keys := make([]Value, 0, len(o.Shape.Info.Fields))
 	vals := make([]Value, 0, len(o.Shape.Info.Fields))

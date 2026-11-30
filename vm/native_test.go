@@ -71,7 +71,10 @@ func strs(xs ...string) *Array {
 	return out
 }
 
-func nums(xs ...float64) *Array {
+// nums is a compact number[]; boxed holds the same numbers as values.
+func nums(xs ...float64) *Array { return &Array{nums: append([]float64{}, xs...)} }
+
+func boxed(xs ...float64) *Array {
 	out := &Array{}
 	for _, x := range xs {
 		out.Elems = append(out.Elems, Num(x))
@@ -238,7 +241,7 @@ func TestArrayMethodsMutateOrCopyLikeJS(t *testing.T) {
 		t.Error("slice must return a new array")
 	}
 	// A self-containing array joins its inner reference as "", like JS.
-	self := nums(1)
+	self := boxed(1)
 	self.Elems = append(self.Elems, Ref(self))
 	if got := call(t, "Array.join", Ref(self)); !strictEqual(got, Str("1,")) {
 		t.Errorf("cyclic join = %q", got)
@@ -404,7 +407,7 @@ func TestInspectMatchesNode(t *testing.T) {
 			t.Errorf("Inspect(%#v) = %s, want %s", c.v, got, c.want)
 		}
 	}
-	cyclic := nums(1)
+	cyclic := boxed(1)
 	cyclic.Elems = append(cyclic.Elems, Ref(cyclic))
 	if got := Inspect(Ref(cyclic)); got != "[ 1, [Circular] ]" {
 		t.Errorf("cyclic = %s", got)
