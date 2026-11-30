@@ -753,7 +753,7 @@ Before any code runs, the loader checks:
   first;
 - `paramCount <= localCount` and `len(localNames) <= localCount`;
 - every bigint constant is well formed;
-- every array `repr` byte is `0` or `1`;
+- every array `repr` byte is `0` or `1`, or `2` on `ARRAY_LIT` only;
 - every opcode belongs to a stage this VM implements (all of them, up to
   the latest); an `AWAIT` mode is `0` or `1`;
 - every jump table has strictly increasing keys, string constants for
