@@ -128,6 +128,12 @@ func TestStdlibOpcodeTraps(t *testing.T) {
 		{"num set out of range", []Constant{num(1), num(3)},
 			asm(pushAll(0, 0, 0), OpArrayLit, byte(ReprNumber), u32b(3), pushAll(1, 0), OpArraySet),
 			"index 3 is out of range for an array of length 3"},
+		{"string in a num literal", []Constant{str("a")},
+			asm(pushAll(0), OpArrayLit, byte(ReprNumber), u32b(1)),
+			"cannot store string in a number[]"},
+		{"string pushed onto a num array", []Constant{num(1), str("a")},
+			asm(pushAll(0), OpArrayLit, byte(ReprNumber), u32b(1), pushAll(1), OpArrayPush),
+			"cannot store string in a number[]"},
 	}
 	for _, c := range cases {
 		trapAt(t, c.name, c.consts, nil, c.code, c.want)

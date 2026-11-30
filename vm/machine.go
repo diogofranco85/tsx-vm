@@ -726,7 +726,11 @@ func (m *Machine) exec() error {
 			if r == ReprNumber {
 				a = newNumArray(n)
 				for i := range a.nums {
-					a.nums[i] = asNum(m.stack[m.sp-n+i])
+					x, ok := tryNum(m.stack[m.sp-n+i])
+					if !ok {
+						return m.notNum(m.stack[m.sp-n+i])
+					}
+					a.nums[i] = x
 				}
 			} else {
 				a = &Array{Elems: make([]Value, n)}
@@ -761,7 +765,11 @@ func (m *Machine) exec() error {
 				if err != nil {
 					return m.trapErr(err)
 				}
-				a.nums[i] = asNum(v)
+				x, ok := tryNum(v)
+				if !ok {
+					return m.notNum(v)
+				}
+				a.nums[i] = x
 			} else {
 				i, err := checkIndex(idx, len(a.Elems), "an array")
 				if err != nil {
@@ -780,7 +788,11 @@ func (m *Machine) exec() error {
 			v := m.pop()
 			a := m.popArr()
 			if a.nums != nil {
-				a.nums = append(a.nums, asNum(v))
+				x, ok := tryNum(v)
+				if !ok {
+					return m.notNum(v)
+				}
+				a.nums = append(a.nums, x)
 				m.heap.track(8)
 				m.push(Num(float64(len(a.nums))))
 			} else {
@@ -1171,6 +1183,12 @@ func (m *Machine) call(fn *Function, argc int) error {
 		return m.check()
 	}
 	return nil
+}
+
+// notNum traps on a non-number bound for a compact array: only hand-written
+// bytecode or a checker hole gets one there, and that must not panic the host.
+func (m *Machine) notNum(v Value) error {
+	return m.trapKind(KindTypeError, "cannot store %s in a number[]", typeofNames[typeofKind(v)])
 }
 
 func (m *Machine) callNative(idx, argc int) error {

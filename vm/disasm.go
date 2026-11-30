@@ -324,10 +324,12 @@ func (p *Program) caseKey(op Opcode, key uint32) string {
 	return "#" + strconv.Itoa(int(key))
 }
 
+// typeofNames is the typeof result of each TypeofKind, in TYPEOF_IS order.
+var typeofNames = [...]string{"string", "number", "bigint", "boolean", "object", "function"}
+
 func typeofName(k TypeofKind) string {
-	names := []string{"string", "number", "bigint", "boolean", "object", "function"}
-	if int(k) < len(names) {
-		return "typeof " + strconv.Quote(names[k])
+	if int(k) < len(typeofNames) {
+		return "typeof " + strconv.Quote(typeofNames[k])
 	}
 	return "<unknown kind>"
 }
