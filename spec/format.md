@@ -45,6 +45,9 @@ make the exit code 1 in both modes.
 ## Guarantees checked by the tests
 
 - parse, format, parse gives the same AST (positions aside) for every example,
-  the stdlib sources and the fixtures under `compiler/testdata/fmt`;
+  the stdlib sources (`stdlib/*.tsv` and `stdlib/modules/*.tsv`) and the
+  fixtures under `compiler/testdata/fmt`; files under a `stdlib/` directory are
+  parsed with the standard-library syntax (`native` declarations, rest
+  parameters), both by the tests and by `tsv fmt`;
 - `Format(Format(x)) == Format(x)`;
 - the same fixtures compare against their golden output.

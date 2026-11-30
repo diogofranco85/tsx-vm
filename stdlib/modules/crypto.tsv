@@ -7,14 +7,14 @@
 // so streaming a very large input holds all of it in memory; the supported
 // algorithms are sha256, sha512, sha1 and md5, with no `crypto.subtle`.
 
-native "Crypto.hash" function cryptoHash(alg: string, data: Uint8Array): $any;
-native "Crypto.hmac" function cryptoHmac(alg: string, key: Uint8Array, data: Uint8Array): $any;
-native "Crypto.randomBytes" function cryptoRandomBytes(n: number): $any;
-native "Crypto.fillRandom" function cryptoFillRandom(u: Uint8Array): void;
-native "Crypto.randomInt" function cryptoRandomInt(min: number, max: number): number;
-native "Crypto.uuid" function cryptoUuid(): string;
-native "Crypto.timingSafeEqual" function cryptoTimingSafeEqual(a: Uint8Array, b: Uint8Array): boolean;
-native "Crypto.argon2id" function cryptoArgon2id(password: Uint8Array, salt: Uint8Array, time: number, memory: number, threads: number, length: number): Promise<$any>;
+native "Crypto.hash" function cryptoHash(alg: string, data: Uint8Array): $any
+native "Crypto.hmac" function cryptoHmac(alg: string, key: Uint8Array, data: Uint8Array): $any
+native "Crypto.randomBytes" function cryptoRandomBytes(n: number): $any
+native "Crypto.fillRandom" function cryptoFillRandom(u: Uint8Array): void
+native "Crypto.randomInt" function cryptoRandomInt(min: number, max: number): number
+native "Crypto.uuid" function cryptoUuid(): string
+native "Crypto.timingSafeEqual" function cryptoTimingSafeEqual(a: Uint8Array, b: Uint8Array): boolean
+native "Crypto.argon2id" function cryptoArgon2id(password: Uint8Array, salt: Uint8Array, time: number, memory: number, threads: number, length: number): Promise<$any>
 
 // The OWASP defaults for Argon2id: 19 MiB, two passes, one lane.
 const ARGON_MEMORY: number = 19456
