@@ -122,9 +122,10 @@ As constantes são deduplicadas por (tag, valor). Um float é comparado pelo pad
 | `ARRAY_LEN` | `arr` → `number` | |
 | `ARRAY_PUSH` | `arr v` → `number` | devolve o novo tamanho |
 
-O byte `repr` (`0` valor, `1` ponteiro) existe para o futuro coletor de lixo saber quais
-slots seguir; o loader recusa qualquer outro valor. O `disasm` mostra como `value` ou
-`ptr` (`ARRAY_LIT        ptr, 1` para um `string[]`). Um trecho de uma função que soma um
+O byte `repr` (`0` valor, `1` ponteiro, `2` número) existe para o coletor de lixo saber quais
+slots seguir; `2` marca um array só de `number`, que a VM guarda sem boxing, e só vale em
+`ARRAY_LIT` (`NEW_ARRAY` nasce com `null`). O loader recusa qualquer outro valor. O `disasm`
+mostra como `value`, `ptr` ou `num` (`ARRAY_LIT        ptr, 1` para um `string[]`). Um trecho de uma função que soma um
 `number[]` com `for...of`:
 
 ```text

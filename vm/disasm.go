@@ -368,8 +368,11 @@ func describeUpvalue(u Upvalue) string {
 }
 
 func reprName(r Repr) string {
-	if r == ReprPtr {
+	switch r {
+	case ReprPtr:
 		return "ptr"
+	case ReprNumber:
+		return "num"
 	}
 	return "value"
 }

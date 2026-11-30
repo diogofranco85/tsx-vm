@@ -456,6 +456,7 @@ type Repr byte
 
 // Slot representations.
 const (
-	ReprValue Repr = 0 // number, i32, i64, boolean
-	ReprPtr   Repr = 1 // string, object, array, closure, promise, bigint
+	ReprValue  Repr = 0 // number, i32, i64, boolean
+	ReprPtr    Repr = 1 // string, object, array, closure, promise, bigint
+	ReprNumber Repr = 2 // number only; ARRAY_LIT builds an unboxed []float64
 )

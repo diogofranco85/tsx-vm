@@ -374,7 +374,11 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 		}
 
 	case OpNewArray, OpArrayLit:
-		if r := Repr(ins.u8(0)); r != ReprValue && r != ReprPtr {
+		r := Repr(ins.u8(0))
+		if r == ReprNumber && ins.Op == OpNewArray {
+			return fmt.Errorf("NEW_ARRAY at offset %d cannot use the number repr: its elements start as null", ins.PC)
+		}
+		if r != ReprValue && r != ReprPtr && r != ReprNumber {
 			return fmt.Errorf("%s at offset %d has unknown element repr %d", ins.Op.Name(), ins.PC, r)
 		}
 

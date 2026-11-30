@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -552,7 +553,7 @@ func TestNativesAreReceiverFirst(t *testing.T) {
 }
 
 func TestBigIntConstantAndArrayRepr(t *testing.T) {
-	p := buildOK(t, inMain(`console.log(0xFFn, [1], ["a"]);`))
+	p := buildOK(t, inMain(`console.log(0xFFn, [1], ["a"], [true]); const e: number[] = []; const t: [number, number] = [1, 2]; console.log(e.length, t.length)`))
 	if p.Constants[0].Kind != vm.ConstBigint || p.Constants[0].Str != "255" {
 		t.Errorf("constant 0 = %+v, want bigint 255", p.Constants[0])
 	}
@@ -569,8 +570,9 @@ func TestBigIntConstantAndArrayRepr(t *testing.T) {
 		}
 		pc += size
 	}
-	if len(reprs) != 2 || reprs[0] != byte(vm.ReprValue) || reprs[1] != byte(vm.ReprPtr) {
-		t.Errorf("ARRAY_LIT reprs = %v, want [value pointer]", reprs)
+	// [1], ["a"], [true], number[] = [], [number, number]
+	if want := []byte{2, 1, 0, 2, 2}; !bytes.Equal(reprs, want) {
+		t.Errorf("ARRAY_LIT reprs = %v, want %v", reprs, want)
 	}
 }
 

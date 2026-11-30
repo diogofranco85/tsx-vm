@@ -92,7 +92,7 @@ Field descriptor:
 |--------|------|----------------------------------------------------|
 | name   | str  | for the disassembler and traces                    |
 | slot   | u16  | offset within the object, assigned at compile time |
-| repr   | u8   | `0` value (number/i32/i64/bool), `1` pointer       |
+| repr   | u8   | `0` value (number/i32/i64/bool), `1` pointer (arrays may also use `2`, see Arrays) |
 
 `repr` exists for the garbage collector: a mark phase must know which slots are
 pointers without consulting any type information at runtime.
@@ -582,15 +582,17 @@ A static field is a global named `C.x`.
 
 | Opcode        | Byte | Immediates | Stack | Notes |
 |---------------|------|------------|-------|-------|
-| `NEW_ARRAY`   | 0xC0 | `u8` repr  | `len` → `arr` | `len` is a `number`; elements are `null`; traps `invalid array length -1` unless a non-negative integer |
-| `ARRAY_LIT`   | 0xC1 | `u8` repr, `u32` n | `e1..eN` → `arr` | the n popped values, in order |
+| `NEW_ARRAY`   | 0xC0 | `u8` repr (0 value, 1 pointer) | `len` → `arr` | `len` is a `number`; elements are `null`; traps `invalid array length -1` unless a non-negative integer |
+| `ARRAY_LIT`   | 0xC1 | `u8` repr (0 value, 1 pointer, 2 number), `u32` n | `e1..eN` → `arr` | the n popped values, in order |
 | `ARRAY_GET`   | 0xC2 | —          | `arr idx` → `v` | `idx` is a `number`; **traps** when not an integer in range |
 | `ARRAY_SET`   | 0xC3 | —          | `arr idx v` → — | same traps; never grows the array |
 | `ARRAY_LEN`   | 0xC4 | —          | `arr` → `number` | |
 | `ARRAY_PUSH`  | 0xC5 | —          | `arr v` → `number` | appends; pushes the new length, as JS `push` returns it |
 
-`repr` is `0` (value) or `1` (pointer), recorded for the garbage collector;
-the loader rejects any other byte. Index traps read
+`repr` is `0` (value) or `1` (pointer), recorded for the garbage collector.
+`ARRAY_LIT` may also use `2`: an array whose elements are all `number`, which
+the VM stores unboxed. `NEW_ARRAY` does not accept `2`, because its elements
+start as `null`. The loader rejects any other byte. Index traps read
 `index 1.5 is not an integer` and
 `index 3 is out of range for an array of length 3`, with the index formatted
 like a `number`. An out-of-range read traps rather than yielding `undefined`,
@@ -837,6 +839,14 @@ again through itself prints `[Circular]`, where Node writes
 are single-quoted with JavaScript escapes; Node's quote choice applies (double
 quotes when the string has `'` but no `"`, backticks when it has both). Output
 is always one line.
+
+### Stage 11d: no format change
+
+Stage 11d adds the array repr `2` (number only, `ARRAY_LIT` only) and no
+opcode, no field and no version: an image still carries bytecode version 5. A
+loader before stage 11d rejects `2`; this one accepts `0`, `1` and `2`. A
+`number[]` built with repr `0` by an older compiler stays boxed and runs the
+same. Object field descriptors still accept only `0` and `1`.
 
 ## Changes from version 4
 

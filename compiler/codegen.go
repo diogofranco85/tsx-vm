@@ -970,6 +970,15 @@ func repr(elem Type) byte {
 	return byte(vm.ReprPtr)
 }
 
+// arrayRepr is repr for array literals, plus ReprNumber for number-only
+// elements, which the VM stores unboxed. Class fields never use it.
+func arrayRepr(elem Type) byte {
+	if !elem.IsNullable() && elem.every(func(p Type) bool { return widen(p) == TypeNumber }) {
+		return byte(vm.ReprNumber)
+	}
+	return repr(elem)
+}
+
 func (g *gen) arrayLit(x *ArrayLit) error {
 	for _, el := range x.Elems {
 		if err := g.expr(el); err != nil {
@@ -982,7 +991,7 @@ func (g *gen) arrayLit(x *ArrayLit) error {
 	} else {
 		elem = elem.Elem()
 	}
-	g.code = append(g.code, byte(vm.OpArrayLit), repr(elem))
+	g.code = append(g.code, byte(vm.OpArrayLit), arrayRepr(elem))
 	g.code = binary.LittleEndian.AppendUint32(g.code, uint32(len(x.Elems)))
 	g.pop(len(x.Elems))
 	g.push(1)

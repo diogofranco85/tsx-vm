@@ -269,6 +269,27 @@ func TestLoaderRejectsUnknownArrayRepr(t *testing.T) {
 	}
 }
 
+func TestLoaderAcceptsNumberReprOnlyOnArrayLit(t *testing.T) {
+	lit := load(t, nil, nil, &Function{Name: "f", MaxStack: 1, Code: asm(OpArrayLit, 2, u32b(0), OpPop, OpRet)})
+	if out := lit.Disassemble(); !strings.Contains(out, "ARRAY_LIT        num, 0") {
+		t.Errorf("disassembly does not spell repr 2 as num:\n%s", out)
+	}
+
+	p := &Program{Entry: 0, Constants: []Constant{num(1)}, Functions: []*Function{{Name: "f", MaxStack: 1,
+		Code: asm(pushAll(0), OpNewArray, 2, OpPop, OpRet)}}}
+	image, _ := p.Marshal()
+	if _, err := Unmarshal(image); err == nil || !strings.Contains(err.Error(), "cannot use the number repr") {
+		t.Errorf("NEW_ARRAY with repr 2: got %v", err)
+	}
+
+	p = &Program{Entry: 0, Functions: []*Function{{Name: "f", Code: asm(OpRet)}},
+		Types: []TypeInfo{{Name: "<none>"}, {Kind: TypeClass, Name: "P", Fields: []Field{{Name: "x", Slot: 0, Repr: 2}}}}}
+	image, _ = p.Marshal()
+	if _, err := Unmarshal(image); err == nil || !strings.Contains(err.Error(), `field "x" has unknown repr 2`) {
+		t.Errorf("field with repr 2: got %v", err)
+	}
+}
+
 func TestLocalNamesRoundTripAndShowInDisasm(t *testing.T) {
 	callee := &Function{Name: "add", ParamCount: 1, LocalCount: 2, MaxStack: 2,
 		LocalNames: []string{"n", "total"},
