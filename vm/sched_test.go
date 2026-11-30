@@ -93,3 +93,15 @@ func TestAsyncFlagRoundTrips(t *testing.T) {
 		t.Errorf("disassembly:\n%s", back.Disassemble())
 	}
 }
+
+// SPAWN takes a closure value, so its arity is checked at run time, as
+// CALL_CLOSURE does.
+func TestSpawnTrapsOnWrongArgumentCount(t *testing.T) {
+	module := &Function{Name: "<module>", MaxStack: 3, Code: asm(
+		OpMakeClosure, u32b(1), OpPushConst, u32b(0), OpPushConst, u32b(0), OpSpawn, byte(2), OpRet)}
+	f := &Function{Name: "f", ParamCount: 1, LocalCount: 1, Code: asm(OpRet)}
+	got := runErr(t, load(t, []Constant{num(1)}, nil, module, f))
+	if want := `"f" takes 1 argument(s), spawned with 2`; !strings.Contains(got, want) {
+		t.Errorf("got %q, want it to contain %q", got, want)
+	}
+}
