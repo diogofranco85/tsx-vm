@@ -2,7 +2,6 @@ package vm
 
 import (
 	"math"
-	"slices"
 	"sort"
 )
 
@@ -218,9 +217,13 @@ func arrJoin(a *Array, rest []Value) (Value, error) {
 
 func arrReverse(a *Array, _ []Value) (Value, error) {
 	if a.nums != nil {
-		slices.Reverse(a.nums)
+		for i, j := 0, len(a.nums)-1; i < j; i, j = i+1, j-1 {
+			a.nums[i], a.nums[j] = a.nums[j], a.nums[i]
+		}
 	} else {
-		slices.Reverse(a.Elems)
+		for i, j := 0, len(a.Elems)-1; i < j; i, j = i+1, j-1 {
+			a.Elems[i], a.Elems[j] = a.Elems[j], a.Elems[i]
+		}
 	}
 	return Ref(a), nil
 }
