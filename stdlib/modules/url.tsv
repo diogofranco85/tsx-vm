@@ -11,9 +11,9 @@
 // ponytail: URLSearchParams iteration is `entries()`, a snapshot array of
 // [name, value] pairs, as for Map; there are no iterator objects yet.
 
-native "Url.parse" function urlParse(input: string, base: string | null): string[];
-native "Url.encodeForm" function urlEncodeForm(s: string): string;
-native "Url.decodeForm" function urlDecodeForm(s: string): string;
+native "Url.parse" function urlParse(input: string, base: string | null): string[]
+native "Url.encodeForm" function urlEncodeForm(s: string): string
+native "Url.decodeForm" function urlDecodeForm(s: string): string
 
 export final class URLSearchParams {
   private ks: string[] = []

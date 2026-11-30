@@ -6,9 +6,9 @@
 // no index signatures, so an array is a JsonArray and an object a JsonObject
 // (spec/types.md, section 13) instead of JsonValue[] and a keyed object.
 
-native "Json.parse" function jsonParse(text: string, schema: string): JsonValue;
-native "Json.any" function jsonAny(text: string): JsonValue;
-native "Json.stringify" function jsonStringify(value: $any, indent: $any): string;
+native "Json.parse" function jsonParse(text: string, schema: string): JsonValue
+native "Json.any" function jsonAny(text: string): JsonValue
+native "Json.stringify" function jsonStringify(value: $any, indent: $any): string
 
 export type JsonValue = null | boolean | number | string | JsonArray | JsonObject
 

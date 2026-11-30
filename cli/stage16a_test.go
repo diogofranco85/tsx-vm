@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,8 +24,11 @@ func TestRunCryptoExample(t *testing.T) {
 		"true false",
 		"36 8",
 	}, "\n") + "\n"
-	if got := runOK(t, "run", "examples/crypto.tsv"); got != want {
-		t.Errorf("crypto output:\n got %q\nwant %q", got, want)
+	got := runOK(t, "run", "examples/crypto.tsv")
+	i := strings.LastIndex(strings.TrimSuffix(got, "\n"), "\n") + 1
+	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\n$`)
+	if got[:i] != want || !uuid.MatchString(got[i:]) {
+		t.Errorf("crypto output:\n got %q\nwant %q + a UUID v4", got, want)
 	}
 }
 

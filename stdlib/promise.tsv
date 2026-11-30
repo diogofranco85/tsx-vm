@@ -164,29 +164,34 @@ function promiseAll<T>(ps: Promise<T>[]): Promise<T[]> {
   return result
 }
 
-async function promiseWatchSettled<T>(p: Promise<T>, i: number, out: PromiseSettledResult<T>[], left: number[], result: Promise<PromiseSettledResult<T>[]>): Promise<void> {
+async function promiseWatchSettled<T>(p: Promise<T>, all: Promise<T>[], left: number[], result: Promise<PromiseSettledResult<T>[]>): Promise<void> {
   settle(p)
-  if (promiseFailed(p)) {
-    const bad: PromiseRejectedResult = { status: "rejected", reason: promiseReason(p) }
-    out[i] = bad
-  } else {
-    const ok: PromiseFulfilledResult<T> = { status: "fulfilled", value: promiseValue(p) }
-    out[i] = ok
-  }
   left[0] = left[0] - 1
-  if (left[0] === 0) { promiseResolve(result, out) }
+  if (left[0] === 0) { promiseResolve(result, promiseSettledResults<T>(all)) }
+}
+
+// promiseSettledResults reads every promise only once all of them settled.
+function promiseSettledResults<T>(all: Promise<T>[]): PromiseSettledResult<T>[] {
+  const out: PromiseSettledResult<T>[] = []
+  for (const q of all) {
+    if (promiseFailed(q)) {
+      const bad: PromiseRejectedResult = { status: "rejected", reason: promiseReason(q) }
+      out.push(bad)
+    } else {
+      const ok: PromiseFulfilledResult<T> = { status: "fulfilled", value: promiseValue(q) }
+      out.push(ok)
+    }
+  }
+  return out
 }
 
 function promiseAllSettled<T>(ps: Promise<T>[]): Promise<PromiseSettledResult<T>[]> {
   const result = promiseNew<PromiseSettledResult<T>[]>()
-  const out: PromiseSettledResult<T>[] = []
-  const left: number[] = [ps.length]
-  for (const p of ps) {
-    const placeholder: PromiseRejectedResult = { status: "rejected", reason: promiseReason(p) }
-    out.push(placeholder)
-  }
-  if (ps.length === 0) { promiseResolve(result, out) }
-  for (let i = 0; i < ps.length; i++) { promiseWatchSettled<T>(ps[i], i, out, left, result) }
+  const all: Promise<T>[] = []
+  for (const p of ps) { all.push(p) }
+  const left: number[] = [all.length]
+  if (all.length === 0) { promiseResolve(result, []) }
+  for (const p of all) { promiseWatchSettled<T>(p, all, left, result) }
   return result
 }
 

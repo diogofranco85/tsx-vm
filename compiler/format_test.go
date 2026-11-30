@@ -61,7 +61,7 @@ func astOf(t *testing.T, src, name string) string {
 func fmtSources(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, pat := range []string{"../examples/*.tsv", "../stdlib/*.tsv", "testdata/fmt/*.tsv"} {
+	for _, pat := range []string{"../examples/*.tsv", "../stdlib/*.tsv", "../stdlib/modules/*.tsv", "testdata/fmt/*.tsv"} {
 		m, err := filepath.Glob(pat)
 		if err != nil {
 			t.Fatal(err)
@@ -85,15 +85,18 @@ func TestFormatRoundTripAndIdempotence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		src := string(b)
-		once, err := Format(src, p)
+		src, name := string(b), p
+		if strings.Contains(filepath.ToSlash(p), "/stdlib/") {
+			name = "@std/" + filepath.Base(p) // parsed with the standard-library syntax, as tsv fmt does
+		}
+		once, err := Format(src, name)
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
-		if got, want := astOf(t, once, p), astOf(t, src, p); got != want {
+		if got, want := astOf(t, once, name), astOf(t, src, name); got != want {
 			t.Errorf("%s: formatting changed the AST\n%s", p, once)
 		}
-		twice, err := Format(once, p)
+		twice, err := Format(once, name)
 		if err != nil || twice != once {
 			t.Errorf("%s: not idempotent (err %v)\n--- once\n%s\n--- twice\n%s", p, err, once, twice)
 		}

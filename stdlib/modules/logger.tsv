@@ -16,7 +16,7 @@
 // kind classifies the first argument of a log call: ["s", text] for a string,
 // ["e", name, message, stack] for an Error, ["o"] for an object, ["p"] for anything else (no fields). Generic
 // bodies are checked per instance, so `typeof` cannot branch on T here.
-native "Logger.kind" function loggerKind(x: $any): string[];
+native "Logger.kind" function loggerKind(x: $any): string[]
 
 export interface LoggerOptions {
   level?: string

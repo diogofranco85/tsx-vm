@@ -8,8 +8,8 @@
 // iterators, and forEach visits a snapshot, so an entry added during the loop
 // is not visited. Add iterator objects when generators exist.
 
-native "Hash.code" function hashCode(x: $any): number;
-native "Hash.same" function hashSame(a: $any, b: $any): boolean;
+native "Hash.code" function hashCode(x: $any): number
+native "Hash.same" function hashSame(a: $any, b: $any): boolean
 
 export final class Map<K, V> {
   private ks: K[] = []

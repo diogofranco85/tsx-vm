@@ -15,18 +15,18 @@
 // server, no request body size limit besides --max-memory. A body that is
 // never read or cancelled keeps its connection open until the program ends.
 
-native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string): Promise<string[]>;
-native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>;
-native "Http.bodyClose" function httpBodyClose(id: number): void;
-native "Http.serve" function httpServe(host: string, port: number): string[];
-native "Http.next" function httpNext(id: number): Promise<string[]>;
-native "Http.respond" function httpRespond(id: number, status: number, headers: string[], body: Uint8Array | null): Promise<void>;
-native "Http.head" function httpHead(id: number, status: number, headers: string[]): Promise<void>;
-native "Http.write" function httpWrite(id: number, chunk: Uint8Array): Promise<void>;
-native "Http.end" function httpEnd(id: number): Promise<void>;
-native "Http.abort" function httpAbort(id: number): Promise<void>;
-native "Http.shutdown" function httpShutdown(id: number): Promise<void>;
-native "Http.hold" function httpHold(id: number, owner: $any): void;
+native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string): Promise<string[]>
+native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>
+native "Http.bodyClose" function httpBodyClose(id: number): void
+native "Http.serve" function httpServe(host: string, port: number): string[]
+native "Http.next" function httpNext(id: number): Promise<string[]>
+native "Http.respond" function httpRespond(id: number, status: number, headers: string[], body: Uint8Array | null): Promise<void>
+native "Http.head" function httpHead(id: number, status: number, headers: string[]): Promise<void>
+native "Http.write" function httpWrite(id: number, chunk: Uint8Array): Promise<void>
+native "Http.end" function httpEnd(id: number): Promise<void>
+native "Http.abort" function httpAbort(id: number): Promise<void>
+native "Http.shutdown" function httpShutdown(id: number): Promise<void>
+native "Http.hold" function httpHold(id: number, owner: $any): void
 
 const TOKEN_PUNCT: string = "!#$%&'*+-.^_`|~"
 

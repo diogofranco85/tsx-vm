@@ -676,7 +676,9 @@ goes through the microtask queue, even for a settled promise, as in JavaScript.
 Mode `1` is the library's `settle`: it pushes nothing and never throws, and
 the library reads the outcome with the natives of `stdlib/promise.d.tsv`; the
 loader rejects any other mode. `SPAWN` runs `fn` in a new fiber, started from
-the microtask queue, and pushes the promise that fiber settles.
+the microtask queue, and pushes the promise that fiber settles; it traps
+`TypeError` when the argument count differs from the closure's `paramCount`,
+as `CALL_CLOSURE` does (`"f" takes 1 argument(s), spawned with 2`).
 
 **Async frames.** Calling a function whose `async` flag is set pushes a frame
 that carries a fresh `Promise`; the call pushes that promise instead of a
@@ -714,7 +716,7 @@ and the trap ends it as before.
 | call stack overflow (more than 10000 frames) | `call stack overflow (...)` | `RangeError` | `Maximum call stack size exceeded` |
 | failed `CAST` (`as` to the wrong class) | `cannot convert an instance of A to B` | `TypeError` | none (TS casts are unchecked) |
 | field or method access on `null` | `cannot read 'x' of null` | `TypeError` | same |
-| abstract slot, wrong closure arity, missing view members | (as worded) | `TypeError` | `x is not a function` |
+| abstract slot, wrong closure arity (`CALL_CLOSURE`, `SPAWN`), missing view members | (as worded) | `TypeError` | `x is not a function` |
 | reading a global or captured variable before its declaration runs | `cannot access "x" before its declaration runs` | `ReferenceError` | same (TDZ) |
 | native error | `<native>: <detail>` | per native: `RangeError` for `String.repeat`, `String.padStart`/`padEnd` lengths, `toFixed` digits; `TypeError` for `reduce` of an empty array; `SyntaxError` for `BigInt("x")`; `Error` otherwise | same as JS |
 | `fs` native error | the OS error, e.g. `ENOENT: no such file or directory, open 'x'` (no native prefix) | `FsError` | `Error` with `code` |

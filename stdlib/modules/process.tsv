@@ -5,16 +5,16 @@
 // returns string | null, because TSX-VM has no index signatures: a property
 // read process.env.NAME cannot be checked statically. exit takes its code.
 
-native "Process.argv" function processArgv(): string[];
-native "Process.cwd" function processCwd(): string;
-native "Process.platform" function processPlatform(): string;
-native "Process.env" function processEnv(name: string): string | null;
-native "Process.exit" function processExit(code: number): void;
-native "Process.hasEnv" function processHasEnv(name: string): boolean;
-native "Process.setEnv" function processSetEnv(name: string, value: string): void;
-native "Process.deleteEnv" function processDeleteEnv(name: string): void;
-native "Process.on" function processOn(signal: string, handler: () => void): void;
-native "Process.off" function processOff(signal: string, handler: () => void): void;
+native "Process.argv" function processArgv(): string[]
+native "Process.cwd" function processCwd(): string
+native "Process.platform" function processPlatform(): string
+native "Process.env" function processEnv(name: string): string | null
+native "Process.exit" function processExit(code: number): void
+native "Process.hasEnv" function processHasEnv(name: string): boolean
+native "Process.setEnv" function processSetEnv(name: string, value: string): void
+native "Process.deleteEnv" function processDeleteEnv(name: string): void
+native "Process.on" function processOn(signal: string, handler: () => void): void
+native "Process.off" function processOff(signal: string, handler: () => void): void
 
 // Env is the variables of the process. Writes (set, delete) are visible to the
 // program only: the real environment of the OS process is not changed, so a

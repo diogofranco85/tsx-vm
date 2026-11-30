@@ -9,27 +9,27 @@
 // the others, with a shared ArrayBuffer, when a program needs them.
 // Iteration walks `values()`, a snapshot array, like Map and Set.
 
-native "Bytes.alloc" function bytesAlloc(n: number): $any;
-native "Bytes.fromArray" function bytesFromArray(xs: number[]): $any;
-native "Bytes.copy" function bytesCopy(u: Uint8Array): $any;
-native "Bytes.view" function bytesView(u: Uint8Array, start: number, end: number): $any;
-native "Bytes.slice" function bytesSlice(u: Uint8Array, start: number, end: number): $any;
-native "Bytes.concat" function bytesConcat(list: Uint8Array[], total: number | null): $any;
-native "Bytes.fromString" function bytesFromString(s: string, encoding: string | null): $any;
-native "Bytes.encode" function bytesEncode(s: string): $any;
-native "Bytes.get" function bytesGet(u: Uint8Array, i: number): number;
-native "Bytes.set" function bytesSet(u: Uint8Array, i: number, v: number): void;
-native "Bytes.len" function bytesLen(u: Uint8Array): number;
-native "Bytes.fill" function bytesFill(u: Uint8Array, v: number, start: number, end: number): void;
-native "Bytes.setBytes" function bytesSetBytes(u: Uint8Array, src: Uint8Array, offset: number): void;
-native "Bytes.setArray" function bytesSetArray(u: Uint8Array, src: number[], offset: number): void;
-native "Bytes.toArray" function bytesToArray(u: Uint8Array): number[];
-native "Bytes.equals" function bytesEquals(a: Uint8Array, b: Uint8Array): boolean;
-native "Bytes.toString" function bytesToString(u: Uint8Array, encoding: string | null, start: number, end: number): string;
-native "Bytes.byteLength" function bytesByteLength(s: string, encoding: string | null): number;
-native "Bytes.decode" function bytesDecode(u: Uint8Array, fatal: boolean, ignoreBOM: boolean): string;
-native "Text.btoa" function textBtoa(s: string): string;
-native "Text.atob" function textAtob(s: string): string;
+native "Bytes.alloc" function bytesAlloc(n: number): $any
+native "Bytes.fromArray" function bytesFromArray(xs: number[]): $any
+native "Bytes.copy" function bytesCopy(u: Uint8Array): $any
+native "Bytes.view" function bytesView(u: Uint8Array, start: number, end: number): $any
+native "Bytes.slice" function bytesSlice(u: Uint8Array, start: number, end: number): $any
+native "Bytes.concat" function bytesConcat(list: Uint8Array[], total: number | null): $any
+native "Bytes.fromString" function bytesFromString(s: string, encoding: string | null): $any
+native "Bytes.encode" function bytesEncode(s: string): $any
+native "Bytes.get" function bytesGet(u: Uint8Array, i: number): number
+native "Bytes.set" function bytesSet(u: Uint8Array, i: number, v: number): void
+native "Bytes.len" function bytesLen(u: Uint8Array): number
+native "Bytes.fill" function bytesFill(u: Uint8Array, v: number, start: number, end: number): void
+native "Bytes.setBytes" function bytesSetBytes(u: Uint8Array, src: Uint8Array, offset: number): void
+native "Bytes.setArray" function bytesSetArray(u: Uint8Array, src: number[], offset: number): void
+native "Bytes.toArray" function bytesToArray(u: Uint8Array): number[]
+native "Bytes.equals" function bytesEquals(a: Uint8Array, b: Uint8Array): boolean
+native "Bytes.toString" function bytesToString(u: Uint8Array, encoding: string | null, start: number, end: number): string
+native "Bytes.byteLength" function bytesByteLength(s: string, encoding: string | null): number
+native "Bytes.decode" function bytesDecode(u: Uint8Array, fatal: boolean, ignoreBOM: boolean): string
+native "Text.btoa" function textBtoa(s: string): string
+native "Text.atob" function textAtob(s: string): string
 
 export class Uint8Array {
   protected h: $any = bytesAlloc(0)

@@ -1067,6 +1067,9 @@ func (m *Machine) exec() error {
 			copy(args, m.stack[m.sp-argc:m.sp])
 			m.sp -= argc
 			c := asClosure(m.pop())
+			if int(c.Fn.ParamCount) != argc {
+				return m.trapKind(KindTypeError, "%q takes %d argument(s), spawned with %d", c.Fn.Name, c.Fn.ParamCount, argc)
+			}
 			p := m.newPromise()
 			fb := m.startFiber(c, args, p)
 			m.enqueue(job{kind: jobStart, fiber: fb})

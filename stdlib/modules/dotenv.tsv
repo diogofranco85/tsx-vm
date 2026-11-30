@@ -15,8 +15,8 @@
 
 import { readFileSync } from "fs"
 
-native "Dotenv.parse" function dotenvParse(texts: string[]): string[];
-native "Dotenv.expand" function dotenvExpand(pairs: string[], existing: string[] | null, override: boolean): string[];
+native "Dotenv.parse" function dotenvParse(texts: string[]): string[]
+native "Dotenv.expand" function dotenvExpand(pairs: string[], existing: string[] | null, override: boolean): string[]
 
 export interface DotenvConfigOptions {
   path?: string | string[]

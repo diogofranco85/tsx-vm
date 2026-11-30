@@ -3,14 +3,14 @@
 // running while the file is read. The heap is only touched on the scheduler's
 // turn. A denied permission rejects the promise.
 
-native "FsP.readFile" function fsReadFile(path: string): Promise<$any>;
-native "FsP.writeFile" function fsWriteFile(path: string, data: $any): Promise<void>;
-native "FsP.appendFile" function fsAppendFile(path: string, data: $any): Promise<void>;
-native "FsP.exists" function fsExists(path: string): Promise<boolean>;
-native "FsP.mkdir" function fsMkdir(path: string, recursive: boolean): Promise<void>;
-native "FsP.readdir" function fsReaddir(path: string): Promise<string[]>;
-native "FsP.rm" function fsRm(path: string, recursive: boolean): Promise<void>;
-native "FsP.stat" function fsStat(path: string): Promise<number[]>;
+native "FsP.readFile" function fsReadFile(path: string): Promise<$any>
+native "FsP.writeFile" function fsWriteFile(path: string, data: $any): Promise<void>
+native "FsP.appendFile" function fsAppendFile(path: string, data: $any): Promise<void>
+native "FsP.exists" function fsExists(path: string): Promise<boolean>
+native "FsP.mkdir" function fsMkdir(path: string, recursive: boolean): Promise<void>
+native "FsP.readdir" function fsReaddir(path: string): Promise<string[]>
+native "FsP.rm" function fsRm(path: string, recursive: boolean): Promise<void>
+native "FsP.stat" function fsStat(path: string): Promise<number[]>
 
 export final class Stats {
   readonly size: number

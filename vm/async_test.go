@@ -170,6 +170,16 @@ console.log(mixed[0] + 1, String(mixed[1]) + "!")
 			"AggregateError All promises were rejected\n2 s!\n")
 }
 
+// allSettled reads each promise only after all settled, keeping input order.
+func TestPromiseAllSettledKeepsInputOrder(t *testing.T) {
+	wantOut(t, `
+const late = new Promise<number>((resolve, reject) => { setTimeout(() => resolve(3), 10) })
+const s = await Promise.allSettled([Promise.resolve(1), Promise.reject<number>(new Error("two")), late])
+console.log(s)
+console.log(await Promise.allSettled<number>([]))
+`, "[ { status: 'fulfilled', value: 1 }, { status: 'rejected', reason: [Error: two] }, { status: 'fulfilled', value: 3 } ]\n[]\n")
+}
+
 func TestThenCatchFinally(t *testing.T) {
 	wantOut(t, `
 const p = Promise.resolve(2).then((v: number): number => v * 3).then((v: number): string => "v=" + String(v))

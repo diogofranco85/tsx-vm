@@ -103,7 +103,11 @@ func fmtFile(path string, check bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	text, err := compiler.Format(string(src), filepath.Base(path))
+	name, slash := filepath.Base(path), filepath.ToSlash(path)
+	if strings.Contains(slash, "/stdlib/") || strings.HasPrefix(slash, "stdlib/") {
+		name = "@std/" + name // standard-library sources use the stdlib syntax (native declarations, rest parameters)
+	}
+	text, err := compiler.Format(string(src), name)
 	if err != nil {
 		return false, err
 	}

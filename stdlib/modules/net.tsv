@@ -9,14 +9,14 @@
 // backpressure beyond `write` resolving once the kernel took the bytes. Add
 // them when a program needs them; cancellation arrives with stage 21.
 
-native "Net.connect" function netConnect(host: string, port: number): Promise<string[]>;
-native "Net.read" function netRead(id: number): Promise<$any>;
-native "Net.write" function netWrite(id: number, data: Uint8Array): Promise<void>;
-native "Net.listen" function netListen(host: string, port: number): string[];
-native "Net.accept" function netAccept(id: number): Promise<string[]>;
-native "Net.close" function netClose(id: number): void;
-native "Net.closeListener" function netCloseListener(id: number): void;
-native "Net.hold" function netHold(id: number, owner: $any): void;
+native "Net.connect" function netConnect(host: string, port: number): Promise<string[]>
+native "Net.read" function netRead(id: number): Promise<$any>
+native "Net.write" function netWrite(id: number, data: Uint8Array): Promise<void>
+native "Net.listen" function netListen(host: string, port: number): string[]
+native "Net.accept" function netAccept(id: number): Promise<string[]>
+native "Net.close" function netClose(id: number): void
+native "Net.closeListener" function netCloseListener(id: number): void
+native "Net.hold" function netHold(id: number, owner: $any): void
 
 export interface ConnectOptions {
   host: string
