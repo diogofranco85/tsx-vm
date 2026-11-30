@@ -122,6 +122,12 @@ func TestStdlibOpcodeTraps(t *testing.T) {
 		{"set with a fraction", []Constant{num(1), num(0.5)},
 			asm(pushAll(0), OpArrayLit, byte(ReprValue), u32b(1), pushAll(1, 0), OpArraySet),
 			"index 0.5 is not an integer"},
+		{"num get with a fraction", []Constant{num(1), num(1.5)},
+			asm(pushAll(0), OpArrayLit, byte(ReprNumber), u32b(1), pushAll(1), OpArrayGet),
+			"index 1.5 is not an integer"},
+		{"num set out of range", []Constant{num(1), num(3)},
+			asm(pushAll(0, 0, 0), OpArrayLit, byte(ReprNumber), u32b(3), pushAll(1, 0), OpArraySet),
+			"index 3 is out of range for an array of length 3"},
 	}
 	for _, c := range cases {
 		trapAt(t, c.name, c.consts, nil, c.code, c.want)
@@ -220,6 +226,18 @@ func TestArrayOpcodes(t *testing.T) {
 			asm(OpArrayLit, byte(ReprValue), u32b(0), OpArrayLit, byte(ReprValue), u32b(0), OpEqRef), "false\n"},
 		{"NE_REF", nil,
 			asm(OpArrayLit, byte(ReprValue), u32b(0), OpArrayLit, byte(ReprValue), u32b(0), OpNeRef), "true\n"},
+		{"num literal", []Constant{num(1.5), num(2)},
+			asm(pushAll(0, 1), OpArrayLit, byte(ReprNumber), u32b(2)), "[ 1.5, 2 ]\n"},
+		{"num get", []Constant{num(1.5), num(2), num(1)},
+			asm(pushAll(0, 1), OpArrayLit, byte(ReprNumber), u32b(2), pushAll(2), OpArrayGet), "2\n"},
+		{"num set then get", []Constant{num(10), num(0), num(99)},
+			asm(pushAll(0), OpArrayLit, byte(ReprNumber), u32b(1), OpDup, pushAll(1, 2), OpArraySet,
+				pushAll(1), OpArrayGet), "99\n"},
+		{"num len", []Constant{num(7)},
+			asm(pushAll(0, 0), OpArrayLit, byte(ReprNumber), u32b(2), OpArrayLen), "2\n"},
+		{"num push returns length", []Constant{num(7)},
+			asm(pushAll(0, 0), OpArrayLit, byte(ReprNumber), u32b(2), pushAll(0), OpArrayPush), "3\n"},
+		{"num empty literal", nil, asm(OpArrayLit, byte(ReprNumber), u32b(0)), "[]\n"},
 		{"null EQ_REF null", nil, asm(OpPushNull, OpPushNull, OpEqRef), "true\n"},
 		{"array NE_REF null", nil, asm(OpArrayLit, byte(ReprValue), u32b(0), OpPushNull, OpNeRef), "true\n"},
 	}

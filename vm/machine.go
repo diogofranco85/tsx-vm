@@ -719,39 +719,75 @@ func (m *Machine) exec() error {
 				return err
 			}
 		case OpArrayLit:
+			r := Repr(code[f.pc])
 			n := int(u32At(code, f.pc+1))
 			f.pc += 5
-			elems := make([]Value, n)
-			copy(elems, m.stack[m.sp-n:m.sp])
+			var a *Array
+			if r == ReprNumber {
+				a = newNumArray(n)
+				for i := range a.nums {
+					a.nums[i] = asNum(m.stack[m.sp-n+i])
+				}
+			} else {
+				a = &Array{Elems: make([]Value, n)}
+				copy(a.Elems, m.stack[m.sp-n:m.sp])
+			}
 			m.sp -= n
-			if err := m.pushAlloc(Ref(&Array{Elems: elems})); err != nil {
+			if err := m.pushAlloc(Ref(a)); err != nil {
 				return err
 			}
 		case OpArrayGet:
 			idx := m.popNum()
 			a := m.popArr()
-			i, err := checkIndex(idx, len(a.Elems), "an array")
-			if err != nil {
-				return m.trapErr(err)
+			if a.nums != nil {
+				i, err := checkIndex(idx, len(a.nums), "an array")
+				if err != nil {
+					return m.trapErr(err)
+				}
+				m.push(Num(a.nums[i]))
+			} else {
+				i, err := checkIndex(idx, len(a.Elems), "an array")
+				if err != nil {
+					return m.trapErr(err)
+				}
+				m.push(a.Elems[i])
 			}
-			m.push(a.Elems[i])
 		case OpArraySet:
 			v := m.pop()
 			idx := m.popNum()
 			a := m.popArr()
-			i, err := checkIndex(idx, len(a.Elems), "an array")
-			if err != nil {
-				return m.trapErr(err)
+			if a.nums != nil {
+				i, err := checkIndex(idx, len(a.nums), "an array")
+				if err != nil {
+					return m.trapErr(err)
+				}
+				a.nums[i] = asNum(v)
+			} else {
+				i, err := checkIndex(idx, len(a.Elems), "an array")
+				if err != nil {
+					return m.trapErr(err)
+				}
+				a.Elems[i] = v
 			}
-			a.Elems[i] = v
 		case OpArrayLen:
-			m.push(Num(float64(len(m.popArr().Elems))))
+			a := m.popArr()
+			if a.nums != nil {
+				m.push(Num(float64(len(a.nums))))
+			} else {
+				m.push(Num(float64(len(a.Elems))))
+			}
 		case OpArrayPush:
 			v := m.pop()
 			a := m.popArr()
-			a.Elems = append(a.Elems, v)
-			m.heap.track(slotSize)
-			m.push(Num(float64(len(a.Elems))))
+			if a.nums != nil {
+				a.nums = append(a.nums, asNum(v))
+				m.heap.track(8)
+				m.push(Num(float64(len(a.nums))))
+			} else {
+				a.Elems = append(a.Elems, v)
+				m.heap.track(slotSize)
+				m.push(Num(float64(len(a.Elems))))
+			}
 			if err := m.check(); err != nil {
 				return err
 			}
@@ -1146,7 +1182,7 @@ func (m *Machine) callNative(idx, argc int) error {
 	before := -1
 	if argc > 0 {
 		if a, ok := tryArr(args[0]); ok {
-			before = len(a.Elems)
+			before = a.Len()
 		}
 	}
 	n := m.natives[idx]
@@ -1164,8 +1200,9 @@ func (m *Machine) callNative(idx, argc int) error {
 		return t
 	}
 	if before >= 0 {
-		if grown := len(asArr(args[0]).Elems) - before; grown > 0 {
-			m.heap.track(slotSize * grown)
+		a := asArr(args[0])
+		if grown := a.Len() - before; grown > 0 {
+			m.heap.track(a.slotBytes() * grown)
 		}
 	}
 	m.sp -= argc

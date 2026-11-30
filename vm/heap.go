@@ -70,6 +70,9 @@ func (m *Machine) SetMemoryLimit(n int) { m.heap.limit = n }
 func sizeOf(v Value) int {
 	switch kindOf(v) {
 	case KindArray:
+		if a := asArr(v); a.nums != nil {
+			return arrayBase + 8*len(a.nums)
+		}
 		return arrayBase + slotSize*len(asArr(v).Elems)
 	case KindObject:
 		return objectBase + slotSize*len(asObj(v).Fields)
@@ -269,6 +272,7 @@ func (m *Machine) collect() {
 		work = work[:len(work)-1]
 		switch kindOf(v) {
 		case KindArray:
+			// A compact array is a leaf: its Elems is nil, so nothing is visited.
 			for _, e := range asArr(v).Elems {
 				visit(e)
 			}
@@ -331,7 +335,8 @@ func (m *Machine) sweep() {
 func poison(v Value) {
 	switch kindOf(v) {
 	case KindArray:
-		asArr(v).Elems = nil
+		a := asArr(v)
+		a.Elems, a.nums = nil, nil
 	case KindObject:
 		asObj(v).Fields = nil
 	case KindClosure:

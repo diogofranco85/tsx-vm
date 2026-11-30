@@ -138,21 +138,29 @@ function promiseRejected<D>(e: Error): Promise<never> {
 
 // --- combinators; each element is watched by a fiber of its own ---
 
-async function promiseWatchAll<T>(p: Promise<T>, i: number, out: T[], left: number[], result: Promise<T[]>): Promise<void> {
+// The values are read only once every promise is fulfilled: a pending
+// promise has no T to hold a slot with (a number[] cannot store null).
+async function promiseWatchAll<T>(p: Promise<T>, all: Promise<T>[], left: number[], result: Promise<T[]>): Promise<void> {
   settle(p)
   if (promiseFailed(p)) { promiseReject(result, promiseReason(p)); return }
-  out[i] = promiseValue(p)
   left[0] = left[0] - 1
-  if (left[0] === 0) { promiseResolve(result, out) }
+  if (left[0] === 0) {
+    const out: T[] = []
+    for (const q of all) { out.push(promiseValue(q)) }
+    promiseResolve(result, out)
+  }
 }
 
 function promiseAll<T>(ps: Promise<T>[]): Promise<T[]> {
   const result = promiseNew<T[]>()
-  const out: T[] = []
-  const left: number[] = [ps.length]
-  for (const p of ps) { out.push(promiseValue(p)) }
-  if (ps.length === 0) { promiseResolve(result, out) }
-  for (let i = 0; i < ps.length; i++) { promiseWatchAll<T>(ps[i], i, out, left, result) }
+  const all: Promise<T>[] = []
+  for (const p of ps) { all.push(p) }
+  const left: number[] = [all.length]
+  if (all.length === 0) {
+    const none: T[] = []
+    promiseResolve(result, none)
+  }
+  for (const p of all) { promiseWatchAll<T>(p, all, left, result) }
   return result
 }
 

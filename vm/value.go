@@ -266,9 +266,71 @@ func tryBytes(v Value) (*Bytes, bool) {
 // values holding the same *Array alias one another, which EQ_REF observes.
 //
 // The VM heap (heap.go) registers every Array and the collector frees it.
+//
+// A number[] is stored compact, as nums: 8 bytes a slot and no pointers for
+// the Go collector to scan. Exactly one of Elems and nums is non-nil, or both
+// are nil for an empty general array; an empty compact array has nums = []
+// (non-nil), so the form survives popping to zero.
 type Array struct {
 	gcHeader
-	Elems []Value
+	Elems []Value   // general form
+	nums  []float64 // compact form
+}
+
+// newNumArray is a compact array of n zeros.
+func newNumArray(n int) *Array { return &Array{nums: make([]float64, n)} }
+
+func (a *Array) compact() bool { return a.nums != nil }
+
+func (a *Array) Len() int {
+	if a.nums != nil {
+		return len(a.nums)
+	}
+	return len(a.Elems)
+}
+
+func (a *Array) At(i int) Value {
+	if a.nums != nil {
+		return Num(a.nums[i])
+	}
+	return a.Elems[i]
+}
+
+func (a *Array) Set(i int, v Value) {
+	if a.nums != nil {
+		a.nums[i] = asNum(v)
+		return
+	}
+	a.Elems[i] = v
+}
+
+func (a *Array) Append(v Value) {
+	if a.nums != nil {
+		a.nums = append(a.nums, asNum(v))
+		return
+	}
+	a.Elems = append(a.Elems, v)
+}
+
+// Slots is the elements as values: a fresh boxed copy of the compact form,
+// or Elems itself.
+func (a *Array) Slots() []Value {
+	if a.nums == nil {
+		return a.Elems
+	}
+	s := make([]Value, len(a.nums))
+	for i, x := range a.nums {
+		s[i] = Num(x)
+	}
+	return s
+}
+
+// slotBytes is what one element costs in --gc-stats.
+func (a *Array) slotBytes() int {
+	if a.nums != nil {
+		return 8
+	}
+	return slotSize
 }
 
 // Closure is a function value: code plus the captured upvalues, each a
@@ -350,8 +412,9 @@ func joinArray(a *Array, sep string, path []*Array) string {
 		}
 	}
 	path = append(path, a)
-	parts := make([]string, len(a.Elems))
-	for i, e := range a.Elems {
+	parts := make([]string, a.Len())
+	for i := range parts {
+		e := a.At(i)
 		switch kindOf(e) {
 		case KindNull:
 		case KindArray:
@@ -417,13 +480,13 @@ func inspectArray(a *Array, path []Value) string {
 			return "[Circular]"
 		}
 	}
-	if len(a.Elems) == 0 {
+	if a.Len() == 0 {
 		return "[]"
 	}
 	path = append(path, Ref(a))
-	parts := make([]string, len(a.Elems))
-	for i, e := range a.Elems {
-		parts[i] = inspectNested(e, path)
+	parts := make([]string, a.Len())
+	for i := range parts {
+		parts[i] = inspectNested(a.At(i), path)
 	}
 	return "[ " + strings.Join(parts, ", ") + " ]"
 }

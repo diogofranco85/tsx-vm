@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -749,5 +750,40 @@ func TestCallClosureRestoresStackDepth(t *testing.T) {
 	}
 	if sp != 1 {
 		t.Errorf("sp is %d at the final console.log, want 1", sp)
+	}
+}
+
+// TestCompactSurvivesEmpty: a number[] popped to empty keeps the compact
+// form, so a later push still stores an unboxed float64. The array lives in
+// global 0 so the test can inspect it after Run.
+func TestCompactSurvivesEmpty(t *testing.T) {
+	code := asm(pushAll(0), OpArrayLit, byte(ReprNumber), u32b(1), OpStoreGlobal, u32b(0),
+		OpLoadGlobal, u32b(0), OpCallNative, u32b(0), byte(1), OpPop, // pop to empty
+		OpLoadGlobal, u32b(0), pushAll(1), OpArrayPush, OpPop,
+		OpLoadGlobal, u32b(0), OpCallNative, u32b(1), byte(1), OpRet)
+	p := &Program{Entry: 0, Constants: []Constant{num(1), num(7)}, Globals: []string{"xs"},
+		Natives:   []NativeRef{{Name: "Array.pop", ArgCount: 1}, {Name: "console.log", ArgCount: 1}},
+		Functions: []*Function{{Name: "<module>", MaxStack: 8, Code: code}}}
+	image, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = Unmarshal(image); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	m, err := New(p, &out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	m.out.Flush()
+	if got := out.String(); got != "[ 7 ]\n" {
+		t.Errorf("got %q, want %q", got, "[ 7 ]\n")
+	}
+	if a := asArr(m.globals[0]); !a.compact() || a.Elems != nil {
+		t.Error("the array lost its compact form")
 	}
 }

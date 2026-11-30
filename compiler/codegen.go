@@ -971,9 +971,11 @@ func repr(elem Type) byte {
 }
 
 // arrayRepr is repr for array literals, plus ReprNumber for number-only
-// elements, which the VM stores unboxed. Class fields never use it.
+// elements, which the VM stores unboxed. Class fields never use it. `never`
+// has no parts, so every would hold vacuously; a never[] (an inference
+// placeholder, e.g. a generic instantiated at never) stays boxed.
 func arrayRepr(elem Type) byte {
-	if !elem.IsNullable() && elem.every(func(p Type) bool { return widen(p) == TypeNumber }) {
+	if !elem.IsNullable() && len(elem.parts()) > 0 && elem.every(func(p Type) bool { return widen(p) == TypeNumber }) {
 		return byte(vm.ReprNumber)
 	}
 	return repr(elem)

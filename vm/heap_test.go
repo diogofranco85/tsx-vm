@@ -110,3 +110,23 @@ func TestNativeArgsAreRootsDuringCollection(t *testing.T) {
 		t.Errorf("got %q after %d collection(s)", out.s, s.Collections)
 	}
 }
+
+// TestCompactArrayIsALeafAndAccountedAt8Bytes: a number[] holds no
+// references, costs 8 bytes a slot, and is poisoned like any array.
+func TestCompactArrayIsALeafAndAccountedAt8Bytes(t *testing.T) {
+	m, err := New(counterProgram(t), io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newNumArray(4)
+	m.heap.register(Ref(a))
+	m.globals = []Value{Ref(a)}
+	m.collect()
+	if live := m.Stats().Live; live != arrayBase+8*4 {
+		t.Errorf("live %d, want %d", live, arrayBase+8*4)
+	}
+	poison(Ref(a))
+	if a.nums != nil || a.Elems != nil {
+		t.Error("poison must clear both forms")
+	}
+}
