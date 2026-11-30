@@ -515,8 +515,19 @@ Added by the owner after stage 16. It runs after stage 28.
   forms is boxed.
 - `NEW_ARRAY` rejects repr `2` (its elements start as `null`).
 - `--gc-stats` counts 8 bytes per compact slot, so `live`/`peak`/`allocated`
-  of programs with `number[]` are lower than before: `bench/numeric.tsv` peak
-  32 000 032 B -> 16 000 032 B.
+  are lower for programs with `number[]` (`bench/numeric.tsv` peak
+  32 000 032 B -> 16 000 032 B) and 72 B higher for `Promise.all` users (see
+  the next item).
+- Two latent bugs surfaced and were fixed. `arrayRepr` marked `never[]` as
+  number because `every` is vacuously true on a type with no parts; it now
+  requires at least one part. `Promise.all` pushed `promiseValue(p)` of
+  still-pending promises (`null` typed as `T`) into its `T[]`; it now
+  snapshots the input promises and builds the result once all have settled.
+  Same resolution order, values and rejection path; the snapshot array costs
+  72 B more `allocated`/`peak` on `bench/async.tsv`.
+- A tuple of numbers built by `JSON.parse<[number, number]>` is boxed, while
+  a literal `[1, 2]` typed `[number, number]` is compact: a speed-only
+  mismatch, no consumer depends on the form.
 - `JSON.parse<number[]>`, `Bytes.toArray`, `Fs.stat` and host `[]float64`
   results are compact.
 - Strings were measured and left for a later stage: `split` and formatting

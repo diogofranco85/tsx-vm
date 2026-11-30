@@ -310,9 +310,11 @@ slot, is handled.)
 The VM owns a heap (`vm/heap.go`). Arrays, objects, closures, cells and
 bigints are registered in it when allocated; strings are immutable host
 values outside the registry (no identity). A value is 16 bytes; scalars carry
-their payload inline and never allocate. An array whose literal carried repr `2` stores its elements as unboxed float64 (8 bytes each, no pointers); every other array stores 16-byte values. Collection is **stop-the-world mark and sweep**,
-marked with an explicit worklist (never host recursion). Roots: the operand
-stack, every frame's locals and upvalues, the globals, the cache of plain
+their payload inline and never allocate. An array whose literal carried repr
+`2` stores its elements as unboxed float64 (8 bytes each, no pointers); every
+other array stores 16-byte values. Collection is **stop-the-world mark and
+sweep**, marked with an explicit worklist (never host recursion). Roots: the
+operand stack, every frame's locals and upvalues, the globals, the cache of plain
 closures, and, through the Errors they annotate, the traps of caught
 exceptions. A collection can only start right after an instruction pushed its
 result, so no value is ever held only by the host. Unreachable values are
@@ -595,7 +597,12 @@ the VM stores unboxed. `NEW_ARRAY` does not accept `2`, because its elements
 start as `null`. The loader rejects any other byte. Index traps read
 `index 1.5 is not an integer` and
 `index 3 is out of range for an array of length 3`, with the index formatted
-like a `number`. An out-of-range read traps rather than yielding `undefined`,
+like a `number`. Storing a non-number into a compact array (`ARRAY_LIT`,
+`ARRAY_SET`, `ARRAY_PUSH`, or a writing native) traps
+`TypeError: cannot store <typeof> in a number[]`; compiled programs never
+reach it (the checker is invariant on `T[]`), so it only turns a type lie in
+hand-written bytecode or a native into a trap instead of a VM crash. An
+out-of-range read traps rather than yielding `undefined`,
 because `undefined` does not exist. See `spec/types.md` §3.
 
 ### Exceptions (0xD0–0xDF)
