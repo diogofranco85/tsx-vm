@@ -310,7 +310,7 @@ slot, is handled.)
 The VM owns a heap (`vm/heap.go`). Arrays, objects, closures, cells and
 bigints are registered in it when allocated; strings are immutable host
 values outside the registry (no identity). A value is 16 bytes; scalars carry
-their payload inline and never allocate. Collection is **stop-the-world mark and sweep**,
+their payload inline and never allocate. An array whose literal carried repr `2` stores its elements as unboxed float64 (8 bytes each, no pointers); every other array stores 16-byte values. Collection is **stop-the-world mark and sweep**,
 marked with an explicit worklist (never host recursion). Roots: the operand
 stack, every frame's locals and upvalues, the globals, the cache of plain
 closures, and, through the Errors they annotate, the traps of caught

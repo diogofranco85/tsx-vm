@@ -506,3 +506,30 @@ Added by the owner after stage 16. It runs after stage 28.
   time): `fib` 0.93 s -> 0.20 s, `objects` 0.76 s -> 0.35 s against 3b39d8b.
   `strings` (0.12 s -> 0.08 s) and `async` (0.11 s -> 0.07 s) gained less;
   strings still allocate a box.
+
+## Stage 11d: compact number arrays (taken without consultation)
+
+- Only `number[]` gets the compact form (tuples of numbers included);
+  `boolean[]`, `i32[]` and `i64[]` stay boxed.
+- The form is fixed at creation from the `ARRAY_LIT` repr; `concat` of mixed
+  forms is boxed.
+- `NEW_ARRAY` rejects repr `2` (its elements start as `null`).
+- `--gc-stats` counts 8 bytes per compact slot, so `live`/`peak`/`allocated`
+  of programs with `number[]` are lower than before: `bench/numeric.tsv` peak
+  32 000 032 B -> 16 000 032 B.
+- `JSON.parse<number[]>`, `Bytes.toArray`, `Fs.stat` and host `[]float64`
+  results are compact.
+- Strings were measured and left for a later stage: `split` and formatting
+  dominate their cost, not the box.
+- Closing measurement (2026-11-30, `bench/numeric.tsv`, ten interleaved runs
+  of develop 633a648 against 11d, medians): wall 1.27 s -> 0.93 s, rss
+  134 MB -> 54 MB. Median of three `make bench` runs: tsv 0.99 s / 53 MB,
+  node 0.25 s / 137 MB, python 0.84 s / 87 MB, go 0.35 s / 49 MB; `objects`
+  unchanged (A/B medians 0.33 s / 0.30 s). The 0.5 s goal of the plan came
+  from a pure-Go spike without interpreter cost and was dropped: the Go
+  collector no longer shows in the profile, and what remains is the
+  interpreter loop (`exec`, `push`/`pop`, `append` growth), the next stage.
+- `cli/default.pgo` was regenerated with `make pgo` (now including
+  `numeric`) and rejected: in 19 interleaved runs of each binary the new
+  profile left `fib` equal (median 0.25 s / 0.25 s) but made `numeric`
+  slower (0.82 s -> 0.95 s), so the committed profile stays.

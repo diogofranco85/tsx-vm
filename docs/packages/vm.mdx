@@ -71,7 +71,7 @@ então nunca alocam; os demais apontam `p` para o objeto, cujo primeiro campo é
 | `boolean` | inline: 0 ou 1 em `bits` |
 | `string` | `*strBox` imutável, fora do registro da heap (sem identidade) |
 | `bigint` | `*bigBox` com um `*big.Int`, registrado na heap (cada resultado é um valor novo) |
-| `T[]` | `*Array` (`Elems []Value`), uma referência |
+| `T[]` | `*Array` (`Elems []Value`, ou `nums []float64` para `number[]`), uma referência |
 | função | `*Closure` (`Fn` e `Up []Value`, os upvalues) |
 | variável capturada e atribuída | `*Cell`, compartilhada pelo frame e pelas closures |
 | objeto, instância | `*Object` (`Shape` e `Fields []Value`) |
@@ -197,8 +197,22 @@ A máquina é ruidosa: rodando só o `fib` cinco vezes seguidas, a mediana foi 0
 O caminho das strings não melhorou na 11c: cada string ainda aloca uma caixa (veja o
 `ponytail:` em `vm/value.go`).
 
+Na etapa 11d, `number[]` passou a guardar os elementos como `[]float64`, sem caixa. O
+`numeric` (2 000 000 `push` e cinco varreduras de soma) mediu, em execuções intercaladas
+(mediana de dez, develop 633a648 contra 11d), 1,27 s → 0,93 s de parede e 134 MB → 54 MB
+de RSS; o `peak` do `--gc-stats` caiu de 32 000 032 B para 16 000 032 B. Na mediana de
+três `make bench`:
+
+| programa | tsv | node | python | go |
+| --- | --- | --- | --- | --- |
+| numeric | 0,99 s / 53 MB | 0,25 s / 137 MB | 0,84 s / 87 MB | 0,35 s / 49 MB |
+
+A memória caiu pela metade e o coletor do Go deixou de varrer os arrays de números (o
+`[]float64` não tem ponteiros). O tempo que sobra é o próprio laço do interpretador:
+`exec`, `push`/`pop` e o crescimento do `append`, cerca de 20 opcodes por iteração.
+
 Próximos degraus, quando um benchmark pedir:
 
-- arrays de `number` guardados como `[]float64`, usando o byte `repr` de `NEW_ARRAY`;
+- *quickening* e superinstruções no laço do interpretador (o custo que sobra no `numeric`);
 - *quickening* interno do bytecode em closures Go (sem mudar o `.tsvc`);
 - strings sem alocação (ponteiro de dados + tamanho em `bits`).
