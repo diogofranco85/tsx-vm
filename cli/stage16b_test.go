@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,8 @@ func TestRunHTTPExample(t *testing.T) {
 		"server closed",
 	}, "\n") + "\n"
 	out, errOut, code := tsv(t, "run", "--allow-net=127.0.0.1", "examples/http.tsv")
-	if code != 0 || out != want {
+	first, rest, _ := strings.Cut(out, "\n")
+	if code != 0 || !regexp.MustCompile(`^http port \d+$`).MatchString(first) || rest != want {
 		t.Errorf("exit %d\n got %q\nwant %q\nstderr %s", code, out, want, errOut)
 	}
 	if !strings.Contains(errOut, "serve: the handler threw, answering 500: Error: handler failed") {

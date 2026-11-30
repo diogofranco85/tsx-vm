@@ -3,6 +3,7 @@ package main_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -140,8 +141,16 @@ func TestBuildAndDisasmFollowImports(t *testing.T) {
 }
 
 func TestRunModulesExample(t *testing.T) {
-	want := "lib initialized\nsums initialized\nmain starts\nhello modules 42 9 100 6\narea 9\n"
-	if got := runOK(t, "run", "examples/modules/main.tsv"); got != want {
+	want := strings.Join([]string{
+		"lib initialized", "sums initialized", "development",
+		`{"level":30,"time":T,"msg":"main starts"}`,
+		`{"level":30,"time":T,"msg":"hello modules"}`,
+		`{"level":20,"time":T,"msg":"shape"}`,
+		"process Process { argv: [ 'examples/modules/main.tsv' ], env: Env {}, platform: 'linux' }",
+		"buffer Uint8Array(3) [ 1, 2, 3 ]",
+	}, "\n") + "\n"
+	out := runOK(t, "run", "--allow-env=TSV_ENV", "--env-file=examples/modules/.env", "examples/modules/main.tsv")
+	if got := regexp.MustCompile(`"time":\d+`).ReplaceAllString(out, `"time":T`); got != want {
 		t.Errorf("modules example:\n got %q\nwant %q", got, want)
 	}
 }
