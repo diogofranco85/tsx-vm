@@ -120,6 +120,15 @@ metadata** (register in the container, store options). They never replace a
 class or a method, so the checker keeps proving the types. Static metadata,
 such as constructor parameter types, comes from the compiler.
 
+### Stage 18 (continued)
+
+| Topic | Decision |
+|---|---|
+| Declaring a decorator | **an ordinary function whose parameter is a typed context per target**, close to TC39 decorators (TS 5): `function log(ctx: MethodDecorator): void`; one with arguments is a factory, `function table(name: string): (ctx: ClassDecorator) => void`. No new keyword |
+| Reading metadata | **a typed API by key**: a decorator writes `ctx.metadata.set(Key, value)`, where the key is a typed object (`const Route = new MetadataKey<string>("route")`); a reader calls `metadataOf(UserController).get(Route)`, which returns `string \| null`. No bare strings, no `any` |
+| Constructor parameter types | **a compiler type descriptor** (`TypeRef`) per parameter: its name, the class or interface, whether it is nullable, and its generic arguments. Interfaces are included, since nothing is erased. The stage-19 container resolves from it |
+| Execution order | **as TC39**: in a class, member and parameter decorators first, in source order, then the class decorators; several on one target run bottom-up (the closest first). All of it at module initialization, before the module's top-level code |
+
 ## Stage 19: dependency injection
 
 | Topic | Decision |
