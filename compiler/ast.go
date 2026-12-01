@@ -1285,6 +1285,9 @@ type ClassStmt struct {
 	// Runs are the class's decorators in the order they run (stage 18),
 	// filled by the checker.
 	Runs []*DecoratorRun
+	// Register are the calls that make an injectable class resolvable
+	// (stage 19), checked and run where the class is declared.
+	Register []Expr
 }
 
 // DecoratorRun is one decorator application: the decorator's expression, the
@@ -1313,6 +1316,16 @@ type ClassRef struct {
 	Handle int  // function table index of the module's handle lookup
 	Type   Type // ClassHandle
 }
+
+// TypeIdx is the type table index of a class or interface, as a number. The
+// compiler writes it where the container needs to name a type (stage 19).
+type TypeIdx struct {
+	Pos Pos
+	T   Type
+}
+
+func (r *TypeIdx) Position() Pos { return r.Pos }
+func (*TypeIdx) exprNode()       {}
 
 func (r *ClassRef) Position() Pos { return r.Pos }
 func (*ClassRef) exprNode()       {}

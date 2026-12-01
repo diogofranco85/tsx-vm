@@ -755,6 +755,9 @@ func (g *gen) value(e Expr) error {
 	case *ArrayLit:
 		return g.arrayLit(x)
 
+	case *TypeIdx:
+		return g.pushNumber(float64(g.typeIndex(x.T)))
+
 	case *ClassRef:
 		idx, err := g.constNumber(float64(g.typeIndex(x.Class.typ)))
 		if err != nil {

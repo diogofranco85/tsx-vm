@@ -40,7 +40,7 @@ func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
 		{"import in a block", map[string]string{"m.tsv": "if (true) {\n  import { a } from \"./l.tsv\"\n}\n"},
 			"m.tsv:2:3: 'import' is only allowed at the top level of a file"},
 		{"remote path", map[string]string{"m.tsv": "import { a } from \"https://x.dev/a.tsv\"\n"},
-			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http)"},
+			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http, decorators, di)"},
 		{"type used as a value", map[string]string{"m.tsv": "import { T } from \"./l.tsv\"\nconst x = T\n", "l.tsv": "export interface T { a: number }\n"},
 			"m.tsv:2:11: undefined variable \"T\""},
 		// Two `export *` providing the same name are ambiguous, as in ES/TS.
@@ -136,5 +136,22 @@ func TestSameNamedPrivateTypesDoNotCollide(t *testing.T) {
 		if err := link(t, files, "m.tsv"); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A closure that assigns a name in one module must not cancel the narrowing
+// of an unrelated variable of the same name in another.
+func TestClosureAssignmentsDoNotLeakAcrossModules(t *testing.T) {
+	files := map[string]string{
+		"m.tsv":   "import { h } from \"./lib.tsv\"\nlet d = -1\nconst f = (): void => { d = 2 }\nh(() => { console.log(d) })\n",
+		"lib.tsv": "export function h(d: (() => void) | null): void {\n  if (d !== null) { const k = (): void => { d() }; k() }\n}\n",
+	}
+	if err := link(t, files, "m.tsv"); err != nil {
+		t.Fatal(err)
+	}
+	// Inside one module the closure still cancels the narrowing.
+	own := map[string]string{"m.tsv": "let d: number | null = 1\nconst f = (): void => { d = null }\nif (d !== null) { f(); console.log(d + 1) }\n"}
+	if err := link(t, own, "m.tsv"); err == nil || !strings.Contains(err.Error(), "possibly null") {
+		t.Fatalf("want 'possibly null', got %v", err)
 	}
 }

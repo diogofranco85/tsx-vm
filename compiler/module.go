@@ -81,7 +81,7 @@ type exportEntry struct {
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
 	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
-	"net": "net", "http": "http", "decorators": "decorators",
+	"net": "net", "http": "http", "decorators": "decorators", "di": "di",
 }
 
 // stdModuleKey is the key of an embedded standard-library module.
@@ -274,7 +274,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 	if remoteLike(spec) {
 		return l.viaRemote(from, spec, errAt)
 	}
-	return nil, errAt("cannot import %q: it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http)", spec)
+	return nil, errAt("cannot import %q: it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http, decorators, di)", spec)
 }
 
 // entryFile is the file a path names: itself when it ends in ".tsv", else

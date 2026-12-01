@@ -214,8 +214,9 @@ func (c *checker) classArg(call *Call, fn *FuncDecl) error {
 
 // classMeta is what the checker hands codegen for the metadata table.
 type classMeta struct {
-	ctor []ctorType
-	runs []*DecoratorRun
+	ctor     []ctorType
+	runs     []*DecoratorRun
+	provider *diProvider
 }
 
 type ctorType struct {

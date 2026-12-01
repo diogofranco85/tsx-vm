@@ -37,6 +37,10 @@ type Fiber struct {
 	awaiting *Promise
 	// mode is the AWAIT mode it is blocked in.
 	mode byte
+	// ctx is the fiber-local context (stage 19): one value the standard
+	// module "di" keeps its request scope in. A fiber created while another
+	// runs starts with the creator's value, so a scope reaches child fibers.
+	ctx Value
 }
 
 // errSuspend leaves exec when the running fiber stopped at a suspension
@@ -56,6 +60,9 @@ const (
 func (m *Machine) newFiber() *Fiber {
 	m.nextFiber++
 	f := &Fiber{id: m.nextFiber}
+	if m.cur != nil {
+		f.ctx = m.cur.ctx
+	}
 	m.fibers = append(m.fibers, f)
 	return f
 }
@@ -217,6 +224,7 @@ type timer struct {
 	due      float64
 	seq      int
 	cb       *Closure
+	ctx      Value   // the fiber context of whoever armed the timer
 	interval float64 // > 0 for setInterval
 	index    int
 }
@@ -255,6 +263,9 @@ func (m *Machine) addTimer(cb *Closure, ms float64, repeat bool) int {
 	}
 	m.nextTimer++
 	t := &timer{id: m.nextTimer, due: m.clock.Now() + ms, seq: m.nextTimer, cb: cb}
+	if m.cur != nil {
+		t.ctx = m.cur.ctx
+	}
 	if repeat {
 		t.interval = ms
 	}
@@ -282,7 +293,9 @@ func (m *Machine) fireTimer() error {
 	} else {
 		delete(m.timerIDs, t.id)
 	}
-	return m.run(m.startFiber(t.cb, nil, nil))
+	f := m.startFiber(t.cb, nil, nil)
+	f.ctx = t.ctx
+	return m.run(f)
 }
 
 // --- the event loop ---

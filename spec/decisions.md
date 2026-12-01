@@ -630,3 +630,69 @@ Added by the owner after stage 16. It runs after stage 28.
 - ponytail: a context, a handle or a key can be constructed by user code
   (`new ClassDecorator(...)`), which only lets it read or write metadata of
   its own key: TSX-VM has no module-private constructors yet.
+
+### Stage 19: dependency injection
+
+- Interface tokens. A bare class or interface name, written where a call of
+  the container or `@inject`/`@injectAll` takes a token, is rewritten by the
+  checker into a `Token<T>` made from the type table index (`ifaceToken`,
+  `classToken`). No `InterfaceHandle` class exists: the index is the whole
+  token. `TypeRef.classRef` stays null for an interface; the interface's index
+  is only in the bytecode and the providers table. Reason: smallest thing that
+  gives `resolve(Logger)` its `Logger` type.
+- Providers table: it extends the stage-18 metadata (`ClassMeta.Provider`)
+  instead of being a new section, and the version is 7. The registration of
+  each class is plain code the compiler writes where the class is declared
+  (`diRegisterClass`, `diProvide`), so the table drives validation, the
+  disassembler and the container's lifecycle, scope, name, tags and
+  dependency keys.
+- Fiber context: a minimal VM hook, one value per fiber (`Fiber.getContext`,
+  `Fiber.setContext`), inherited by fibers and timers created from it.
+  Documented in spec/concurrency.md section 11.
+- Contextual binding through the API is `container.when(Consumer).needs(Token)
+  .give(provider)`. Decorator form: `@inject(Class)`.
+- Scope API: `container.scope("name", async () => ...)` (and `scopeOf` for a
+  result). `@scoped("name")` takes the scope name; there is no implicit
+  request scope. `Scope` is exported for manual control.
+- Async providers: `useAsync`, resolved by `resolveAsync`, never by `resolve`
+  (a clear error asks for it). `onInit()` and `onDestroy()` are looked up by
+  name on injectable classes at compile time (`void` or `Promise<void>`).
+  `container.start()` builds eager singletons. `dispose()` runs `onDestroy`
+  newest first and reports every failure together.
+- `@injectable` options must be literals so the compiler can validate; a
+  non-literal is a compile error. `lazy: false` is `eager: true`. `@autoInjectable`
+  is not provided (a decorator cannot rewrite a constructor). A parameter typed
+  `T | null` is optional.
+- Class-to-interface bindings: an implementation is found through
+  `implements` or the `implements` option. A type the program registers with
+  `container.register(Type, ...)` is excluded from the static check (the
+  runtime error has the same chain format).
+- `inject` and `injectAll` take any `TokenKey` (the base class of `Token<T>`)
+  or a string, not a `Token<T>`, because a decorator factory cannot infer a
+  type argument from its token. The compile-time check compares the types.
+- Natives added: `Fiber.getContext`, `Fiber.setContext`, `Meta.providerNums`,
+  `Meta.providerStrs`, `Meta.typeName`.
+- ponytail: a transient provider with an async factory or `onInit` cannot be
+  a constructor dependency (only a cached one can); resolve it with
+  `resolveAsync`. Slots are searched linearly and an entry is stored per
+  token key.
+
+- Stage 19 review fixes:
+  - The names a closure assigns (`assignedNames`, `closureAssigned`) are kept
+    per module, never by bare name across modules (the standard library shares
+    one set, ponytail: split it if a library module loses narrowing to
+    another's names). Narrowing inside a module is unchanged.
+  - Provider registrations of a module's top-level injectable classes are
+    hoisted to the start of its code; decorators still run in place.
+  - A singleton belongs to the container that registered it (create, track,
+    dispose, dependencies); `Entry.warm` keeps the build in flight.
+  - `register(Interface, ...)` wins over `implements` bindings (they are
+    marked `derived`); a class token given where a supertype is expected reads
+    the class's entry (`classTokenAs`) in `resolve`, `resolveAsync` and
+    `resolveAll`; a provider under a class token must give that class.
+  - A singleton depending on a scoped class is a compile error. Scopes chain;
+    a transient made inside a scope is destroyed with it.
+  - An object-literal argument is checked after the others in generic
+    inference so the expected type flows in; a type written in a callee's
+    module is resolved in that module (`call((r) => ...)` needs no import).
+  - `Meta.isInterface` was unused and was removed.

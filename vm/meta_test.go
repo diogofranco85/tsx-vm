@@ -15,7 +15,7 @@ func metaProgram(mut func(*Program)) *Program {
 		Classes: []ClassMeta{{
 			Type: 1,
 			Ctor: []CtorParam{
-				{Name: "n", Type: TypeRefInfo{Name: "Named", Kind: RefInterface}},
+				{Name: "n", Type: TypeRefInfo{Name: "Named", Kind: RefInterface, Class: 2}},
 				{Name: "xs", Type: TypeRefInfo{Name: "Array", Kind: RefArray, Nullable: true,
 					Args: []TypeRefInfo{{Name: "Animal", Kind: RefClass, Class: 1}}}},
 			},
@@ -74,7 +74,8 @@ func TestLoaderValidatesTheMetadataTable(t *testing.T) {
 		{"past the type table", func(p *Program) { p.Classes[0].Type = 9 }, "names type 9, which is not a class"},
 		{"repeated class", func(p *Program) { p.Classes = append(p.Classes, p.Classes[0]) }, "repeats type 1"},
 		{"unknown descriptor kind", func(p *Program) { p.Classes[0].Ctor[0].Type.Kind = 20 }, "unknown type descriptor kind 20"},
-		{"class on a non-class kind", func(p *Program) { p.Classes[0].Ctor[0].Type.Class = 1 }, "is not a class descriptor"},
+		{"class on a non-class kind", func(p *Program) { p.Classes[0].Ctor[1].Type.Class = 1 }, "is not a class or interface descriptor"},
+		{"interface descriptor names a class", func(p *Program) { p.Classes[0].Ctor[0].Type.Class = 1 }, "names type 1, which is not an interface"},
 		{"descriptor class is an interface", func(p *Program) {
 			p.Classes[0].Ctor[1].Type.Args[0].Class = 2
 		}, "names type 2, which is not a class"},
@@ -105,5 +106,78 @@ func TestMetadataTableRefusesATruncatedImage(t *testing.T) {
 	image, _ := metaProgram(nil).Marshal()
 	if _, err := Unmarshal(image[:len(image)-3]); err == nil {
 		t.Error("a truncated metadata table was accepted")
+	}
+}
+
+func providerProgram(mut func(*Program)) *Program {
+	return metaProgram(func(p *Program) {
+		p.Types = append(p.Types, TypeInfo{Kind: TypeClass, Name: "Repo"})
+		p.Classes[0].Provider = &ProviderInfo{Lifecycle: LifeScoped, Scope: "request", Name: "svc", Tags: []string{"a", "b"},
+			Provides: []uint32{2},
+			Deps:     []Dep{{Kind: DepInterface, Type: 2}, {Kind: DepName, Name: "PORT", Optional: true}}}
+		if mut != nil {
+			mut(p)
+		}
+	})
+}
+
+func TestProvidersTableRoundTripsAndDisassembles(t *testing.T) {
+	image, err := providerProgram(nil).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Unmarshal(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := p.Marshal()
+	if string(image) != string(again) {
+		t.Error("marshal is not stable across a round trip")
+	}
+	got := p.Disassemble()
+	for _, want := range []string{
+		`provider scoped(request) name="svc" tags=a,b`,
+		"provides Named",
+		"dep[0] interface Named",
+		"dep[1] name PORT optional",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("disassembly is missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestProvidersTableRefusesBadEntries(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*Program)
+		want string
+	}{
+		{"unknown lifecycle", func(p *Program) { p.Classes[0].Provider.Lifecycle = 9 }, "unknown lifecycle 9"},
+		{"scope on a singleton", func(p *Program) { p.Classes[0].Provider.Lifecycle = LifeSingleton }, "only a scoped provider has a scope"},
+		{"eager scoped", func(p *Program) { p.Classes[0].Provider.Eager = true }, "a scoped provider cannot be eager"},
+		{"provides a class", func(p *Program) { p.Classes[0].Provider.Provides = []uint32{3} }, "which is not an interface"},
+		{"missing dependency", func(p *Program) { p.Classes[0].Provider.Deps = p.Classes[0].Provider.Deps[:1] }, "1 dependencies for 2 constructor parameters"},
+		{"unknown dependency kind", func(p *Program) { p.Classes[0].Provider.Deps[0].Kind = 7 }, "unknown kind 7"},
+		{"class dependency on an interface", func(p *Program) { p.Classes[0].Provider.Deps[0].Kind = DepClass }, "not of the kind it asks for"},
+		{"named dependency without a name", func(p *Program) { p.Classes[0].Provider.Deps[1].Name = "" }, "by name must have a name"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			image, err := providerProgram(tc.mut).Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = Unmarshal(image); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Unmarshal error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestProvidersTableRefusesATruncatedImage(t *testing.T) {
+	image, _ := providerProgram(nil).Marshal()
+	if _, err := Unmarshal(image[:len(image)-2]); err == nil {
+		t.Error("a truncated providers table was accepted")
 	}
 }

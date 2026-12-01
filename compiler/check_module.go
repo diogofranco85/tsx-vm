@@ -292,6 +292,9 @@ func checkModules(mods []*Module) (*Info, error) {
 		}
 		module.Body.Stmts = append(module.Body.Stmts, m.File.Stmts...)
 	}
+	if err := c.diValidate(); err != nil {
+		return nil, err
+	}
 	c.info.LocalCount[module] = c.modFn.maxSlot
 	c.info.LocalNames[module] = c.modFn.localNames
 	c.info.Captures[module] = c.modFn.captures
@@ -443,6 +446,7 @@ func (c *checker) checkModule(m *Module) error {
 	if err := c.checkStmts(f.Stmts); err != nil {
 		return err
 	}
+	f.Stmts = append(hoistProviders(f.Stmts), f.Stmts...)
 	// What the module code proved about a global does not hold inside a
 	// function, which may run at any point of the module's execution.
 	c.globals.narrowed = map[*symbol]Type{}
@@ -604,4 +608,21 @@ func (c *checker) unbindOwn(f *File) {
 		delete(e.gifaces, n)
 		delete(e.globals.names, n)
 	}
+}
+
+// hoistProviders moves the provider registrations of the module's top-level
+// injectable classes (stage 19) to the start of its code, as function
+// declarations are hoisted: a class used before its declaration is still
+// resolvable. Decorators keep running where the class is declared.
+func hoistProviders(stmts []Stmt) []Stmt {
+	var out []Stmt
+	for _, s := range stmts {
+		if cs, ok := s.(*ClassStmt); ok {
+			for _, e := range cs.Register {
+				out = append(out, &ExprStmt{Pos: e.Position(), Expr: e})
+			}
+			cs.Register = nil
+		}
+	}
+	return out
 }

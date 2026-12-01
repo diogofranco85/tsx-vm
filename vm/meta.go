@@ -77,3 +77,75 @@ func init() {
 		},
 	}, true)
 }
+
+// providerOf finds the providers-table entry of a class, nil when the class
+// is not injectable.
+func providerOf(m *Machine, id uint32) *ProviderInfo {
+	if meta := m.prog.classMeta(id); meta != nil {
+		return meta.Provider
+	}
+	return nil
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// Meta.providerNums answers [] for a class that is not injectable,
+		// else [lifecycle, eager, tags, provides, deps, then each interface
+		// provided, then kind, type and optional of each dependency].
+		"Meta.providerNums": func(m *Machine, a []Value) (Value, error) {
+			id, err := metaClass(m, a[0])
+			if err != nil {
+				return Null, err
+			}
+			p := providerOf(m, id)
+			if p == nil {
+				return Ref(&Array{nums: []float64{}}), nil
+			}
+			eager := 0.0
+			if p.Eager {
+				eager = 1
+			}
+			out := []float64{float64(p.Lifecycle), eager, float64(len(p.Tags)), float64(len(p.Provides)), float64(len(p.Deps))}
+			for _, t := range p.Provides {
+				out = append(out, float64(t))
+			}
+			for _, d := range p.Deps {
+				optional := 0.0
+				if d.Optional {
+					optional = 1
+				}
+				out = append(out, float64(d.Kind), float64(d.Type), optional)
+			}
+			return Ref(&Array{nums: out}), nil
+		},
+		// Meta.providerStrs answers the scope, the name, the tags and then
+		// the token name of each dependency (empty unless by name).
+		"Meta.providerStrs": func(m *Machine, a []Value) (Value, error) {
+			id, err := metaClass(m, a[0])
+			if err != nil {
+				return Null, err
+			}
+			p := providerOf(m, id)
+			if p == nil {
+				return Ref(&Array{Elems: []Value{}}), nil
+			}
+			out := []Value{Str(p.Scope), Str(p.Name)}
+			for _, t := range p.Tags {
+				out = append(out, Str(t))
+			}
+			for _, d := range p.Deps {
+				out = append(out, Str(d.Name))
+			}
+			return Ref(&Array{Elems: out}), nil
+		},
+		// Meta.typeName answers the name of any type table entry (a class or
+		// an interface), for the chain of a dependency error.
+		"Meta.typeName": func(m *Machine, a []Value) (Value, error) {
+			n := asNum(a[0])
+			if n < 1 || n >= float64(len(m.prog.Types)) || n != float64(uint32(n)) {
+				return Null, plainError(KindRangeError, "%s is not a type", FormatNumber(n))
+			}
+			return Str(m.prog.Types[uint32(n)].Name), nil
+		},
+	}, true)
+}

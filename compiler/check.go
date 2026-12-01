@@ -32,6 +32,8 @@ type symbol struct {
 	hoisted *FuncDecl
 	// imported marks the local name of a binding another module exports.
 	imported bool
+	// mod is the module that declares it.
+	mod *Module
 }
 
 // isCell reports a variable stored in a heap cell shared by its frame and
@@ -213,6 +215,8 @@ type checker struct {
 	file string
 	info *Info
 	generics
+	// di is what the dependency-injection pass collects (check_di.go).
+	di diState
 
 	funcs   map[string]*FuncDecl
 	aliases map[string]*AliasDecl
@@ -220,10 +224,11 @@ type checker struct {
 	resolving map[string]bool
 	// globals is the module scope; every function body sees it.
 	globals *scope
-	// assignedNames are the names assigned anywhere in the file, and
-	// closureAssigned those assigned inside a nested function or literal.
-	// Both are by name, so shadowing makes them conservative, never wrong.
-	assignedNames, closureAssigned map[string]bool
+	// assignedNames are the names assigned anywhere in a module, and
+	// closureAssigned those assigned inside one of its nested functions or
+	// literals. Both are per module and by name: shadowing makes them
+	// conservative, never wrong, and another module's names never leak in.
+	assignedNames, closureAssigned map[*Module]map[string]bool
 
 	fn    *fnState
 	scope *scope
@@ -272,12 +277,13 @@ func (c *checker) register(fn *FuncDecl, sig Signature) int {
 }
 
 // collectAssignments fills assignedNames, closureAssigned and userMethods,
-// over every module at once: by name, so a name shared by two modules only
-// makes the answer more conservative, never wrong.
+// per module (names assigned) and over every module at once (userMethods).
 func (c *checker) collectAssignments(mods []*Module) {
 	c.userMethods = map[string]bool{}
-	var nodes []Node
+	c.assignedNames = map[*Module]map[string]bool{}
+	c.closureAssigned = map[*Module]map[string]bool{}
 	for _, m := range mods {
+		var nodes []Node
 		f := m.File
 		nodes = append(nodes, &Block{Stmts: f.Stmts})
 		for _, fn := range f.Funcs {
@@ -309,17 +315,38 @@ func (c *checker) collectAssignments(mods []*Module) {
 				}
 			}
 		}
+		k := c.assignKey(m)
+		names, _ := c.effectsOf(nodes...)
+		c.assignedNames[k] = mergeSet(c.assignedNames[k], names)
+		var inner []Node
+		walkFuncs(func(fn *FuncDecl) {
+			inner = append(inner, &FuncLit{Fn: fn})
+		}, nodes...)
+		closure, _ := c.effectsOf(inner...)
+		c.closureAssigned[k] = mergeSet(c.closureAssigned[k], closure)
 	}
-	c.assignedNames, _ = c.effectsOf(nodes...)
-	c.closureAssigned = map[string]bool{}
-	var inner []Node
-	walkFuncs(func(fn *FuncDecl) {
-		inner = append(inner, &FuncLit{Fn: fn})
-	}, nodes...)
-	names, _ := c.effectsOf(inner...)
-	for n := range names {
-		c.closureAssigned[n] = true
+}
+
+// assignKey is the module the assignment sets of m are kept under. The
+// standard library shares one: its generic functions are checked in the
+// prelude's environment, whatever module declared them.
+// ponytail: std modules share names among themselves (conservative only);
+// split them when a library module's narrowing is lost to another's names.
+func (c *checker) assignKey(m *Module) *Module {
+	if m.Std {
+		return c.stdEnv.mod
 	}
+	return m
+}
+
+func mergeSet(dst, src map[string]bool) map[string]bool {
+	if dst == nil {
+		return src
+	}
+	for n := range src {
+		dst[n] = true
+	}
+	return dst
 }
 
 func (c *checker) errAt(p Pos, format string, args ...any) *Error {
@@ -560,7 +587,7 @@ func fnLabel(fn *FuncDecl) string {
 // module become globals; everything else gets a local slot.
 func (c *checker) declare(node Node, name string, t Type, isConst bool) *symbol {
 	sym := &symbol{Name: name, Type: t, IsConst: isConst, owner: c.fn, scope: c.scope, initialized: true,
-		assigned: c.assignedNames[name]}
+		assigned: c.assignedNames[c.assignKey(c.env.mod)][name], mod: c.assignKey(c.env.mod)}
 	if c.scope == c.globals {
 		sym.Global = true
 		sym.Slot = len(c.info.Globals)
@@ -666,7 +693,7 @@ func (c *checker) invalidateCalls() {
 }
 
 func (c *checker) callMayAssign(sym *symbol) bool {
-	return (sym.Global && !sym.IsConst) || c.closureAssigned[sym.Name]
+	return (sym.Global && !sym.IsConst) || c.closureAssigned[sym.mod][sym.Name]
 }
 
 // survivors removes from refs what an AST region may break.
@@ -1235,6 +1262,14 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		}
 		return c.info.Types[e], nil
 	}
+	if tr, isTok := e.(*TokenRef); isTok {
+		t, err := c.tokenRef(tr, want)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Types[e] = t
+		return t, nil
+	}
 	if cond, isCond := e.(*Cond); isCond && want != TypeInvalid {
 		t, err := c.conditional(cond, want)
 		if err != nil {
@@ -1359,6 +1394,10 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.asExpr(x)
 	case *ClassRef:
 		return x.Type, nil
+	case *TypeIdx:
+		return TypeNumber, nil
+	case *TokenRef:
+		return c.tokenRef(x, TypeInvalid)
 	case *AwaitExpr:
 		return c.await(x)
 	default:
@@ -1900,6 +1939,7 @@ func (c *checker) call(call *Call) (Type, error) {
 	if sx, isSuper := call.Callee.(*SuperExpr); isSuper {
 		return c.superCall(call, sx)
 	}
+	c.tokenArgs(call)
 	if m, isMember := call.Callee.(*Member); isMember {
 		if name, ok := c.qualified(m); ok {
 			// `ns.f(x)` is a call of the function the import bound as "ns.f".

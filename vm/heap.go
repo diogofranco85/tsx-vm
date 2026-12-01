@@ -225,6 +225,7 @@ func (m *Machine) collect() {
 	// survive to be reported.
 	scan(m.stack[:m.sp], m.calls)
 	for _, fb := range m.fibers {
+		visit(fb.ctx)
 		if fb == m.cur {
 			continue
 		}
@@ -251,6 +252,7 @@ func (m *Machine) collect() {
 	}
 	for _, t := range m.timers {
 		visit(Ref(t.cb))
+		visit(t.ctx)
 	}
 	for _, hs := range m.handlers {
 		for _, c := range hs {

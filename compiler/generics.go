@@ -746,6 +746,9 @@ func (in *inferer) unresolved(n *TypeNode) string {
 }
 
 func (in *inferer) resolve(n *TypeNode) (Type, error) {
+	// The type was written in the callee's module, which may name what the
+	// caller's module never imported (a Resolver, for `call((r) => ...)`).
+	defer in.c.inDecl(n.Pos)()
 	defer in.c.withEnv(in.env(), nil)()
 	return in.c.resolve(n)
 }
@@ -905,16 +908,24 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 	}
 	types = make([]Type, len(args))
 	mentions := &inferer{params: params}
-	for i, a := range args {
-		if contextSensitive(a) || mentions.unresolved(nodes[i]) == "" {
-			continue
+	// An object literal waits for the other arguments, so what they bound
+	// flows into it as its expected type (`override(Logger, { useValue: x })`).
+	for pass := 0; pass < 2; pass++ {
+		for i, a := range args {
+			_, obj := a.(*ObjectLit)
+			if contextSensitive(a) || mentions.unresolved(nodes[i]) == "" || obj != (pass == 1) {
+				continue
+			}
+			if pass == 1 && in.unresolved(nodes[i]) == "" {
+				continue
+			}
+			t, err := c.expr(a)
+			if err != nil {
+				return nil, nil, err
+			}
+			types[i] = t
+			in.unify(nodes[i], t)
 		}
-		t, err := c.expr(a)
-		if err != nil {
-			return nil, nil, err
-		}
-		types[i] = t
-		in.unify(nodes[i], t)
 	}
 	for i, a := range args {
 		if !contextSensitive(a) {

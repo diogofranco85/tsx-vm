@@ -146,7 +146,7 @@ type Program struct {
 	Types     []TypeInfo
 	Functions []*Function
 	Natives   []NativeRef
-	// Classes is the metadata table (version 6): one entry per class with its
+	// Classes is the metadata table (version 6, extended in 7): one entry per class with its
 	// constructor parameter types and decorator sites.
 	Classes []ClassMeta
 	// metaIdx finds a ClassMeta by type index; built on first use.
@@ -179,8 +179,9 @@ type TypeRefInfo struct {
 	Kind     TypeRefKind
 	Nullable bool
 	Args     []TypeRefInfo
-	// Class is the type table index of the class, or 0 (an interface, a
-	// primitive, `Promise`...).
+	// Class is the type table index of the class or of the named interface
+	// the descriptor stands for (version 7), or 0 (a primitive, `Promise`,
+	// an anonymous object type...).
 	Class uint32
 }
 
@@ -216,11 +217,58 @@ type DecoratorSite struct {
 	Col    uint32
 }
 
-// ClassMeta is the static metadata of one class.
+// Lifecycles of a provider, in the order of the language's Lifecycle type.
+const (
+	LifeTransient byte = iota
+	LifeSingleton
+	LifeScoped
+	lifecycles
+)
+
+// DepKind says how a constructor parameter of a provider is resolved.
+type DepKind byte
+
+// Kinds of dependency (version 7): by class, by interface, by name (a string
+// token) or every implementation of an interface.
+const (
+	DepClass DepKind = iota
+	DepInterface
+	DepName
+	DepAll
+	depKinds
+)
+
+// Dep is one constructor parameter of a provider as the compiler validated
+// it: Type is the type table index of the class or interface it asks for (0
+// for a name) and Name the token name of a string token. Optional marks a
+// parameter typed `T | null`, which is null when nothing provides it.
+type Dep struct {
+	Kind     DepKind
+	Type     uint32
+	Name     string
+	Optional bool
+}
+
+// ProviderInfo is the dependency-injection entry of an injectable class
+// (version 7): its lifecycle, options as written, the interfaces it provides
+// and the dependencies of its constructor, one per parameter.
+type ProviderInfo struct {
+	Lifecycle byte
+	Scope     string
+	Name      string
+	Tags      []string
+	Eager     bool
+	Provides  []uint32
+	Deps      []Dep
+}
+
+// ClassMeta is the static metadata of one class. Provider is set only for a
+// class marked @injectable, @singleton or @scoped.
 type ClassMeta struct {
-	Type  uint32
-	Ctor  []CtorParam
-	Sites []DecoratorSite
+	Type     uint32
+	Ctor     []CtorParam
+	Sites    []DecoratorSite
+	Provider *ProviderInfo
 }
 
 // classMeta finds the metadata of the class at type index t.
@@ -380,9 +428,35 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.u32(s.Line)
 			w.u32(s.Col)
 		}
+		w.bool(c.Provider != nil)
+		if c.Provider != nil {
+			w.provider(c.Provider)
+		}
 	}
 
 	return w.b, nil
+}
+
+func (w *writer) provider(p *ProviderInfo) {
+	w.u8(p.Lifecycle)
+	w.str(p.Scope)
+	w.str(p.Name)
+	w.u32(uint32(len(p.Tags)))
+	for _, t := range p.Tags {
+		w.str(t)
+	}
+	w.bool(p.Eager)
+	w.u32(uint32(len(p.Provides)))
+	for _, t := range p.Provides {
+		w.u32(t)
+	}
+	w.u32(uint32(len(p.Deps)))
+	for _, d := range p.Deps {
+		w.u8(byte(d.Kind))
+		w.u32(d.Type)
+		w.str(d.Name)
+		w.bool(d.Optional)
+	}
 }
 
 func (w *writer) typeRef(t TypeRefInfo) {
@@ -920,7 +994,76 @@ func readClassMeta(r *reader) (ClassMeta, error) {
 		}
 		c.Sites = append(c.Sites, s)
 	}
+	hasProvider, err := r.bool()
+	if err != nil {
+		return c, err
+	}
+	if hasProvider {
+		if c.Provider, err = readProvider(r); err != nil {
+			return c, err
+		}
+	}
 	return c, nil
+}
+
+func readProvider(r *reader) (*ProviderInfo, error) {
+	p := &ProviderInfo{}
+	var err error
+	if p.Lifecycle, err = r.u8(); err != nil {
+		return nil, err
+	}
+	if p.Scope, err = r.str(); err != nil {
+		return nil, err
+	}
+	if p.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	n, err := r.count(4)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i < n; i++ {
+		t, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		p.Tags = append(p.Tags, t)
+	}
+	if p.Eager, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if n, err = r.count(4); err != nil {
+		return nil, err
+	}
+	for i := 0; i < n; i++ {
+		t, err := r.u32()
+		if err != nil {
+			return nil, err
+		}
+		p.Provides = append(p.Provides, t)
+	}
+	if n, err = r.count(10); err != nil {
+		return nil, err
+	}
+	for i := 0; i < n; i++ {
+		var d Dep
+		kind, err := r.u8()
+		if err != nil {
+			return nil, err
+		}
+		d.Kind = DepKind(kind)
+		if d.Type, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if d.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if d.Optional, err = r.bool(); err != nil {
+			return nil, err
+		}
+		p.Deps = append(p.Deps, d)
+	}
+	return p, nil
 }
 
 func readTypeRef(r *reader, depth int) (TypeRefInfo, error) {

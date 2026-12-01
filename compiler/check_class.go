@@ -784,6 +784,9 @@ func (c *checker) classStmt(s *ClassStmt) error {
 	if err := c.decorate(s, k); err != nil {
 		return err
 	}
+	if err := c.diClassStmt(s, k); err != nil {
+		return err
+	}
 	c.class = k
 	defer func() { c.class = nil }()
 	for _, st := range k.statics {

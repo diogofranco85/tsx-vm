@@ -406,7 +406,7 @@ func (t TypeRefInfo) String() string {
 }
 
 // disassembleClasses lists each class's constructor parameter types and
-// decorator sites (the metadata table of version 6).
+// decorator sites (the metadata table of version 6 and 7).
 func (p *Program) disassembleClasses(sb *strings.Builder) {
 	if len(p.Classes) == 0 {
 		return
@@ -435,5 +435,49 @@ func (p *Program) disassembleClasses(sb *strings.Builder) {
 			}
 			fmt.Fprintf(sb, "  (%s:%d:%d)\n", p.Files[s.File], s.Line, s.Col)
 		}
+		if c.Provider != nil {
+			p.disassembleProvider(sb, c.Provider)
+		}
+	}
+}
+
+var (
+	lifecycleNames = [...]string{"transient", "singleton", "scoped"}
+	depNames       = [...]string{"class", "interface", "name", "all"}
+)
+
+// disassembleProvider prints a providers-table entry (version 7).
+func (p *Program) disassembleProvider(sb *strings.Builder, pi *ProviderInfo) {
+	fmt.Fprintf(sb, "        provider %s", lifecycleNames[pi.Lifecycle])
+	if pi.Scope != "" {
+		fmt.Fprintf(sb, "(%s)", pi.Scope)
+	}
+	if pi.Name != "" {
+		fmt.Fprintf(sb, " name=%q", pi.Name)
+	}
+	if len(pi.Tags) > 0 {
+		fmt.Fprintf(sb, " tags=%s", strings.Join(pi.Tags, ","))
+	}
+	if pi.Eager {
+		sb.WriteString(" eager")
+	}
+	sb.WriteString("\n")
+	if len(pi.Provides) > 0 {
+		names := make([]string, len(pi.Provides))
+		for i, t := range pi.Provides {
+			names[i] = p.Types[t].Name
+		}
+		fmt.Fprintf(sb, "          provides %s\n", strings.Join(names, ", "))
+	}
+	for i, d := range pi.Deps {
+		what := d.Name
+		if d.Type != 0 {
+			what = p.Types[d.Type].Name
+		}
+		opt := ""
+		if d.Optional {
+			opt = " optional"
+		}
+		fmt.Fprintf(sb, "          dep[%d] %s %s%s\n", i, depNames[d.Kind], what, opt)
 	}
 }

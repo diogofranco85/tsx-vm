@@ -190,7 +190,8 @@ function buildRef(names: string[], shape: number[], at: number[]): TypeRef {
   const args: TypeRef[] = []
   for (let k = 0; k < shape[s + 3]; k++) { args.push(buildRef(names, shape, at)) }
   const cls = shape[s + 2]
-  return new TypeRef(names[i], KINDS[shape[s]], shape[s + 1] === 1, args, cls === 0 ? null : handleOf(cls))
+  const kind = KINDS[shape[s]]
+  return new TypeRef(names[i], kind, shape[s + 1] === 1, args, cls === 0 || kind !== "class" ? null : handleOf(cls))
 }
 
 // ClassMetadata is what metadataOf(C) returns.

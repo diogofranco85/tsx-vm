@@ -1,0 +1,66 @@
+// Dependency injection (stage 19): services built from their constructor
+// types. The container is the standard module "di"; the compiler proves the
+// graph (a missing, ambiguous or circular dependency is a compile error).
+import { injectable, singleton, scoped, inject, container } from "di"
+
+interface Logger { log(line: string): void }
+
+@singleton()
+class ConsoleLogger implements Logger {
+  log(line: string): void { console.log("[console]", line) }
+  async onDestroy(): Promise<void> { console.log("console logger closed") }
+}
+
+// A second implementation: a parameter typed Logger would now be ambiguous,
+// so FileLogger is only used where @inject(FileLogger) asks for it.
+@singleton()
+class FileLogger implements Logger {
+  log(line: string): void { console.log("[file]", line) }
+}
+
+// One per request: the instance lives in the scope of the fiber that handles it.
+let nextRequest = 1
+@scoped("request")
+class RequestContext {
+  readonly id: number = nextRequest++
+}
+
+interface UserRepo { find(id: number): string }
+
+@injectable()
+class MemoryRepo implements UserRepo {
+  find(id: number): string { return "user-" + String(id) }
+}
+
+@injectable()
+class UserService {
+  constructor(private repo: UserRepo, private ctx: RequestContext, @inject(ConsoleLogger) private logger: Logger) {}
+
+  show(id: number): string {
+    this.logger.log("request " + String(this.ctx.id) + " asks for " + String(id))
+    return this.repo.find(id)
+  }
+}
+
+@injectable()
+class Audit {
+  constructor(@inject(FileLogger) private logger: Logger, private ctx: RequestContext) {}
+
+  record(what: string): void { this.logger.log("audit " + String(this.ctx.id) + ": " + what) }
+}
+
+async function handle(id: number): Promise<void> {
+  await container.scope("request", async (): Promise<void> => {
+    const service = container.resolve(UserService)
+    await Promise.resolve(1)
+    console.log(service.show(id))
+    container.resolve(Audit).record("show " + String(id))
+  })
+}
+
+async function main(): Promise<void> {
+  await Promise.all([handle(1), handle(2)])
+  console.log(container.resolve(ConsoleLogger) === container.resolve(ConsoleLogger))
+  await container.dispose()
+}
+main()

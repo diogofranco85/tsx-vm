@@ -137,6 +137,54 @@ func (p *Program) validateClasses() error {
 				return fmt.Errorf("class %q decorator site %d: %w", p.Types[c.Type].Name, k, err)
 			}
 		}
+		if c.Provider != nil {
+			if err := p.validateProvider(c.Provider, len(c.Ctor)); err != nil {
+				return fmt.Errorf("class %q provider: %w", p.Types[c.Type].Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// validateProvider checks a providers-table entry: a known lifecycle, a scope
+// only on a scoped one, interfaces that are interfaces, and one dependency
+// per constructor parameter, each naming a type of the right kind.
+func (p *Program) validateProvider(pi *ProviderInfo, params int) error {
+	if pi.Lifecycle >= lifecycles {
+		return fmt.Errorf("unknown lifecycle %d", pi.Lifecycle)
+	}
+	if (pi.Lifecycle == LifeScoped) != (pi.Scope != "") {
+		return fmt.Errorf("only a scoped provider has a scope, found lifecycle %d with scope %q", pi.Lifecycle, pi.Scope)
+	}
+	if pi.Lifecycle == LifeScoped && pi.Eager {
+		return fmt.Errorf("a scoped provider cannot be eager")
+	}
+	for _, t := range pi.Provides {
+		if int(t) >= len(p.Types) || t == 0 || p.Types[t].Kind != TypeInterface {
+			return fmt.Errorf("provides type %d, which is not an interface", t)
+		}
+	}
+	if len(pi.Deps) != params {
+		return fmt.Errorf("has %d dependencies for %d constructor parameters", len(pi.Deps), params)
+	}
+	for i, d := range pi.Deps {
+		var want TypeKind
+		switch {
+		case d.Kind >= depKinds:
+			return fmt.Errorf("dependency %d has unknown kind %d", i, d.Kind)
+		case d.Kind == DepClass:
+			want = TypeClass
+		case d.Kind == DepInterface || d.Kind == DepAll:
+			want = TypeInterface
+		default:
+			if d.Type != 0 || d.Name == "" {
+				return fmt.Errorf("dependency %d by name must have a name and no type", i)
+			}
+			continue
+		}
+		if d.Type == 0 || int(d.Type) >= len(p.Types) || p.Types[d.Type].Kind != want {
+			return fmt.Errorf("dependency %d names type %d, which is not of the kind it asks for", i, d.Type)
+		}
 	}
 	return nil
 }
@@ -146,11 +194,15 @@ func (p *Program) validateTypeRef(t TypeRefInfo) error {
 		return fmt.Errorf("unknown type descriptor kind %d", t.Kind)
 	}
 	if t.Class != 0 {
-		if t.Kind != RefClass {
-			return fmt.Errorf("%q is not a class descriptor but names type %d", t.Name, t.Class)
+		if t.Kind != RefClass && t.Kind != RefInterface {
+			return fmt.Errorf("%q is not a class or interface descriptor but names type %d", t.Name, t.Class)
 		}
-		if int(t.Class) >= len(p.Types) || p.Types[t.Class].Kind != TypeClass {
-			return fmt.Errorf("%q names type %d, which is not a class", t.Name, t.Class)
+		want, noun := TypeClass, "a class"
+		if t.Kind == RefInterface {
+			want, noun = TypeInterface, "an interface"
+		}
+		if int(t.Class) >= len(p.Types) || p.Types[t.Class].Kind != want {
+			return fmt.Errorf("%q names type %d, which is not %s", t.Name, t.Class, noun)
 		}
 	}
 	for _, a := range t.Args {

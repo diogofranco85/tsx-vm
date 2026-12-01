@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 6. Little-endian. Signed integers are two's complement.
+Version 7. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -28,7 +28,7 @@ ConstantPool
 TypeTable          (classes, interfaces and object shapes)
 FunctionTable
 NativeTable        (imported native signatures)
-ClassMetaTable     (constructor parameter types and decorator sites; version 6)
+ClassMetaTable     (constructor parameter types, decorator sites and providers; versions 6 and 7)
 ```
 
 Sections are fixed in this order. A reader can skip a section it does not
@@ -791,7 +791,7 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v6  entry=<module>  globals=1
+TSX-VM bytecode v7  entry=<module>  globals=1
 
 files:
   %1   fib.tsv
@@ -897,6 +897,51 @@ compiler emits, where the class is declared, one `CALL` of a function of the
 `tsv disasm` prints the table under `metadata:`. The table is read through the
 natives `Meta.className`, `Meta.superOf`, `Meta.refNames` and `Meta.refShape`,
 which only read it.
+
+## Providers table (version 7)
+
+Version 7 (stage 19) extends each `ClassMeta` with an optional **provider**,
+the entry the dependency-injection container is built from, and lets a
+`TypeRef` of kind interface carry the type table index of its interface. No
+opcode changed.
+
+```
+ClassMeta   = u32 type, vec<CtorParam>, vec<DecoratorSite>
+              u8 hasProvider            ; 0 or 1
+              Provider                  ; only when hasProvider is 1
+Provider    = u8 lifecycle              ; 0 transient, 1 singleton, 2 scoped
+              str scope                 ; the scope name; "" unless lifecycle is 2
+              str name                  ; the `name` option, "" when absent
+              vec<str> tags
+              u8 eager                  ; 0 or 1; only a singleton
+              vec<u32> provides         ; type indexes of the interfaces it implements
+              vec<Dep>                  ; one per constructor parameter, in order
+Dep         = u8 kind                   ; 0 class, 1 interface, 2 name, 3 all (interface)
+              u32 type                  ; type table index of the class or interface; 0 for a name
+              str name                  ; the token name of kind 2, else ""
+              u8 optional               ; 1 for a parameter typed `T | null`
+```
+
+A `TypeRef` of kind interface (1) now holds in `class` the type index of the
+named interface (0 for an anonymous object type); a class descriptor is as in
+version 6. The loader refuses an image whose provider has an unknown
+lifecycle, a scope on a non-scoped provider (or none on a scoped one), an eager
+scoped provider, a `provides` entry that is not an interface, a number of
+dependencies different from the constructor's, a dependency of unknown kind,
+a type of the wrong kind for the dependency (a class for kind 0, an interface
+for 1 and 3), or a by-name dependency without a name or with a type.
+
+The compiler fills the table from what it proved about the graph; the
+container reads it through the natives `Meta.providerNums`,
+`Meta.providerStrs` and `Meta.typeName`. `tsv disasm`
+prints it under `metadata:` as `provider ...`, `provides ...` and `dep[i] ...`.
+The fiber context natives `Fiber.getContext` and `Fiber.setContext` are
+described in spec/concurrency.md, section 11.
+
+## Changes from version 6
+
+Version 7 adds the providers table and the interface index above. A v6 image is
+refused: its class entries would be read without the `hasProvider` byte.
 
 ## Changes from version 5
 

@@ -313,6 +313,11 @@ func (g *gen) classStmt(s *ClassStmt) error {
 			}
 			g.store(Ref{Slot: st.sym.Slot, Global: true, sym: st.sym})
 		}
+		for _, e := range s.Register {
+			if err := g.discard(e); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

@@ -238,3 +238,13 @@ it is breaking.
 | a loop never runs timers or microtasks | a long loop with a pending `setTimeout` |
 
 Every test uses the virtual clock, so the suite has no sleeps and no flakiness.
+
+## 11. Fiber context (stage 19)
+
+Each fiber carries one value, its **context**, read and written by the natives
+`Fiber.getContext` and `Fiber.setContext`. A fiber created while another runs
+(an async call that splits, `SPAWN`) starts with the creator's value, and a
+timer remembers the context of the fiber that armed it and runs its callback
+with it. The VM never looks inside the value; the collector treats it as a
+root. The standard module `"di"` keeps its request scope there, so a scope is
+inherited by child fibers and never shared between two concurrent ones.

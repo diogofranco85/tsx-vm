@@ -92,6 +92,9 @@ func (g *gen) metadata() {
 			}
 			cm.Sites = append(cm.Sites, s)
 		}
+		if meta.provider != nil {
+			cm.Provider = g.provider(meta.provider)
+		}
 		g.prog.Classes = append(g.prog.Classes, cm)
 	}
 }
@@ -121,6 +124,9 @@ func (g *gen) typeRef(t Type) vm.TypeRefInfo {
 			out.Kind, out.Class = vm.RefClass, uint32(g.typeIndex(b))
 		default:
 			out.Kind = vm.RefInterface
+			if b.obj().name != "" {
+				out.Class = uint32(g.typeIndex(b))
+			}
 		}
 	case b.IsPromise():
 		out.Name, out.Kind = "Promise", vm.RefClass
@@ -139,6 +145,22 @@ func (g *gen) typeRef(t Type) vm.TypeRefInfo {
 		args(b.Members()...)
 	default:
 		out.Name, out.Kind = b.String(), vm.RefPrimitive
+	}
+	return out
+}
+
+// provider is the providers-table entry of an injectable class.
+func (g *gen) provider(p *diProvider) *vm.ProviderInfo {
+	out := &vm.ProviderInfo{Lifecycle: p.life, Scope: p.scope, Name: p.name, Tags: p.tags, Eager: p.eager}
+	for _, t := range p.provides {
+		out.Provides = append(out.Provides, uint32(g.typeIndex(t)))
+	}
+	for _, d := range p.deps {
+		dep := vm.Dep{Kind: d.kind, Name: d.name, Optional: d.optional}
+		if d.kind != vm.DepName {
+			dep.Type = uint32(g.typeIndex(d.typ))
+		}
+		out.Deps = append(out.Deps, dep)
 	}
 	return out
 }
