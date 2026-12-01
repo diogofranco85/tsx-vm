@@ -257,6 +257,7 @@ func checkModules(mods []*Module) (*Info, error) {
 			TypeOfs:    map[*Binary]TypeOfTest{},
 			SwitchBase: map[*Switch]Type{},
 			CaseConsts: map[*Case]Type{},
+			Metas:      map[*classInfo]*classMeta{},
 		},
 		resolving: map[string]bool{},
 		missing:   map[*symbol]missingInfo{},
@@ -295,6 +296,7 @@ func checkModules(mods []*Module) (*Info, error) {
 	c.info.LocalNames[module] = c.modFn.localNames
 	c.info.Captures[module] = c.modFn.captures
 	c.info.Classes = append(c.allClasses, c.instClasses...)
+	c.info.Insts = c.instOf
 	return c.info, nil
 }
 

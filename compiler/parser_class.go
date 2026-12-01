@@ -5,7 +5,7 @@ package compiler
 // atModifier reports a contextual modifier keyword that a name follows, so
 // `private x` is a modifier but a member called `private` is not.
 func (p *parser) atModifier(words ...string) bool {
-	t, next := p.peek(), p.toks[p.i+1]
+	t, next := p.peek(), p.ahead(1)
 	if t.Kind != TokIdent || next.Kind != TokIdent && next.Kind != PuncLBracket && !isNameToken(next) {
 		return false
 	}
@@ -157,7 +157,8 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 }
 
 func (p *parser) classDecl() (*ClassDecl, error) {
-	d := &ClassDecl{Pos: posOf(p.peek())}
+	d := &ClassDecl{Pos: posOf(p.peek()), Decorators: p.decs}
+	p.decs = nil
 	if p.peek().Kind == TokIdent {
 		d.Abstract = p.advance().Str == "abstract"
 		d.Final = !d.Abstract
@@ -214,8 +215,12 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 
 // classMember parses one field, method or constructor into d.
 func (p *parser) classMember(d *ClassDecl) error {
+	decs, err := p.decorators()
+	if err != nil {
+		return err
+	}
 	start, startIdx := p.peek(), p.i
-	m := &ClassMember{Pos: posOf(start)}
+	m := &ClassMember{Pos: posOf(start), Decorators: decs}
 	seen := map[string]bool{}
 	for p.atModifier("static", "public", "private", "protected", "abstract", "readonly", "override", "final", "get", "set") {
 		t := p.advance()
@@ -241,7 +246,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 			m.Access = t.Str
 		}
 	}
-	if p.at(KwAsync) && (isNameToken(p.toks[p.i+1]) || p.toks[p.i+1].Kind == PuncLt) && p.toks[p.i+1].Kind != PuncLParen {
+	if p.at(KwAsync) && (isNameToken(p.ahead(1)) || p.ahead(1).Kind == PuncLt) && p.ahead(1).Kind != PuncLParen {
 		p.advance()
 		m.Async = true
 	}
@@ -258,11 +263,16 @@ func (p *parser) classMember(d *ClassDecl) error {
 		if m.Static || m.Abstract || m.Readonly || m.Override || m.Final || m.Async || m.Access != "" {
 			return p.errorAt(start, "a constructor takes no modifiers")
 		}
+		if len(decs) > 0 {
+			return newError(p.file, decs[0].Pos.Line, decs[0].Pos.Col, "a constructor cannot be decorated; decorate its parameters or the class")
+		}
 		if d.Ctor != nil {
 			return p.errorAt(name, "a class may have only one constructor")
 		}
 		p.advance()
+		p.methodParams = true
 		params, err := p.paramList(true, true)
+		p.methodParams = false
 		if err != nil {
 			return err
 		}
@@ -334,7 +344,9 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 	if _, err := p.expect(PuncLParen); err != nil {
 		return err
 	}
+	p.methodParams = true
 	params, err := p.params(true)
+	p.methodParams = false
 	if err != nil {
 		return err
 	}
@@ -444,7 +456,7 @@ func (p *parser) objectLit() (Expr, error) {
 
 // atEnum recognizes `enum` and `const enum`.
 func (p *parser) atEnum() bool {
-	return p.at(KwEnum) || (p.at(KwConst) && p.toks[p.i+1].Kind == KwEnum)
+	return p.at(KwEnum) || (p.at(KwConst) && p.ahead(1).Kind == KwEnum)
 }
 
 // enumDecl parses `[const] enum Name { A, B = expr, }`.
@@ -536,9 +548,112 @@ func (p *parser) switchStmt() (Stmt, error) {
 // namespace (`import * as ns`), and returns it joined with dots.
 func (p *parser) qualifiedName() string {
 	name := p.advance().Str
-	for p.at(PuncDot) && p.toks[p.i+1].Kind == TokIdent {
+	for p.at(PuncDot) && p.ahead(1).Kind == TokIdent {
 		p.advance()
 		name += "." + p.advance().Str
 	}
 	return name
+}
+
+// decorators parses `@a @b(x) @ns.c` into the decorators in source order.
+func (p *parser) decorators() ([]*Decorator, error) {
+	var out []*Decorator
+	for p.at(PuncAt) {
+		at := p.advance()
+		name, err := p.expect(TokIdent)
+		if err != nil {
+			return nil, err
+		}
+		d := &Decorator{Pos: posOf(at), Text: name.Str}
+		var e Expr = &Ident{Pos: posOf(name), Name: name.Str}
+		for p.at(PuncDot) && p.ahead(1).Kind == TokIdent {
+			dot, member := p.advance(), p.advance()
+			d.Text += "." + member.Str
+			e = &Member{Pos: posOf(dot), Object: e, Name: member.Str, NamePos: posOf(member)}
+		}
+		if p.at(PuncLParen) {
+			open := p.advance()
+			args, err := p.list(PuncRParen)
+			if err != nil {
+				return nil, err
+			}
+			e = &Call{Pos: posOf(open), Callee: e, Args: args}
+		}
+		d.Expr = e
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// decoratedDecl parses the declaration that follows decorators at the top
+// level. Only a class may be decorated, with `@d export class` and `export
+// @d class` both accepted, as in TypeScript.
+func (p *parser) decoratedDecl(out *File) error {
+	first := p.peek()
+	decs, err := p.decorators()
+	if err != nil {
+		return err
+	}
+	p.decs = append(p.decs, decs...)
+	switch {
+	case p.at(KwExport):
+		return p.exportDecl(out)
+	case p.atClass():
+		return p.topDecl(out)
+	}
+	if p.at(TokEOF) {
+		p.decs = nil
+		return p.errorAt(p.peek(), "expected a class after the decorator %s, found end of file", strQuote("@"+decs[len(decs)-1].Text))
+	}
+	what := "a declaration"
+	switch t := p.peek(); {
+	case t.Kind == KwFunction || p.atAsyncFunction():
+		what = "a function"
+	case t.Kind == KwInterface:
+		what = "an interface"
+	case t.Kind == KwLet || t.Kind == KwConst:
+		what = "a variable"
+	case p.atAlias():
+		what = "a type alias"
+	case p.atEnum():
+		what = "an enum"
+	}
+	p.decs = nil
+	return p.errorAt(first, "a decorator cannot be placed on %s; only a class, a method, a field or a parameter can be decorated", what)
+}
+
+// noGenericDecorators refuses decorators anywhere in a generic class: each
+// instance would run them again, and what they register is per class.
+func (p *parser) noGenericDecorators(d *ClassDecl) error {
+	if len(d.TypeParams) == 0 {
+		return nil
+	}
+	refuse := func(decs []*Decorator) error {
+		if len(decs) > 0 {
+			return newError(p.file, decs[0].Pos.Line, decs[0].Pos.Col,
+				"a decorator cannot be placed in the generic class %q; decorate a non-generic subclass instead", d.Name)
+		}
+		return nil
+	}
+	if err := refuse(d.Decorators); err != nil {
+		return err
+	}
+	fns := []*FuncDecl{d.Ctor}
+	for _, m := range d.Members {
+		if err := refuse(m.Decorators); err != nil {
+			return err
+		}
+		fns = append(fns, m.Fn)
+	}
+	for _, fn := range fns {
+		if fn == nil {
+			continue
+		}
+		for _, prm := range fn.Params {
+			if err := refuse(prm.Decorators); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

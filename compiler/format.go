@@ -352,7 +352,7 @@ func (f *formatter) noSpaceBefore(t Token, r role, p *emitted) bool {
 
 func noSpaceAfter(p *emitted) bool {
 	switch p.kind {
-	case PuncLParen, PuncLBracket, TokTemplateHead, TokTemplateMiddle, PuncDot, PuncQuestionDot, PuncEllipsis, PuncBang:
+	case PuncLParen, PuncLBracket, TokTemplateHead, TokTemplateMiddle, PuncDot, PuncQuestionDot, PuncEllipsis, PuncBang, PuncAt:
 		return true
 	}
 	return p.role == roleUnary || p.role == roleAngleOpen

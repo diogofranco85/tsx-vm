@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 5. Little-endian. Signed integers are two's complement.
+Version 6. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -28,6 +28,7 @@ ConstantPool
 TypeTable          (classes, interfaces and object shapes)
 FunctionTable
 NativeTable        (imported native signatures)
+ClassMetaTable     (constructor parameter types and decorator sites; version 6)
 ```
 
 Sections are fixed in this order. A reader can skip a section it does not
@@ -790,7 +791,7 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v5  entry=<module>  globals=1
+TSX-VM bytecode v6  entry=<module>  globals=1
 
 files:
   %1   fib.tsv
@@ -856,6 +857,51 @@ opcode, no field and no version: an image still carries bytecode version 5. A
 loader before stage 11d rejects `2`; this one accepts `0`, `1` and `2`. A
 `number[]` built with repr `0` by an older compiler stays boxed and runs the
 same. Object field descriptors still accept only `0` and `1`.
+
+## Class metadata table (version 6)
+
+Version 6 (stage 18) appends one section after the native table, the
+**class metadata table**. It holds what the compiler knows statically about a
+class and the runtime cannot recover: the types of its constructor parameters
+and the place of every decorator. No opcode changed.
+
+```
+ClassMetaTable = vec<ClassMeta>
+ClassMeta      = u32 type            ; index in the type table; a class, once per class
+                 vec<CtorParam>
+                 vec<DecoratorSite>
+CtorParam      = str name, TypeRef
+TypeRef        = str name            ; "Dep", "Array", "Map", "Function", "union", "null", "number"
+                 u8 kind             ; 0 class, 1 interface, 2 primitive, 3 array, 4 function, 5 union, 6 null
+                 u8 nullable         ; 0 or 1 (`T | null`)
+                 u32 class           ; type table index when kind is class and the class has a layout, else 0
+                 vec<TypeRef> args   ; generic arguments; a function lists its parameters then its result
+DecoratorSite  = u8 target           ; 0 class, 1 method, 2 field, 3 parameter
+                 str member          ; "" for a class; a parameter's method ("constructor" for the constructor)
+                 u8 static
+                 u16 param           ; the parameter's index; 0 unless target is 3
+                 str name            ; the decorator as written, "controller" or "ns.get"
+                 u32 file, u32 line, u32 col
+```
+
+Sites are listed in the order the decorators run. The loader refuses an image
+whose entry names a type that is not a class, repeats a class, holds a
+`TypeRef` of an unknown kind, nested deeper than 32 levels, naming a class
+index that is not a class, or a site with an unknown target, an unknown file,
+no name, a member on a class site, no member on another, an index on a
+non-parameter site, or a `static` class site.
+
+The decorators themselves are ordinary calls in the module's code: the
+compiler emits, where the class is declared, one `CALL` of a function of the
+`decorators` module per decorator, in the order of spec/types.md, "Decorators".
+`tsv disasm` prints the table under `metadata:`. The table is read through the
+natives `Meta.className`, `Meta.superOf`, `Meta.refNames` and `Meta.refShape`,
+which only read it.
+
+## Changes from version 5
+
+Version 6 adds only the class metadata table above. A v5 image is refused: its
+end would be read as a missing table.
 
 ## Changes from version 4
 

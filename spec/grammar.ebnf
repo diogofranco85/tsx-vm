@@ -60,7 +60,7 @@ functionDecl       = [ "async" ] "function" identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
-param              = [ paramModifier ] identifier [ "?" ] ":" type [ "=" expression ] ;
+param              = { decorator } [ paramModifier ] identifier [ "?" ] ":" type [ "=" expression ] ;
 restParam          = "..." identifier ":" type ;
 paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* constructor only *)
 
@@ -79,10 +79,10 @@ enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | nu
 (* An enum is top level only. A member without an initializer counts up
    from the member before it, or from 0; after a string member it needs one. *)
 
-classDecl          = [ "abstract" | "final" ] "class" identifier [ typeParams ]
+classDecl          = { decorator } [ "abstract" | "final" ] "class" identifier [ typeParams ]
                      [ "extends" typeRef ] [ "implements" typeRefList ] classBody ;
 classBody          = "{" { classMember } "}" ;
-classMember        = [ "static" ] [ accessModifier ] [ "abstract" ] [ "override" ] [ "final" ] [ "readonly" ]
+classMember        = { decorator } [ "static" ] [ accessModifier ] [ "abstract" ] [ "override" ] [ "final" ] [ "readonly" ]
                      ( fieldDef | methodDef | accessorDef | ctorDef ) ;
 accessModifier     = "public" | "private" | "protected" ;
 fieldDef           = propertyName [ "?" ] [ ":" type ] [ "=" expression ] ";" ;
@@ -95,6 +95,14 @@ accessorDef        = ( "get" propertyName "(" ")" ":" type block )
    abstract method ends in ";". A method with type parameters is not
    virtual and cannot be abstract (spec/types.md section 6). *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;
+
+(* Decorators (stage 18). A decorator is a call of a function that takes the
+   context of its target; without arguments it names the function itself.
+   They stand before a class (also `export @d class`), a method, a field, or
+   a parameter of a method or constructor, and nowhere else. Not on a
+   constructor, a function, a variable, an interface, nor inside a generic
+   class. A plain function's parameter cannot be decorated either. *)
+decorator          = "@" identifier { "." identifier } [ "(" [ arguments ] ")" ] ;
 
 (* Modules. A path is relative ("./x.tsv", "../y.tsv", ".tsv"
    mandatory) or the name of a standard module, with or without "node:". *)

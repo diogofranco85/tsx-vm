@@ -110,6 +110,76 @@ func (p *Program) validate() error {
 			return fmt.Errorf("type %d (%q): %w", i, p.Types[i].Name, err)
 		}
 	}
+	return p.validateClasses()
+}
+
+// validateClasses checks the metadata table: each entry names a distinct
+// class, every type descriptor is well formed and points at the right kind
+// of type entry, and every decorator site names a known file and a coherent
+// target.
+func (p *Program) validateClasses() error {
+	seen := map[uint32]bool{}
+	for i, c := range p.Classes {
+		if c.Type == 0 || int(c.Type) >= len(p.Types) || p.Types[c.Type].Kind != TypeClass {
+			return fmt.Errorf("class metadata %d names type %d, which is not a class", i, c.Type)
+		}
+		if seen[c.Type] {
+			return fmt.Errorf("class metadata %d repeats type %d (%q)", i, c.Type, p.Types[c.Type].Name)
+		}
+		seen[c.Type] = true
+		for k, prm := range c.Ctor {
+			if err := p.validateTypeRef(prm.Type); err != nil {
+				return fmt.Errorf("class %q constructor parameter %d: %w", p.Types[c.Type].Name, k, err)
+			}
+		}
+		for k, s := range c.Sites {
+			if err := p.validateSite(s); err != nil {
+				return fmt.Errorf("class %q decorator site %d: %w", p.Types[c.Type].Name, k, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Program) validateTypeRef(t TypeRefInfo) error {
+	if t.Kind >= refKinds {
+		return fmt.Errorf("unknown type descriptor kind %d", t.Kind)
+	}
+	if t.Class != 0 {
+		if t.Kind != RefClass {
+			return fmt.Errorf("%q is not a class descriptor but names type %d", t.Name, t.Class)
+		}
+		if int(t.Class) >= len(p.Types) || p.Types[t.Class].Kind != TypeClass {
+			return fmt.Errorf("%q names type %d, which is not a class", t.Name, t.Class)
+		}
+	}
+	for _, a := range t.Args {
+		if err := p.validateTypeRef(a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *Program) validateSite(s DecoratorSite) error {
+	if s.Target >= siteTargets {
+		return fmt.Errorf("unknown target %d", s.Target)
+	}
+	if int(s.File) >= len(p.Files) {
+		return fmt.Errorf("file index %d out of range", s.File)
+	}
+	if s.Name == "" {
+		return fmt.Errorf("a decorator site has no name")
+	}
+	if (s.Target == SiteClass) != (s.Member == "") {
+		return fmt.Errorf("only a class site has no member, found target %d with member %q", s.Target, s.Member)
+	}
+	if s.Target != SiteParam && s.Param != 0 {
+		return fmt.Errorf("only a parameter site has an index")
+	}
+	if s.Target == SiteClass && s.Static {
+		return fmt.Errorf("a class site cannot be static")
+	}
 	return nil
 }
 

@@ -410,7 +410,7 @@ func Opcodes() []Opcode {
 // File format constants.
 const (
 	Magic   uint32 = 0x56535400
-	Version uint16 = 5
+	Version uint16 = 6
 
 	// FlagDebugInfo marks an image that carries line tables and local names.
 	FlagDebugInfo uint16 = 1 << 0

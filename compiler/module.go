@@ -81,7 +81,7 @@ type exportEntry struct {
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
 	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
-	"net": "net", "http": "http",
+	"net": "net", "http": "http", "decorators": "decorators",
 }
 
 // stdModuleKey is the key of an embedded standard-library module.

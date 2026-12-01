@@ -49,6 +49,11 @@ type parser struct {
 	// declaration being parsed.
 	std    bool
 	native string
+	// decs are the decorators read before a class, waiting for its
+	// declaration; methodParams is set while the parameters of a method or
+	// constructor are parsed, the only place a parameter may be decorated.
+	decs         []*Decorator
+	methodParams bool
 }
 
 // angle consumes a '<' or '>' of a type list and records it.
@@ -114,6 +119,8 @@ func (p *parser) topDecl(out *File) error {
 		return p.exportDecl(out)
 	case p.atNative():
 		return p.nativeDecl(out)
+	case p.at(PuncAt):
+		return p.decoratedDecl(out)
 	case p.at(KwFunction) || p.atAsyncFunction():
 		fn, err := p.funcDecl()
 		if err != nil {
@@ -148,6 +155,9 @@ func (p *parser) topDecl(out *File) error {
 		start := p.i
 		d, err := p.classDecl()
 		if err != nil {
+			return err
+		}
+		if err := p.noGenericDecorators(d); err != nil {
 			return err
 		}
 		out.Classes = append(out.Classes, d)
@@ -194,7 +204,7 @@ func usesAsync(toks []Token) bool {
 // atAlias recognizes `type Name`. `type` stays a contextual keyword, as in
 // TypeScript, so `type = 1` still assigns to a variable called type.
 func (p *parser) atAlias() bool {
-	t, next := p.peek(), p.toks[p.i+1]
+	t, next := p.peek(), p.ahead(1)
 	return t.Kind == TokIdent && t.Str == "type" && (next.Kind == TokIdent || typeKeywords[next.Kind])
 }
 
@@ -226,6 +236,16 @@ func (p *parser) aliasDecl() (*AliasDecl, error) {
 // --- token helpers ---
 
 func (p *parser) peek() Token { return p.toks[p.i] }
+
+// ahead is the token n places after the current one, or the final EOF when
+// that runs past the end. Every lookahead goes through it: a file that ends
+// in the middle of a construct must give a diagnostic, never an index panic.
+func (p *parser) ahead(n int) Token {
+	if p.i+n >= len(p.toks) {
+		return p.toks[len(p.toks)-1]
+	}
+	return p.toks[p.i+n]
+}
 
 func (p *parser) at(k TokenKind) bool { return p.toks[p.i].Kind == k }
 
@@ -298,7 +318,7 @@ func (p *parser) canOmitSemi() bool {
 
 // atAsyncFunction recognizes `async function`.
 func (p *parser) atAsyncFunction() bool {
-	return p.at(KwAsync) && p.toks[p.i+1].Kind == KwFunction
+	return p.at(KwAsync) && p.ahead(1).Kind == KwFunction
 }
 
 func (p *parser) funcDecl() (*FuncDecl, error) {
@@ -391,8 +411,8 @@ func (p *parser) typeArgList() ([]*TypeNode, error) {
 // atGenericArrow recognizes `const name = <`, the only place a generic arrow
 // function may be written.
 func (p *parser) atGenericArrow() bool {
-	return p.at(KwConst) && p.toks[p.i+1].Kind == TokIdent && p.toks[p.i+2].Kind == PuncAssign &&
-		p.toks[p.i+3].Kind == PuncLt
+	return p.at(KwConst) && p.ahead(1).Kind == TokIdent && p.ahead(2).Kind == PuncAssign &&
+		p.ahead(3).Kind == PuncLt
 }
 
 // genericArrowDecl parses `const id = <T>(x: T): T => body` as a generic
@@ -503,6 +523,16 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 	if !p.at(PuncRParen) {
 		for {
 			var param Param
+			if p.at(PuncAt) {
+				if !p.methodParams {
+					return nil, p.errorAt(p.peek(), "a decorator can only be placed on a parameter of a method or constructor")
+				}
+				decs, err := p.decorators()
+				if err != nil {
+					return nil, err
+				}
+				param.Decorators = decs
+			}
 			for ctor && p.atModifier("public", "private", "protected", "readonly") {
 				m := p.advance()
 				param.Property = true
@@ -570,7 +600,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	// expression, so reaching it here without an arrow is an error later.
 	async := false
 	if p.at(KwAsync) {
-		if next := p.toks[p.i+1].Kind; next != TokIdent && next != PuncLParen {
+		if next := p.ahead(1).Kind; next != TokIdent && next != PuncLParen {
 			return nil, false, nil
 		}
 		save := p.i
@@ -584,7 +614,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	start := p.peek()
 	fn := &FuncDecl{Pos: posOf(start), Name: anonymous, NamePos: posOf(start), Arrow: true, Async: async}
 	switch {
-	case start.Kind == TokIdent && p.toks[p.i+1].Kind == PuncArrow:
+	case start.Kind == TokIdent && p.ahead(1).Kind == PuncArrow:
 		p.advance()
 		fn.Params = []Param{{Pos: posOf(start), Name: start.Str}}
 	case start.Kind == PuncLParen:
@@ -623,7 +653,7 @@ func (p *parser) atArrow() bool {
 	defer func() { p.i = save }()
 	switch start := p.peek(); {
 	case start.Kind == TokIdent:
-		return p.toks[p.i+1].Kind == PuncArrow
+		return p.ahead(1).Kind == PuncArrow
 	case start.Kind == PuncLParen:
 		p.advance()
 		if _, err := p.params(false); err != nil {
@@ -680,7 +710,7 @@ func (p *parser) postfixType() (*TypeNode, error) {
 	if err != nil {
 		return nil, err
 	}
-	for p.at(PuncLBracket) && p.toks[p.i+1].Kind == PuncRBracket {
+	for p.at(PuncLBracket) && p.ahead(1).Kind == PuncRBracket {
 		p.i += 2
 		t = &TypeNode{Pos: t.Pos, Elem: t}
 	}
@@ -703,7 +733,7 @@ func (p *parser) primaryType() (*TypeNode, error) {
 			return nil, err
 		}
 		return inner, nil
-	case t.Kind == TokIdent && t.Str == "Array" && p.toks[p.i+1].Kind == PuncLt:
+	case t.Kind == TokIdent && t.Str == "Array" && p.ahead(1).Kind == PuncLt:
 		p.advance()
 		if err := p.angle(PuncLt); err != nil {
 			return nil, err
@@ -718,14 +748,14 @@ func (p *parser) primaryType() (*TypeNode, error) {
 		return &TypeNode{Pos: posOf(t), Elem: elem}, nil
 	case t.Kind == PuncLBracket:
 		return p.tupleType()
-	case t.Kind == TokIdent && p.toks[p.i+1].Kind == PuncLt:
+	case t.Kind == TokIdent && p.ahead(1).Kind == PuncLt:
 		p.advance()
 		args, err := p.typeArgList()
 		if err != nil {
 			return nil, err
 		}
 		return &TypeNode{Pos: posOf(t), Name: t.Str, Args: args}, nil
-	case t.Kind == TokIdent && p.toks[p.i+1].Kind == PuncDot && p.toks[p.i+2].Kind == TokIdent:
+	case t.Kind == TokIdent && p.ahead(1).Kind == PuncDot && p.ahead(2).Kind == TokIdent:
 		name := p.qualifiedName()
 		node := &TypeNode{Pos: posOf(t), Name: name}
 		if p.at(PuncLt) {
@@ -743,7 +773,7 @@ func (p *parser) primaryType() (*TypeNode, error) {
 		}
 		return &TypeNode{Pos: posOf(t), IsObject: true, Props: props}, nil
 	case t.Kind == TokString || t.Kind == TokNumber || t.Kind == KwTrue || t.Kind == KwFalse ||
-		(t.Kind == PuncMinus && p.toks[p.i+1].Kind == TokNumber):
+		(t.Kind == PuncMinus && p.ahead(1).Kind == TokNumber):
 		return &TypeNode{Pos: posOf(t), Literal: p.literalTypeExpr()}, nil
 	case typeKeywords[t.Kind]:
 		p.advance()
@@ -765,7 +795,7 @@ func (p *parser) tupleType() (*TypeNode, error) {
 		if p.at(PuncEllipsis) {
 			return nil, p.errorAt(p.peek(), "rest elements in tuple types are not supported yet")
 		}
-		if p.at(TokIdent) && p.toks[p.i+1].Kind == PuncColon {
+		if p.at(TokIdent) && p.ahead(1).Kind == PuncColon {
 			p.i += 2
 		}
 		elem, err := p.typeAnnotation()
@@ -802,7 +832,7 @@ func (p *parser) literalTypeExpr() Expr {
 // and the TypeScript mistake `(x) => T`, so funcType can say that a name
 // needs its type.
 func (p *parser) atFuncType() bool {
-	next, after := p.toks[p.i+1], p.toks[p.i+2]
+	next, after := p.ahead(1), p.ahead(2)
 	if next.Kind == PuncRParen {
 		return true
 	}
@@ -810,7 +840,7 @@ func (p *parser) atFuncType() bool {
 		return false
 	}
 	return after.Kind == PuncColon || after.Kind == PuncComma ||
-		(after.Kind == PuncRParen && p.toks[p.i+3].Kind == PuncArrow)
+		(after.Kind == PuncRParen && p.ahead(3).Kind == PuncArrow)
 }
 
 // funcType parses `(a: A, b: B) => R`. The names document the parameters and
@@ -884,12 +914,14 @@ func (p *parser) statement() (Stmt, error) {
 	case KwDo:
 		return p.doWhileStmt()
 	case KwImport:
-		if p.toks[p.i+1].Kind == PuncLParen || p.toks[p.i+1].Kind == PuncDot {
+		if p.ahead(1).Kind == PuncLParen || p.ahead(1).Kind == PuncDot {
 			return nil, p.errorAt(p.peek(), "dynamic import is not supported; use a static 'import' at the top of the file")
 		}
 		return nil, p.errorAt(p.peek(), "'import' is only allowed at the top level of a file")
 	case KwExport:
 		return nil, p.errorAt(p.peek(), "'export' is only allowed at the top level of a file")
+	case PuncAt:
+		return nil, p.errorAt(p.peek(), "a decorator can only be placed on a class, a method, a field or a parameter of a method or constructor")
 	case KwBreak:
 		t := p.advance()
 		return &Break{Pos: posOf(t)}, p.endStmt()
@@ -1073,7 +1105,7 @@ func (p *parser) atForOf() bool {
 	if (k != KwLet && k != KwConst) || p.i+2 >= len(p.toks) {
 		return false
 	}
-	name, of := p.toks[p.i+1], p.toks[p.i+2]
+	name, of := p.ahead(1), p.ahead(2)
 	return name.Kind == TokIdent && of.Kind == TokIdent && of.Str == "of"
 }
 
@@ -1536,7 +1568,7 @@ func (p *parser) primary() (Expr, error) {
 		return &Ident{Pos: posOf(t), Name: t.Str}, nil
 	case KwFunction, KwAsync:
 		if t.Kind == KwAsync && !p.atAsyncFunction() {
-			return nil, p.errorAt(t, "expected 'function' or an arrow function after 'async', found %s", describe(p.toks[p.i+1]))
+			return nil, p.errorAt(t, "expected 'function' or an arrow function after 'async', found %s", describe(p.ahead(1)))
 		}
 		async := p.accept(KwAsync)
 		fn, err := p.function(false)
@@ -1551,7 +1583,7 @@ func (p *parser) primary() (Expr, error) {
 		return &FuncLit{Pos: fn.Pos, Fn: fn, SelfName: fn.Name != anonymous}, nil
 	case KwI32, KwI64:
 		// i32(x) and i64(x) are conversions, even though the names are types.
-		if p.toks[p.i+1].Kind == PuncLParen {
+		if p.ahead(1).Kind == PuncLParen {
 			p.advance()
 			return &Ident{Pos: posOf(t), Name: t.Text}, nil
 		}

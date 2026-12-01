@@ -36,6 +36,7 @@
               "language/errors",
               "language/async",
               "language/modules",
+              "language/decorators",
               "language/diagnostics"
             ]
           },

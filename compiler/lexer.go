@@ -117,6 +117,7 @@ const (
 	PuncDot            // .
 	PuncQuestion       // ?
 	PuncPipe           // |, only in union types for now
+	PuncAt             // @, the start of a decorator
 )
 
 var kindNames = map[TokenKind]string{
@@ -149,7 +150,7 @@ var kindNames = map[TokenKind]string{
 	PuncPercent: "%", PuncLParen: "(", PuncRParen: ")",
 	PuncLBrace: "{", PuncRBrace: "}", PuncLBracket: "[", PuncRBracket: "]",
 	PuncComma: ",", PuncSemi: ";", PuncColon: ":", PuncDot: ".", PuncEllipsis: "...",
-	PuncQuestion: "?", PuncPipe: "|",
+	PuncQuestion: "?", PuncPipe: "|", PuncAt: "@",
 }
 
 // String returns the human-readable name of the kind, used in diagnostics.
@@ -212,7 +213,7 @@ var punctuators = []struct {
 	{"%", PuncPercent}, {"(", PuncLParen}, {")", PuncRParen},
 	{"{", PuncLBrace}, {"}", PuncRBrace}, {"[", PuncLBracket}, {"]", PuncRBracket},
 	{",", PuncComma}, {";", PuncSemi}, {":", PuncColon}, {"...", PuncEllipsis}, {".", PuncDot},
-	{"?", PuncQuestion}, {"|", PuncPipe},
+	{"?", PuncQuestion}, {"|", PuncPipe}, {"@", PuncAt},
 }
 
 // looseEquality maps the banned loose operators to their strict replacement.

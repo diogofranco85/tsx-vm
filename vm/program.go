@@ -146,6 +146,92 @@ type Program struct {
 	Types     []TypeInfo
 	Functions []*Function
 	Natives   []NativeRef
+	// Classes is the metadata table (version 6): one entry per class with its
+	// constructor parameter types and decorator sites.
+	Classes []ClassMeta
+	// metaIdx finds a ClassMeta by type index; built on first use.
+	metaIdx map[uint32]*ClassMeta
+}
+
+// TypeRefKind is the kind of a TypeRefInfo.
+type TypeRefKind byte
+
+// Kinds of a type descriptor, in the order of the language's TypeRef.kind.
+const (
+	RefClass TypeRefKind = iota
+	RefInterface
+	RefPrimitive
+	RefArray
+	RefFunction
+	RefUnion
+	RefNull
+	refKinds
+)
+
+// MaxTypeRefDepth bounds the nesting of a type descriptor, so a hostile image
+// cannot make the loader or the flattening native recurse without limit.
+const MaxTypeRefDepth = 32
+
+// TypeRefInfo describes a static type for the runtime: its name, kind,
+// nullability, generic arguments and, for a class, its type table entry.
+type TypeRefInfo struct {
+	Name     string
+	Kind     TypeRefKind
+	Nullable bool
+	Args     []TypeRefInfo
+	// Class is the type table index of the class, or 0 (an interface, a
+	// primitive, `Promise`...).
+	Class uint32
+}
+
+// CtorParam is one constructor parameter: its name and static type.
+type CtorParam struct {
+	Name string
+	Type TypeRefInfo
+}
+
+// SiteTarget is what a decorator is placed on.
+type SiteTarget byte
+
+// Decorator targets.
+const (
+	SiteClass SiteTarget = iota
+	SiteMethod
+	SiteField
+	SiteParam
+	siteTargets
+)
+
+// DecoratorSite is one decorator written in the source: where it stands and
+// what it decorates. Member is empty for a class; for a parameter it is the
+// method's name ("constructor" for the constructor) and Param the index.
+type DecoratorSite struct {
+	Target SiteTarget
+	Member string
+	Static bool
+	Param  uint16
+	Name   string
+	File   uint32
+	Line   uint32
+	Col    uint32
+}
+
+// ClassMeta is the static metadata of one class.
+type ClassMeta struct {
+	Type  uint32
+	Ctor  []CtorParam
+	Sites []DecoratorSite
+}
+
+// classMeta finds the metadata of the class at type index t.
+func (p *Program) classMeta(t uint32) *ClassMeta {
+	if p.metaIdx == nil {
+		p.metaIdx = make(map[uint32]*ClassMeta, len(p.Classes))
+		for i := range p.Classes {
+			p.metaIdx[p.Classes[i].Type] = &p.Classes[i]
+		}
+	}
+	return p.metaIdx[t]
 }
 
 // writer appends fields in the .tsvc encoding.
@@ -275,7 +361,39 @@ func (p *Program) Marshal() ([]byte, error) {
 		w.bool(n.IsAsync)
 	}
 
+	w.u32(uint32(len(p.Classes)))
+	for _, c := range p.Classes {
+		w.u32(c.Type)
+		w.u32(uint32(len(c.Ctor)))
+		for _, prm := range c.Ctor {
+			w.str(prm.Name)
+			w.typeRef(prm.Type)
+		}
+		w.u32(uint32(len(c.Sites)))
+		for _, s := range c.Sites {
+			w.u8(byte(s.Target))
+			w.str(s.Member)
+			w.bool(s.Static)
+			w.u16(s.Param)
+			w.str(s.Name)
+			w.u32(s.File)
+			w.u32(s.Line)
+			w.u32(s.Col)
+		}
+	}
+
 	return w.b, nil
+}
+
+func (w *writer) typeRef(t TypeRefInfo) {
+	w.str(t.Name)
+	w.u8(byte(t.Kind))
+	w.bool(t.Nullable)
+	w.u32(t.Class)
+	w.u32(uint32(len(t.Args)))
+	for _, a := range t.Args {
+		w.typeRef(a)
+	}
 }
 
 // reader reads the bytecode format, refusing to run past the end of input.
@@ -432,6 +550,9 @@ func Unmarshal(data []byte) (*Program, error) {
 		return nil, err
 	}
 	if p.Natives, err = readNatives(r); err != nil {
+		return nil, err
+	}
+	if p.Classes, err = readClasses(r); err != nil {
 		return nil, err
 	}
 
@@ -727,4 +848,111 @@ func readNatives(r *reader) ([]NativeRef, error) {
 		out = append(out, ref)
 	}
 	return out, nil
+}
+
+func readClasses(r *reader) ([]ClassMeta, error) {
+	n, err := r.count(12)
+	if err != nil {
+		return nil, fmt.Errorf("reading class metadata count: %w", err)
+	}
+	out := make([]ClassMeta, 0, n)
+	for i := 0; i < n; i++ {
+		c, err := readClassMeta(r)
+		if err != nil {
+			return nil, fmt.Errorf("reading class metadata %d: %w", i, err)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func readClassMeta(r *reader) (ClassMeta, error) {
+	var c ClassMeta
+	var err error
+	if c.Type, err = r.u32(); err != nil {
+		return c, err
+	}
+	nCtor, err := r.count(17)
+	if err != nil {
+		return c, err
+	}
+	for k := 0; k < nCtor; k++ {
+		var prm CtorParam
+		if prm.Name, err = r.str(); err != nil {
+			return c, err
+		}
+		if prm.Type, err = readTypeRef(r, 0); err != nil {
+			return c, err
+		}
+		c.Ctor = append(c.Ctor, prm)
+	}
+	nSites, err := r.count(24)
+	if err != nil {
+		return c, err
+	}
+	for k := 0; k < nSites; k++ {
+		var s DecoratorSite
+		target, err := r.u8()
+		if err != nil {
+			return c, err
+		}
+		s.Target = SiteTarget(target)
+		if s.Member, err = r.str(); err != nil {
+			return c, err
+		}
+		if s.Static, err = r.bool(); err != nil {
+			return c, err
+		}
+		if s.Param, err = r.u16(); err != nil {
+			return c, err
+		}
+		if s.Name, err = r.str(); err != nil {
+			return c, err
+		}
+		if s.File, err = r.u32(); err != nil {
+			return c, err
+		}
+		if s.Line, err = r.u32(); err != nil {
+			return c, err
+		}
+		if s.Col, err = r.u32(); err != nil {
+			return c, err
+		}
+		c.Sites = append(c.Sites, s)
+	}
+	return c, nil
+}
+
+func readTypeRef(r *reader, depth int) (TypeRefInfo, error) {
+	var t TypeRefInfo
+	if depth > MaxTypeRefDepth {
+		return t, fmt.Errorf("type descriptor nested deeper than %d levels", MaxTypeRefDepth)
+	}
+	var err error
+	if t.Name, err = r.str(); err != nil {
+		return t, err
+	}
+	kind, err := r.u8()
+	if err != nil {
+		return t, err
+	}
+	t.Kind = TypeRefKind(kind)
+	if t.Nullable, err = r.bool(); err != nil {
+		return t, err
+	}
+	if t.Class, err = r.u32(); err != nil {
+		return t, err
+	}
+	n, err := r.count(14)
+	if err != nil {
+		return t, err
+	}
+	for i := 0; i < n; i++ {
+		a, err := readTypeRef(r, depth+1)
+		if err != nil {
+			return t, err
+		}
+		t.Args = append(t.Args, a)
+	}
+	return t, nil
 }

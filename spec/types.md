@@ -674,7 +674,7 @@ Checked statically:
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |
-| decorators | needs runtime metadata | plain functions |
+| decorators that replace or wrap what they decorate | the checker could no longer prove the types | native decorators that only attach metadata (§14) |
 
 `as` exists only for narrowing a union to one of its members. It cannot
 reinterpret an unrelated type, so there is no escape hatch to be audited.
@@ -873,3 +873,105 @@ the same name in the file wins. `fs`, `fs/promises` and `path` are imported.
   that runs in a fiber on the scheduler's turn.
 - A denied permission throws `PermissionDenied`, naming the flag that grants
   it: `read access to "./s.txt" denied; run with --allow-read=./s.txt`.
+
+## 14. Decorators (stage 18)
+
+A decorator is an **ordinary typed function**, run **once**, where its class
+is declared. It receives a *context* describing its target and may **only
+attach metadata**. It never replaces or changes a class, a method or a field,
+so the checker's proofs about them stay valid.
+
+```typescript
+import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "decorators"
+
+const Route = new MetadataKey<string>("route")
+
+function log(ctx: MethodDecorator): void { console.log(ctx.name) }
+function controller(prefix: string): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => { ctx.metadata.set(Route, prefix) }
+}
+
+@controller("/users") class UserController { @log list(): void {} }
+const prefix: string | null = metadataOf(UserController).get(Route)
+```
+
+### Where and what
+
+| Target | Context | Fields |
+|---|---|---|
+| class | `ClassDecorator` | `kind: "class"`, `name`, `static: false`, `class`, `metadata` |
+| method | `MethodDecorator` | `kind: "method"`, `name`, `static`, `class`, `metadata` |
+| field | `FieldDecorator` | `kind: "field"`, `name`, `static`, `class`, `metadata` |
+| parameter | `ParameterDecorator` | `kind: "parameter"`, `name`, `method`, `index`, `static`, `class`, `metadata` |
+
+All fields are `readonly`. `class` is a `ClassHandle`, one per class, so it is
+usable as a `Map` key; it exposes `id`, `name` and `parent()` and nothing that
+reaches the class's instances, methods or fields. `metadata` writes to the
+one target the decorator is placed on.
+
+A decorator is `@name`, `@ns.name` or `@name(args)`. The expression must have
+type `(Context) => void` for the context of its target; with arguments it is a
+factory, called with them (checked as any call) and returning that function. A
+factory used without a call, a decorator of the wrong target, one returning
+anything but `void` (so `async` is out too), and one that is not in scope are
+errors. Decorators are refused on constructors (decorate their parameters or
+the class), functions, variables, interfaces, aliases and enums, on a
+parameter of a plain function, and anywhere inside a generic class, whose
+instances would each run them again (decorate a non-generic subclass).
+
+### Order
+
+As TC39. Where the class is declared, before the statements that follow it
+and before its static field initializers: the static members and parameters,
+then the instance ones, each in source order (a parameter right after its
+method); then the class's own decorators. Several on one target run
+bottom-up, the closest first. A decorator that throws stops the program
+with `decorator @name on Class.member (file:line:col) threw ...` and the
+trace of the module code that declared the class.
+
+### Metadata
+
+Metadata is **typed by key**: `new MetadataKey<T>(name)` holds one `T` per
+target, so `ctx.metadata.set(key, v)` is checked against `T`, and
+`metadataOf(C).get(key)` is `T | null`. `metadataOf` takes a class name (the
+compiler turns it into its handle) or a `ClassHandle`. A `MetadataView`
+reads one target:
+
+| Reader | Returns |
+|---|---|
+| `metadataOf(C).get(key)` / `getAll(key)` | the class's value, or the closest superclass's; `getAll` lists each class's value, base first |
+| `.member(name)` / `.staticMember(name)` | a view of a method or field |
+| `.param(method, index)` / `.staticParam(...)` | a view of a parameter; the constructor is `"constructor"` |
+| `.memberNames(key, isStatic)` | the members that set `key`, inherited ones first |
+| `.constructorParams()` | `TypeRef[]` |
+
+Metadata is **inherited** for every target: a subclass sees what its
+superclass set unless it sets the same key itself.
+
+### `TypeRef`
+
+The compiler records the static type of every constructor parameter, nothing
+being erased, interfaces included: `name`, `kind` (`"class"`, `"interface"`,
+`"primitive"`, `"array"`, `"function"`, `"union"` or `"null"`), `nullable`
+(`T | null`), `args` (generic arguments; for a function its parameters then
+its result; for a union its members) and `classRef` (a `ClassHandle`, for a
+class, else `null`). `Map<string, Store[]> | null` is a nullable `class` named
+`Map` whose arguments are `string` and an `array` of the `interface` `Store`.
+
+### Soundness
+
+Nothing here reaches what is decorated. Contexts have `readonly` fields; the
+class handle has no members that read or write instances; a `MetadataKey`'s
+store is `private`; the only way to store is `ctx.metadata.set` on the
+target's own scope. A decorator's return value is `void`, so there is no
+replacement to apply. Private members are not exposed by any reader, and the
+class table only holds names and types.
+
+### Deliberate differences from TypeScript 5 decorators
+
+TS lets a decorator return a replacement and gives it `context.addInitializer`
+and `accessor` targets; here a decorator cannot replace, there are no
+accessors, and the context has no initializer hook. `context.metadata` is a
+typed `MetadataWriter`, not a bare object, and `Symbol.metadata` is
+`metadataOf`. Parameter decorators exist (as in the legacy TS/Angular
+decorators) because dependency injection needs them.

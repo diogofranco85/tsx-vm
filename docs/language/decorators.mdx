@@ -1,0 +1,151 @@
+---
+title: "Decorators"
+description: "Funções tipadas que rodam uma vez, na inicialização do módulo, e só anexam metadata."
+---
+
+Um decorator é uma **função comum e tipada**, executada **uma única vez**, no ponto do
+módulo em que a classe é declarada. Ele recebe um *contexto* que descreve o alvo e só pode
+**anexar metadata**: nunca troca nem altera a classe, o método ou o campo. Por isso o
+checker continua provando os tipos.
+
+```typescript
+import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "decorators"
+
+const Prefixo = new MetadataKey<string>("prefixo")
+const Rota = new MetadataKey<string>("rota")
+
+function controller(prefixo: string): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => { ctx.metadata.set(Prefixo, prefixo) }
+}
+function get(caminho: string): (ctx: MethodDecorator) => void {
+  return (ctx: MethodDecorator): void => { ctx.metadata.set(Rota, caminho) }
+}
+
+@controller("/usuarios")
+class UsuarioController {
+  @get("/") listar(): string { return "todos" }
+}
+
+const meta = metadataOf(UsuarioController)
+console.log(meta.get(Prefixo), meta.member("listar").get(Rota))
+// /usuarios /
+```
+
+Os nomes do módulo `decorators` também estão disponíveis como globais (como `Map` e
+`JSON`); o `import` é opcional.
+
+## Onde e como
+
+| Alvo | Contexto | Campos (todos `readonly`) |
+|---|---|---|
+| classe | `ClassDecorator` | `kind`, `name`, `static`, `class`, `metadata` |
+| método | `MethodDecorator` | `kind`, `name`, `static`, `class`, `metadata` |
+| campo | `FieldDecorator` | `kind`, `name`, `static`, `class`, `metadata` |
+| parâmetro | `ParameterDecorator` | os mesmos, mais `method` e `index` |
+
+Um decorator é `@nome`, `@ns.nome` ou `@nome(args)`. A expressão precisa ter o tipo
+`(Contexto) => void` do alvo. Com argumentos, é uma *fábrica*: o checker confere a chamada
+como qualquer outra e o resultado precisa ser essa função. Cada erro cita `arquivo:linha:coluna`:
+
+```text
+@get cannot decorate a class: it has type (MethodDecorator) => void, expected a function taking ClassDecorator (a decorator factory must be called, e.g. @get(...))
+a decorator must return void: @bad returns number
+unknown decorator @nope
+a decorator cannot be placed on a function; only a class, a method, a field or a parameter can be decorated
+```
+
+Não se decora construtor (decore os parâmetros ou a classe), função, variável, interface,
+`type`, `enum`, parâmetro de função comum, nem nada **dentro de uma classe genérica**: cada
+instância rodaria os decorators de novo. Decore uma subclasse não genérica.
+
+## Ordem de execução
+
+Como no TC39: no ponto da declaração da classe, antes do que vem depois dela e dos
+inicializadores `static`, rodam primeiro os membros e parâmetros (os `static` antes dos de
+instância, cada grupo na ordem do código, um parâmetro logo depois do seu método) e por
+último os da própria classe. Vários no mesmo alvo rodam de baixo para cima.
+
+```typescript
+function nota(texto: string): (ctx: MethodDecorator) => void {
+  return (ctx: MethodDecorator): void => { console.log(texto, ctx.name) }
+}
+class A {
+  @nota("um") @nota("dois") f(): void {}
+  @nota("estático") static g(): void {}
+}
+// estático g
+// dois f
+// um f
+```
+
+Uma diferença do TC39: lá, todas as expressões de decorator são avaliadas primeiro, de cima
+para baixo, e só depois aplicadas. Aqui cada fábrica é avaliada logo antes de ser aplicada.
+Com `@t("c1") @t("c2")`, o TSX-VM faz `avalia c2, aplica c2, avalia c1, aplica c1`, e o
+TC39 faria `avalia c1, avalia c2, aplica c2, aplica c1`. Só aparece quando a própria fábrica
+tem efeito colateral (um `console.log` fora da função devolvida, por exemplo).
+
+Ler `metadataOf(C)` antes de a declaração de `C` rodar (numa função chamada mais acima no
+arquivo) devolve `null`, porque os decorators ainda não rodaram.
+
+Um decorator que lança interrompe o programa, citando o ponto:
+`decorator @nota on A.f (a.tsv:3:3) threw Error: ...`.
+
+## Metadata tipada
+
+`new MetadataKey<T>(nome)` guarda um `T` por alvo: `ctx.metadata.set(chave, valor)` é
+conferido contra `T` e `metadataOf(C).get(chave)` devolve `T | null`. `metadataOf` recebe o
+nome de uma classe (ou um `ClassHandle`).
+
+| Leitura | Devolve |
+|---|---|
+| `get(chave)` / `getAll(chave)` | o valor da classe, ou o da superclasse mais próxima; `getAll` lista o de cada classe, base primeiro |
+| `member(nome)` / `staticMember(nome)` | a visão de um método ou campo |
+| `param(metodo, i)` | a visão de um parâmetro (`"constructor"` para o construtor) |
+| `memberNames(chave, ehStatic)` | os membros que gravaram a chave |
+| `constructorParams()` | `TypeRef[]` |
+
+A metadata é **herdada**: a subclasse enxerga o que a superclasse gravou, a menos que grave a
+mesma chave. `ctx.class` é um `ClassHandle`, um por classe, que serve de chave de `Map`.
+
+## TypeRef: os tipos do construtor
+
+O compilador guarda o tipo estático de cada parâmetro do construtor, interfaces incluídas
+(nada é apagado). É a base do container de injeção da etapa 19.
+
+```typescript
+interface Logger { log(linha: string): void }
+class Repo {}
+class Servico {
+  constructor(repo: Repo, logger: Logger, tags: Map<string, number[]> | null) {}
+}
+for (const p of metadataOf(Servico).constructorParams()) {
+  console.log(p.toString(), p.kind, p.nullable, p.args.length)
+}
+// Repo class false 0
+// Logger interface false 0
+// Map<string, Array<number>> | null class true 2
+```
+
+Cada `TypeRef` tem `name`, `kind` (`"class"`, `"interface"`, `"primitive"`, `"array"`,
+`"function"`, `"union"` ou `"null"`), `nullable`, `args` e `classRef` (o `ClassHandle`, só
+para classes). Um `Array` ou tupla é do tipo `array`, e uma função lista os parâmetros e depois
+o resultado em `args`.
+
+## Segurança
+
+Nada aqui alcança o que é decorado: os campos dos contextos são `readonly`, o `ClassHandle` só
+tem `id`, `name` e `parent()`, o armazenamento de uma `MetadataKey` é `private` e o decorator
+devolve `void`, então não há o que substituir. Os leitores só mostram nomes e tipos.
+
+## Diferenças do TypeScript 5
+
+- Um decorator **não pode devolver** uma substituição, e não há `context.addInitializer` nem
+  `accessor`.
+- `context.metadata` é um escritor **tipado** (por chave), não um objeto qualquer, e o
+  equivalente de `Symbol.metadata` é `metadataOf`.
+- Existem decorators de **parâmetro** (como no TS legado e no Angular), porque a injeção de
+  dependências precisa deles.
+- Decorators não são aceitos em classes genéricas.
+
+Veja `examples/decorators.tsv` (registro de rotas com `@controller` e `@get` e a listagem dos
+`TypeRef`) e as decisões em `spec/decisions.md`.

@@ -101,7 +101,7 @@ esgota a memória e derruba a sessão.
 15. `override` obrigatório e regras de herança. *(feito)*
 16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`. *(16a concluída: `Uint8Array`/`Buffer`, `crypto` com Argon2id, `URL`, logger, dotenv, `--env-file`, sinais; 16b concluída: `net` TCP, `fetch`, `serve`, `Headers`/`Request`/`Response`, `--allow-net`)*
 17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go). *(concluída: `compiler/project.go`, `compiler/fetch.go`, `compiler/remote.go`, `compiler/pkgcmd.go`, `tsv get`/`tidy`/`vendor`/`mod`, `tsv.sum`)*
-18. Decorators nativos.
+18. Decorators nativos. *(concluída: `compiler/check_decorators.go`, `compiler/codegen_decorators.go`, `stdlib/modules/decorators.tsv`, `vm/meta.go`, bytecode v6)*
 19. Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule).
 20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...).
 21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels).

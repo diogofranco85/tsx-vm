@@ -295,6 +295,12 @@ func (g *gen) classStmt(s *ClassStmt) error {
 		if k.decl != s.Decl {
 			continue
 		}
+		// Decorators run before the static fields, as in TC39.
+		for _, r := range s.Runs {
+			if err := g.runDecorator(k, r); err != nil {
+				return err
+			}
+		}
 		for _, st := range k.statics {
 			if st.member.Value == nil {
 				g.emit(vm.OpPushNull)

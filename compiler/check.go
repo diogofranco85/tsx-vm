@@ -165,6 +165,12 @@ type Info struct {
 	// the literal of each constant case.
 	SwitchBase map[*Switch]Type
 	CaseConsts map[*Case]Type
+	// Metas holds, per decorated class or class with constructor
+	// parameters, what the metadata table is built from (stage 18).
+	Metas map[*classInfo]*classMeta
+	// Insts records the generic and the arguments of each class and
+	// interface instance, for the type descriptors.
+	Insts map[Type]instRec
 }
 
 // Capture is one upvalue: the enclosing frame's local slot (FromLocal) or
@@ -1351,6 +1357,8 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.newExpr(x)
 	case *AsExpr:
 		return c.asExpr(x)
+	case *ClassRef:
+		return x.Type, nil
 	case *AwaitExpr:
 		return c.await(x)
 	default:
@@ -1953,6 +1961,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	}
 	if call.Optional {
 		return TypeInvalid, c.errAt(call.Pos, "function %q is never null; call it without '?.'", name)
+	}
+	if err := c.classArg(call, fn); err != nil {
+		return TypeInvalid, err
 	}
 	fn = c.withEncoding(call, fn)
 	if fn.Native != "" {

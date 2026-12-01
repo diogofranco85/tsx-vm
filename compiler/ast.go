@@ -1280,7 +1280,42 @@ func (*FuncStmt) stmtNode()       {}
 
 // ClassStmt marks where a top-level class declaration stands among the
 // module's statements: its static fields are initialized there.
-type ClassStmt struct{ Decl *ClassDecl }
+type ClassStmt struct {
+	Decl *ClassDecl
+	// Runs are the class's decorators in the order they run (stage 18),
+	// filled by the checker.
+	Runs []*DecoratorRun
+}
+
+// DecoratorRun is one decorator application: the decorator's expression, the
+// target it is placed on and the function of the `decorators` module that
+// builds the context and calls it. Site names it in the error of a decorator
+// that throws.
+type DecoratorRun struct {
+	Dec    *Decorator
+	Target vm.SiteTarget
+	// Name is what the context's name is: the class, the member or the
+	// parameter. Member is the method of a parameter ("constructor" for the
+	// constructor), Index its position.
+	Name, Member string
+	Index        int
+	Static       bool
+	Func         int
+	Site         string
+}
+
+// ClassRef is a class named where a ClassHandle is expected, as in
+// `metadataOf(UserController)`: the checker rewrites the argument into it.
+type ClassRef struct {
+	Pos    Pos
+	Name   string
+	Class  *classInfo
+	Handle int  // function table index of the module's handle lookup
+	Type   Type // ClassHandle
+}
+
+func (r *ClassRef) Position() Pos { return r.Pos }
+func (*ClassRef) exprNode()       {}
 
 func (s *ClassStmt) Position() Pos { return s.Decl.Pos }
 func (*ClassStmt) stmtNode()       {}
@@ -1392,6 +1427,9 @@ type Param struct {
 	// Rest is `...name: T[]`, in the standard library only: the call site
 	// packs the trailing arguments into an array.
 	Rest bool
+	// Decorators are the `@d` written before a parameter of a method or
+	// constructor, in source order.
+	Decorators []*Decorator
 }
 
 func (p *Param) Position() Pos { return p.Pos }
@@ -1484,9 +1522,22 @@ type ClassDecl struct {
 	// TypeParams and Toks: see FuncDecl.
 	TypeParams []TypeParam
 	Toks       []Token
+	// Decorators are the `@d` written before the class, in source order.
+	Decorators []*Decorator
 }
 
 func (d *ClassDecl) Position() Pos { return d.Pos }
+
+// Decorator is `@name`, `@ns.name` or `@name(args)` (stage 18). Expr is the
+// expression that must evaluate to a function taking the context of its
+// target; Text is the name as written, without the arguments.
+type Decorator struct {
+	Pos  Pos
+	Text string
+	Expr Expr
+}
+
+func (d *Decorator) Position() Pos { return d.Pos }
 
 // ClassMember is a field (Fn nil) or a method (Fn set; its Body is nil when
 // abstract). Access is "", "private" or "protected".
@@ -1507,6 +1558,8 @@ type ClassMember struct {
 	Fn       *FuncDecl
 	// Toks are the tokens of a generic method, parsed again per instance.
 	Toks []Token
+	// Decorators are the `@d` written before the member, in source order.
+	Decorators []*Decorator
 }
 
 func (m *ClassMember) Position() Pos { return m.Pos }

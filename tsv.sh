@@ -108,7 +108,12 @@ cmd_examples() {
   for f in examples/*/main.tsv; do
     [ -f "$f" ] || continue
     hr "run $f"
-    tsv run "$f"
+    if [ "$f" = examples/modules/main.tsv ]; then
+      # Reads TSV_ENV from its .env, the way cli/modules_test.go runs it.
+      tsv run --allow-env=TSV_ENV --env-file=examples/modules/.env "$f"
+    else
+      tsv run "$f"
+    fi
   done
 }
 

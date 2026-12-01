@@ -36,6 +36,7 @@ func Compile(f *File, info *Info) (*vm.Program, error) {
 		}
 		g.prog.Functions = append(g.prog.Functions, out)
 	}
+	g.metadata()
 	g.prog.Constants = g.constants
 	g.prog.Types = g.types
 	g.prog.Natives = g.natives
@@ -753,6 +754,16 @@ func (g *gen) value(e Expr) error {
 
 	case *ArrayLit:
 		return g.arrayLit(x)
+
+	case *ClassRef:
+		idx, err := g.constNumber(float64(g.typeIndex(x.Class.typ)))
+		if err != nil {
+			return err
+		}
+		g.emitU32(vm.OpPushConst, idx)
+		g.push(1)
+		g.emitCall(vm.OpCall, x.Handle, 1)
+		return nil
 
 	case *Index:
 		if err := g.expr(x.Object); err != nil {

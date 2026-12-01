@@ -1,0 +1,335 @@
+// decorators (stage 18): the context types a decorator receives, the typed
+// metadata keys it writes to, and the readers (metadataOf, TypeRef) that look
+// at the result. A decorator is an ordinary function that takes one context
+// and returns void; it can only attach metadata (spec/types.md, "Decorators").
+//
+// Metadata lives inside its key: a MetadataKey<T> keeps one value per target
+// (class, member or parameter), so nothing is stored untyped. A target is
+// named by a scope string "<class id>/<kind>/...", where the class id is the
+// class's index in the program's type table.
+//
+// Nothing here reaches a class, a method or a field: a context carries names,
+// a ClassHandle (an identity usable as a Map key) and a MetadataWriter.
+//
+// ponytail: scopes are searched linearly; index them by class when a program
+// has thousands of decorated members. A context, a handle or a key can be
+// constructed by user code, which only lets it read or write metadata, since
+// TSX-VM has no module-private constructors yet.
+
+native "Meta.className" function metaClassName(id: number): string
+native "Meta.superOf" function metaSuperOf(id: number): number
+native "Meta.refNames" function metaRefNames(id: number): string[]
+native "Meta.refShape" function metaRefShape(id: number): number[]
+
+const HANDLES: Map<number, ClassHandle> = new Map<number, ClassHandle>()
+
+// ClassHandle identifies a class at run time. There is one per class, so it
+// can be a Map key; it gives no access to the class itself.
+export final class ClassHandle {
+  readonly id: number
+  readonly name: string
+
+  constructor(id: number) {
+    this.id = id
+    this.name = metaClassName(id)
+  }
+
+  // parent is the handle of the superclass, or null for a root class.
+  parent(): ClassHandle | null {
+    const p = metaSuperOf(this.id)
+    if (p === 0) { return null }
+    return handleOf(p)
+  }
+}
+
+function handleOf(id: number): ClassHandle {
+  const known = HANDLES.get(id)
+  if (known !== null) { return known }
+  const h = new ClassHandle(id)
+  HANDLES.set(id, h)
+  return h
+}
+
+// MetadataKey is a typed slot for metadata: `const Route = new
+// MetadataKey<string>("route")`.
+export final class MetadataKey<T> {
+  readonly name: string
+  private scopes: string[] = []
+  private vals: T[] = []
+
+  constructor(name: string) { this.name = name }
+
+  put(scope: string, value: T): void {
+    const i = this.scopes.indexOf(scope)
+    if (i < 0) {
+      this.scopes.push(scope)
+      this.vals.push(value)
+    } else {
+      this.vals[i] = value
+    }
+  }
+
+  lookup(scope: string): T | null {
+    const i = this.scopes.indexOf(scope)
+    if (i < 0) { return null }
+    return this.vals[i]
+  }
+
+  // scopesWith lists the scopes, in the order they were written, that start
+  // with prefix.
+  scopesWith(prefix: string): string[] {
+    const out: string[] = []
+    for (const s of this.scopes) {
+      if (s.startsWith(prefix)) { out.push(s) }
+    }
+    return out
+  }
+}
+
+// MetadataWriter is `ctx.metadata`: it writes to the one target the decorator
+// is placed on.
+export final class MetadataWriter {
+  private scope: string
+
+  constructor(scope: string) { this.scope = scope }
+
+  set<T>(key: MetadataKey<T>, value: T): void { key.put(this.scope, value) }
+
+  get<T>(key: MetadataKey<T>): T | null { return key.lookup(this.scope) }
+}
+
+function scopeOf(id: number, suffix: string): string { return String(id) + "/" + suffix }
+
+// chain lists the class and its superclasses, the class first.
+function chain(id: number): number[] {
+  const out: number[] = []
+  let cur = id
+  while (cur !== 0) {
+    out.push(cur)
+    cur = metaSuperOf(cur)
+  }
+  return out
+}
+
+// MetadataView reads the metadata of one target. A value set on a superclass
+// is seen unless the class sets the same key itself.
+export final class MetadataView {
+  private id: number
+  private suffix: string
+
+  constructor(id: number, suffix: string) {
+    this.id = id
+    this.suffix = suffix
+  }
+
+  get<T>(key: MetadataKey<T>): T | null {
+    for (const c of chain(this.id)) {
+      const v = key.lookup(scopeOf(c, this.suffix))
+      if (v !== null) { return v }
+    }
+    return null
+  }
+
+  // getAll returns the value of each class of the chain that set the key,
+  // the base class first.
+  getAll<T>(key: MetadataKey<T>): T[] {
+    const out: T[] = []
+    const ids = chain(this.id)
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const v = key.lookup(scopeOf(ids[i], this.suffix))
+      if (v !== null) { out.push(v) }
+    }
+    return out
+  }
+}
+
+export type TypeRefKind = "class" | "interface" | "primitive" | "array" | "function" | "union" | "null"
+
+const KINDS: TypeRefKind[] = ["class", "interface", "primitive", "array", "function", "union", "null"]
+
+// TypeRef describes a static type: `Box<number>[]` is an array whose single
+// argument is the class Box with one argument, number. classRef is set for a
+// class only; an interface has no handle, as no run-time value stands for it.
+export final class TypeRef {
+  readonly name: string
+  readonly kind: TypeRefKind
+  readonly nullable: boolean
+  readonly args: TypeRef[]
+  readonly classRef: ClassHandle | null
+
+  constructor(name: string, kind: TypeRefKind, nullable: boolean, args: TypeRef[], classRef: ClassHandle | null) {
+    this.name = name
+    this.kind = kind
+    this.nullable = nullable
+    this.args = args
+    this.classRef = classRef
+  }
+
+  toString(): string {
+    let s = this.name
+    const parts: string[] = []
+    for (const a of this.args) { parts.push(a.toString()) }
+    if (this.kind === "union") {
+      s = parts.join(" | ")
+    } else if (parts.length > 0) {
+      s = s + "<" + parts.join(", ") + ">"
+    }
+    if (this.nullable && this.kind !== "null") { s = s + " | null" }
+    return s
+  }
+}
+
+// buildRef reads one descriptor from the flattened form the host gives: at[0]
+// is the next name and at[1] the next entry of shape, four numbers per node
+// (kind, nullable, class, argument count).
+function buildRef(names: string[], shape: number[], at: number[]): TypeRef {
+  const i = at[0]
+  const s = at[1]
+  at[0] = i + 1
+  at[1] = s + 4
+  const args: TypeRef[] = []
+  for (let k = 0; k < shape[s + 3]; k++) { args.push(buildRef(names, shape, at)) }
+  const cls = shape[s + 2]
+  return new TypeRef(names[i], KINDS[shape[s]], shape[s + 1] === 1, args, cls === 0 ? null : handleOf(cls))
+}
+
+// ClassMetadata is what metadataOf(C) returns.
+export final class ClassMetadata {
+  readonly handle: ClassHandle
+
+  constructor(handle: ClassHandle) { this.handle = handle }
+
+  get<T>(key: MetadataKey<T>): T | null { return new MetadataView(this.handle.id, "c").get(key) }
+
+  getAll<T>(key: MetadataKey<T>): T[] { return new MetadataView(this.handle.id, "c").getAll(key) }
+
+  member(name: string): MetadataView { return new MetadataView(this.handle.id, "m/" + name) }
+
+  staticMember(name: string): MetadataView { return new MetadataView(this.handle.id, "s/" + name) }
+
+  // param is the metadata of parameter `index` of a method; use "constructor"
+  // for the constructor.
+  param(method: string, index: number): MetadataView {
+    return new MetadataView(this.handle.id, "p/" + method + "/" + String(index))
+  }
+
+  staticParam(method: string, index: number): MetadataView {
+    return new MetadataView(this.handle.id, "ps/" + method + "/" + String(index))
+  }
+
+  // memberNames lists the members, inherited ones first, that set the key.
+  memberNames<T>(key: MetadataKey<T>, isStatic: boolean): string[] {
+    const out: string[] = []
+    const tag = isStatic ? "/s/" : "/m/"
+    const ids = chain(this.handle.id)
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const prefix = String(ids[i]) + tag
+      for (const s of key.scopesWith(prefix)) {
+        const name = s.slice(prefix.length)
+        if (!out.includes(name)) { out.push(name) }
+      }
+    }
+    return out
+  }
+
+  // constructorParams describes the type of each constructor parameter.
+  constructorParams(): TypeRef[] {
+    const names = metaRefNames(this.handle.id)
+    const shape = metaRefShape(this.handle.id)
+    const at: number[] = [0, 1]
+    const out: TypeRef[] = []
+    for (let k = 0; k < shape[0]; k++) { out.push(buildRef(names, shape, at)) }
+    return out
+  }
+}
+
+// metadataOf takes a class name (`metadataOf(UserController)`) or a handle.
+export function metadataOf(c: ClassHandle): ClassMetadata { return new ClassMetadata(c) }
+
+export final class ClassDecorator {
+  readonly kind: "class" = "class"
+  readonly name: string
+  readonly static: boolean = false
+  readonly class: ClassHandle
+  readonly metadata: MetadataWriter
+
+  constructor(id: number, name: string) {
+    this.name = name
+    this.class = handleOf(id)
+    this.metadata = new MetadataWriter(scopeOf(id, "c"))
+  }
+}
+
+export final class MethodDecorator {
+  readonly kind: "method" = "method"
+  readonly name: string
+  readonly static: boolean
+  readonly class: ClassHandle
+  readonly metadata: MetadataWriter
+
+  constructor(id: number, name: string, isStatic: boolean) {
+    this.name = name
+    this.static = isStatic
+    this.class = handleOf(id)
+    this.metadata = new MetadataWriter(scopeOf(id, (isStatic ? "s/" : "m/") + name))
+  }
+}
+
+export final class FieldDecorator {
+  readonly kind: "field" = "field"
+  readonly name: string
+  readonly static: boolean
+  readonly class: ClassHandle
+  readonly metadata: MetadataWriter
+
+  constructor(id: number, name: string, isStatic: boolean) {
+    this.name = name
+    this.static = isStatic
+    this.class = handleOf(id)
+    this.metadata = new MetadataWriter(scopeOf(id, (isStatic ? "s/" : "m/") + name))
+  }
+}
+
+// ParameterDecorator: name is the parameter's, method the method's
+// ("constructor" for the constructor), index the parameter's position.
+export final class ParameterDecorator {
+  readonly kind: "parameter" = "parameter"
+  readonly name: string
+  readonly method: string
+  readonly index: number
+  readonly static: boolean
+  readonly class: ClassHandle
+  readonly metadata: MetadataWriter
+
+  constructor(id: number, name: string, method: string, index: number, isStatic: boolean) {
+    this.name = name
+    this.method = method
+    this.index = index
+    this.static = isStatic
+    this.class = handleOf(id)
+    this.metadata = new MetadataWriter(scopeOf(id, (isStatic ? "ps/" : "p/") + method + "/" + String(index)))
+  }
+}
+
+// The functions below are what the compiler calls to run one decorator: they
+// build its context and name the decorator's site if it throws.
+
+function failed(site: string, e: Error): Error {
+  return new Error("decorator " + site + " threw " + e.toString())
+}
+
+function runClass(f: (ctx: ClassDecorator) => void, id: number, name: string, site: string): void {
+  try { f(new ClassDecorator(id, name)) } catch (e) { throw failed(site, e) }
+}
+
+function runMethod(f: (ctx: MethodDecorator) => void, id: number, name: string, isStatic: boolean, site: string): void {
+  try { f(new MethodDecorator(id, name, isStatic)) } catch (e) { throw failed(site, e) }
+}
+
+function runField(f: (ctx: FieldDecorator) => void, id: number, name: string, isStatic: boolean, site: string): void {
+  try { f(new FieldDecorator(id, name, isStatic)) } catch (e) { throw failed(site, e) }
+}
+
+function runParam(f: (ctx: ParameterDecorator) => void, id: number, name: string, method: string, index: number, isStatic: boolean, site: string): void {
+  try { f(new ParameterDecorator(id, name, method, index, isStatic)) } catch (e) { throw failed(site, e) }
+}

@@ -13,6 +13,10 @@ var stdNames = map[string]string{
 	"Uint8Array": "bytes", "Buffer": "bytes", "TextEncoder": "bytes", "TextDecoder": "bytes",
 	"btoa": "bytes", "atob": "bytes", "crypto": "webcrypto",
 	"URL": "url", "URLSearchParams": "url",
+	"ClassDecorator": "decorators", "MethodDecorator": "decorators", "FieldDecorator": "decorators",
+	"ParameterDecorator": "decorators", "MetadataKey": "decorators", "metadataOf": "decorators",
+	"ClassHandle": "decorators", "TypeRef": "decorators", "TypeRefKind": "decorators", "ClassMetadata": "decorators",
+	"MetadataView": "decorators", "MetadataWriter": "decorators",
 	"fetch": "http", "serve": "http", "Server": "http", "Request": "http", "Response": "http", "Headers": "http",
 }
 
@@ -21,6 +25,12 @@ var stdNames = map[string]string{
 func usesStd(toks []Token) map[string]bool {
 	var out map[string]bool
 	for _, t := range toks {
+		if t.Kind == PuncAt {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out["decorators"] = true
+		}
 		if t.Kind != TokIdent {
 			continue
 		}
@@ -38,7 +48,7 @@ func usesStd(toks []Token) map[string]bool {
 // function with no body. It exists only in the embedded standard library.
 func (p *parser) atNative() bool {
 	t := p.peek()
-	return p.std && t.Kind == TokIdent && t.Str == "native" && p.toks[p.i+1].Kind == TokString
+	return p.std && t.Kind == TokIdent && t.Str == "native" && p.ahead(1).Kind == TokString
 }
 
 // nativeDecl parses `native "key" [async] function name(...): T;`.
@@ -78,8 +88,8 @@ func (p *parser) bindingName() (Token, error) { return p.expect(TokIdent) }
 func (p *parser) importDecl(out *File) error {
 	kw := p.advance()
 	d := &ImportDecl{Pos: posOf(kw)}
-	if t := p.peek(); t.Kind == TokIdent && t.Str == "type" && (p.toks[p.i+1].Kind == PuncLBrace ||
-		(p.toks[p.i+1].Kind == TokIdent && p.toks[p.i+2].Kind == TokIdent && p.toks[p.i+2].Str == "from")) {
+	if t := p.peek(); t.Kind == TokIdent && t.Str == "type" && (p.ahead(1).Kind == PuncLBrace ||
+		(p.ahead(1).Kind == TokIdent && p.ahead(2).Kind == TokIdent && p.ahead(2).Str == "from")) {
 		p.advance()
 		d.TypeOnly = true
 	}
@@ -139,8 +149,8 @@ func (p *parser) importNames(d *ImportDecl) error {
 	p.advance() // '{'
 	for !p.accept(PuncRBrace) {
 		spec := ImportSpec{}
-		if t := p.peek(); t.Kind == TokIdent && t.Str == "type" && p.toks[p.i+1].Kind == TokIdent &&
-			p.toks[p.i+1].Str != "as" {
+		if t := p.peek(); t.Kind == TokIdent && t.Str == "type" && p.ahead(1).Kind == TokIdent &&
+			p.ahead(1).Str != "as" {
 			p.advance()
 			spec.TypeOnly = true
 		}
@@ -169,7 +179,7 @@ func (p *parser) importNames(d *ImportDecl) error {
 
 // atInternal recognizes the contextual modifier of `export internal ...`.
 func (p *parser) atInternal() bool {
-	t, next := p.peek(), p.toks[p.i+1]
+	t, next := p.peek(), p.ahead(1)
 	if t.Kind != TokIdent || t.Str != "internal" {
 		return false
 	}
@@ -188,7 +198,7 @@ func (p *parser) exportDecl(out *File) error {
 	switch {
 	case p.at(KwDefault):
 		return p.exportDefault(out)
-	case p.at(PuncLBrace) || (p.at(TokIdent) && p.peek().Str == "type" && p.toks[p.i+1].Kind == PuncLBrace):
+	case p.at(PuncLBrace) || (p.at(TokIdent) && p.peek().Str == "type" && p.ahead(1).Kind == PuncLBrace):
 		p.accept(TokIdent)
 		return p.exportList(out)
 	case p.at(PuncStar):

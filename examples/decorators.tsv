@@ -1,0 +1,50 @@
+// Decorators (stage 18): typed functions that run once, when the module is
+// initialized, and may only attach metadata. Here a route registry built
+// from @controller and @get, then a listing of constructor parameter types.
+import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "decorators"
+
+const Prefix = new MetadataKey<string>("prefix")
+const Route = new MetadataKey<string>("route")
+
+function controller(prefix: string): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => {
+    console.log("registering controller", ctx.name)
+    ctx.metadata.set(Prefix, prefix)
+  }
+}
+
+function get(path: string): (ctx: MethodDecorator) => void {
+  return (ctx: MethodDecorator): void => {
+    console.log("registering route", ctx.name)
+    ctx.metadata.set(Route, path)
+  }
+}
+
+interface Logger { log(line: string): void }
+
+class Repo { find(id: number): string { return "user " + String(id) } }
+
+@controller("/users")
+class UserController {
+  constructor(private repo: Repo, private logger: Logger, private tags: string[] | null) {}
+
+  @get("/") list(): string { return "all" }
+  @get("/:id") show(id: number): string { return this.repo.find(id) }
+  helper(): void {}
+}
+
+function describe(): void {
+  const meta = metadataOf(UserController)
+  const prefix = meta.get(Prefix) ?? ""
+  for (const name of ["list", "show", "helper"]) {
+    const path = meta.member(name).get(Route)
+    if (path !== null) { console.log("GET", prefix + path, "->", name) }
+  }
+}
+
+console.log("module code starts")
+describe()
+for (const p of metadataOf(UserController).constructorParams()) {
+  const ref = p.classRef
+  console.log(p.toString(), p.kind, ref !== null ? ref.name : "-")
+}

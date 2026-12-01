@@ -378,7 +378,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v5  entry=<module>  globals=0",
+		"TSX-VM bytecode v6  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",
@@ -867,5 +867,43 @@ timed out after 20ms
 	// The output is the order of the timers, so it runs on the virtual clock.
 	if got := runOK(t, "run", "--virtual-clock", "examples/jobs.tsv"); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunDecoratorsExample(t *testing.T) {
+	want := strings.Join([]string{
+		"registering route list",
+		"registering route show",
+		"registering controller UserController",
+		"module code starts",
+		"GET /users/ -> list",
+		"GET /users/:id -> show",
+		"Repo class Repo",
+		"Logger interface -",
+		"Array<string> | null array -",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/decorators.tsv"); got != want {
+		t.Errorf("decorators output:\n got %q\nwant %q", got, want)
+	}
+	out := filepath.Join(t.TempDir(), "d.tsvc")
+	runOK(t, "build", "examples/decorators.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("decorators from bytecode:\n got %q\nwant %q", got, want)
+	}
+	if dis := runOK(t, "disasm", out); !strings.Contains(dis, "@get on method list") || !strings.Contains(dis, "constructor(repo: Repo, logger: Logger, tags: Array<string> | null)") {
+		t.Errorf("disasm lacks the metadata table:\n%s", dis)
+	}
+}
+
+func TestADecoratorThatThrowsNamesItsSite(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "boom.tsv")
+	program := "import { ClassDecorator } from \"decorators\"\nfunction boom(ctx: ClassDecorator): void { throw new Error(\"no\") }\nconsole.log(\"start\")\n@boom\nclass A {}\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := tsv(t, "run", src)
+	if code != 1 || stdout != "start\n" || !strings.Contains(stderr, "Uncaught Error: decorator @boom on A (boom.tsv:4:1) threw Error: no") ||
+		!strings.Contains(stderr, "at <module> (boom.tsv:4)") {
+		t.Errorf("exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
 }

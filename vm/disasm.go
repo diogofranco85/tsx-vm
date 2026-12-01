@@ -122,6 +122,8 @@ func (p *Program) Disassemble() string {
 		}
 	}
 
+	p.disassembleClasses(&sb)
+
 	if len(p.Natives) > 0 {
 		sb.WriteString("\nnatives:\n")
 		for i, n := range p.Natives {
@@ -377,4 +379,61 @@ func reprName(r Repr) string {
 		return "num"
 	}
 	return "value"
+}
+
+var siteNames = [...]string{"class", "method", "field", "param"}
+
+// String prints a type descriptor the way the language writes the type.
+func (t TypeRefInfo) String() string {
+	s := t.Name
+	if t.Kind == RefUnion {
+		parts := make([]string, len(t.Args))
+		for i, a := range t.Args {
+			parts[i] = a.String()
+		}
+		s = strings.Join(parts, " | ")
+	} else if len(t.Args) > 0 {
+		parts := make([]string, len(t.Args))
+		for i, a := range t.Args {
+			parts[i] = a.String()
+		}
+		s += "<" + strings.Join(parts, ", ") + ">"
+	}
+	if t.Nullable && t.Kind != RefNull {
+		s += " | null"
+	}
+	return s
+}
+
+// disassembleClasses lists each class's constructor parameter types and
+// decorator sites (the metadata table of version 6).
+func (p *Program) disassembleClasses(sb *strings.Builder) {
+	if len(p.Classes) == 0 {
+		return
+	}
+	sb.WriteString("\nmetadata:\n")
+	for _, c := range p.Classes {
+		fmt.Fprintf(sb, "  @%-3d %s\n", c.Type, p.Types[c.Type].Name)
+		if len(c.Ctor) > 0 {
+			parts := make([]string, len(c.Ctor))
+			for i, prm := range c.Ctor {
+				parts[i] = fmt.Sprintf("%s: %s", prm.Name, prm.Type)
+			}
+			fmt.Fprintf(sb, "        constructor(%s)\n", strings.Join(parts, ", "))
+		}
+		for _, s := range c.Sites {
+			fmt.Fprintf(sb, "        @%s on %s", s.Name, siteNames[s.Target])
+			if s.Target != SiteClass {
+				static := ""
+				if s.Static {
+					static = "static "
+				}
+				fmt.Fprintf(sb, " %s%s", static, s.Member)
+				if s.Target == SiteParam {
+					fmt.Fprintf(sb, "[%d]", s.Param)
+				}
+			}
+			fmt.Fprintf(sb, "  (%s:%d:%d)\n", p.Files[s.File], s.Line, s.Col)
+		}
+	}
 }

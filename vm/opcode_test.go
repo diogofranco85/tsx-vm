@@ -181,8 +181,8 @@ func TestNumericSemanticsAreDocumented(t *testing.T) {
 // TestVersionBumpIsDeliberate: v1 used int/float with different division
 // semantics, so the loader must reject a v1 image instead of reinterpreting it.
 func TestVersionBumpIsDeliberate(t *testing.T) {
-	if Version != 5 {
-		t.Fatalf("Version = %d, want 5", Version)
+	if Version != 6 {
+		t.Fatalf("Version = %d, want 6", Version)
 	}
 	// Normalize wrapping before searching, so reflowing a paragraph does not
 	// break the test.

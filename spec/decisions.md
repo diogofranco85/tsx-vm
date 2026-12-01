@@ -572,3 +572,61 @@ Added by the owner after stage 16. It runs after stage 28.
   `numeric`) and rejected: in 19 interleaved runs of each binary the new
   profile left `fib` equal (median 0.25 s / 0.25 s) but made `numeric`
   slower (0.82 s -> 0.95 s), so the committed profile stays.
+
+## Stage 18: decisions taken without consultation
+
+- Globals or imports: **both**. The names of the `decorators` module
+  (`ClassDecorator`, `MethodDecorator`, `FieldDecorator`, `ParameterDecorator`,
+  `MetadataKey`, `metadataOf`, `ClassHandle`, `TypeRef`...) are implicit
+  globals, as `Map` and `JSON` are, and `import { ... } from "decorators"`
+  works too. A `@` anywhere in a file links the module in. Reason: the form
+  closest to TypeScript, where decorators need no import, without forbidding
+  the explicit one.
+- Metadata storage: **inside the key** (a `MetadataKey<T>` holds one `T` per
+  target scope), not in a table on the class. Reason: the value type is `T`
+  with no `any`, and the VM needs no new heap value.
+- `metadataOf(C)` takes a **class name**: the checker rewrites the argument
+  into the class's `ClassHandle`, since a class is not a value. A generic
+  class cannot be named there.
+- Inheritance is for **every target**, not only the class: a subclass sees the
+  superclass's member and parameter metadata unless it sets the same key.
+  `getAll` returns each class's value, base class first.
+- Parameter decorators exist (TC39 has none, TS legacy has); they are allowed
+  on methods, static methods and the constructor only, and `ctx.method` names
+  the method (`"constructor"` for the constructor).
+- Decorators are refused **inside a generic class** (each instantiation would
+  run them again) and on constructors (decorate their parameters). Reason:
+  per-instance runs would register the same class several times.
+- Order inside a class: static members first, then instance members, each in
+  source order, a parameter right after its own member (the constructor
+  counts as a member at its source position); TC39 orders statics before
+  instance elements, and parameters are our extension.
+- A factory is evaluated right before it is applied, not all factories first:
+  `@t("c1") @t("c2")` runs `eval c2, apply c2, eval c1, apply c1`, where TC39
+  evaluates top-down first (`eval c1, eval c2, apply c2, apply c1`). It only
+  shows when a factory itself has side effects. Recorded after the stage-18
+  review; evaluating every factory first is the fix if it ever matters.
+- Decorators run where the class is declared (still before the module's code
+  that follows it), not hoisted ahead of the whole module: a decorator may
+  use the constants declared above the class, as in TypeScript. A class
+  decorated before the declaration of a key it uses is a `used before
+  declaration` trap, like any global.
+- A decorator that throws becomes an `Error` whose message is `decorator
+  @name on Class.member (file:line:col) threw <error>`, thrown from the
+  `decorators` runner, so the trace shows the module line of the class and
+  one `@std/decorators.tsv` frame. The original stack is not kept.
+- `TypeRef.kind` has seven values: `class`, `interface`, `primitive`,
+  `array` (arrays and tuples), `function`, `union` and `null`. A generic
+  instance is named after its generic (`Box`, with `args`), while its
+  `classRef.name` is the instance's (`Box<number>`). A `Promise<T>` is of kind
+  `class` with `classRef` null, as it has no layout.
+- `ClassHandle` has one instance per class (so `===` and `Map` keys work);
+  the class id it carries is a type table index.
+- Bytecode version 6 (class metadata table), no new opcode: the decorators
+  are plain calls. A v5 image is refused.
+- Natives `Meta.className`, `Meta.superOf`, `Meta.refNames` and
+  `Meta.refShape` are read-only views of the table; the type descriptors
+  are flattened in pre-order because a native cannot build a typed object.
+- ponytail: a context, a handle or a key can be constructed by user code
+  (`new ClassDecorator(...)`), which only lets it read or write metadata of
+  its own key: TSX-VM has no module-private constructors yet.
