@@ -149,6 +149,25 @@ When a syntax question has no answer here, pick the form closest to
 TypeScript or to the matching TC39 proposal, and record it under "Taken
 without consultation".
 
+### Stages 19 to 26 (continued)
+
+Decided before running stages 19 to 26 in one go.
+
+| Stage | Topic | Decision |
+|---|---|---|
+| 19 | Where the container lives | a **standard module `"di"`** (`import { injectable, container } from "di"`), embedded like the others; no other standard module depends on it |
+| 20 | `match` | the **TC39 pattern-matching proposal** form: `match (x) { when { kind: "circle", r }: ...; default: ... }`, exhaustive over unions, `default` optional when every member is covered |
+| 20 | Pipe | **Hack style** with `%` (TC39 stage 2): `xs \|> map(%, double) \|> sum(%)` |
+| 20 | Immutability | **nothing breaks**: `let` and fields stay mutable as in TS; add `readonly T[]`, `Readonly<T>`, `as const` and mutation checks through them |
+| 20 | `Result<T, E>` | a **discriminated union** in the stdlib, `{ ok: true, value: T } \| { ok: false, error: E }`, with `Ok(v)`/`Err(e)`; postfix `expr?` in a function returning `Result<_, E>` unwraps or returns the error at once, like Rust, and the checker matches the error types |
+| 21 | Generators | **sync and async**: `function*`, `yield`, `for...of` over iterators, `async function*` and `for await`. `Body.read()`, `Socket.read()` and `map.keys()` may then become iterators |
+| 22 | Test API | **Vitest/Jest style**: `import { test, describe, expect } from "test"`, `expect(x).toBe(y)`, `toEqual`, `toThrow`, `beforeEach`...; `*.test.tsv` files found by `tsv test`; doctests in tsv code blocks inside `/** */` comments |
+| 24 | Debugging | a **DAP server** in `tsv` (`tsv debug file.tsv`, stdio or TCP) and a **minimal VS Code extension** in `editors/vscode/` with the launch configuration and `.tsv` highlighting (moving what is in `.vscode/`); installed from a local `.vsix`, not published |
+| 25 | Changes that cannot apply live | **restart the process** with a message saying why; a body-only change applies live and keeps state; a type error keeps the current version running and shows the error |
+| 26 | LSP | **`tsv lsp`** over stdio, in the same binary, using the same compiler and the stage-17 resolver; the stage-24 extension starts it |
+| 26 | Default permission profile | **none**: the base `permissions` section always applies; named profiles (`dev`, `prod`, `test`) add to it only when chosen with `--permission-profile`. `tsv test` uses `test` and `tsv dev` uses `dev` when they exist. The command line overrides everything |
+| 19-26 | A stage that does not go green | kept in a named `git stash`, recorded under "Stages not completed", and work continues with the next stage that does not depend on it |
+
 ## Overloading
 
 **One signature per name**, as `types.md` §7 says. Variety comes from unions,
