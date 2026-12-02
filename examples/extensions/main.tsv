@@ -1,0 +1,7 @@
+// Importing the module turns its extension on; main.tsv uses it, and
+// plain.tsv, which does not import it, does not see it.
+import "./shout.tsv"
+import { describe } from "./plain.tsv"
+
+console.log("hello".shout())
+console.log(describe())

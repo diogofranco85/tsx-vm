@@ -907,3 +907,77 @@ func TestADecoratorThatThrowsNamesItsSite(t *testing.T) {
 		t.Errorf("exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
 }
+
+func TestRunFeatures(t *testing.T) {
+	want := `{ ok: true, value: 3 } { ok: false, error: 'not a number: z' }
+12 9 10
+one
+ok 9
+1 2 + 3 -4
+{ $tag: 'Expr.Add', l: 1, r: 2 }
+big 15
+32
+HELLO!
+Hello, Ann. Hi, Bob. Hello, Cy! Yo, Di.
+[1,2]
+[tag]
+(4, 6) (8, 12) true false
+3 [ 2, 3 ] 0 h
+`
+	if got := runOK(t, "run", "examples/features.tsv"); got != want {
+		t.Errorf("features output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunExtensionsAreScopedByImport(t *testing.T) {
+	if got, want := runOK(t, "run", "examples/extensions/main.tsv"), "HELLO!\nplain: X\n"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	dir := t.TempDir()
+	write := func(name, src string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.tsv", "export extension string { shout(): string { return this + \"!\" } }\n")
+	write("b.tsv", "export extension string { shout(): string { return this + \"?\" } }\n")
+	write("none.tsv", "console.log(\"x\".shout())\n")
+	write("both.tsv", "import \"./a.tsv\"\nimport \"./b.tsv\"\nconsole.log(\"x\".shout())\n")
+	for file, want := range map[string]string{
+		"none.tsv": "none.tsv:1:17: property 'shout' does not exist on type string",
+		"both.tsv": "both.tsv:2:1: extension method \"shout\" of string is provided by both a.tsv and b.tsv; import only one of them",
+	} {
+		_, stderr, code := tsv(t, "run", filepath.Join(dir, file))
+		if code == 0 || !strings.Contains(stderr, want) {
+			t.Errorf("%s: exit %d, stderr %q, want %q", file, code, stderr, want)
+		}
+	}
+}
+
+func TestStage20Review(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"readonly interface with a method", `interface I { x: number; m(): number }
+const r: Readonly<I> = { x: 1, m: (): number => 2 }
+const i: I = { x: 5, m: (): number => 7 }
+const q: Readonly<I> = i
+console.log(r.m(), q.m(), q.x)
+`, "2 7 5\n"},
+		{"named arguments run in source order", `function p(s: string): string { console.log(s); return s }
+function f(a: string, b: string): string { return a + b }
+class K { constructor(public a: string, public b: string) {} m(x: string, y: string): string { return x + y } }
+console.log(f(b: p("b"), a: p("a")))
+const k = new K(b: p("B"), a: p("A"))
+console.log(k.a, k.b, k.m(y: p("Y"), x: p("X")))
+`, "b\na\nab\nB\nA\nY\nX\nA B XY\n"},
+		{"a variant pattern names its enum", `enum Http { Ok(c: number), Err(m: string) }
+enum Db { Ok(c: number), Err(m: string) }
+function f(v: Http | Db): number { return match (v) { when Http.Ok(c): c; default: -1 } }
+console.log(f(Db.Ok(5)), f(Http.Ok(7)), Db.Ok(1))
+`, "-1 7 { $tag: 'Db.Ok', c: 1 }\n"},
+	}
+	for _, c := range cases {
+		if got, stderr, _ := runSrc(t, c.src); got != c.want {
+			t.Errorf("%s: got %q want %q (stderr %q)", c.name, got, c.want, stderr)
+		}
+	}
+}

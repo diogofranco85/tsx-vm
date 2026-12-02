@@ -196,6 +196,9 @@ func subst(t, self Type) Type {
 		}
 		return self.Elem()
 	case typeSelf:
+		if self.IsReadonlyArray() {
+			return ArrayOf(self.Elem()) // slice and concat copy into a fresh, writable array
+		}
 		return self
 	}
 	return t
@@ -300,6 +303,9 @@ func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
 		return c.staticCall(call, m, k)
 	}
 	if e, ok := c.enumOf(m.Object); ok && !m.Optional {
+		if e.variants != nil {
+			return c.variantCall(call, m, e)
+		}
 		return TypeInvalid, c.errAt(m.NamePos, "enum %q has no methods", e.name)
 	}
 	if m.Optional {
@@ -310,6 +316,9 @@ func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
 	t, err := c.receiver(m.Object, m.Optional, m.Pos, "calling '"+m.Name+"'")
 	if err != nil {
 		return TypeInvalid, err
+	}
+	if rt, done, err := c.extensionCall(call, m, t); done {
+		return rt, err
 	}
 	switch {
 	case t.isObjectish() || t.IsUnion():
@@ -351,6 +360,9 @@ func (c *checker) noArgs(call *Call, m *Member, result Type, l *Lowering) (Type,
 }
 
 func (c *checker) arrayMethod(call *Call, m *Member, t Type) (Type, error) {
+	if t.IsReadonlyArray() && mutators[m.Name] {
+		return TypeInvalid, c.errAt(m.NamePos, "cannot call '%s' on %s: it would change a readonly array; copy it first with 'slice()'", m.Name, t)
+	}
 	if cb, ok := callbackMethods[m.Name]; ok && (m.Name != "sort" || len(call.Args) > 0) {
 		return c.callbackMethod(call, m, t, cb)
 	}

@@ -1,0 +1,4 @@
+// An extension is in force only where its module is imported.
+export extension string {
+  shout(): string { return this.toUpperCase() + "!" }
+}

@@ -118,6 +118,7 @@ const (
 	PuncQuestion       // ?
 	PuncPipe           // |, only in union types for now
 	PuncAt             // @, the start of a decorator
+	PuncPipeGt         // |>, the pipe
 )
 
 var kindNames = map[TokenKind]string{
@@ -150,7 +151,7 @@ var kindNames = map[TokenKind]string{
 	PuncPercent: "%", PuncLParen: "(", PuncRParen: ")",
 	PuncLBrace: "{", PuncRBrace: "}", PuncLBracket: "[", PuncRBracket: "]",
 	PuncComma: ",", PuncSemi: ";", PuncColon: ":", PuncDot: ".", PuncEllipsis: "...",
-	PuncQuestion: "?", PuncPipe: "|", PuncAt: "@",
+	PuncQuestion: "?", PuncPipe: "|", PuncAt: "@", PuncPipeGt: "|>",
 }
 
 // String returns the human-readable name of the kind, used in diagnostics.
@@ -206,7 +207,7 @@ var punctuators = []struct {
 	{"**", PuncStarStar}, {"++", PuncPlusPlus}, {"--", PuncMinusMinus}, {"+=", PuncPlusAssign}, {"-=", PuncMinusAssign},
 	{"*=", PuncStarAssign}, {"/=", PuncSlashAssign}, {"%=", PuncPercentAssign},
 	{"?.", PuncQuestionDot},
-	{"<=", PuncLe}, {">=", PuncGe},
+	{"|>", PuncPipeGt}, {"<=", PuncLe}, {">=", PuncGe},
 	{"&&", PuncAnd}, {"||", PuncOr}, {"??", PuncNullish}, {"=>", PuncArrow},
 	{"=", PuncAssign}, {"<", PuncLt}, {">", PuncGt}, {"!", PuncBang},
 	{"+", PuncPlus}, {"-", PuncMinus}, {"*", PuncStar}, {"/", PuncSlash},

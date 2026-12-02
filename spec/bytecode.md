@@ -255,6 +255,21 @@ async natives and complete through the completion queue. Two Error classes
 join the prelude: `NetError` (with `code`) and `FetchError extends TypeError`
 (with `cause`).
 
+### Stage 20: no format change
+
+Stage 20 (`match`, `Result` and `?`, enums with data, block and `if`
+expressions, the pipe, default and named arguments, traits, extension
+methods, operator overloading, `readonly`) adds no opcode, no field and no
+version: an image still carries bytecode version 7. Every form is lowered by
+the compiler to what already exists: a `match` is a chain of `JUMP_IF_FALSE`
+tests over hidden locals, a block expression is its statements followed by
+its value, a pipe and a `?` are block expressions (`?` ends in a `RET_VAL`
+when the error is returned), an enum variant is an object whose `$tag` field is
+the discriminant, an extension method is a `CALL` of a top-level function with
+the receiver first, an operator is a method call, and a default or named
+argument is a positional argument the compiler wrote. `readonly` exists only
+in the checker.
+
 ## Execution model
 
 Stack-based, with frames on the VM's own heap. The interpreter loop is **not

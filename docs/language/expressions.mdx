@@ -1,0 +1,81 @@
+---
+title: "Expressões: if, do e pipe"
+description: "if e blocos como expressão, o pipe |> estilo Hack e os argumentos padrão e nomeados."
+---
+
+## `if` e `do` como expressão
+
+`if` em posição de expressão devolve o valor da última expressão do bloco; o `else` é
+obrigatório (não existe `undefined` para preencher o ramo que falta):
+
+```typescript
+const n = 7
+const tamanho = if (n > 5) { "grande" } else if (n > 2) { "médio" } else { "pequeno" }
+const dobro = do { const metade = n * 2; metade + 1 }
+console.log(tamanho, dobro)
+```
+
+```text
+grande 15
+```
+
+`do { ...; valor }` é a *do-expression* da TC39: as instruções rodam num escopo próprio e a
+última expressão, **sem `;`**, é o valor. O `if` instrução não muda: `if` só começa uma
+expressão onde uma expressão é esperada (inicializador, argumento, `return`, braço de `match`).
+`break` e `continue` não atravessam um bloco-expressão, e o valor não pode ser `void`.
+
+## O pipe `|>`
+
+Estilo Hack (TC39 estágio 2): `%` é o valor da esquerda, e cada passo é uma expressão qualquer
+que o usa.
+
+```typescript
+function dobra(x: number): number { return x * 2 }
+function soma(a: number, b: number): number { return a + b }
+console.log(3 |> dobra(%) |> soma(%, 10) |> % * 2)
+```
+
+```text
+32
+```
+
+Associa à esquerda, mais frouxo que `?:` e mais apertado que a atribuição. Em função `async`,
+`await %` funciona.
+
+| Programa | Erro |
+|---|---|
+| `const x = %` | `'%' can only be used inside a pipe step, as in 'x \|> f(%)'` |
+| `1 \|> 2` | `a pipe step must use '%' for the piped value, e.g. '\|> f(%)'` |
+
+`%` continua sendo o resto da divisão onde um operando é esperado.
+
+## Argumentos padrão e nomeados
+
+```typescript
+function saudar(nome: string, saudacao: string = "Olá", fim?: string): string {
+  return `${saudacao}, ${nome}${fim ?? "."}`
+}
+console.log(saudar("Ana"), saudar("Beto", "Oi"), saudar("Cy", fim: "!"), saudar(saudacao: "E aí", nome: "Di"))
+```
+
+```text
+Olá, Ana. Oi, Beto. Olá, Cy! E aí, Di.
+```
+
+- O padrão é um **literal** (número, string, booleano, bigint ou `null`); dentro da função o
+  parâmetro continua `T`. `x?: T` é `T | null` e vale `null` quando omitido.
+- Vale para funções, métodos e construtores. Numa arrow a sintaxe é aceita, mas o tipo de função
+  não leva aridade nem padrões: `const k = (b: string = "z") => b; k()` é erro, chame `k("z")`.
+  Os argumentos são avaliados na ordem do código, como no JS. Um obrigatório não pode vir depois de um
+  opcional. Tipos de função e de objeto não aceitam padrão nem `?`.
+- Nomeados vêm **depois** dos posicionais: `f(1, c: "x")`, `new Caixa(h: 5)`. O compilador
+  reordena pela lista de parâmetros, então o bytecode nunca vê um nome. `f(x, { y: 2 })` segue
+  sendo um objeto, como em TS.
+
+| Programa | Erro |
+|---|---|
+| `f(1, b: 2)` sem parâmetro `b` | `function 'f' has no parameter named "b"` |
+| `f(1, a: 2)` | `the argument "a" is given twice` |
+| `function f(a: number = "x")` | `the default value of "a" has type string, but the parameter is number` |
+| `function f(x: number = 1, y: number)` | `a required parameter cannot follow an optional parameter or one with a default value` |
+| `function f(x?: number = 1)` | `a parameter cannot be both optional ('?') and have a default value` |

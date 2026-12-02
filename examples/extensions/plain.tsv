@@ -1,0 +1,4 @@
+// No import of shout.tsv here, so `"x".shout()` would be an error.
+export function describe(): string {
+  return "plain: " + "x".toUpperCase()
+}

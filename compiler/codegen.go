@@ -692,6 +692,9 @@ func (g *gen) value(e Expr) error {
 	if reload, ok := g.reloads[e]; ok {
 		return reload()
 	}
+	if d, ok := g.info.Desugar[e]; ok {
+		return g.value(d)
+	}
 	if l, ok := g.info.Lowered[e]; ok {
 		return g.lowered(e, l)
 	}
@@ -831,6 +834,10 @@ func (g *gen) value(e Expr) error {
 		return g.newExpr(x)
 	case *ObjectLit:
 		return g.objectLit(x)
+	case *BlockExpr:
+		return g.blockExpr(x)
+	case *Match:
+		return g.match(x)
 	case *AsExpr:
 		if err := g.expr(x.Expr); err != nil {
 			return err
@@ -1466,10 +1473,8 @@ func (g *gen) call(x *Call) error {
 	if _, isVar := g.info.Refs[x.Callee]; !isName || isVar {
 		return g.closureCall(x)
 	}
-	for _, arg := range x.Args {
-		if err := g.expr(arg); err != nil {
-			return err
-		}
+	if err := g.args(x.Args); err != nil {
+		return err
 	}
 	idx, ok := g.info.Called[x]
 	if !ok {
@@ -1487,10 +1492,8 @@ func (g *gen) closureCall(x *Call) error {
 	if err := g.expr(x.Callee); err != nil {
 		return err
 	}
-	for _, arg := range x.Args {
-		if err := g.expr(arg); err != nil {
-			return err
-		}
+	if err := g.args(x.Args); err != nil {
+		return err
 	}
 	g.emitU8(vm.OpCallClosure, byte(len(x.Args)))
 	g.pop(len(x.Args) + 1)

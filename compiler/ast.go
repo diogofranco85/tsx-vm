@@ -60,6 +60,9 @@ const (
 	typeTuple
 	// typePromise is the kind of every `Promise<T>`; PromiseOf builds it.
 	typePromise
+	// typeROArray is the kind of `readonly T[]`: an array nothing may write
+	// through. At runtime it is an ordinary array (stage 20).
+	typeROArray
 )
 
 var typeNames = map[Type]string{
@@ -83,6 +86,7 @@ var interned = struct {
 	sync.Mutex
 	elems     []Type
 	arrays    map[Type]Type
+	roArrays  map[Type]Type
 	promises  map[Type]Type
 	sigs      []funcSig
 	funcIndex map[string]Type
@@ -94,7 +98,7 @@ var interned = struct {
 	litIdx    map[string]Type
 	tuples    [][]Type
 	tupleIdx  map[string]Type
-}{arrays: map[Type]Type{}, promises: map[Type]Type{}, funcIndex: map[string]Type{}, objIndex: map[string]Type{}, unionIdx: map[string]Type{},
+}{arrays: map[Type]Type{}, roArrays: map[Type]Type{}, promises: map[Type]Type{}, funcIndex: map[string]Type{}, objIndex: map[string]Type{}, unionIdx: map[string]Type{},
 	litIdx: map[string]Type{}, tupleIdx: map[string]Type{}}
 
 // UnionOf is the union of ms, flattened, deduplicated and sorted so that
@@ -294,6 +298,16 @@ type enumInfo struct {
 	names   []string
 	// count is the number of distinct member values.
 	count int
+	// variants are the members of an enum with data, by name (stage 20);
+	// nil for a plain enum.
+	variants map[string]*variantInfo
+}
+
+// variantInfo is one variant of an enum with data: its fields, in order,
+// and its object type `{ $tag: "Name"; fields }`.
+type variantInfo struct {
+	fields []string
+	typ    Type
 }
 
 // literalType interns a literal type. An enum's members with one value
@@ -445,7 +459,24 @@ func (t Type) TupleElems() []Type {
 }
 
 // IsArray reports `T[]` or `T[] | null`.
-func (t Type) IsArray() bool { return t&kindMask == typeArray }
+func (t Type) IsArray() bool { return t&kindMask == typeArray || t&kindMask == typeROArray }
+
+// IsReadonlyArray reports `readonly T[]`, which can be read but not written.
+func (t Type) IsReadonlyArray() bool { return t&kindMask == typeROArray }
+
+// ReadonlyArrayOf is `readonly elem[]`. It shares the element table with
+// ArrayOf, so Elem works on both.
+func ReadonlyArrayOf(elem Type) Type {
+	interned.Lock()
+	defer interned.Unlock()
+	if t, ok := interned.roArrays[elem]; ok {
+		return t
+	}
+	t := Type(len(interned.elems))<<elemShift | typeROArray
+	interned.elems = append(interned.elems, elem)
+	interned.roArrays[elem] = t
+	return t
+}
 
 // IsFunc reports a function type, nullable or not.
 func (t Type) IsFunc() bool { return t&kindMask == typeFunc }
@@ -521,6 +552,9 @@ func (t Type) String() string {
 			s = "(" + s + ")"
 		}
 		s += "[]"
+		if t.IsReadonlyArray() {
+			s = "readonly " + s
+		}
 	case t.IsPromise():
 		s = "Promise<" + t.Elem().String() + ">"
 	case t.IsTuple():
@@ -633,7 +667,9 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 	case from.IsLiteral():
 		return to == from.litBase()
 	case from.IsArray() && to.IsArray():
-		return equivalentIn(from.Elem(), to.Elem(), seen)
+		// A mutable array may be read through a readonly view, never the
+		// other way round.
+		return (to.IsReadonlyArray() || !from.IsReadonlyArray()) && equivalentIn(from.Elem(), to.Elem(), seen)
 	case from.IsPromise() && to.IsPromise():
 		// Invariant like an array, except that Promise<never> (what
 		// Promise.reject returns) is a promise of anything.
@@ -863,6 +899,8 @@ type TypeNode struct {
 	Args []*TypeNode
 	// Known is an already resolved type, used by compiler-generated code.
 	Known Type
+	// Readonly marks `readonly T[]`, whose Elem is the element type.
+	Readonly bool
 }
 
 // TypeParam is one parameter of a generic declaration: `T extends Bound =
@@ -910,10 +948,14 @@ func (n *TypeNode) String() string {
 		}
 		return "((" + strings.Join(parts, ", ") + ") => " + n.Result.String() + ")"
 	case n.Elem != nil:
-		if n.Elem.Members != nil {
-			return "(" + n.Elem.String() + ")[]"
+		prefix := ""
+		if n.Readonly {
+			prefix = "readonly "
 		}
-		return n.Elem.String() + "[]"
+		if n.Elem.Members != nil {
+			return prefix + "(" + n.Elem.String() + ")[]"
+		}
+		return prefix + n.Elem.String() + "[]"
 	case n.Members != nil:
 		parts := make([]string, len(n.Members))
 		for i, m := range n.Members {
@@ -1055,6 +1097,11 @@ type Call struct {
 	Optional bool
 	// TypeArgs are the explicit type arguments of `f<number>(x)`.
 	TypeArgs []*TypeNode
+	// Names are the names of the arguments written `name: value`, parallel
+	// to Args ("" for a positional one); the checker reorders Args by them
+	// and clears Names. NamePos are their positions.
+	Names   []string
+	NamePos []Pos
 }
 
 // Member is `object.name`: a property such as `.length`, a namespace member
@@ -1135,6 +1182,8 @@ type NewExpr struct {
 	Args     []Expr
 	// TypeArgs are the explicit type arguments of `new Box<number>(x)`.
 	TypeArgs []*TypeNode
+	Names    []string
+	NamePos  []Pos
 }
 
 // AsExpr is `e as T`, which narrows a class value to a subclass (a checked
@@ -1143,6 +1192,8 @@ type AsExpr struct {
 	Pos  Pos
 	Expr Expr
 	Type *TypeNode
+	// Const is `e as const`: Type is nil and the value is frozen in its type.
+	Const bool
 }
 
 // Cond is `cond ? then : else`.
@@ -1437,6 +1488,10 @@ type Param struct {
 	// Optional is `name?: T`, allowed in constructors only: its type is
 	// `T | null` and an omitted argument is null.
 	Optional bool
+	// Default is the literal of `name: T = literal`: a call that omits the
+	// argument gets it. A parameter with a default is Optional too, but its
+	// type stays T.
+	Default Expr
 	// Rest is `...name: T[]`, in the standard library only: the call site
 	// packs the trailing arguments into an array.
 	Rest bool
@@ -1499,6 +1554,35 @@ type InterfaceDecl struct {
 	TypeParams []TypeParam
 	Extends    []*TypeNode
 	Props      []*PropSig
+	// Trait marks `trait Name { ... }`: an interface some of whose methods
+	// have bodies. Defaults are those methods, as tokens a class implementing
+	// the trait parses again to get its own copy (stage 20).
+	Trait    bool
+	Defaults []*TraitDefault
+}
+
+// TraitDefault is a method of a trait with a body: Toks are `name(params):
+// T { body }` ending in EOF tokens, as capture leaves them.
+type TraitDefault struct {
+	Name string
+	Toks []Token
+}
+
+// ImplDecl is `impl Trait for Class { methods }`: the methods join the class
+// and the class implements the trait.
+type ImplDecl struct {
+	Pos     Pos
+	Trait   *TypeNode
+	Class   string
+	Members []*ClassMember
+}
+
+// ExtDecl is `extension T { methods }`. Its methods are the top-level
+// functions Funcs names, taking the receiver as their first parameter.
+type ExtDecl struct {
+	Pos    Pos
+	Target *TypeNode
+	Funcs  []*FuncDecl
 }
 
 func (d *InterfaceDecl) Position() Pos { return d.Pos }
@@ -1518,6 +1602,11 @@ type EnumMember struct {
 	Pos   Pos
 	Name  string
 	Value Expr
+	// Fields are the parameters of a variant of an enum with data:
+	// `Circle(r: number)`. Data is true for any variant written with
+	// parentheses, even with no fields.
+	Fields []Param
+	Data   bool
 }
 
 // ClassDecl is a top-level class. Ctor is nil when no constructor is
@@ -1586,6 +1675,8 @@ type File struct {
 	Interfaces []*InterfaceDecl
 	Classes    []*ClassDecl
 	Enums      []*EnumDecl
+	Impls      []*ImplDecl
+	Extensions []*ExtDecl
 	Stmts      []Stmt
 	// UsesErrors records a `try`, a `throw` or an Error class name, which
 	// make the checker add the Error prelude (stdlib/error.tsv).

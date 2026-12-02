@@ -46,6 +46,13 @@ func (g *gen) typeIndex(t Type) int {
 		info.VTableSize = uint16(len(k.vtable))
 	} else {
 		info.Kind = vm.TypeObject
+		// A structural type with methods (`Readonly<I>`) is a view like an
+		// interface: nothing is ever an instance of it.
+		for _, m := range t.obj().members {
+			if m.Method {
+				info.Kind = vm.TypeInterface
+			}
+		}
 		if t.obj().name != "" {
 			info.Kind = vm.TypeInterface
 		}
@@ -231,10 +238,8 @@ func (g *gen) methodCall(x *Call) (bool, error) {
 			return true, err
 		}
 	}
-	for _, arg := range x.Args {
-		if err := g.expr(arg); err != nil {
-			return true, err
-		}
+	if err := g.args(x.Args); err != nil {
+		return true, err
 	}
 	n := len(x.Args)
 	switch acc.Kind {
@@ -260,10 +265,8 @@ func (g *gen) newExpr(x *NewExpr) error {
 	g.push(1)
 	g.emit(vm.OpDup)
 	g.push(1)
-	for _, arg := range x.Args {
-		if err := g.expr(arg); err != nil {
-			return err
-		}
+	if err := g.args(x.Args); err != nil {
+		return err
 	}
 	g.emitCall(vm.OpCall, acc.Func, len(x.Args)+1)
 	g.pop(len(x.Args) + 1)

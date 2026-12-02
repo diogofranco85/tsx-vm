@@ -103,6 +103,9 @@ func (p *parser) interfaceDecl() (*InterfaceDecl, error) {
 // `name(params): T`, separated by ';', ',' or a line break.
 func (p *parser) typeMembers() ([]*PropSig, error) {
 	p.advance() // '{'
+	saved := p.noDefaults
+	p.noDefaults = true
+	defer func() { p.noDefaults = saved }()
 	var out []*PropSig
 	for !p.accept(PuncRBrace) {
 		sig := &PropSig{}
@@ -250,7 +253,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 		p.advance()
 		m.Async = true
 	}
-	name, err := p.propName()
+	name, err := p.methodName()
 	if err != nil {
 		return err
 	}
@@ -401,11 +404,12 @@ func (p *parser) newExpr() (Expr, error) {
 		return nil, p.errorAt(p.peek(), "expected '(' after 'new %s', found %s", class, describe(p.peek()))
 	}
 	p.advance()
-	args, err := p.list(PuncRParen)
+	args, names, namePos, err := p.argList()
 	if err != nil {
 		return nil, err
 	}
-	return &NewExpr{Pos: posOf(kw), Class: class, ClassPos: posOf(name), Args: args, TypeArgs: targs}, nil
+	return &NewExpr{Pos: posOf(kw), Class: class, ClassPos: posOf(name), Args: args, TypeArgs: targs,
+		Names: names, NamePos: namePos}, nil
 }
 
 // keyName consumes a property name in a literal or a type: a name, or a
@@ -481,7 +485,13 @@ func (p *parser) enumDecl() (*EnumDecl, error) {
 			return nil, err
 		}
 		m := &EnumMember{Pos: posOf(mname), Name: mname.Str}
-		if p.accept(PuncAssign) {
+		if p.at(PuncLParen) {
+			p.advance()
+			if m.Fields, err = p.params(true); err != nil {
+				return nil, err
+			}
+			m.Data = true
+		} else if p.accept(PuncAssign) {
 			if m.Value, err = p.assignment(); err != nil {
 				return nil, err
 			}
@@ -656,4 +666,31 @@ func (p *parser) noGenericDecorators(d *ClassDecl) error {
 		}
 	}
 	return nil
+}
+
+// overloadable are the operators a class may define, by the method name
+// `operator <op>` (spec/types.md section 12): arithmetic and ordering only.
+var overloadable = map[TokenKind]bool{
+	PuncPlus: true, PuncMinus: true, PuncStar: true, PuncSlash: true, PuncPercent: true,
+	PuncLt: true, PuncLe: true, PuncGt: true, PuncGe: true,
+}
+
+// methodName consumes a member name: a property name, or `operator +` for an
+// operator method, whose name is then "operator+".
+func (p *parser) methodName() (Token, error) {
+	t := p.peek()
+	if t.Kind == TokIdent && t.Str == "operator" && p.ahead(1).Kind != PuncLParen && p.ahead(1).Kind != PuncColon &&
+		p.ahead(1).Kind != PuncAssign && p.ahead(1).Kind != PuncSemi && (p.ahead(1).Kind != PuncLt || p.ahead(2).Kind == PuncLParen) {
+		p.advance()
+		op := p.advance()
+		switch {
+		case op.Kind == PuncStrictEq || op.Kind == PuncStrictNe:
+			return Token{}, p.errorAt(op, "operator '%s' cannot be overloaded: '===' is always identity", op.Text)
+		case !overloadable[op.Kind]:
+			return Token{}, p.errorAt(op, "operator %s cannot be overloaded; only + - * / %% < <= > >= can", strQuote(op.Text))
+		}
+		t.Str = "operator" + op.Text
+		return t, nil
+	}
+	return p.propName()
 }

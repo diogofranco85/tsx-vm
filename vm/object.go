@@ -109,7 +109,7 @@ func resolveItable(s *Shape, view *TypeInfo) *itable {
 	for _, want := range view.Methods {
 		entry := itabMethod{field: -1}
 		for _, me := range s.Info.Methods {
-			if me.Name == want.Name {
+			if me.Name == want.Name && int(me.Slot) < len(s.VTable) {
 				entry.fn = s.VTable[me.Slot]
 			}
 		}

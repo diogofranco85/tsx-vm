@@ -54,6 +54,9 @@ type parser struct {
 	// constructor are parsed, the only place a parameter may be decorated.
 	decs         []*Decorator
 	methodParams bool
+	// noDefaults is set while the members of an object type are parsed,
+	// where a parameter has no default.
+	noDefaults bool
 }
 
 // angle consumes a '<' or '>' of a type list and records it.
@@ -145,6 +148,25 @@ func (p *parser) topDecl(out *File) error {
 			return err
 		}
 		out.Interfaces = append(out.Interfaces, d)
+	case p.atTrait():
+		d, err := p.traitDecl()
+		if err != nil {
+			return err
+		}
+		out.Interfaces = append(out.Interfaces, d)
+	case p.atImpl():
+		d, err := p.implDecl()
+		if err != nil {
+			return err
+		}
+		out.Impls = append(out.Impls, d)
+	case p.atExtension():
+		d, err := p.extensionDecl()
+		if err != nil {
+			return err
+		}
+		out.Extensions = append(out.Extensions, d)
+		out.Funcs = append(out.Funcs, d.Funcs...)
 	case p.atEnum():
 		d, err := p.enumDecl()
 		if err != nil {
@@ -510,6 +532,9 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 
 // anonymous names a function literal that is not bound to a name. Names in
 // angle brackets never collide with a source identifier.
+// topicName is the name `%` is bound under inside a pipe step.
+const topicName = "%"
+
 const anonymous = "<anonymous>"
 
 // params parses a parameter list after its '(' up to and including the ')'.
@@ -558,16 +583,11 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 			}
 			param.Pos, param.Name = posOf(pname), pname.Str
 			if p.at(PuncQuestion) {
-				// ponytail: optional parameters exist for constructors only,
-				// where `new Error()` needs them; functions get them when
-				// call sites learn to fill in null.
-				if !ctor && !p.std {
-					return nil, p.errorAt(p.peek(), "optional parameters are not supported yet outside constructors; use 'T | null'")
+				if p.noDefaults && !p.std {
+					return nil, p.errorAt(p.peek(), "a parameter of a function type cannot be optional; write 'T | null'")
 				}
 				p.advance()
 				param.Optional = true
-			} else if (ctor || p.std) && len(params) > 0 && params[len(params)-1].Optional && !param.Rest {
-				return nil, p.errorAt(pname, "a required parameter cannot follow an optional parameter")
 			}
 			if typed || p.at(PuncColon) {
 				if _, err := p.expect(PuncColon); err != nil {
@@ -579,6 +599,22 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				if param.Type.isVoid() {
 					return nil, p.errorAt(pname, "parameter %s cannot have type 'void'", strQuote(pname.Str))
 				}
+			}
+			if p.at(PuncAssign) {
+				eq := p.advance()
+				if p.noDefaults {
+					return nil, p.errorAt(eq, "a parameter of a function type cannot have a default value; write it on the function")
+				}
+				if param.Optional {
+					return nil, p.errorAt(eq, "a parameter cannot be both optional ('?') and have a default value")
+				}
+				if param.Default, err = p.defaultValue(); err != nil {
+					return nil, err
+				}
+				param.Optional = true
+			}
+			if !param.Optional && !param.Rest && len(params) > 0 && params[len(params)-1].Optional {
+				return nil, p.errorAt(pname, "a required parameter cannot follow an optional parameter or one with a default value")
 			}
 			params = append(params, param)
 			if !p.accept(PuncComma) {
@@ -706,6 +742,18 @@ func (p *parser) typeAnnotation() (*TypeNode, error) {
 
 // postfixType parses `primaryType { "[" "]" }`.
 func (p *parser) postfixType() (*TypeNode, error) {
+	if t := p.peek(); t.Kind == TokIdent && t.Str == "readonly" && p.ahead(1).Kind != PuncColon && p.ahead(1).Kind != PuncComma {
+		p.advance()
+		inner, err := p.postfixType()
+		if err != nil {
+			return nil, err
+		}
+		if inner.Elem == nil {
+			return nil, p.errorAt(t, "'readonly' can only be applied to an array type, e.g. 'readonly number[]'")
+		}
+		inner.Readonly = true
+		return inner, nil
+	}
 	t, err := p.primaryType()
 	if err != nil {
 		return nil, err
@@ -849,7 +897,10 @@ func (p *parser) atFuncType() bool {
 func (p *parser) funcType() (*TypeNode, error) {
 	open := p.advance() // '('
 	node := &TypeNode{Pos: posOf(open), IsFunc: true}
+	saved := p.noDefaults
+	p.noDefaults = true
 	params, err := p.params(true)
+	p.noDefaults = saved
 	if err != nil {
 		return nil, err
 	}
@@ -1272,7 +1323,7 @@ func (p *parser) assignment() (Expr, error) {
 	if arrow, ok, err := p.tryArrow(); ok || err != nil {
 		return arrow, err
 	}
-	left, err := p.conditional()
+	left, err := p.pipeline()
 	if err != nil {
 		return nil, err
 	}
@@ -1340,6 +1391,10 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 		op := p.peek()
 		if op.Kind == TokIdent && op.Str == "as" && !op.NewlineBefore && minPrec <= 5 {
 			p.advance()
+			if p.accept(KwConst) {
+				left = &AsExpr{Pos: posOf(op), Expr: left, Const: true}
+				continue
+			}
 			ty, err := p.typeAnnotation()
 			if err != nil {
 				return nil, err
@@ -1448,6 +1503,12 @@ func (p *parser) call() (Expr, error) {
 				return nil, p.errorAt(p.peek(), "expected a property name, '(' or '[' after '?.', found %s", describe(p.peek()))
 			}
 		}
+		if !optional && p.atTry() {
+			p.advance()
+			expr = &TryExpr{Pos: posOf(t), Operand: finish(expr)}
+			chain = nil
+			continue
+		}
 		switch k := p.peek().Kind; {
 		case k == PuncDot || (optional && isNameToken(p.peek())):
 			if !optional {
@@ -1477,11 +1538,12 @@ func (p *parser) call() (Expr, error) {
 				}
 			}
 			p.advance() // '('
-			args, err := p.list(PuncRParen)
+			args, names, namePos, err := p.argList()
 			if err != nil {
 				return nil, err
 			}
-			expr = &Call{Pos: posOf(t), Callee: expr, Args: args, Optional: optional, TypeArgs: targs}
+			expr = &Call{Pos: posOf(t), Callee: expr, Args: args, Optional: optional, TypeArgs: targs,
+				Names: names, NamePos: namePos}
 		case k == PuncPlusPlus || k == PuncMinusMinus:
 			if t.NewlineBefore {
 				return finish(expr), nil
@@ -1564,8 +1626,20 @@ func (p *parser) primary() (Expr, error) {
 		p.advance()
 		return &NullLit{Pos: posOf(t)}, nil
 	case TokIdent:
+		if p.atMatch() {
+			return p.matchExpr()
+		}
 		p.advance()
 		return &Ident{Pos: posOf(t), Name: t.Str}, nil
+	case PuncPercent:
+		// The topic of a pipe step: an identifier no program can spell.
+		p.advance()
+		return &Ident{Pos: posOf(t), Name: topicName}, nil
+	case KwIf:
+		return p.ifExpr()
+	case KwDo:
+		p.advance()
+		return p.blockExpr()
 	case KwFunction, KwAsync:
 		if t.Kind == KwAsync && !p.atAsyncFunction() {
 			return nil, p.errorAt(t, "expected 'function' or an arrow function after 'async', found %s", describe(p.ahead(1)))

@@ -405,12 +405,18 @@ Added by the owner after stage 16. It runs after stage 28.
 | unannotated field initializers such as `private m = new Map<K, V>()` | annotate the field: `private m: Map<K, V> = new Map<K, V>()` | field inference from generic `new`, not scheduled |
 | `while (this.queue.length > 0) { const x = this.queue.shift() ... }` | `shift()` is `T \| null`, so test it for null and return | by design (honest return types) |
 | `a ? "x" : n` with a string and a number | `String(n)` | by design (no implicit unions in `?:`); `const s: string \| number = b ? "x" : n` also works, and `?:` between two classes does infer a union (types.md §8): the asymmetry is intended |
-| destructuring, spread, rest parameters, labels, `&` types, optional parameters outside constructors | not used | listed as "not supported yet" in `grammar.ebnf`; no stage is assigned |
+| destructuring, spread, rest parameters, labels, `&` types | not used | listed as "not supported yet" in `grammar.ebnf`; no stage is assigned |
 | a function named `eval` | renamed `evaluate` | by design (`eval` is banned) |
 
 ## Stages not completed
 
 *(Each entry: stage, what failed, what depends on it.)*
+
+- Stage 20. Not done in this cut: `Option` helpers beyond `T | null` (the
+  Result module has only `Ok`, `Err` and `unwrapOr`), generic traits, default
+  methods on generic classes, generic extension methods, deep `Readonly<T>`
+  and deep `as const`, named arguments through a function value, and rest
+  patterns (`[a, ...rest]`) in `match`.
 
 ## Stage 16b: taken without consultation
 
@@ -696,3 +702,60 @@ Added by the owner after stage 16. It runs after stage 28.
     inference so the expected type flows in; a type written in a callee's
     module is resolved in that module (`call((r) => ...)` needs no import).
   - `Meta.isInterface` was unused and was removed.
+
+## Stage 20: decisions taken without consultation
+
+- Syntax. Each is justified in `spec/types.md` section 15. Postfix `?` is
+  recognised by adjacency (`x?` with no space, no operand after it), so
+  `a ? b : c` and `a?.b` are unchanged. `match`/`when` are contextual, so
+  `match` can still name a variable or function. `%` is the topic only where
+  an operand is expected, so the remainder operator is unchanged.
+- ADTs: `enum Shape { Circle(r: number) }`, compiled to the union of
+  `{ readonly $tag: "Circle"; r: number }`. The tag field is named `$tag`
+  (reserved) and printed by `console.log`, as the owner asked ("printed by
+  console.log") for a union of objects. Variants are all-or-nothing in one
+  enum. A variant with no fields is written `Dot()` and used as `Shape.Dot`
+  or `Shape.Dot()`.
+- Block expressions use the TC39 `do { }` form and `if (...) { v } else { w }`
+  in expression position (else mandatory); statement `if` is unchanged.
+- `match` on a class uses the pattern `ClassName { props }`, which tests
+  `instanceof` (cheap, recorded). Bindings in an arm are constants; `_`
+  binds nothing. A `when` pattern with a guard or with a nested literal does
+  not count towards exhaustiveness. Arms may end with `;`, `,` or a newline.
+  A subject that is a plain unassigned, uncaptured variable is narrowed too.
+- `Result`'s `Ok`/`Err` return the single member, not the whole union, and
+  the module is `result`, imported implicitly when `Result`, `Ok`, `Err` or
+  `unwrapOr` appear (like `Map`). `?` also works in an `async` function that
+  declares `Promise<Result<...>>`. It requires a declared return type.
+- Named arguments are `f(x, y: 2)`; only for declared functions, methods and
+  constructors. Default values are literals only (number, string, boolean,
+  bigint, null), the parameter keeps its type `T` inside the function, `x?: T`
+  is `T | null`, and a default is typed in the callee's module. Function
+  types and object types accept neither. The parser no longer rejects
+  `function f(x?: number)`.
+- Traits are interfaces with default bodies; no generic traits. `impl Trait
+  for Class` must be in the module of the class and may only hold methods.
+  A default is copied into each implementing class (monomorphic, static).
+- Extensions lower to `ext$Type$method` functions; `export extension` exports
+  them and importing the module (even `import "./m.tsv"`) enables them. They
+  never shadow a real method or property, and apply to a receiver whose type
+  (or base class) matches exactly after widening literals. Extension methods
+  cannot be generic yet and cannot be called through `?.`.
+- Operators: `operator +` etc. as method names `operator+`; only on class
+  instances on the left; `operator <` and the other comparisons must return
+  `boolean`. `>` is not derived from `<`.
+- Immutability: `readonly T[]` is a distinct array type (same runtime
+  representation); `Readonly<T>` is one level deep; `slice` and `concat` of a
+  readonly array return a mutable copy.
+- No bytecode change, so no version bump.
+- Stage 20 review fixes. Postfix `?` is a conditional whenever a matching `:`
+  follows at the same nesting level (scan ahead, newlines ignored), else a
+  try; `(r?).a` is needed for a member after a try. Enum variant tags are
+  `"Enum.Variant"` so two enums never share a tag. `Readonly<I>` keeps the
+  member kinds of `I`, and a structural type with methods is emitted as a view
+  (interface); the VM no longer indexes a vtable out of range on a mismatched
+  itable. Named arguments are evaluated in source order through temporaries.
+  `xs.length = 0` is the read-only error, not a compiler panic. Documented
+  limit, not fixed: an arrow bound to a `const` does not carry arity or
+  defaults in its function type, and `extension T[]` does not apply to
+  `readonly T[]` (a ponytail: the checker's `this` is a writable array).

@@ -17,6 +17,7 @@ var stdNames = map[string]string{
 	"ParameterDecorator": "decorators", "MetadataKey": "decorators", "metadataOf": "decorators",
 	"ClassHandle": "decorators", "TypeRef": "decorators", "TypeRefKind": "decorators", "ClassMetadata": "decorators",
 	"MetadataView": "decorators", "MetadataWriter": "decorators",
+	"Result": "result", "Ok": "result", "Err": "result", "unwrapOr": "result",
 	"fetch": "http", "serve": "http", "Server": "http", "Request": "http", "Response": "http", "Headers": "http",
 }
 

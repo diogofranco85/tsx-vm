@@ -60,7 +60,11 @@ functionDecl       = [ "async" ] "function" identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
-param              = { decorator } [ paramModifier ] identifier [ "?" ] ":" type [ "=" expression ] ;
+param              = { decorator } [ paramModifier ] identifier [ "?" ] ":" type [ "=" literal ] ;
+(* A default is a number, string, boolean, bigint or null literal, and a
+   parameter cannot have both "?" and a default. A required parameter cannot
+   follow an optional one or one with a default. Function types and object
+   types take neither (stage 20). *)
 restParam          = "..." identifier ":" type ;
 paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* constructor only *)
 
@@ -75,7 +79,8 @@ typeRefList        = typeRef { "," typeRef } ;
 
 enumDecl           = [ "const" ] "enum" identifier "{" [ enumMembers ] "}" ;
 enumMembers        = enumMember { "," enumMember } [ "," ] ;
-enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | numberLiteral ) ] ;
+enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | numberLiteral ) ]
+                   | identifier "(" [ params ] ")" ;           (* a variant with data (stage 20) *)
 (* An enum is top level only. A member without an initializer counts up
    from the member before it, or from 0; after a string member it needs one. *)
 
@@ -417,6 +422,47 @@ reservedWord       = "abstract" | "as" | "async" | "await" | "break" | "case"
 futureReserved     = "undefined" | "in" | "void"
                    | "with" | "eval" | "var" | "yield" | "namespace"
                    | "declare" | "module" | "any" | "unknown" | "symbol" ;
+
+(* ======================================================================
+   Stage 20: types and expressiveness
+
+   Each form departs from TypeScript for the reason in spec/types.md
+   section 15.
+   ====================================================================== *)
+
+traitDecl          = "trait" identifier "{" { traitMethod } "}" ;
+traitMethod        = propertyName "(" [ params ] ")" ":" type ( block | ";" ) ;
+implDecl           = "impl" typeRef "for" identifier "{" { methodDef } "}" ;
+extensionDecl      = "extension" type "{" { methodDef } "}" ;   (* "this" is the receiver *)
+operatorDef        = "operator" ( "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" )
+                     "(" param ")" ":" type block ;             (* a classMember *)
+
+(* A type may be "readonly" type "[]", and "ReadonlyArray<T>" and
+   "Readonly<T>" are library names. "as const" follows an array or object
+   literal. *)
+readonlyType       = "readonly" type "[]" ;
+asConst            = expression "as" "const" ;
+
+(* Calls take named arguments after the positional ones. *)
+arguments          = argument { "," argument } ;
+argument           = [ identifier ":" ] expression ;
+
+(* Expressions, from loosest to tightest around the new forms:
+     assignment > pipe > conditional > binary > unary > postfix > primary *)
+pipe               = conditional { "|>" conditional } ;        (* "%" is the topic *)
+topic              = "%" ;                                      (* only inside a pipe step *)
+tryExpr            = postfix "?" ;                              (* no space before "?", no operand after it *)
+blockExpr          = "do" "{" { statement } expression "}" ;
+ifExpr             = "if" "(" expression ")" blockExpr "else" ( ifExpr | blockExpr ) ;
+
+matchExpr          = "match" "(" expression ")" "{" { matchArm } "}" ;
+matchArm           = ( "when" pattern [ "if" "(" expression ")" ] | "default" ) ":" expression [ ";" | "," ] ;
+pattern            = literal                                    (* number, string, boolean, null *)
+                   | identifier                                 (* binds; "_" binds nothing *)
+                   | identifier "." identifier [ "(" [ pattern { "," pattern } ] ")" ]
+                   | [ identifier ] "{" [ propPattern { "," propPattern } ] "}"
+                   | "[" [ pattern { "," pattern } ] "]" ;
+propPattern        = propertyName [ ":" pattern ] ;
 
 (* ======================================================================
    Semicolon insertion

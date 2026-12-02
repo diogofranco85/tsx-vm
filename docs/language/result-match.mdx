@@ -1,0 +1,129 @@
+---
+title: "Result, ? e match"
+description: "Erros como valores com Result<T, E> e o operador ?, pattern matching exaustivo e enums com dados."
+---
+
+Esta página reúne a parte de **erros como valores** e **pattern matching** da etapa 20. Tudo
+aqui é açúcar do compilador: nenhum opcode novo, e o que sai é a união discriminada que você
+escreveria à mão.
+
+## Result e `?`
+
+`Result<T, E>` é uma união discriminada da biblioteca padrão (global, como `Map`):
+`{ ok: true, value: T } | { ok: false, error: E }`. `Ok(v)` e `Err(e)` constroem cada lado.
+
+```typescript
+function parse(s: string): Result<number, string> {
+  const n = parseInt(s)
+  if (isNaN(n)) { return Err(`não é número: ${s}`) }
+  return Ok(n)
+}
+
+function soma(a: string, b: string): Result<number, string> {
+  const x = parse(a)?   // desembrulha, ou devolve o erro na hora
+  const y = parse(b)?
+  return Ok(x + y)
+}
+console.log(soma("1", "2"), soma("1", "z"))
+```
+
+```text
+{ ok: true, value: 3 } { ok: false, error: 'não é número: z' }
+```
+
+Regras do `?` (sem espaço antes dele, e sem operando depois):
+
+- só vale numa função que **declara** retorno `Result<_, E2>`, ou `Promise<Result<_, E2>>`
+  numa função `async`;
+- o erro `E` do operando precisa ser atribuível a `E2`;
+- `finally` roda antes do retorno antecipado;
+- `?` é condicional quando um `:` correspondente vem depois, no mesmo nível (mesmo após quebra de
+  linha); senão é `try`. Para acessar um membro depois dele, escreva `(r?).a`: `r?.a` é encadeamento opcional.
+
+| Programa | Erro |
+|---|---|
+| `?` numa função que devolve `number` | `'?' can only be used in a function returning Result<T, E>, but function "f" returns number` |
+| erro `string` numa função com erro `number` | `the error type string of this '?' is not assignable to the error type number of function "f"` |
+| `?` sobre um `number` | `'?' needs a Result<T, E>, found number` |
+| `?` no nível do módulo | `'?' can only be used in a function that declares a Result<T, E> return type` |
+
+`unwrapOr<T, E>(r, padrão)` devolve o valor ou o padrão. Não existe `Option`: use `T | null`.
+
+## match
+
+`match` é uma **expressão**, na forma da proposta TC39 de pattern matching:
+
+```typescript
+interface Circulo { kind: "circulo"; r: number }
+interface Retangulo { kind: "retangulo"; w: number; h: number }
+type Forma = Circulo | Retangulo
+
+function area(f: Forma): number {
+  return match (f) {
+    when { kind: "circulo", r }: 3 * r * r
+    when { kind: "retangulo", w, h } if (w === h): w * w
+    when { kind: "retangulo", w, h }: w * h
+  }
+}
+```
+
+| Padrão | Casa com |
+|---|---|
+| `0`, `"a"`, `true`, `null` | o literal |
+| `nome` | qualquer valor, e o liga a `nome` (`_` não liga nada) |
+| `Cor.Vermelho` | um membro de enum |
+| `Forma.Circulo(r)` | uma variante com dados, ligando os campos |
+| `{ kind: "circulo", r }` | um objeto: `nome` liga a propriedade, `nome: padrão` aninha |
+| `Classe { x }` | `instanceof Classe`, e depois as propriedades |
+| `[1, nome]` | uma tupla (ou array com exatamente esse tamanho) |
+| `when p if (guarda)` | `p` e a guarda |
+| `default` | todo o resto |
+
+Os nomes ligados são **estreitados**: depois de `{ kind: "circulo", r }` o valor é um `Circulo`.
+O tipo do `match` é o tipo esperado pelo contexto, ou a união dos tipos dos braços.
+
+### Exaustividade
+
+Sem `default`, o `match` precisa cobrir todo membro da união, do enum ou da variante; senão é
+um erro que lista o que falta (a mesma maquinaria do `switch` exaustivo):
+
+| Programa | Erro |
+|---|---|
+| enum sem um membro | `match is not exhaustive: missing E.C; add the missing patterns or a 'default' arm` |
+| variante sem braço | `match is not exhaustive: missing Forma.Retangulo; add the missing patterns or a 'default' arm` |
+| união de literais | `match is not exhaustive: missing "b", "c"; add the missing patterns or a 'default' arm` |
+| `number` sem `default` | `match is not exhaustive: missing number; add the missing patterns or a 'default' arm` |
+
+Um braço com guarda, ou com literal aninhado, não conta como cobertura. Um `default` fora do
+fim é erro.
+
+`match (x) { when null: 0; default: x + 1 }` funciona: o próprio `x` é estreitado.
+
+## Enums com dados
+
+```typescript
+enum Expr { Num(n: number), Soma(l: number, r: number), Neg(v: number) }
+
+function mostra(e: Expr): string {
+  return match (e) {
+    when Expr.Num(n): `${n}`
+    when Expr.Soma(l, r): `${l} + ${r}`
+    when Expr.Neg(v): `-${v}`
+  }
+}
+console.log(mostra(Expr.Soma(2, 3)), Expr.Soma(1, 2))
+```
+
+```text
+2 + 3 { $tag: 'Expr.Soma', l: 1, r: 2 }
+```
+
+Cada variante vira o objeto `{ $tag: "Expr.Soma"; l: number; r: number }` (o tag leva o nome do enum, então `Http.Ok` nunca casa com `Db.Ok`) e `Expr` a união delas, de
+modo que `console.log` imprime o objeto e o `match` é exaustivo. Uma variante sem campos é
+`Ponto()` e se usa como `Expr.Ponto`. Um enum é só de membros simples ou só de variantes.
+
+## Diferenças do TypeScript
+
+- `?` pós-fixo, `match`/`when` e `enum` com dados não existem em TS. As justificativas estão em
+  [spec/types.md, seção 15](https://github.com/diogofranco85/tsx-vm/blob/develop/spec/types.md).
+- `match` é contextual: uma função chamada `match` continua funcionando.

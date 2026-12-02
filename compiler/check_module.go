@@ -139,6 +139,9 @@ func (c *checker) bindImports(m *Module, before []*Module) error {
 	for _, s := range m.implicit {
 		c.bindExports(s, "")
 	}
+	if err := c.bindExtensions(m); err != nil {
+		return err
+	}
 	own := declared(m.File)
 	taken := map[string]Pos{}
 	claim := func(local string, at Pos) error {
@@ -258,6 +261,9 @@ func checkModules(mods []*Module) (*Info, error) {
 			SwitchBase: map[*Switch]Type{},
 			CaseConsts: map[*Case]Type{},
 			Metas:      map[*classInfo]*classMeta{},
+			Desugar:    map[Expr]Expr{},
+			ArgOrder:   map[Expr][]Expr{},
+			Matches:    map[*Match]*MatchPlan{},
 		},
 		resolving: map[string]bool{},
 		missing:   map[*symbol]missingInfo{},
@@ -349,6 +355,9 @@ func (c *checker) checkModule(m *Module) error {
 	}
 	if !m.Std {
 		c.unbindOwn(f)
+	}
+	if err := c.applyTraits(f); err != nil {
+		return err
 	}
 	if !m.Std {
 		if err := c.clashes(f); err != nil {
@@ -586,8 +595,8 @@ func (c *checker) fillOptional(call *Call, name string, fn *FuncDecl) error {
 		}
 		return c.errAt(call.Pos, "function %q expects %d to %d argument(s), found %d", name, required, len(fn.Params), n)
 	}
-	for len(call.Args) < len(fn.Params) {
-		call.Args = append(call.Args, &NullLit{Pos: call.Pos})
+	for i := len(call.Args); i < len(fn.Params); i++ {
+		call.Args = append(call.Args, defaultOf(fn.Params[i], call.Pos))
 	}
 	return nil
 }

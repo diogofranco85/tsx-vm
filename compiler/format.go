@@ -23,6 +23,8 @@ const (
 	// roleHdrClose is the ')' of an if/for/while header: a statement, not a
 	// value, follows it.
 	roleHdrClose
+	// roleTopic is the '%' of a pipe step: a value, not the remainder operator.
+	roleTopic
 )
 
 // emitted is what was last written: a token or a comment.
@@ -35,17 +37,19 @@ type emitted struct {
 	valueBrace bool // a '}' that closes an object literal or type
 	switchEnd  bool // a ')' that closes a switch header
 	doWhile    bool // a 'while' that ends a do statement
+	exprStart  bool // an if/else/do (or the ')' of its header) that opens an expression
 }
 
 // bracket is an open (, [, { or template substitution.
 type bracket struct {
-	open   TokenKind
-	indent int  // indent of the line that opened it
-	sw     bool // a switch body: its statements sit one level deeper
-	swHdr  bool // the parentheses of a switch header
-	hdr    bool // the parentheses of an if/for/while header
-	val    bool // a brace that opens an object literal or type
-	tern   int  // conditional '?' still waiting for its ':'
+	open    TokenKind
+	indent  int  // indent of the line that opened it
+	sw      bool // a switch body: its statements sit one level deeper
+	swHdr   bool // the parentheses of a switch header
+	hdr     bool // the parentheses of an if/for/while header
+	hdrExpr bool // the header of an if expression
+	val     bool // a brace that opens an object literal or type
+	tern    int  // conditional '?' still waiting for its ':'
 }
 
 type fmtItem struct {
@@ -119,7 +123,7 @@ func continuer(k TokenKind) bool {
 	}
 	switch k {
 	case PuncLParen, PuncLBracket, TokTemplate, TokTemplateHead, PuncDot, PuncQuestionDot,
-		PuncQuestion, PuncAssign, PuncPipe, KwInstanceof:
+		PuncQuestion, PuncAssign, PuncPipe, PuncPipeGt, KwInstanceof:
 		return true
 	}
 	return false
@@ -204,6 +208,8 @@ func valueEnd(e *emitted) bool {
 		return e.role == rolePostfix
 	case PuncGt:
 		return e.role == roleAngleClose
+	case PuncPercent:
+		return e.role == roleTopic
 	}
 	return false
 }
@@ -239,9 +245,17 @@ func (f *formatter) roleOf(ti int) role {
 			return rolePostfix
 		}
 		return roleUnary
+	case PuncPercent:
+		if valueEnd(f.lastTok) {
+			return roleBinary
+		}
+		return roleTopic
 	case PuncBang, PuncEllipsis:
 		return roleUnary
 	case PuncQuestion:
+		if (&parser{toks: f.toks, i: ti}).atTry() {
+			return rolePostfix
+		}
 		switch f.toks[ti+1].Kind {
 		case PuncColon, PuncRParen, PuncComma, PuncAssign:
 			return roleOptQ
@@ -275,7 +289,7 @@ func (f *formatter) roleOf(ti int) role {
 		return roleBinary
 	}
 	switch t.Kind {
-	case PuncAssign, PuncArrow, PuncPipe, KwInstanceof:
+	case PuncAssign, PuncArrow, PuncPipe, PuncPipeGt, KwInstanceof:
 		return roleBinary
 	}
 	return roleNone
@@ -408,15 +422,44 @@ func (f *formatter) needSpace(ti int, r role, text string) bool {
 	switch {
 	case f.noSpaceBefore(t, r, p), noSpaceAfter(p):
 		space = false
-	case t.Kind == PuncLParen && calleeLike(p):
+	case t.Kind == PuncLParen && p.kind == TokIdent && p.text == "readonly" && f.readonlyType(ti-1):
+	case t.Kind == PuncLParen && calleeLike(p) && !(&parser{toks: f.toks, i: ti - 1}).atMatch():
 		space = false
-	case t.Kind == PuncLBracket && valueEnd(p):
+	case t.Kind == PuncLParen && overloadable[p.kind] && ti >= 2 && f.toks[ti-2].Kind == TokIdent && f.toks[ti-2].Str == "operator":
+		space = false
+	case t.Kind == PuncLBracket && valueEnd(p) && !(p.kind == TokIdent && p.text == "when"):
 		space = false
 	}
 	if !space && mergeGuard(p.text, text, p.kind, t.Kind) {
 		return true
 	}
 	return space
+}
+
+// readonlyType reports the `readonly` at token ri as a type modifier, as in
+// `x: readonly (A | B)[]`, rather than a function being called.
+func (f *formatter) readonlyType(ri int) bool {
+	if ri < 1 {
+		return false
+	}
+	switch p := f.toks[ri-1]; p.Kind {
+	case PuncColon, PuncLt, PuncComma, PuncPipe, PuncAssign, PuncArrow, PuncLParen:
+		return true
+	case TokIdent:
+		return p.Str == "as"
+	}
+	return false
+}
+
+// startsValue reports a token after which an `if` or `do` is an expression.
+func startsValue(k TokenKind) bool {
+	switch k {
+	case PuncAssign, PuncLParen, PuncComma, PuncLBracket, PuncColon, PuncQuestion, KwReturn,
+		PuncNullish, PuncOr, PuncAnd, PuncPipe, PuncPipeGt:
+		return true
+	}
+	_, ok := compound[k]
+	return ok
 }
 
 // normalizeString writes a string literal with double quotes.
@@ -554,8 +597,20 @@ func (f *formatter) emitToken(it fmtItem, newLine bool) {
 // apply updates the bracket stack for the token just written.
 func (f *formatter) apply(t Token, e *emitted, lt *emitted) {
 	switch t.Kind {
-	case KwDo:
-		f.doStack = append(f.doStack, len(f.stack))
+	case KwIf, KwElse, KwDo:
+		// ponytail: an if/do is an expression when a value is expected
+		// before it, and `else` follows its then-block; a statement after
+		// '=>' reads as a statement. The '}' of an expression is a value.
+		switch {
+		case lt == nil:
+		case t.Kind == KwElse:
+			e.exprStart = lt.valueBrace
+		default:
+			e.exprStart = startsValue(lt.kind) || (lt.kind == KwElse && lt.exprStart)
+		}
+		if t.Kind == KwDo {
+			f.doStack = append(f.doStack, len(f.stack))
+		}
 	case KwWhile:
 		if n := len(f.doStack); n > 0 && f.doStack[n-1] == len(f.stack) {
 			f.doStack = f.doStack[:n-1]
@@ -565,6 +620,7 @@ func (f *formatter) apply(t Token, e *emitted, lt *emitted) {
 		b := bracket{open: t.Kind, indent: f.curIndent}
 		if lt != nil {
 			b.hdr = lt.kind == KwIf || lt.kind == KwFor || (lt.kind == KwWhile && !lt.doWhile)
+			b.hdrExpr = lt.kind == KwIf && lt.exprStart
 			b.swHdr = lt.kind == KwSwitch
 		}
 		f.stack = append(f.stack, b)
@@ -572,14 +628,7 @@ func (f *formatter) apply(t Token, e *emitted, lt *emitted) {
 		b := bracket{open: t.Kind, indent: f.curIndent}
 		if lt != nil {
 			b.sw = lt.kind == PuncRParen && lt.switchEnd
-			switch lt.kind {
-			case PuncAssign, PuncLParen, PuncComma, PuncLBracket, PuncColon, PuncQuestion, KwReturn,
-				PuncNullish, PuncOr, PuncAnd, PuncPipe:
-				b.val = true
-			}
-			if _, ok := compound[lt.kind]; ok {
-				b.val = true
-			}
+			b.val = startsValue(lt.kind) || (lt.exprStart && (lt.kind == KwElse || lt.kind == KwDo || lt.kind == PuncRParen))
 		}
 		f.stack = append(f.stack, b)
 	case PuncLBracket, TokTemplateHead:
@@ -589,6 +638,7 @@ func (f *formatter) apply(t Token, e *emitted, lt *emitted) {
 	case PuncRParen, PuncRBracket, PuncRBrace, TokTemplateTail:
 		b := f.top()
 		e.valueBrace = b.val
+		e.exprStart = b.hdrExpr && t.Kind == PuncRParen
 		e.switchEnd = b.swHdr && t.Kind == PuncRParen
 		f.stack = f.stack[:len(f.stack)-1]
 	case PuncQuestion:

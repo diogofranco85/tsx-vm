@@ -77,6 +77,25 @@ func sexpr(n Node) string {
 			parts = append(parts, sexpr(e))
 		}
 		return "(" + strings.Join(parts, " ") + ")"
+	case *Pipe:
+		return "(|> " + sexpr(x.Left) + " " + sexpr(x.Right) + ")"
+	case *BlockExpr:
+		return "(do " + sexpr(x.Block) + " " + sexpr(x.Value) + ")"
+	case *TryExpr:
+		return "(try " + sexpr(x.Operand) + ")"
+	case *Match:
+		parts := []string{"match", sexpr(x.Subject)}
+		for _, a := range x.Arms {
+			head := "default"
+			if a.Pat != nil {
+				head = "when " + patString(a.Pat)
+				if a.Guard != nil {
+					head += " if " + sexpr(a.Guard)
+				}
+			}
+			parts = append(parts, "("+head+" "+sexpr(a.Body)+")")
+		}
+		return "(" + strings.Join(parts, " ") + ")"
 	case *Cond:
 		return "(? " + sexpr(x.Cond) + " " + sexpr(x.Then) + " " + sexpr(x.Else) + ")"
 	case *ForOf:
@@ -807,4 +826,39 @@ func TestStage9SyntaxErrors(t *testing.T) {
 			t.Errorf("Parse(%q):\n  got  %s\n  want %s", c.src, got, c.want)
 		}
 	}
+}
+
+func patString(p Pattern) string {
+	switch x := p.(type) {
+	case *PBind:
+		return x.Name
+	case *PLit:
+		return sexpr(x.Value)
+	case *PQual:
+		s := x.Enum + "." + x.Member
+		if x.Call {
+			parts := make([]string, len(x.Args))
+			for i, a := range x.Args {
+				parts[i] = patString(a)
+			}
+			s += "(" + strings.Join(parts, ", ") + ")"
+		}
+		return s
+	case *PObject:
+		parts := make([]string, len(x.Props))
+		for i, pr := range x.Props {
+			parts[i] = pr.Name
+			if pr.Pat != nil {
+				parts[i] += ": " + patString(pr.Pat)
+			}
+		}
+		return x.Class + "{" + strings.Join(parts, ", ") + "}"
+	case *PArray:
+		parts := make([]string, len(x.Elems))
+		for i, e := range x.Elems {
+			parts[i] = patString(e)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	}
+	return "?"
 }

@@ -57,6 +57,13 @@ func (c *checker) declareEnums(f *File) error {
 			return err
 		}
 		e := &enumInfo{name: d.Name, members: map[string]Type{}}
+		if err := c.declareDataEnum(d, e); err != nil {
+			return err
+		}
+		if e.variants != nil {
+			c.enums[d.Name] = e
+			continue
+		}
 		next, numeric := 0.0, true
 		seen := map[Type]bool{}
 		var all []Type
@@ -133,6 +140,9 @@ func (c *checker) enumOf(e Expr) (*enumInfo, bool) {
 
 // enumMember checks `E.A`, a constant of E's member type.
 func (c *checker) enumMember(m *Member, e *enumInfo) (Type, error) {
+	if e.variants != nil {
+		return c.variantValue(m, e)
+	}
 	t, ok := e.members[m.Name]
 	if !ok {
 		return TypeInvalid, c.noProperty(m, "enum '"+e.name+"'")
@@ -363,7 +373,7 @@ func (c *checker) discriminant(e Expr) (*symbol, string, bool) {
 		return nil, "", false
 	}
 	t := c.flowType(sym)
-	if !t.IsUnion() || t.IsNullable() || !t.isObjectish() {
+	if !t.IsObject() && !t.IsUnion() || t.IsNullable() || !t.isObjectish() {
 		return nil, "", false
 	}
 	for _, p := range t.parts() {

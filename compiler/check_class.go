@@ -67,8 +67,9 @@ type methodInfo struct {
 	final  bool
 	owner  *classInfo
 	fn     *FuncDecl // nil when abstract
-	// optional counts trailing optional parameters (standard library only).
-	optional int
+	// params are the declared parameters, without the receiver; callers fill
+	// the omitted optional ones from them.
+	params []Param
 }
 
 type staticField struct {
@@ -543,7 +544,7 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 		return nil
 	}
 	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, final: m.Final, owner: k,
-		optional: trailingOptional(fn)}
+		params: fn.Params}
 	if !m.Abstract {
 		mi.fn = fn
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
@@ -661,7 +662,7 @@ func (c *checker) buildCtor(k *classInfo) error {
 					t = t.NonNull()
 				}
 				ctor.Params = append(ctor.Params, Param{Pos: d.NamePos, Name: name, Type: &TypeNode{Known: t},
-					Optional: optional})
+					Optional: optional, Default: k.base.ctor.Params[1+i].Default})
 				call.Args = append(call.Args, &Ident{Pos: d.NamePos, Name: name})
 			}
 			ctor.Body.Stmts = []Stmt{&ExprStmt{Pos: d.NamePos, Expr: call}}
@@ -857,11 +858,11 @@ func (c *checker) newExpr(x *NewExpr) (Type, error) {
 		return TypeInvalid, c.errAt(x.Pos, "cannot create an instance of the abstract class %q", k.name)
 	}
 	params := k.ctorSig.Params[1:]
-	args, err := c.ctorArgs(x.Pos, k, x.Args)
+	args, err := c.ctorArgs(x.Pos, k, x.Args, x.Names, x.NamePos)
 	if err != nil {
 		return TypeInvalid, err
 	}
-	x.Args = args
+	x.Args, x.Names, x.NamePos = args, nil, nil
 	if err := c.checkArgs(x.Args, params, types, k.name); err != nil {
 		return TypeInvalid, err
 	}
@@ -881,11 +882,11 @@ func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
 	}
 	base := k.base
 	params := base.ctorSig.Params[1:]
-	args, err := c.ctorArgs(call.Pos, base, call.Args)
+	args, err := c.ctorArgs(call.Pos, base, call.Args, call.Names, call.NamePos)
 	if err != nil {
 		return TypeInvalid, err
 	}
-	call.Args = args
+	call.Args, call.Names, call.NamePos = args, nil, nil
 	for i, arg := range call.Args {
 		if err := c.argument(arg, params[i], i, base.name); err != nil {
 			return TypeInvalid, err
@@ -898,7 +899,12 @@ func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
 
 // ctorArgs checks the argument count of a constructor call and fills each
 // omitted optional argument with null, so codegen always passes them all.
-func (c *checker) ctorArgs(at Pos, k *classInfo, args []Expr) ([]Expr, error) {
+func (c *checker) ctorArgs(at Pos, k *classInfo, args []Expr, names []string, namePos []Pos) ([]Expr, error) {
+	params := k.ctor.Params[1:]
+	args, err := c.reorderArgs(at, args, names, namePos, params, "the constructor of "+strQuote(k.name))
+	if err != nil {
+		return nil, err
+	}
 	n := len(k.ctorSig.Params) - 1
 	if min := n - k.ctorOptional; len(args) < min || len(args) > n {
 		want := fmt.Sprint(n)
@@ -907,8 +913,8 @@ func (c *checker) ctorArgs(at Pos, k *classInfo, args []Expr) ([]Expr, error) {
 		}
 		return nil, c.errAt(at, "the constructor of %q expects %s argument(s), found %d", k.name, want, len(args))
 	}
-	for len(args) < n {
-		args = append(args, &NullLit{Pos: at})
+	for i := len(args); i < n; i++ {
+		args = append(args, defaultOf(params[i], at))
 	}
 	return args, nil
 }
@@ -1120,7 +1126,10 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 	}
 	params := fnType.Params()
 	if mi := c.methodOf(t, m.Name); mi != nil {
-		padOptional(call, len(params), mi.optional)
+		if err := c.reorder(call, mi.params, m.Name); err != nil {
+			return TypeInvalid, err
+		}
+		padOptional(call, mi.params)
 	}
 	if len(call.Args) != len(params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", m.Name, len(params), len(call.Args))
@@ -1174,7 +1183,10 @@ func (c *checker) staticCall(call *Call, m *Member, k *classInfo) (Type, error) 
 	}
 	idx := c.info.FuncOf[fn]
 	sig := c.info.Sigs[idx]
-	padOptional(call, len(sig.Params), trailingOptional(fn))
+	if err := c.reorder(call, fn.Params, fn.Name); err != nil {
+		return TypeInvalid, err
+	}
+	padOptional(call, fn.Params)
 	if len(call.Args) != len(sig.Params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", fn.Name, len(sig.Params), len(call.Args))
 	}
@@ -1209,9 +1221,11 @@ func (c *checker) writableMember(m *Member) error {
 		f := t.obj().class.field(m.Name)
 		_, onThis := m.Object.(*ThisExpr)
 		readonly = f.readonly && !(onThis && c.ctorOf == f.owner && c.fn.decl == f.owner.ctor) && !(onThis && c.env.mod.Std)
+	} else if !t.IsObject() {
+		readonly = true // 'length' of an array or a string
 	} else {
 		mem, _, found := viewSlot(t, m.Name)
-		readonly = mem.Readonly || !found // 'length' of an array or a string has no slot
+		readonly = mem.Readonly || !found
 	}
 	if readonly {
 		return c.errAt(m.NamePos, "cannot assign to '%s' because it is a read-only property", m.Name)
@@ -1372,6 +1386,9 @@ func narrowInstance(t, class Type, want bool) Type {
 // asExpr checks `e as T`: an upcast is free; a downcast to a class is
 // checked at runtime by CAST.
 func (c *checker) asExpr(x *AsExpr) (Type, error) {
+	if x.Const {
+		return c.asConst(x)
+	}
 	from, err := c.expr(x.Expr)
 	if err != nil {
 		return TypeInvalid, err
@@ -1586,24 +1603,31 @@ func firstReturn(n Node) (Pos, bool) {
 	return Pos{}, false
 }
 
-// trailingOptional counts the trailing optional parameters of fn, which only
-// the standard library may declare on methods.
-func trailingOptional(fn *FuncDecl) int {
+// padOptional appends a null for each optional parameter a call leaves out,
+// so code generation always passes every argument.
+func padOptional(call *Call, params []Param) {
+	if len(call.Args) >= len(params)-trailingOptionalOf(params) {
+		for i := len(call.Args); i < len(params); i++ {
+			call.Args = append(call.Args, defaultOf(params[i], call.Pos))
+		}
+	}
+}
+
+// defaultOf is the argument a call gets for an omitted parameter: its
+// default literal, or null for an optional one.
+func defaultOf(p Param, at Pos) Expr {
+	if p.Default != nil {
+		return p.Default
+	}
+	return &NullLit{Pos: at}
+}
+
+func trailingOptionalOf(params []Param) int {
 	n := 0
-	for i := len(fn.Params) - 1; i >= 0 && fn.Params[i].Optional; i-- {
+	for i := len(params) - 1; i >= 0 && params[i].Optional; i-- {
 		n++
 	}
 	return n
-}
-
-// padOptional appends a null for each optional parameter a call leaves out,
-// so code generation always passes every argument.
-func padOptional(call *Call, params, optional int) {
-	if len(call.Args) >= params-optional {
-		for len(call.Args) < params {
-			call.Args = append(call.Args, &NullLit{Pos: call.Pos})
-		}
-	}
 }
 
 // methodOf finds the class method called name of a class type, or nil.

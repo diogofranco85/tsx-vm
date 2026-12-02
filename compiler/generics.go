@@ -992,6 +992,10 @@ func (c *checker) genericCall(call *Call, g *gfunc) (Type, error) {
 	if call.Optional {
 		return TypeInvalid, c.errAt(call.Pos, "function %q is never null; call it without '?.'", d.Name)
 	}
+	if err := c.reorder(call, d.Params, d.Name); err != nil {
+		return TypeInvalid, err
+	}
+	padOptional(call, d.Params)
 	if len(call.Args) != len(d.Params) {
 		return TypeInvalid, c.errAt(call.Pos, "function %q expects %d argument(s), found %d", d.Name, len(d.Params), len(call.Args))
 	}
@@ -1026,7 +1030,10 @@ func (c *checker) genericMethodCall(call *Call, m *Member, t Type, owner *classI
 	if err := c.checkAccess(m.NamePos, m.Name, gm.Access, owner, recv); err != nil {
 		return TypeInvalid, err
 	}
-	padOptional(call, len(fn.Params), trailingOptional(fn))
+	if err := c.reorder(call, fn.Params, m.Name); err != nil {
+		return TypeInvalid, err
+	}
+	padOptional(call, fn.Params)
 	if len(call.Args) != len(fn.Params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", m.Name, len(fn.Params), len(call.Args))
 	}

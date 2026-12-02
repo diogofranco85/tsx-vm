@@ -167,6 +167,13 @@ type Info struct {
 	// the literal of each constant case.
 	SwitchBase map[*Switch]Type
 	CaseConsts map[*Case]Type
+	// Desugar is the expression a pipe or a postfix `?` stands for.
+	Desugar map[Expr]Expr
+	// ArgOrder is, for a call whose named arguments were reordered, the
+	// arguments in source order, keyed by the first argument after reordering.
+	ArgOrder map[Expr][]Expr
+	// Matches is the plan of each `match`.
+	Matches map[*Match]*MatchPlan
 	// Metas holds, per decorated class or class with constructor
 	// parameters, what the metadata table is built from (stage 18).
 	Metas map[*classInfo]*classMeta
@@ -382,6 +389,9 @@ func (c *checker) resolve(n *TypeNode) (Type, error) {
 		if elem == TypeVoid {
 			return TypeInvalid, c.errAt(n.Elem.Pos, "'void' cannot be an array element type")
 		}
+		if n.Readonly {
+			return ReadonlyArrayOf(elem), nil
+		}
 		return ArrayOf(elem), nil
 	case n.Members == nil:
 		return c.resolveName(n)
@@ -434,6 +444,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if tn.Name == "Promise" {
 		return c.resolvePromise(tn)
 	}
+	if (tn.Name == "ReadonlyArray" || tn.Name == "Readonly") && len(tn.Args) == 1 {
+		return c.resolveReadonly(tn)
+	}
 	if len(tn.Args) > 0 || c.isGenericName(tn.Name) {
 		if params := c.typeParamsOf(tn.Name); len(tn.Args) == 0 && !allDefaults(params) {
 			return TypeInvalid, c.errAt(tn.Pos, "generic type %q needs type arguments, e.g. '%s<%s>'", tn.Name, tn.Name, params[0].Name)
@@ -474,6 +487,23 @@ func (c *checker) resolveAlias(a *AliasDecl) (Type, error) {
 	return c.resolve(a.Type)
 }
 
+// optionalParam applies a parameter's default (checked against t) or its '?'
+// (which makes the type nullable) to its declared type t.
+func (c *checker) optionalParam(p Param, t Type) (Type, error) {
+	if p.Default != nil {
+		got, err := c.expect(p.Default, t)
+		if err != nil {
+			return t, err
+		}
+		if !assignable(got, t) {
+			return t, c.errAt(p.Default.Position(), "the default value of %q has type %s, but the parameter is %s", p.Name, got, t)
+		}
+	} else if p.Optional {
+		t = t.OrNull()
+	}
+	return t, nil
+}
+
 func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params))}
 	for i, p := range fn.Params {
@@ -484,8 +514,8 @@ func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 		if t == TypeVoid {
 			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", p.Name)
 		}
-		if p.Optional {
-			t = t.OrNull()
+		if t, err = c.optionalParam(p, t); err != nil {
+			return sig, err
 		}
 		sig.Params[i] = t
 	}
@@ -1278,6 +1308,13 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		c.info.Types[e] = t
 		return t, nil
 	}
+	if t, ok, err := c.expectScoped(e, want); ok || err != nil {
+		if err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Types[e] = t
+		return t, nil
+	}
 	if ol, isObj := e.(*ObjectLit); isObj {
 		t, err := c.objectLit(ol, want)
 		if err != nil {
@@ -1400,6 +1437,14 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.tokenRef(x, TypeInvalid)
 	case *AwaitExpr:
 		return c.await(x)
+	case *BlockExpr:
+		return c.blockExpr(x, TypeInvalid)
+	case *Pipe:
+		return c.pipe(x, TypeInvalid)
+	case *TryExpr:
+		return c.tryExpr(x)
+	case *Match:
+		return c.match(x, TypeInvalid)
 	default:
 		return TypeInvalid, c.errAt(e.Position(), "internal error: unchecked expression %T", e)
 	}
@@ -1410,6 +1455,9 @@ func (c *checker) ident(x *Ident) (Type, error) {
 	if ok {
 		c.info.Refs[x] = c.refTo(sym)
 		return c.flowType(sym), nil
+	}
+	if x.Name == topicName {
+		return TypeInvalid, c.errAt(x.Pos, "'%%' can only be used inside a pipe step, as in 'x |> f(%%)'")
 	}
 	if _, isNS := c.env.namespaces[x.Name]; isNS {
 		return TypeInvalid, c.errAt(x.Pos, "%q is a module namespace and cannot be used as a value; access one of its exports, e.g. '%s.name'", x.Name, x.Name)
@@ -1605,6 +1653,10 @@ func (c *checker) binary(b *Binary) (Type, error) {
 	right, err := c.value(b.Right, "'"+op+"'")
 	if err != nil {
 		return TypeInvalid, err
+	}
+
+	if left.IsClass() {
+		return c.operatorCall(b, left)
 	}
 
 	// No implicit conversion anywhere, so operands must match exactly. The
@@ -1893,6 +1945,9 @@ func (c *checker) writableElement(ix *Index) (Type, error) {
 	if c.info.Types[ix.Object] == TypeString {
 		return TypeInvalid, c.errAt(ix.Pos, "cannot assign to a character of a string; strings are immutable")
 	}
+	if c.info.Types[ix.Object].IsReadonlyArray() {
+		return TypeInvalid, c.errAt(ix.Pos, "cannot assign to an element of %s: the array is readonly", c.info.Types[ix.Object])
+	}
 	if _, isConst := ix.Index.(*NumberLit); c.info.Types[ix.Object].IsTuple() && !isConst {
 		return TypeInvalid, c.errAt(ix.Index.Position(),
 			"a tuple element can only be assigned at a constant index, which says which position's type applies")
@@ -1936,6 +1991,15 @@ func (c *checker) update(u *Update) (Type, error) {
 }
 
 func (c *checker) call(call *Call) (Type, error) {
+	t, err := c.callInner(call)
+	if err == nil && call.Names != nil {
+		return TypeInvalid, c.errAt(call.NamePos[firstNamed(call.Names)],
+			"named arguments are only supported when calling a declared function, method or constructor")
+	}
+	return t, err
+}
+
+func (c *checker) callInner(call *Call) (Type, error) {
 	if sx, isSuper := call.Callee.(*SuperExpr); isSuper {
 		return c.superCall(call, sx)
 	}
@@ -2012,6 +2076,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	sig := c.info.Sigs[c.info.FuncOf[fn]]
 	c.info.Called[call] = c.info.FuncOf[fn]
 
+	if err := c.reorder(call, fn.Params, name); err != nil {
+		return TypeInvalid, err
+	}
 	if err := c.fillOptional(call, name, fn); err != nil {
 		return TypeInvalid, err
 	}
@@ -2222,6 +2289,20 @@ func children(n Node) []Node {
 		exprs(x.Elems)
 	case *Cond:
 		add(x.Cond, x.Then, x.Else)
+	case *BlockExpr:
+		add(x.Block, x.Value)
+	case *Pipe:
+		add(x.Left, x.Right)
+	case *TryExpr:
+		add(x.Operand)
+	case *Match:
+		add(x.Subject)
+		for _, a := range x.Arms {
+			if a.Guard != nil {
+				add(a.Guard)
+			}
+			add(a.Body)
+		}
 	case *Unary:
 		add(x.Operand)
 	case *Binary:
@@ -2361,6 +2442,9 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 		case p.Type != nil:
 			t, err := c.resolve(p.Type)
 			if err != nil {
+				return TypeInvalid, err
+			}
+			if t, err = c.optionalParam(p, t); err != nil {
 				return TypeInvalid, err
 			}
 			sig.Params[i] = t

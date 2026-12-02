@@ -103,7 +103,7 @@ esgota a memória e derruba a sessão.
 17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go). *(concluída: `compiler/project.go`, `compiler/fetch.go`, `compiler/remote.go`, `compiler/pkgcmd.go`, `tsv get`/`tidy`/`vendor`/`mod`, `tsv.sum`)*
 18. Decorators nativos. *(concluída: `compiler/check_decorators.go`, `compiler/codegen_decorators.go`, `stdlib/modules/decorators.tsv`, `vm/meta.go`, bytecode v6)*
 19. Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule). *(concluída: `compiler/check_di.go`, `stdlib/modules/di.tsv`, `vm/fibercontext.go`, `spec/di.md`, bytecode v7)*
-20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...).
+20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...). *(concluída: `compiler/check_match.go`, `check_expr.go`, `check_adt.go`, `check_trait.go`, `check_operator.go`, `check_readonly.go`, `check_args.go`, `stdlib/modules/result.tsv`, sem mudança de bytecode)*
 21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels).
 22. Test runner embutido (`tsv test`).
 23. Formatter embutido (`tsv fmt`). *(feito)*

@@ -32,7 +32,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 17 | Aliases de path (`tsv.config.json`), manifesto `tsv.package.json` e pacotes remotos com `tsv.sum` | concluída |
 | 18 | Decorators nativos: declarados pelo usuário, executados na inicialização do módulo, só anexam metadata | concluída |
 | 19 | Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule) | concluída |
-| 20 | Tipos e expressividade: `Result` + `?`, `match`, ADTs, `\|>`, extension methods, traits, argumentos nomeados e default | planejada |
+| 20 | Tipos e expressividade: [`Result` + `?`, `match`, ADTs](/language/result-match), [`\|>`, `if`/`do` como expressão, argumentos nomeados e default](/language/expressions), [extension methods, traits, operadores e `readonly`](/language/traits-extensions) | concluída |
 | 21 | Fluxo e concorrência: `defer`, generators, structured concurrency, cancelamento, channels e `select` | planejada |
 | 22 | Test runner embutido (`tsv test`) | planejada |
 | 23 | Formatter embutido (`tsv fmt`) | concluída |
@@ -51,7 +51,6 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | spread (`[...xs]`) | `spread syntax '...' is not supported yet` | a definir |
 | rest (`function f(...xs: number[])`) | `rest parameters are not supported yet` | a definir |
 | desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` | a definir |
-| parâmetro opcional fora de construtor (`function f(x?: number)`) | `optional parameters are not supported yet outside constructors; use 'T \| null'` | a definir |
 | `catch` tipado (`catch (e: TypeError)`) | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` | recusado por desenho |
 | mapeamento reverso de enum (`E[0]`) | `enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist` | recusado por desenho |
 | `number \| i32`, `number \| i64` | `union type 'number \| i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart` | recusado por desenho |
@@ -87,3 +86,10 @@ referência traz os detalhes:
   ([Tuplas](/language/types#tuplas)).
 - `stack` é preenchido no primeiro `throw`, não na construção do `Error`
   ([`stack`](/language/errors#stack)).
+- Formas que o TS não tem, todas com justificativa em `spec/types.md` seção 15: `?` pós-fixo
+  sobre `Result`, `match`/`when`, `enum` com dados, `if`/`do` como expressão, o pipe `|>` com
+  `%`, `trait`/`impl`, `extension`, `operator +` e argumentos nomeados `f(x, y: 2)`
+  ([Result e match](/language/result-match), [Expressões](/language/expressions),
+  [Traits e extensões](/language/traits-extensions)).
+- `readonly T[]`, `Readonly<T>` e `as const` valem só no tipo, e são opt-in: `let` e campos
+  seguem mutáveis. Parâmetros opcionais (`x?: T`) e padrão (`x = 1`) valem em qualquer função.

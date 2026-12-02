@@ -36,7 +36,6 @@ func TestNotSupportedYetMessages(t *testing.T) {
 		{"function f(...xs: number[]): void {}", "a.tsv:1:12: rest parameters are not supported yet"},
 		{"function f(): void { const g = <T>(x: T) => x }", "a.tsv:1:32: a generic arrow function must be a top-level const with a return type, e.g. 'const id = <T>(x: T): T => x'"},
 		{"class A { get x(): number { return 1 } }", "a.tsv:1:11: getters and setters are not supported yet; use a method"},
-		{"function f(x?: number): void {}", "a.tsv:1:13: optional parameters are not supported yet outside constructors; use 'T | null'"},
 		{"let p: [...number[]] = x", "a.tsv:1:9: rest elements in tuple types are not supported yet"},
 		{"try { f() }", "a.tsv:1:12: 'try' needs a 'catch' or a 'finally' clause, found end of file"},
 		{"throw\nnew Error()", "a.tsv:1:1: 'throw' needs a value on the same line, e.g. 'throw new Error(\"failed\")'"},

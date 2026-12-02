@@ -37,6 +37,9 @@
               "language/async",
               "language/modules",
               "language/decorators",
+              "language/result-match",
+              "language/expressions",
+              "language/traits-extensions",
               "language/diagnostics"
             ]
           },

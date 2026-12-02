@@ -975,3 +975,190 @@ accessors, and the context has no initializer hook. `context.metadata` is a
 typed `MetadataWriter`, not a bare object, and `Symbol.metadata` is
 `metadataOf`. Parameter decorators exist (as in the legacy TS/Angular
 decorators) because dependency injection needs them.
+
+## 15. Types and expressiveness (stage 20)
+
+Everything here lowers to constructs that already exist: no opcode, no
+format field and no bytecode version changed (see `spec/bytecode.md`, "Stage
+20"). Each form that departs from TypeScript is justified in its own entry.
+
+### Result<T, E> and `?`
+
+`Result<T, E>` is a library type (`stdlib/modules/result.tsv`), a plain
+discriminated union: `{ ok: true, value: T } | { ok: false, error: E }`.
+`Ok(v)` and `Err(e)` build the one member they name, so `Ok(1)` fits any
+`Result<number, E>` and `Err("x")` any `Result<T, string>`. `unwrapOr(r,
+fallback)` is the only helper; `Option` is `T | null`.
+
+The postfix `expr?` (no space before the `?`, and no operand after it) unwraps
+a `Result<T, E>` to a `T`, or returns `{ ok: false, error }` from the
+enclosing function at once. It is checked as: the operand is a Result; the
+function declares a `Result<_, E2>` return type (or `Promise<Result<_, E2>>`
+when async); and `E` is assignable to `E2`. It is lowered to a block with a
+hidden constant and an early `return`, so `finally` blocks run.
+
+*Departure:* TypeScript has no `?` operator. It is Rust's, chosen by the
+owner; `a ? b : c` is unaffected because the `?` of a conditional is followed
+by an operand or spaced from its left side.
+
+The parser decides by scanning ahead: a `?` that touches its operand is a
+conditional when a matching `:` follows at the same nesting level (nested
+`?:`, parentheses, brackets and braces respected, newlines ignored), and a
+try otherwise, so `a?\n 1 : 2`, `a?+1:2`, `a?super.g():2` and `a?%:0` keep
+their meaning. `r?.a` and `r?[0]` read as the optional chain, so a try before
+a member access is written `(r?).a`.
+
+### `match`
+
+`match (x) { when pattern [if (guard)]: expr; default: expr }` is an
+expression, written as in the TC39 pattern-matching proposal. Patterns: a
+literal (`0`, `"a"`, `true`, `null`), a name (binds the value; `_` binds
+nothing), `Enum.Member` and `Enum.Variant(p, ...)`, an object pattern `{ kind:
+"circle", r }` (a property is a name, which binds it, or `name: pattern`),
+`ClassName { p }` (the `instanceof` form), and an array/tuple pattern `[a, 1]`
+(a tuple of that length, or an array holding exactly that many elements).
+Patterns nest.
+
+Each arm is checked in a scope of its own. A pattern is a chain of tests and
+bindings: a literal test narrows the matched value like `===` does, so after
+`{ kind: "circle", r }` the subject is the `Circle` member and `r` is its
+property. The subject is evaluated once. The result type is the expected type
+when every arm fits it, else the union of the arm types.
+
+*Exhaustiveness* reuses the `switch` machinery: after the arms, what the
+subject may still be is its type minus the members earlier arms fully cover
+(an arm with a guard, or a nested literal or array test, covers nothing). If
+anything is left and there is no `default`, it is an error listing it:
+`match is not exhaustive: missing Shape.Rect, "b"`. `default` is optional when
+everything is covered, and an arm after full coverage is an error.
+
+*Departure:* `match` and `when` are contextual: `match` is a keyword only
+when followed by `( ... ) {` and a `when`, `default` or `}`, so a function
+called `match` keeps working. `default` has no `when`, as in the proposal.
+
+### Enums with data
+
+`enum Shape { Circle(r: number), Rect(w: number, h: number), Dot() }` declares
+one object type per variant, `{ readonly $tag: "Shape.Circle"; r: number }`, and
+`Shape` as the union of them. `Shape.Circle(1)` builds the object (`$tag` is
+the discriminant), `Shape.Dot` (no fields) is also accepted, and `match`
+narrows through `$tag`, so every guarantee of unions applies, including
+printing with `console.log` (`{ $tag: 'Shape.Circle', r: 1 }`). The tag carries the enum name, so a `Db.Ok` is never taken by `when Http.Ok`
+and `Http | Db` is not exhaustive after the `Http` arms alone. An enum is
+either all plain members or all variants.
+
+*Departure:* TypeScript enums carry no data. The syntax is Rust's/Swift's
+variant list; it compiles to the discriminated union TS programmers write by
+hand, so no runtime type exists beyond objects.
+
+### Block and `if` expressions
+
+`do { statements; value }` is the TC39 do-expression: the statements run in a
+scope of their own and the last expression, with no `;` after it, is the
+value. `if (c) { ... v } else { ... w }` in expression position is a
+conditional whose arms are blocks; the `else` is required and `else if`
+chains. Statement `if` is unchanged: `if` starts an expression only where an
+expression is expected (an initializer, an argument, a `return`, an arm).
+`break`, `continue` cannot cross a block expression, and its value cannot be
+void.
+
+*Departure:* TS has neither. `do { }` follows the TC39 proposal; `if` as an
+expression follows Rust and Kotlin, with the `else` mandatory because the
+language has no `undefined` to fill a missing branch.
+
+### The pipe
+
+`a |> f(%) |> g(%, 1)` is the Hack-style pipe (TC39 stage 2): `%` is the
+value of the left side, and each step is an arbitrary expression using it
+(`await %` works in an async function). It binds looser than `?:` and tighter
+than assignment, left to right. Using `%` outside a pipe, or a step that
+never uses it, is an error. `%` is also the remainder operator: it is the
+topic only where an operand is expected.
+
+### Default and named arguments
+
+`function f(a: number, b: number = 1, c?: string)`. A default is a literal;
+`c?: T` is `T | null` and defaults to null. Defaults work on functions,
+methods and constructors; an arrow accepts the syntax (`x?: number` is
+`number | null` inside it and a default is type-checked) but a call through a
+value must pass every argument (see below), and a required parameter cannot
+follow an optional one. Function types and object types take neither.
+
+A call may name arguments after the positional ones: `f(1, c: "x")` or
+`new Box(h: 5)`. The compiler reorders them against the declared parameters
+and fills omitted optional ones, so the bytecode never sees a name. Unknown
+names, a name given twice, a positional argument after a named one, and a
+missing required argument are errors. Arguments are evaluated in source order, as in JS: when the order differs
+from the parameters' they go through temporaries. Named arguments and
+defaults are only supported when calling a declared function, method or
+constructor, not a function value: an arrow bound to a `const` does not carry
+its arity or defaults in its function type (function types take neither), so
+`const k = (b: string = "z"): string => b; k()` is an error: call `k("z")`, or
+declare it with `function` to use them.
+
+*Departure:* TS has no named arguments; `f(x, { y: 2 })` passes an object
+and stays that. `f(x, y: 2)` is not valid TS, so it cannot be mistaken for
+anything else, and `name:` before an expression is unambiguous in an argument
+list.
+
+### Traits and `impl`
+
+`trait Show { label(): string; banner(): string { return `[${this.label()}]` } }`
+is an interface some of whose methods have bodies. A class implements it with
+`implements Show`, or separately with `impl Show for Tag { label(): string {
+... } }` (which may add methods and implements the trait). A class gets a
+copy of each default it does not define, so the call is an ordinary
+statically dispatched method; a value typed as the trait is an interface
+value. A generic class cannot take defaults yet.
+
+*Departure:* TS interfaces have no bodies. The keywords are Rust's, and
+`impl Trait for Class` must be in the module of the class.
+
+### Extension methods
+
+`extension string { shout(): string { return this.toUpperCase() + "!" } }`
+adds methods to any type, including `number[]`, with `this` the receiver. Each
+method is the top-level function `ext$T$name(this, ...)`, and `x.shout()` is
+rewritten to a call of it, so dispatch is static. An extension is exported
+with `export extension` and applies only in the modules that import its
+module (a side-effect import, `import "./shout.tsv"`, is enough). A real
+method or property of the type always wins. An extension on `T[]` does not
+apply to `readonly T[]`, since `this` is a writable `T[]` inside it and
+would allow writes through a readonly view; use a function taking `readonly T[]`. A call resolves to the extension
+of the receiver's type or of one of its base classes. Two imported extensions
+providing the same method for the same type are an error naming both modules.
+
+*Departure:* TS has no extension methods (prototype patching is what the
+language avoids). Static dispatch keeps typing sound.
+
+### Operator overloading
+
+A class may define `operator +(o: T): R`, and likewise `-`, `*`, `/`, `%`,
+`<`, `<=`, `>`, `>=`; the comparisons must return `boolean`. `a + b` where
+`a` is a class instance calls it. It is never allowed on primitives (they keep
+their own operators), `===` and `!==` are always identity and cannot be
+defined, and any other operator is a parse error.
+
+*Departure:* TS has no operator overloading. The method-name form keeps it
+visible in the class and type-checked as a method.
+
+### Immutability (opt-in)
+
+`readonly T[]`, `ReadonlyArray<T>`, `Readonly<T>` and `as const` create types
+that cannot be written through; `let` and ordinary fields stay mutable as in
+TS, so nothing existing breaks. A `readonly T[]` accepts reads, `map`,
+`filter`, `slice` and `for...of`; `push`, `pop`, `shift`, `unshift`,
+`reverse`, `fill`, `sort` and element assignment are errors, and it is not
+assignable to `T[]` (a `T[]` is assignable to `readonly T[]`). `Readonly<T>`
+makes the properties of an object type readonly, one level deep. `as const` on
+an object literal gives readonly properties with literal types; on an array,
+a `readonly` array. Nothing is frozen at runtime.
+
+### Null safety audit
+
+Closed in stage 20: the matched value is narrowed in `match` (`when null: 0;
+default: x + 1` sees a non-null `x`), a default parameter never makes a
+parameter nullable, and `x?: T` is `T | null`. Verified to be errors:
+arithmetic, indexing, calls, `for...of`, `-x`, `<`, templates' `?:` conditions
+and field reads on a nullable value. Not narrowed by design: fields
+(`this.p`), since another call may change them.

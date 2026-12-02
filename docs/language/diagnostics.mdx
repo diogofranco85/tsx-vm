@@ -89,7 +89,6 @@ Erros novos da etapa 10:
 | `const g = id` com `id` genérica | `generic function "id" cannot be used as a value; call it, e.g. 'id<number>(...)'` |
 | `f<T>` chamando `f<T[]>` | `recursive instantiation of "function f" would expand without end: f<number> -> f<number[]>` |
 | `class A<T> { static n = 1 }` | `a generic class cannot declare static members; declare them outside the class` |
-| `function f(x?: number)` | `optional parameters are not supported yet outside constructors; use 'T \| null'` |
 
 ## Erros de execução
 

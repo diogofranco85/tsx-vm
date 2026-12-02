@@ -146,6 +146,12 @@ func TestFormatSmall(t *testing.T) {
 		{"let x = a ? b : c", "let x = a ? b : c\n"},
 		{"let x: number|null = null", "let x: number | null = null\n"},
 		{"// only\n", "// only\n"},
+		{"let x = 2 |> (% + 1)", "let x = 2 |> (% + 1)\n"},
+		{"let x = 2 |>%*3", "let x = 2 |> % * 3\n"},
+		{"let x = 5 % 2", "let x = 5 % 2\n"},
+		{"let x = if (a) {1} else {2} + 1", "let x = if (a) { 1 } else { 2 } + 1\n"},
+		{"let x = do {1} + 1", "let x = do { 1 } + 1\n"},
+		{"let x: readonly (number | string)[] = a", "let x: readonly (number | string)[] = a\n"},
 		{"let x = 1 /* a */ + 2", "let x = 1 /* a */ + 2\n"},
 	}
 	for _, c := range cases {
