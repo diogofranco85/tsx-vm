@@ -37,11 +37,16 @@ type Promise struct {
 	// says what it stands for ("channel jobs (receive)"), when set.
 	site  TraceEntry
 	label string
+	// tag is the test that created it, as Fiber.tag.
+	tag int
 }
 
 // newPromise allocates a pending promise created at the current position.
 func (m *Machine) newPromise() *Promise {
 	p := &Promise{site: m.creationSite()}
+	if m.cur != nil {
+		p.tag = m.cur.tag
+	}
 	m.heap.register(Ref(p))
 	return p
 }
@@ -223,10 +228,14 @@ func (m *Machine) runJob(j job) error {
 // drainMicro runs microtasks until the queue is empty.
 func (m *Machine) drainMicro() error {
 	for len(m.micro) > 0 {
+		// A chain of microtasks that feeds itself never reaches the event loop.
+		if m.interrupt != nil && m.interrupt.Load() {
+			return ErrInterrupted
+		}
 		j := m.micro[0]
 		m.micro[0] = job{}
 		m.micro = m.micro[1:]
-		if err := m.runJob(j); err != nil {
+		if err := m.runJob(j); err != nil && !m.fault(err, j.fiber, jobTag(j)) {
 			return err
 		}
 	}
@@ -242,10 +251,15 @@ func (m *Machine) checkUnhandled() error {
 		if p.handled {
 			continue
 		}
+		var err error = &Uncaught{Value: p.value}
 		if o, ok := tryObj(p.value); ok && m.origins[o] != nil {
-			return m.origins[o]
+			err = m.origins[o]
 		}
-		return &Uncaught{Value: p.value}
+		if m.fault(err, nil, p.tag) {
+			p.handled = true
+			continue
+		}
+		return err
 	}
 	m.unhandled = nil
 	return nil

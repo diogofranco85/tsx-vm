@@ -1,6 +1,6 @@
 ---
 title: "cli"
-description: "O binário tsv: run, build, disasm e fmt."
+description: "O binário tsv: run, build, disasm, fmt e test."
 ---
 
 O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador e a VM.
@@ -8,6 +8,14 @@ O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador 
 ```bash
 make build    # gera bin/tsv
 ```
+
+## `tsv test`
+
+```bash
+tsv test [flags] [caminhos...]
+```
+
+Roda os `*.test.tsv` e os doctests sob os caminhos (padrão `.`). Flags: `-t <nome>`, `--only`, `--no-doctests`, `--pass-with-no-tests`, `--real-clock`, `--reporter=json` e as flags `--allow-*` do `run`. Detalhes em [test](/stdlib/test).
 
 ## `tsv run`
 

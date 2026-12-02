@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"strings"
+	"sync/atomic"
 )
 
 // Trap is a runtime error carrying a stack trace built from the line tables.
@@ -142,6 +143,9 @@ type Machine struct {
 	pendingSignals []*Closure
 	sigs           chan os.Signal
 	sigDone        chan struct{}
+	// interrupt and onFault are the Options of the same names.
+	interrupt *atomic.Bool
+	onFault   func(error, int) bool
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
@@ -230,6 +234,15 @@ type Options struct {
 	// Tests use it to inject signals (Machine.Signal) and to lower the GC
 	// threshold.
 	Start func(*Machine)
+	// Interrupt, once set, stops the program at its next YIELD or event-loop
+	// turn: Run returns ErrInterrupted. `tsv test` uses it as the wall-clock
+	// backstop of a test that never yields to the scheduler.
+	Interrupt *atomic.Bool
+	// OnFault is offered every fault that would end the program: an uncaught
+	// error in a timer callback and a rejection nobody handled, with the tag
+	// of the test that started it (see "Test.tag"; 0 for none). Returning true
+	// keeps the program running (the test runner attributes it to a test).
+	OnFault func(error, int) bool
 }
 
 // RunWith is Run with options.
@@ -248,6 +261,7 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	if o.Host != nil {
 		m.host = o.Host
 	}
+	m.interrupt, m.onFault = o.Interrupt, o.OnFault
 	if o.Start != nil {
 		o.Start(m)
 	}

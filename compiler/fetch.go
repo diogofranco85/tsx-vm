@@ -97,6 +97,9 @@ func cacheRoot() (string, error) {
 	return filepath.Join(home, ".cache", "tsv", "pkg"), nil
 }
 
+// CacheDir is the global package cache, which `tsv test` never searches.
+func CacheDir() (string, error) { return cacheRoot() }
+
 // gitURL is where a module is cloned from. TSV_GIT_REWRITE=prefix=replacement
 // maps a module prefix to another location (a local directory in the tests);
 // it is a testing hook, not a user feature.

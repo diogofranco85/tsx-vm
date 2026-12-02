@@ -53,6 +53,8 @@ type Host struct {
 	// last; nil subscribes to the real OS signal. Tests set it to a no-op so
 	// no OS handler is installed.
 	Watch func(signal string, on bool)
+	// Test is set by `tsv test`: the channel the test module reports on.
+	Test *TestHost
 	// envSet holds what the program wrote with process.env.set and delete
 	// (a nil value): the real environment of the process is never changed.
 	envSet map[string]*string

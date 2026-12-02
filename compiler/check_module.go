@@ -71,6 +71,18 @@ func declKey(p Pos, name string) string { return fmt.Sprintf("%d:%s", p.File, na
 // assigned from here.
 func (c *checker) bindEntity(local string, src *modEnv, name string) {
 	e := c.env
+	// A library function may have siblings `name$skip`, `name$only` and
+	// `name$todo`, which `name.skip(...)` calls (see modeCall).
+	if src.mod.Std {
+		for _, mode := range []string{"$skip", "$only", "$todo"} {
+			if _, has := src.funcs[name+mode]; has {
+				e.funcs[local+mode] = src.funcs[name+mode]
+			}
+			if _, has := src.gfuncs[name+mode]; has {
+				e.gfuncs[local+mode] = src.gfuncs[name+mode]
+			}
+		}
+	}
 	if v, ok := src.funcs[name]; ok {
 		e.funcs[local] = v
 	}

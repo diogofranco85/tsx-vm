@@ -26,6 +26,11 @@ usage:
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
       --virtual-clock               timers fire in due order without real waiting
+  tsv test [flags] [paths...]      run *.test.tsv files and the doctests of the other .tsv files (default .)
+      -t <name>                     only tests whose full name contains <name>
+      --only                        run only tests marked .only (a file with none runs nothing)
+      --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
+      --allow-read[=paths] ...      same permission flags as run (denied by default)
   tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
@@ -57,6 +62,8 @@ func run(args []string) error {
 		return cmdBuild(args[1:])
 	case "disasm":
 		return cmdDisasm(args[1:])
+	case "test":
+		return cmdTest(args[1:])
 	case "fmt":
 		return cmdFmt(args[1:])
 	case "get":

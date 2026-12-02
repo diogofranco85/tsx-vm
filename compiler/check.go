@@ -444,6 +444,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if tn.Name == "Promise" {
 		return c.resolvePromise(tn)
 	}
+	if (tn.Name == "$awaited" || tn.Name == "$elem") && len(tn.Args) == 1 && c.env != nil && c.env.mod.Std {
+		return c.resolvePseudo(tn)
+	}
 	if (tn.Name == "ReadonlyArray" || tn.Name == "Readonly") && len(tn.Args) == 1 {
 		return c.resolveReadonly(tn)
 	}
@@ -2037,6 +2040,7 @@ func (c *checker) callInner(call *Call) (Type, error) {
 		return c.superCall(call, sx)
 	}
 	c.tokenArgs(call)
+	c.modeCall(call)
 	if m, isMember := call.Callee.(*Member); isMember {
 		if name, ok := c.qualified(m); ok {
 			// `ns.f(x)` is a call of the function the import bound as "ns.f".
@@ -2069,6 +2073,12 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 		if g, _ := c.stdFunc(name); g != nil {
 			return c.genericCall(call, g)
 		}
+	}
+	if name == "typeIndex" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 0 {
+		return c.typeIndexCall(call)
+	}
+	if name == "cast" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
+		return c.castCall(call)
 	}
 	if genHelpers[name] && c.env != nil && c.env.mod.Std {
 		return c.genHelper(call, name)

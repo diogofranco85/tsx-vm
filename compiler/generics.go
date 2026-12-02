@@ -215,6 +215,13 @@ func (c *checker) bindParams(params []TypeParam, given []Type, what string, at P
 		if p.Extends == nil {
 			continue
 		}
+		if ok, pseudo := pseudoBound(p.Extends.Name, full[i], isStdFile(fileName(p.Extends.Pos.File))); pseudo {
+			if !ok {
+				return nil, nil, c.errAt(at, "type %s does not satisfy the constraint %s of type parameter %q in %s",
+					full[i], pseudoBounds[p.Extends.Name], p.Name, what)
+			}
+			continue
+		}
 		restore := c.withEnv(env, nil)
 		bound, err := c.resolve(p.Extends)
 		restore()
@@ -899,10 +906,13 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 	if len(explicit) > n {
 		return nil, nil, c.errAt(at, "%q expects at most %d type argument(s), found %d", what, n, len(explicit))
 	}
+	in := &inferer{c: c, params: params, base: base, bound: map[string]Type{}}
+	if err := in.tied(explicit, at, what); err != nil {
+		return nil, nil, err
+	}
 	if len(explicit) == n {
 		return explicit, nil, nil
 	}
-	in := &inferer{c: c, params: params, base: base, bound: map[string]Type{}}
 	for i, t := range explicit {
 		in.bound[params[i].Name] = t
 	}
@@ -959,6 +969,27 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 		targs[i] = t
 	}
 	return targs, types, nil
+}
+
+// tied rejects an explicit type argument for a standard-library parameter
+// that has a bound and a default (`D extends $fn = V`): the default ties it to
+// another type, so the argument may only repeat that type. Otherwise the bound
+// would be checked against a type that is not the receiver's.
+func (in *inferer) tied(explicit []Type, at Pos, what string) error {
+	for i, t := range explicit {
+		p := in.params[i]
+		if p.Default == nil || p.Extends == nil || !isStdFile(fileName(p.Extends.Pos.File)) {
+			continue
+		}
+		def, err := in.resolve(p.Default)
+		if err != nil {
+			return err
+		}
+		if !assignable(t, def) || !assignable(def, t) {
+			return in.c.errAt(at, "type argument %s of %q in %q must be %s, the type it is tied to", t, p.Name, what, def)
+		}
+	}
+	return nil
 }
 
 // checkArgs checks the arguments of a generic call against the instance's
@@ -1192,6 +1223,9 @@ func (c *checker) checkDefaults(ps []TypeParam) error {
 			continue
 		}
 		def, err1 := c.resolve(p.Default)
+		if _, pseudo := pseudoBounds[p.Extends.Name]; pseudo {
+			continue
+		}
 		bound, err2 := c.resolve(p.Extends)
 		if err1 == nil && err2 == nil && !assignable(def, bound) {
 			return c.errAt(p.Default.Pos, "default type %s does not satisfy the constraint %s of type parameter %q", def, bound, p.Name)
@@ -1214,4 +1248,52 @@ func (c *checker) stdFunc(name string) (*gfunc, error) {
 		}
 	}
 	return c.stdfuncs[name], nil
+}
+
+// pseudoBounds are the bounds only the standard library may write, because
+// no type of the language says them: any function, a string or an array, any
+// promise. The "test" module uses them so a matcher exists only for the
+// values it makes sense for (`expect(1).toThrow()` is a compile error).
+var pseudoBounds = map[string]string{"$fn": "a function of no parameters", "$len": "a string or an array", "$prom": "a Promise"}
+
+// pseudoBound reports whether t meets the pseudo-bound name, and whether name
+// is one at all (in a standard-library file).
+func pseudoBound(name string, t Type, std bool) (ok, pseudo bool) {
+	if _, is := pseudoBounds[name]; !is || !std {
+		return false, false
+	}
+	if t.IsNullable() {
+		return false, true
+	}
+	switch name {
+	case "$fn":
+		return t.IsFunc() && len(t.Params()) == 0, true
+	case "$len":
+		return t == TypeString || t.IsArray(), true
+	}
+	return t.IsPromise(), true
+}
+
+// resolvePseudo resolves `$awaited<T>` (the T of a Promise<T>, void as null,
+// else T itself) and `$elem<T>` (the element of an array, a string for a
+// string, never for anything else): the library's way to say what a matcher
+// of the "test" module accepts, so `expect([1]).toContain("a")` is an error.
+func (c *checker) resolvePseudo(tn *TypeNode) (Type, error) {
+	t, err := c.resolve(tn.Args[0])
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if tn.Name == "$awaited" {
+		if t.IsPromise() && !t.IsNullable() {
+			return voidToNull(t.Elem()), nil
+		}
+		return t, nil
+	}
+	switch {
+	case t == TypeString:
+		return TypeString, nil
+	case t.IsArray():
+		return t.Elem(), nil
+	}
+	return TypeInvalid, c.errAt(tn.Pos, "type %s is not a string or an array", t)
 }

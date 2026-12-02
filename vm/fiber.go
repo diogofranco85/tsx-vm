@@ -41,6 +41,9 @@ type Fiber struct {
 	// module "di" keeps its request scope in. A fiber created while another
 	// runs starts with the creator's value, so a scope reaches child fibers.
 	ctx Value
+	// tag is the test that started the fiber, plus one (0 for none): the test
+	// runner blames a fault on it (see Machine.fault).
+	tag int
 }
 
 // errSuspend leaves exec when the running fiber stopped at a suspension
@@ -61,7 +64,7 @@ func (m *Machine) newFiber() *Fiber {
 	m.nextFiber++
 	f := &Fiber{id: m.nextFiber}
 	if m.cur != nil {
-		f.ctx = m.cur.ctx
+		f.ctx, f.tag = m.cur.ctx, m.cur.tag
 	}
 	m.fibers = append(m.fibers, f)
 	return f
@@ -240,6 +243,9 @@ func (m *Machine) suspend(on *Promise, mode byte) error {
 func (m *Machine) yield() error {
 	if m.steps >= m.budget {
 		m.steps = 0
+		if m.interrupt != nil && m.interrupt.Load() {
+			return ErrInterrupted
+		}
 		m.clock.Tick()
 	}
 	return nil
@@ -253,6 +259,7 @@ type timer struct {
 	seq      int
 	cb       *Closure
 	ctx      Value   // the fiber context of whoever armed the timer
+	tag      int     // the test that armed it, as Fiber.tag
 	interval float64 // > 0 for setInterval
 	index    int
 }
@@ -292,7 +299,7 @@ func (m *Machine) addTimer(cb *Closure, ms float64, repeat bool) int {
 	m.nextTimer++
 	t := &timer{id: m.nextTimer, due: m.clock.Now() + ms, seq: m.nextTimer, cb: cb}
 	if m.cur != nil {
-		t.ctx = m.cur.ctx
+		t.ctx, t.tag = m.cur.ctx, m.cur.tag
 	}
 	if repeat {
 		t.interval = ms
@@ -322,8 +329,11 @@ func (m *Machine) fireTimer() error {
 		delete(m.timerIDs, t.id)
 	}
 	f := m.startFiber(t.cb, nil, nil)
-	f.ctx = t.ctx
-	return m.run(f)
+	f.ctx, f.tag = t.ctx, t.tag
+	if err := m.run(f); err != nil && !m.fault(err, f, f.tag) {
+		return err
+	}
+	return nil
 }
 
 // --- the event loop ---
@@ -342,6 +352,9 @@ func (m *Machine) afterTurn() error {
 // the earliest due timer, else it waits for the next timer or completion.
 func (m *Machine) eventLoop() error {
 	for {
+		if m.interrupt != nil && m.interrupt.Load() {
+			return ErrInterrupted
+		}
 		if err := m.afterTurn(); err != nil {
 			return err
 		}

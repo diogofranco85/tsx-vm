@@ -488,6 +488,23 @@ export final class Container {
     return (): void => { this.entries.set(t.key, before === null ? [] : before) }
   }
 
+  // snapshot returns the function that puts the registrations back as they
+  // are now: `tsv test` uses it so an override never outlives its test.
+  // ponytail: an instance a test made from an existing singleton provider
+  // stays cached; use testContainer() for a test that needs a fresh one.
+  snapshot(): () => void {
+    const kept = new Map<string, Slot[]>()
+    for (const k of this.entries.keys()) {
+      const l = this.entries.get(k)
+      if (l !== null) { kept.set(k, l.slice()) }
+    }
+    const eagers = this.eagers.slice()
+    return (): void => {
+      this.entries = kept
+      this.eagers = eagers
+    }
+  }
+
   when<C>(consumer: Token<C>): Consumer { return new Consumer(this, consumer.key) }
 
   createChildContainer(): Container { return new Container(this) }

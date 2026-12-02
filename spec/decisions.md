@@ -168,6 +168,20 @@ Decided before running stages 19 to 26 in one go.
 | 26 | Default permission profile | **none**: the base `permissions` section always applies; named profiles (`dev`, `prod`, `test`) add to it only when chosen with `--permission-profile`. `tsv test` uses `test` and `tsv dev` uses `dev` when they exist. The command line overrides everything |
 | 19-26 | A stage that does not go green | kept in a named `git stash`, recorded under "Stages not completed", and work continues with the next stage that does not depend on it |
 
+## Stage 22: test runner (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Matcher typing | `toBe(e: V)` takes the type given to `expect`; matchers that fit only some values bound a defaulted type parameter with library-only pseudo-bounds (`$fn`, `$len`) |
+| `toThrow` with a class | `toThrowError<E>()`; the language has no class-as-value, so `toThrow(Class)` cannot exist |
+| `.skip`, `.only`, `.todo` | calls of sibling functions `test$skip` and so on, rewritten by the checker |
+| Mocks | deferred: a function value cannot be both callable and inspectable |
+| `toMatch` | substring (no RegExp) |
+| Doctest rule | `//=>` asserts the printed form of the line above; one rule, nothing else compared |
+| Hang protection | 5000 ms of virtual time per test plus a 10 s wall-clock backstop that interrupts the VM and restarts the file without the finished tests |
+| `test` permission profile | `testPermissionProfile` in `cli/test.go` is the stage-26 hook; none exists yet |
+| JSON reporter | `--reporter=json`, one document with files, tests and a summary |
+
 ## Overloading
 
 **One signature per name**, as `types.md` §7 says. Variety comes from unions,
@@ -830,3 +844,27 @@ Added by the owner after stage 16. It runs after stage 28.
   compaction; `any()` signals have `detach()` (no weak refs), documented. A
   generator runs in the DI scope of its resumer. `AbortSignal.timeout` stays
   referenced until it fires (documented).
+- Stage 22 review. A standard-library type parameter with both a bound and a
+  default (`D extends $fn = V`) accepts an explicit type argument only if it
+  equals the default: the bound is tied to the receiver's type, so
+  `expect(1).toThrow<() => void>()` is a compile error. `$elem<T>` of a type
+  that is neither string nor array is a compile error, not `never`.
+- Stage 22 review. The microtask drain checks the interrupt, so the wall-clock
+  backstop stops a test that loops on microtasks. A failing `beforeAll` fails
+  every test below it (nested ones too) with the hook's error and the run
+  exits 1; a failing `beforeEach`/`afterEach` fails its test; a failing
+  `afterAll` is a hook failure counted in the summary and the exit code.
+- Stage 22 review. The `di` isolation import is appended to the program, so
+  reported lines are the user's. Fibers, timers and promises carry the tag of
+  the test that started them (`Test.tag`); a fault is blamed on that test, even
+  after it was reported as passing (it then flips to failed); a fault with no
+  test is a file-level error. All unhandled rejections of a test are reported.
+- Stage 22 review. `tsv test` accepts `--max-memory`. `Date.now()` follows the
+  virtual clock (from the real time at start); it keeps advancing across tests.
+  Doctest compile errors carry the documented file and line; `//=>` without an
+  expression above it is an error. `runAll` outside `tsv test` throws.
+- Stage 22 review, documented, not fixed. Library internals stay reachable
+  from user code (`test$skip`, `readFileSync$text`, `Expect`, `docEq`,
+  `docCheck`, `testScope`, `container.snapshot()`): the language has no
+  `internal` visibility for module exports. Global state (module variables,
+  singletons) leaks between tests of a file, as in Vitest.

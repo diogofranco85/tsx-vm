@@ -82,6 +82,7 @@ var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
 	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
 	"net": "net", "http": "http", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter",
+	"test": "test", "test/di": "test_di", "test/http": "test_http",
 }
 
 // stdModuleKey is the key of an embedded standard-library module.
@@ -642,6 +643,42 @@ func BuildFile(path string) (*vm.Program, error) {
 		return nil, err
 	}
 	return buildModules(mods)
+}
+
+// BuildSource compiles an entry whose text is in hand. Its imports resolve as
+// if the text were the file at path, which need not exist: `tsv test` builds
+// each test file's runner this way.
+func BuildSource(path, source string) (*vm.Program, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	mods, err := loadFrom(abs, source, osRead)
+	if err != nil {
+		return nil, err
+	}
+	return buildModules(mods)
+}
+
+// BuildSourceUses is BuildSource for a caller that also needs to know which
+// standard modules the program links (by file name without extension).
+func BuildSourceUses(path, source string) (*vm.Program, map[string]bool, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	mods, err := loadFrom(abs, source, osRead)
+	if err != nil {
+		return nil, nil, err
+	}
+	uses := map[string]bool{}
+	for _, m := range mods {
+		if name, ok := strings.CutPrefix(m.Key, "@std/"); ok {
+			uses[strings.TrimSuffix(name, ".tsv")] = true
+		}
+	}
+	p, err := buildModules(mods)
+	return p, uses, err
 }
 
 // buildModules checks and generates the program of linked modules.

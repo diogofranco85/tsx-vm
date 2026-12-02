@@ -67,7 +67,8 @@
               "stdlib/http",
               "stdlib/logger",
               "stdlib/dotenv",
-              "stdlib/di"
+              "stdlib/di",
+              "stdlib/test"
             ]
           }
         ]

@@ -1,0 +1,526 @@
+// The test API (stage 22): `import { test, describe, expect } from "test"`,
+// Vitest and Jest style; see spec/testing.md. `tsv test` compiles each
+// *.test.tsv together with a one-line entry that calls runAll(), which runs
+// the registered tests and reports every outcome to the host (Test.event).
+//
+// Every matcher is typed: `expect(1).toBe("a")` is a compile error, because
+// toBe takes the type of what expect was given. A matcher that only makes
+// sense for some values says so with a bound on a defaulted type parameter
+// (`toThrow<D extends $fn = V>`), so `expect(1).toThrow()` is an error too.
+// `$fn`, `$len`, `$prom`, `$awaited<T>`, `$elem<T>` and the intrinsics
+// `cast<T>(x)` and `typeIndex<T>()` exist only for library code.
+//
+// ponytail: no spies or mocks (a function value cannot be both called and
+// inspected, and arity cannot be generic), no RegExp for toMatch, no
+// snapshots, no fake timers (the virtual clock covers them), no test.each.
+// A test body may be sync or async; a returned value is ignored.
+
+native "Test.same" function sameValue(a: $any, b: $any): boolean
+native "Test.equal" function deepEqual(a: $any, b: $any, strict: boolean): boolean
+native "Test.show" function show(v: $any, multi: boolean): string
+native "Test.compare" function compare(a: $any, b: $any): number
+native "Test.contains" function contains(whole: $any, part: $any): boolean
+native "Test.length" function lengthOf(v: $any): number
+native "Test.isA" function isA(v: $any, type: number): boolean
+native "Test.close" function close(a: number, b: number, digits: number): boolean
+native "Test.wall" function wall(): number
+native "Test.args" function hostArgs(): string[]
+native "Test.faults" function faults(tag: number): string[]
+native "Test.event" function emit(fields: string[]): void
+native "Test.tag" function tag(n: number): void
+native "Test.spawn" function spawn(fn: $any): Promise<null>
+native "Test.exit" function exit(): void
+native "Test.inspect" function inspect(v: $any): string
+native "Test.typeName" function metaTypeName(id: number): string
+
+// AssertionError is what a failed matcher throws. expected and received are
+// the printed values of an equality matcher, which the report diffs.
+export class AssertionError extends Error {
+  expected: string
+  received: string
+
+  constructor(message: string, expected: string, received: string) {
+    super(message)
+    this.name = "AssertionError"
+    this.expected = expected
+    this.received = received
+  }
+}
+
+class TestTimeout extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "TestTimeout"
+  }
+}
+
+// --- expect ---
+
+function oneLine(v: $any): string { return show(v, false) }
+
+final class Rejects<V> {
+  private actual: $any
+
+  constructor(a: $any) { this.actual = a }
+
+  // toThrow checks that the promise rejects, with a message containing
+  // `message` when one is given.
+  async toThrow<D extends $prom = V>(message?: string): Promise<void> {
+    const p = cast<Promise<null>>(this.actual)
+    let err: Error | null = null
+    try { await p } catch (e) { err = e }
+    if (err === null) { throw new AssertionError("expected the promise to reject, but it resolved", "", "") }
+    if (message !== null && !err.message.includes(message)) {
+      throw new AssertionError("expected the rejection message " + oneLine(err.message) + " to contain " + oneLine(message), "", "")
+    }
+  }
+}
+
+final class Resolves<V> {
+  private actual: $any
+
+  constructor(a: $any) { this.actual = a }
+
+  async value(): Promise<$any> {
+    const p = cast<Promise<$any>>(this.actual)
+    try { return await p } catch (e) {
+      throw new AssertionError("expected the promise to resolve, but it rejected with " + oneLine(e.message), "", "")
+    }
+  }
+
+  async toBe<D extends $prom = V>(e: $awaited<V>): Promise<void> {
+    const v = await this.value()
+    if (!sameValue(v, e)) { throw new AssertionError("expected " + oneLine(v) + " to be " + oneLine(e), oneLine(e), oneLine(v)) }
+  }
+
+  async toEqual<D extends $prom = V>(e: $awaited<V>): Promise<void> {
+    const v = await this.value()
+    if (!deepEqual(v, e, false)) { throw new AssertionError("expected " + oneLine(v) + " to equal " + oneLine(e), show(e, true), show(v, true)) }
+  }
+}
+
+// Expect is what expect(x) returns. V is the type of x; .not flips every
+// matcher; .rejects and .resolves are for a promise.
+export final class Expect<V> {
+  private actual: $any
+  private neg: boolean
+  // not is set in the constructor, after `this` exists.
+  not: Expect<V> = cast<Expect<V>>(null)
+  readonly rejects: Rejects<V>
+  readonly resolves: Resolves<V>
+
+  constructor(a: $any, neg: boolean) {
+    this.actual = a
+    this.neg = neg
+    this.rejects = new Rejects<V>(a)
+    this.resolves = new Resolves<V>(a)
+    if (neg) { this.not = this } else { this.not = new Expect<V>(a, true) }
+  }
+
+  private check(pass: boolean, message: string, negated: string, expected: string, received: string): void {
+    if (pass === this.neg) {
+      throw new AssertionError(this.neg ? negated : message, this.neg ? "" : expected, this.neg ? "" : received)
+    }
+  }
+
+  toBe(e: V): void {
+    const a = this.actual
+    this.check(sameValue(a, e), "expected " + oneLine(a) + " to be " + oneLine(e), "expected " + oneLine(a) + " not to be " + oneLine(e), oneLine(e), oneLine(a))
+  }
+
+  toEqual(e: V): void {
+    const a = this.actual
+    this.check(deepEqual(a, e, false), "expected " + oneLine(a) + " to equal " + oneLine(e), "expected " + oneLine(a) + " not to equal " + oneLine(e), show(e, true), show(a, true))
+  }
+
+  toStrictEqual(e: V): void {
+    const a = this.actual
+    this.check(deepEqual(a, e, true), "expected " + oneLine(a) + " to strictly equal " + oneLine(e), "expected " + oneLine(a) + " not to strictly equal " + oneLine(e), show(e, true), show(a, true))
+  }
+
+  toBeNull(): void {
+    const a = this.actual
+    this.check(sameValue(a, null), "expected " + oneLine(a) + " to be null", "expected a value that is not null", "null", oneLine(a))
+  }
+
+  toBeTruthy<D extends boolean = V>(): void {
+    const a = this.actual
+    this.check(sameValue(a, true), "expected " + oneLine(a) + " to be true", "expected " + oneLine(a) + " not to be true", "true", oneLine(a))
+  }
+
+  toBeFalsy<D extends boolean = V>(): void {
+    const a = this.actual
+    this.check(sameValue(a, false), "expected " + oneLine(a) + " to be false", "expected " + oneLine(a) + " not to be false", "false", oneLine(a))
+  }
+
+  toBeGreaterThan<D extends number | bigint = V>(n: V): void {
+    const a = this.actual
+    this.check(compare(a, n) > 0, "expected " + oneLine(a) + " to be greater than " + oneLine(n), "expected " + oneLine(a) + " not to be greater than " + oneLine(n), "", "")
+  }
+
+  toBeGreaterThanOrEqual<D extends number | bigint = V>(n: V): void {
+    const a = this.actual
+    this.check(compare(a, n) >= 0, "expected " + oneLine(a) + " to be greater than or equal to " + oneLine(n), "expected " + oneLine(a) + " not to be greater than or equal to " + oneLine(n), "", "")
+  }
+
+  toBeLessThan<D extends number | bigint = V>(n: V): void {
+    const a = this.actual
+    this.check(compare(a, n) < 0, "expected " + oneLine(a) + " to be less than " + oneLine(n), "expected " + oneLine(a) + " not to be less than " + oneLine(n), "", "")
+  }
+
+  toBeLessThanOrEqual<D extends number | bigint = V>(n: V): void {
+    const a = this.actual
+    this.check(compare(a, n) <= 0, "expected " + oneLine(a) + " to be less than or equal to " + oneLine(n), "expected " + oneLine(a) + " not to be less than or equal to " + oneLine(n), "", "")
+  }
+
+  // toBeCloseTo compares to `digits` decimal places (default 2), like Jest.
+  toBeCloseTo<D extends number = V>(n: number, digits?: number): void {
+    const a = cast<number>(this.actual)
+    this.check(close(a, n, digits ?? 2), "expected " + oneLine(a) + " to be close to " + oneLine(n), "expected " + oneLine(a) + " not to be close to " + oneLine(n), "", "")
+  }
+
+  // toContain is a substring of a string, or an element of an array (compared
+  // like Array.includes).
+  toContain<D extends $len = V>(item: $elem<V>): void {
+    const a = this.actual
+    this.check(contains(a, item), "expected " + oneLine(a) + " to contain " + oneLine(item), "expected " + oneLine(a) + " not to contain " + oneLine(item), "", "")
+  }
+
+  toHaveLength<D extends $len = V>(n: number): void {
+    const a = this.actual
+    const got = lengthOf(a)
+    this.check(got === n, "expected length " + String(got) + " to be " + String(n), "expected length not to be " + String(n), String(n), String(got))
+  }
+
+  // toMatch is a substring test; RegExp does not exist in the language.
+  toMatch<D extends string = V>(part: string): void {
+    const a = cast<string>(this.actual)
+    this.check(a.includes(part), "expected " + oneLine(a) + " to contain " + oneLine(part), "expected " + oneLine(a) + " not to contain " + oneLine(part), "", "")
+  }
+
+  // toThrow calls the function and checks that it throws, with a message
+  // containing `message` when one is given.
+  toThrow<D extends $fn = V>(message?: string): void {
+    const f = cast<() => void>(this.actual)
+    let err: Error | null = null
+    try { f() } catch (e) { err = e }
+    const hit = err !== null && (message === null || err.message.includes(message))
+    this.check(hit, thrownText(err, "to throw", message), thrownText(err, "not to throw", message), "", "")
+  }
+
+  // toThrowError is toThrow for a given Error class: `toThrowError<TypeError>()`.
+  toThrowError<E extends Error, D extends $fn = V>(message?: string): void {
+    const f = cast<() => void>(this.actual)
+    let err: Error | null = null
+    try { f() } catch (e) { err = e }
+    const hit = err !== null && isA(err, typeIndex<E>()) && (message === null || err.message.includes(message))
+    this.check(hit, thrownText(err, "to throw a " + typeName<E>(), message), thrownText(err, "not to throw a " + typeName<E>(), message), "", "")
+  }
+}
+
+function typeName<E>(): string { return metaTypeName(typeIndex<E>()) }
+
+function thrownText(err: Error | null, what: string, message: string | null): string {
+  const having = message === null ? "" : " containing " + oneLine(message)
+  const got = err === null ? "it did not throw" : "it threw " + oneLine(err.name + ": " + err.message)
+  return "expected the function " + what + having + "; " + got
+}
+
+export function expect<V>(a: V): Expect<V> { return new Expect<V>(a, false) }
+
+// --- registration ---
+
+type Thunk = () => Promise<null>
+
+abstract class Item {
+  readonly name: string
+  readonly parent: Suite | null
+  mode: string
+
+  constructor(name: string, parent: Suite | null, mode: string) {
+    this.name = name
+    this.parent = parent
+    this.mode = mode
+  }
+
+  fullName(): string {
+    const p = this.parent
+    if (p === null || p.parent === null) { return this.name }
+    return p.fullName() + " > " + this.name
+  }
+}
+
+final class Spec extends Item {
+  readonly index: number
+  readonly run: Thunk | null
+  readonly timeout: number
+
+  constructor(name: string, parent: Suite, mode: string, index: number, run: Thunk | null, timeout: number) {
+    super(name, parent, mode)
+    this.index = index
+    this.run = run
+    this.timeout = timeout
+  }
+}
+
+final class Suite extends Item {
+  children: Item[] = []
+  beforeAll: Thunk[] = []
+  afterAll: Thunk[] = []
+  beforeEach: Thunk[] = []
+  afterEach: Thunk[] = []
+  // setup is the failure of a beforeAll hook: every test below fails with it.
+  setup: string[] | null = null
+}
+
+const root: Suite = new Suite("", null, "run")
+let current: Suite = root
+let nextIndex: number = 0
+const scopes: (() => (() => void))[] = []
+
+export interface TestOptions {
+  timeout?: number
+}
+
+const DEFAULT_TIMEOUT: number = 5000
+
+function addCase(name: string, mode: string, run: Thunk | null, options: TestOptions | null): void {
+  const t = options === null ? DEFAULT_TIMEOUT : (options.timeout ?? DEFAULT_TIMEOUT)
+  current.children.push(new Spec(name, current, mode, nextIndex, run, t))
+  nextIndex = nextIndex + 1
+}
+
+// addSuite makes a describe block and runs its body at once, which registers
+// the tests inside it as a side effect.
+function addSuite<F>(name: string, mode: string, body: F): void {
+  const s = new Suite(name, current, mode)
+  current.children.push(s)
+  const prev = current
+  current = s
+  try { body() } finally { current = prev }
+}
+
+export function test<F extends $fn>(name: string, fn: F, options?: TestOptions): void {
+  addCase(name, "run", (): Promise<null> => spawn(fn), options)
+}
+export function test$skip<F extends $fn>(name: string, fn: F, options?: TestOptions): void {
+  addCase(name, "skip", null, options)
+}
+export function test$only<F extends $fn>(name: string, fn: F, options?: TestOptions): void {
+  addCase(name, "only", (): Promise<null> => spawn(fn), options)
+}
+export function test$todo(name: string): void { addCase(name, "todo", null, null) }
+
+export function it<F extends $fn>(name: string, fn: F, options?: TestOptions): void {
+  addCase(name, "run", (): Promise<null> => spawn(fn), options)
+}
+export function it$skip<F extends $fn>(name: string, fn: F, options?: TestOptions): void {
+  addCase(name, "skip", null, options)
+}
+export function it$only<F extends $fn>(name: string, fn: F, options?: TestOptions): void {
+  addCase(name, "only", (): Promise<null> => spawn(fn), options)
+}
+export function it$todo(name: string): void { addCase(name, "todo", null, null) }
+
+export function describe<F extends $fn>(name: string, fn: F): void {
+  addSuite(name, "run", fn)
+}
+export function describe$skip<F extends $fn>(name: string, fn: F): void {
+  addSuite(name, "skip", fn)
+}
+export function describe$only<F extends $fn>(name: string, fn: F): void {
+  addSuite(name, "only", fn)
+}
+
+export function beforeEach<F extends $fn>(fn: F): void { current.beforeEach.push((): Promise<null> => spawn(fn)) }
+export function afterEach<F extends $fn>(fn: F): void { current.afterEach.push((): Promise<null> => spawn(fn)) }
+export function beforeAll<F extends $fn>(fn: F): void { current.beforeAll.push((): Promise<null> => spawn(fn)) }
+export function afterAll<F extends $fn>(fn: F): void { current.afterAll.push((): Promise<null> => spawn(fn)) }
+
+// testScope registers something to do around every test: make runs before it
+// and returns the function that undoes it afterwards. The "di" integration
+// uses it to restore the container's registrations.
+export function testScope(make: () => (() => void)): void { scopes.push(make) }
+
+// --- the runner ---
+
+function failure(e: Error): string[] {
+  let expected = ""
+  let received = ""
+  if (e instanceof AssertionError) {
+    expected = e.expected
+    received = e.received
+  }
+  return [e.name, e.message, expected, received, e.stack]
+}
+
+// guarded settles when p does, or rejects with a TestTimeout after ms.
+function guarded(p: Promise<null>, ms: number, what: string): Promise<null> {
+  return new Promise<null>((resolve, reject) => {
+    const t = setTimeout(() => { reject(new TestTimeout(what + " timed out after " + String(ms) + " ms")) }, ms)
+    p.then((v) => { clearTimeout(t); resolve(null) }).catch((e) => { clearTimeout(t); reject(e) })
+  })
+}
+
+// attempt runs one thunk with a timeout and returns its failure, or null.
+async function attempt(run: Thunk, ms: number, what: string): Promise<string[] | null> {
+  try { await guarded(run(), ms, what) } catch (e) { return failure(e) }
+  return null
+}
+
+function tick(): Promise<void> {
+  return new Promise<void>((resolve, reject) => { setTimeout(() => { resolve() }, 0) })
+}
+
+function anyOnly(n: Item): boolean {
+  if (n.mode === "only") { return true }
+  if (n instanceof Suite) {
+    for (const c of n.children) { if (anyOnly(c)) { return true } }
+  }
+  return false
+}
+
+// state says what a case does: "run", "skip" or "todo", or "" when the name
+// filter leaves it out. Under .only, anything outside it is skipped.
+function stateOf(c: Spec, hasOnly: boolean, filter: string): string {
+  if (filter !== "" && !c.fullName().includes(filter)) { return "" }
+  let underOnly = false
+  let n: Item | null = c
+  while (n !== null) {
+    if (n.mode === "skip") { return "skip" }
+    if (n.mode === "only") { underOnly = true }
+    n = n.parent
+  }
+  if (c.mode === "todo") { return "todo" }
+  if (hasOnly && !underOnly) { return "skip" }
+  return "run"
+}
+
+function runnable(s: Suite, hasOnly: boolean, filter: string, done: Set<number>): boolean {
+  for (const c of s.children) {
+    if (c instanceof Suite) {
+      if (runnable(c, hasOnly, filter, done)) { return true }
+    } else if (c instanceof Spec) {
+      if (stateOf(c, hasOnly, filter) === "run" && !done.has(c.index)) { return true }
+    }
+  }
+  return false
+}
+
+function chain(s: Suite): Suite[] {
+  const out: Suite[] = []
+  let n: Suite | null = s
+  while (n !== null) { out.unshift(n); n = n.parent }
+  return out
+}
+
+// report sends the outcome of one case: index, name, state, milliseconds,
+// then the failure (name, message, expected, received, stack) when there is one.
+function report(c: Spec, state: string, ms: number, fail: string[] | null): void {
+  const head = ["test", String(c.index), c.fullName(), state, String(ms)]
+  emit(fail === null ? head : head.concat(fail))
+}
+
+async function runCase(c: Spec, hasOnly: boolean, filter: string): Promise<void> {
+  const state = stateOf(c, hasOnly, filter)
+  if (state === "") { return }
+  const body = c.run
+  if (state !== "run" || body === null) {
+    report(c, state, 0, null)
+    return
+  }
+  const owner = c.parent
+  const suites = chain(owner === null ? root : owner)
+  emit(["start", String(c.index), c.fullName(), String(c.timeout)])
+  const t0 = wall()
+  const undo: (() => void)[] = []
+  let fail: string[] | null = null
+  for (const s of suites) { if (fail === null) { fail = s.setup } }
+  if (fail !== null) {
+    report(c, "fail", 0, fail)
+    return
+  }
+  tag(c.index + 1)
+  for (const make of scopes) { undo.push(make()) }
+  for (const s of suites) {
+    for (const h of s.beforeEach) {
+      if (fail === null) { fail = await attempt(h, c.timeout, "beforeEach hook") }
+    }
+  }
+  if (fail === null) { fail = await attempt(body, c.timeout, "test") }
+  for (let i = suites.length - 1; i >= 0; i--) {
+    for (const h of suites[i].afterEach) {
+      const f = await attempt(h, c.timeout, "afterEach hook")
+      if (fail === null) { fail = f }
+    }
+  }
+  for (let i = undo.length - 1; i >= 0; i--) { undo[i]() }
+  await tick()
+  const extra = faults(c.index + 1)
+  tag(0)
+  if (fail === null && extra.length > 0) {
+    const firsts: string[] = []
+    for (const x of extra) { firsts.push(x.split("\n")[0]) }
+    fail = ["UnhandledError", firsts.join("; "), "", "", extra.join("\n\n")]
+  }
+  report(c, fail === null ? "pass" : "fail", Math.round(wall() - t0), fail)
+}
+
+async function runSuite(s: Suite, hasOnly: boolean, filter: string, done: Set<number>): Promise<void> {
+  const live = s.parent === null || runnable(s, hasOnly, filter, done)
+  if (live) {
+    for (const h of s.beforeAll) {
+      const f = await attempt(h, DEFAULT_TIMEOUT, "beforeAll hook")
+      if (f !== null) {
+        emit(["hook", s.fullName(), "beforeAll"].concat(f))
+        if (s.setup === null) { s.setup = f }
+      }
+    }
+  }
+  for (const c of s.children) {
+    if (c instanceof Suite) {
+      await runSuite(c, hasOnly, filter, done)
+    } else if (c instanceof Spec && !done.has(c.index)) {
+      await runCase(c, hasOnly, filter)
+    }
+  }
+  if (live) {
+    for (const h of s.afterAll) {
+      const f = await attempt(h, DEFAULT_TIMEOUT, "afterAll hook")
+      if (f !== null) { emit(["hook", s.fullName(), "afterAll"].concat(f)) }
+    }
+  }
+}
+
+// runAll runs everything the file registered. The host passes the name
+// filter, whether --only was given, and the indexes already reported (a run
+// the host had to cut short starts again without them).
+export async function runAll(): Promise<void> {
+  const args = hostArgs()
+  if (args.length < 3) { throw new Error("runAll belongs to `tsv test`; it cannot run under `tsv run`") }
+  const done = new Set<number>()
+  for (const part of args[2].split(",")) { if (part !== "") { done.add(Number(part)) } }
+  const hasOnly = anyOnly(root)
+  if (args[1] === "1" && !hasOnly) {
+    emit(["noonly"])
+  } else {
+    await runSuite(root, hasOnly, args[0], done)
+  }
+  emit(["end"])
+  exit()
+}
+
+// --- doctests ---
+
+const docFailures: string[] = []
+
+// docEq is what a `//=>` line becomes: it records, instead of throwing, so the
+// lines after a wrong one still run and the report names the first.
+export function docEq<T>(value: T, want: string, line: number): void {
+  const got = inspect(value)
+  if (got !== want) { docFailures.push("line " + String(line) + ": expected " + want + ", got " + got) }
+}
+
+export function docCheck(): void {
+  if (docFailures.length > 0) { throw new AssertionError(docFailures.join("\n"), "", "") }
+}

@@ -26,6 +26,7 @@ make build                      # compila bin/tsv (compilador + VM)
 make test                       # go test ./...
 make check                      # gofmt + go vet + testes
 make examples                   # roda todos os programas de examples/
+./bin/tsv test [caminhos]       # roda *.test.tsv e os doctests (spec/testing.md)
 make bench                      # tempo, CPU e memória de bench/*.tsv no tsv, Node, Python e Go
 make docs                       # documentação Mintlify em http://localhost:3000
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
@@ -105,7 +106,7 @@ esgota a memória e derruba a sessão.
 19. Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule). *(concluída: `compiler/check_di.go`, `stdlib/modules/di.tsv`, `vm/fibercontext.go`, `spec/di.md`, bytecode v7)*
 20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...). *(concluída: `compiler/check_match.go`, `check_expr.go`, `check_adt.go`, `check_trait.go`, `check_operator.go`, `check_readonly.go`, `check_args.go`, `stdlib/modules/result.tsv`, sem mudança de bytecode)*
 21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels). *(concluída: `compiler/check_gen.go`, `stdlib/modules/iter.tsv`, `stdlib/modules/flow.tsv`, `vm/generator.go`, `examples/concurrency.tsv`, bytecode v8)*
-22. Test runner embutido (`tsv test`).
+22. Test runner embutido (`tsv test`). *(concluída: `cli/test.go`, `stdlib/modules/test.tsv`, `test_http.tsv`, `test_di.tsv`, `vm/testnatives.go`, `spec/testing.md`, sem mudança de bytecode)*
 23. Formatter embutido (`tsv fmt`). *(feito)*
 24. Debug (tabelas de debug, DAP, REPL de debug).
 25. Hot reload no modo dev (`tsv dev`).

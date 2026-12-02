@@ -1,0 +1,67 @@
+import { test, describe, expect, beforeEach, afterEach } from "test"
+import { testClient } from "test/http"
+import { Response } from "http"
+import { mean, largest, Counter } from "./stats.tsv"
+
+describe("stats", () => {
+  test("mean", () => {
+    expect(mean([1, 2, 3, 4])).toBe(2.5)
+    expect(mean([0.1, 0.2])).toBeCloseTo(0.15)
+  })
+
+  test("mean of nothing throws", () => {
+    expect(() => { mean([]) }).toThrow("empty")
+    expect(() => { mean([]) }).toThrowError<RangeError>()
+  })
+
+  test("largest", () => {
+    expect(largest([3, 9, 2])).toBe(9)
+    expect(largest([])).toBeNull()
+    expect(largest([1])).not.toBeNull()
+  })
+})
+
+describe("hooks", () => {
+  let c = new Counter()
+  beforeEach(() => { c = new Counter(); c.increment() })
+  afterEach(() => { c.increment() })
+
+  test("starts at one", () => { expect(c.count).toBe(1) })
+  test("and again", () => { expect(c.count).toBe(1) })
+  test.skip("skipped", () => { expect(c.count).toBe(5) })
+  test.todo("a test for later")
+})
+
+describe("async and the virtual clock", () => {
+  test("a three second timer is instant", async () => {
+    await new Promise<void>((resolve, reject) => { setTimeout(() => { resolve() }, 3000) })
+    expect(1).toBe(1)
+  })
+
+  test("promises", async () => {
+    async function two(): Promise<number> { return 2 }
+    async function boom(): Promise<number> { throw new Error("bad") }
+    await expect(two()).resolves.toBe(2)
+    await expect(boom()).rejects.toThrow("bad")
+  })
+})
+
+describe("equality", () => {
+  test("toEqual is structural", () => {
+    expect({ a: [1, 2], b: "x" }).toEqual({ a: [1, 2], b: "x" })
+    expect(new Map<string, number>([["a", 1]])).toEqual(new Map<string, number>([["a", 1]]))
+    expect(new Set<number>([1, 2])).toEqual(new Set<number>([2, 1]))
+    expect([1, 2, 3]).toHaveLength(3)
+    expect([1, 2, 3]).toContain(2)
+    expect("hello").toMatch("ell")
+  })
+})
+
+describe("http", () => {
+  test("testClient calls the handler in-process", async () => {
+    const client = testClient((req) => new Response("you asked for " + new URL(req.url).pathname))
+    const res = await client.get("/hello")
+    expect(res.status).toBe(200)
+    expect(await res.text()).toBe("you asked for /hello")
+  })
+})

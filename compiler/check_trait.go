@@ -185,3 +185,56 @@ func extMethod(name string) string {
 	parts := strings.SplitN(name, "$", 3)
 	return parts[2]
 }
+
+// typeIndexCall checks `typeIndex<T>()`, which only the library may write: the
+// type-table index of T, which the test module's `toThrow<E>()` hands to the
+// native that asks whether an error is an E.
+func (c *checker) typeIndexCall(call *Call) (Type, error) {
+	t, err := c.resolve(call.TypeArgs[0])
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if !t.IsClass() {
+		return TypeInvalid, c.errAt(call.TypeArgs[0].Pos, "typeIndex needs a class, found %s", t)
+	}
+	c.lower(call, &Lowering{Operands: []Expr{&TypeIdx{Pos: call.Pos, T: t}}})
+	return TypeNumber, nil
+}
+
+// modeCall rewrites `test.skip(...)` (and `.only`, `.todo`) into a call of the
+// function `test$skip` the library exports next to `test`, when `test` is an
+// imported function and not a variable.
+func (c *checker) modeCall(call *Call) {
+	m, ok := call.Callee.(*Member)
+	if !ok || m.Optional {
+		return
+	}
+	id, ok := m.Object.(*Ident)
+	if !ok {
+		return
+	}
+	if _, isVar := c.scope.lookup(id.Name); isVar {
+		return
+	}
+	name := id.Name + "$" + m.Name
+	_, plain := c.funcs[name]
+	_, generic := c.gfuncs[name]
+	if plain || generic {
+		call.Callee = &Ident{Pos: m.NamePos, Name: name}
+	}
+}
+
+// castCall checks `cast<T>(x)`, which only the library may write: x seen as a
+// T, with no runtime work. The "test" module keeps the value of `expect` in
+// one slot and reads it back as the types of its matchers.
+func (c *checker) castCall(call *Call) (Type, error) {
+	t, err := c.resolve(call.TypeArgs[0])
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if _, err := c.expr(call.Args[0]); err != nil {
+		return TypeInvalid, err
+	}
+	c.lower(call, &Lowering{Operands: call.Args})
+	return t, nil
+}
