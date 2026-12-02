@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 7. Little-endian. Signed integers are two's complement.
+Version 8. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -153,7 +153,7 @@ A `vec` of functions:
 | Field      | Type | Description                                            |
 |------------|------|--------------------------------------------------------|
 | name       | str  | as written in the source, with the instantiation suffix for generics |
-| async      | u8   | `1` for an async function: calling it creates the `Promise` its frame settles |
+| flags      | u8   | bit 0: async function (calling it creates the `Promise` its frame settles); bit 1: generator body (`GEN_RESUME` splices its frame onto the caller's stack); others must be 0 |
 | paramCount | u16  | parameters, including `this` for methods               |
 | localCount | u16  | local slots, **including** the parameters              |
 | maxStack   | u16  | maximum operand stack depth                            |
@@ -188,6 +188,7 @@ Exception handler:
 | endPC     | u32  | last protected offset, exclusive             |
 | handlerPC | u32  | where to resume; the thrown value is pushed  |
 | typeIndex | u32  | caught type, or `0` to catch everything      |
+| finally   | u8   | `1` for the handler of a `finally` or `defer` block (version 8) |
 
 Handlers are ordered innermost first: the VM takes the first entry whose
 range holds the faulting instruction. A `typeIndex` of `0` catches every
@@ -683,6 +684,25 @@ finally's, which covers the catch block too: innermost first.
 | `PROMISE_RESOLVE`| 0xE3 | —         | `promise v` → — | resolves, or adopts the state of a promise `v` |
 | `PROMISE_REJECT`| 0xE4 | —          | `promise err` → — | |
 | `YIELD`         | 0xE5 | —          | —     | ticks a virtual clock once the step budget is spent; never runs other work |
+| `GEN_RESUME`    | 0xE6 | `u8` mode  | `gen v` → `done` | continues generator `gen` (mode 0 next with `v`, 1 return `v`, 2 throw `v`); pushes `done`, and `gen`'s value waits for the native `Gen.take` |
+| `GEN_YIELD`     | 0xE7 | —          | `v` → (on resume) `sent` | only in a generator body: lifts the frame off the call stack, keeps its window in the `Gen`, and gives the resumer `done = false` |
+
+**Generators (stage 21, version 8).** A generator is a heap value (`Gen`) that
+holds one suspended frame and its window of locals and operands. The native
+`Gen.new(body)` makes one from a zero-parameter function flagged `gen`.
+`GEN_RESUME` copies the window onto the resumer's operand stack and pushes the
+frame on the resumer's call stack: the interpreter loop never recurses, and no
+fiber is created, so `await` inside an async generator suspends the awaiting
+fiber like any other (the suspension moves the async frame and the generator
+frames above it to a fiber of their own). `GEN_YIELD`, a `RET`, or a throw
+that leaves the body lifts the frame again; the resumer then sees `done`
+(`true` after a return, `false` after a yield) and reads the value with
+`Gen.take`. Resuming a running generator is a `TypeError`; resuming a finished
+one reports `done = true` again (`throw` rethrows). Mode 1 (`return`) unwinds
+the body as a throw of the generator itself, which only handlers flagged
+`finally` catch, so pending `finally` and `defer` blocks run and then the frame
+ends with `done = true`. The collector treats a `Gen` as a root while reachable
+(its saved window, upvalues and pending value) and frees it afterwards.
 
 `AWAIT` is a single instruction, not a compiler-generated state machine: the
 fiber's whole frame stack already lives on the heap, so suspending is recording
@@ -806,7 +826,7 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v7  entry=<module>  globals=1
+TSX-VM bytecode v8  entry=<module>  globals=1
 
 files:
   %1   fib.tsv
@@ -952,6 +972,16 @@ container reads it through the natives `Meta.providerNums`,
 prints it under `metadata:` as `provider ...`, `provides ...` and `dep[i] ...`.
 The fiber context natives `Fiber.getContext` and `Fiber.setContext` are
 described in spec/concurrency.md, section 11.
+
+## Changes from version 7
+
+Version 8 adds the generator opcodes `GEN_RESUME` and `GEN_YIELD`, turns the
+function table's `async` byte into a flags byte (bit 1 marks a generator body)
+and gives each handler a trailing `finally` byte (`1` for the handler of a
+`finally` or `defer` block, the only kind a generator's `return()` runs). A
+v7 image is refused: its handlers would be read one byte short.
+
+Handler layout: `start u32, end u32, handler u32, type u32, finally u8`.
 
 ## Changes from version 6
 

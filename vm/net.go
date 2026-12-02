@@ -68,13 +68,17 @@ type netState struct {
 	// listening counts the open listeners and servers: while one is open the
 	// program is not stuck, as a client may still connect.
 	listening int
+	// tokens are the cancellation handles of AbortSignal-aware operations
+	// (Abort.token), by id; firing one cancels the context its operation runs in.
+	tokens map[int]context.CancelFunc
+	ctxs   map[int]context.Context
 }
 
 func newNetState() *netState {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &netState{ctx: ctx, cancel: cancel, conns: map[int]*sock{}, lns: map[int]*listener{},
 		streams: map[int]io.ReadCloser{}, servers: map[int]*httpServer{}, reqs: map[int]*httpReq{},
-		addrs: map[string]int{}, held: map[int]Value{}}
+		addrs: map[string]int{}, held: map[int]Value{}, tokens: map[int]context.CancelFunc{}, ctxs: map[int]context.Context{}}
 }
 
 // roots visits what open handles keep alive.
@@ -240,6 +244,14 @@ func init() {
 			}()
 			return Ref(p), nil
 		},
+		// Abort.token() makes a cancellation handle: the context an operation
+		// runs in, ended by Abort.cancel (which also frees the handle).
+		"Abort.token": func(m *Machine, a []Value) (Value, error) {
+			ctx, cancel := context.WithCancel(m.net.ctx)
+			id := m.net.id()
+			m.net.tokens[id], m.net.ctxs[id] = cancel, ctx
+			return Num(float64(id)), nil
+		},
 		"Net.read": func(m *Machine, a []Value) (Value, error) {
 			id := int(asNum(a[0]))
 			s := m.net.conns[id]
@@ -248,10 +260,15 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(m.net.isLocal(s))
 			conn := s.conn
+			conn.SetReadDeadline(time.Time{}) // a read interrupted before gave the socket a past deadline
 			go func() {
 				buf := make([]byte, readChunk)
 				n, err := conn.Read(buf)
 				done(func(m *Machine) (Value, error) {
+					var ne net.Error
+					if n == 0 && errors.As(err, &ne) && ne.Timeout() {
+						return m.bytesValue([]byte{}), nil // interrupted by Net.interrupt: nobody awaits it
+					}
 					if n == 0 && (err == nil || closedErr(err)) {
 						return m.bytesValue([]byte{}), nil
 					}
@@ -337,6 +354,23 @@ func init() {
 		},
 		"Http.hold": func(m *Machine, a []Value) (Value, error) {
 			m.net.held[int(asNum(a[0]))] = a[1]
+			return Null, nil
+		},
+		// interrupt(id) cuts short the read in flight on a socket, for an
+		// aborted signal: the read gives a past deadline and ends.
+		"Net.interrupt": func(m *Machine, a []Value) (Value, error) {
+			if s := m.net.conns[int(asNum(a[0]))]; s != nil {
+				s.conn.SetReadDeadline(time.Unix(1, 0))
+			}
+			return Null, nil
+		},
+		"Abort.cancel": func(m *Machine, a []Value) (Value, error) {
+			id := int(asNum(a[0]))
+			if cancel := m.net.tokens[id]; cancel != nil {
+				cancel()
+				delete(m.net.tokens, id)
+				delete(m.net.ctxs, id)
+			}
 			return Null, nil
 		},
 		"Net.close": func(m *Machine, a []Value) (Value, error) {

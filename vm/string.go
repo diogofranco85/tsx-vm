@@ -133,6 +133,7 @@ var stringNatives = map[string]NativeFunc{
 	"String.padStart":    func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], true) },
 	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], false) },
 	"String.split":       strFn(strSplit),
+	"String.codePoints":  rawStrFn(strCodePoints),
 	"String.replace":     rawStrFn(func(s string, a []Value) Value { return Str(replace(s, asStr(a[0]), asStr(a[1]), false)) }),
 	"String.replaceAll":  rawStrFn(func(s string, a []Value) Value { return Str(replace(s, asStr(a[0]), asStr(a[1]), true)) }),
 }
@@ -265,6 +266,16 @@ func strPad(m *Machine, u ustr, a []Value, atStart bool) (Value, error) {
 		return Str(pad + u.s), nil
 	}
 	return Str(u.s + pad), nil
+}
+
+// strCodePoints is what for...of walks: one string per code point, so an
+// astral character stays whole (split("") would cut it into two halves).
+func strCodePoints(s string, _ []Value) Value {
+	elems := make([]Value, 0, len(s))
+	for _, r := range s {
+		elems = append(elems, Str(string(r)))
+	}
+	return Ref(&Array{Elems: elems})
 }
 
 func strSplit(u ustr, a []Value) (Value, error) {

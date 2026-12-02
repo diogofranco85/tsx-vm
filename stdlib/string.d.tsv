@@ -27,6 +27,7 @@ declare namespace String {
   native "String.repeat"      function repeat(s: string, count: number): string;    // traps on a negative or infinite count
   native "String.padStart"    function padStart(s: string, length: number, fill?: string): string;
   native "String.padEnd"      function padEnd(s: string, length: number, fill?: string): string;
+  native "String.codePoints"  function codePoints(s: string): string[];                   // what for...of walks
   native "String.split"       function split(s: string, sep?: string): string[];
   native "String.replace"     function replace(s: string, pattern: string, replacement: string): string;
   native "String.replaceAll"  function replaceAll(s: string, pattern: string, replacement: string): string;

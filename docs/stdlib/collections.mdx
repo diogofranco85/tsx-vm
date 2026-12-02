@@ -39,7 +39,8 @@ pear 6
 | `get`, `set`, `has`, `delete`, `clear`, `size` | como em JS |
 | `keys()`, `values()`, `entries()` | devolvem **arrays** (um instantâneo) |
 | `forEach((value, key) => ...)` | visita um instantâneo |
-| `for (const e of map)` | percorre `entries()`: `e[0]` é a chave e `e[1]` o valor |
+| `iterator()` | um iterador (generator) sobre as entradas, que pula as removidas no meio do caminho |
+| `for (const e of map)` | usa `iterator()`: `e[0]` é a chave e `e[1]` o valor |
 
 `Set<T>` tem `add`, `has`, `delete`, `clear`, `size`, `values()`, `keys()`, `entries()` e
 `forEach`; `for (const v of set)` percorre os valores.
@@ -49,8 +50,8 @@ pear 6
 | JavaScript | TSX-VM |
 |---|---|
 | `map.get(k)` sem a chave dá `undefined` | `null` |
-| `keys()` devolve um iterador | devolve um array (ainda não há geradores) |
+| `keys()` devolve um iterador | devolve um array; o iterador é `iterator()` ([generators](/language/generators)) |
 | um item adicionado dentro de `forEach` é visitado | não é: o laço visita um instantâneo |
-| `delete`, `add` ou `clear` dentro de `for...of` mudam o que o laço ainda vai visitar | não mudam: `for...of` também percorre um instantâneo tirado no início |
+| `add` dentro de `for...of` é visitado | não é: o laço percorre um instantâneo tirado no início; um item removido no meio **é pulado** |
 | `new Map(iterável)` | só um array de tuplas |
 | `Map` e `Set` são subclassáveis | são `final` |

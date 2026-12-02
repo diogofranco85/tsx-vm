@@ -60,6 +60,7 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`logger`](/stdlib/logger) | código TSX-VM sobre `JSON.stringify` |
 | [`dotenv`](/stdlib/dotenv) e `process.env` tipado | código TSX-VM sobre o parser do host |
 | [`di`](/stdlib/di) | código TSX-VM sobre os metadados de classe e o contexto de fiber |
+| `flow` e `iter` ([concorrência](/language/concurrency), [generators](/language/generators)) | código TSX-VM sobre promises, timers e o opcode `GEN_RESUME`; globais linkados ao serem citados |
 
 Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "fs"`, com
 ou sem `node:`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv` e `logger` se importam. Os módulos da

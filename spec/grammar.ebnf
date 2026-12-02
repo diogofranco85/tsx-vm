@@ -56,7 +56,7 @@ objectPattern      = "{" [ propPatterns ] "}" ;
 propPatterns       = propPattern { "," propPattern } [ "," restElement ] ;
 propPattern        = propertyName [ ":" bindingTarget ] [ "=" expression ] ;
 
-functionDecl       = [ "async" ] "function" identifier [ typeParams ]
+functionDecl       = [ "async" ] "function" [ "*" ] identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
@@ -141,7 +141,8 @@ statement          = block
                    | breakStmt
                    | returnStmt
                    | throwStmt
-                   | tryStmt ;
+                   | tryStmt
+                   | deferStmt ;
 
 block              = "{" { statementListItem } "}" ;
 emptyStmt          = ";" ;
@@ -155,9 +156,18 @@ doWhileStmt        = "do" statement "while" "(" expression ")" [ ";" ] ;
 (* The ";" after a do-while may always be omitted, as JavaScript allows. *)
 forStmt            = "for" "(" [ forInit ] ";" [ expression ] ";" [ expression ] ")" statement ;
 forInit            = ( "let" | "const" ) bindingList | expression ;
-forOfStmt          = "for" "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
-(* for-of iterates an array by index, re-reading .length each iteration;
-   "of" is contextual. Destructuring targets: not supported yet. *)
+forOfStmt          = "for" [ "await" ] "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
+(* for-of walks an array by index (re-reading .length each iteration), a
+   string by UTF-16 code unit, or any value with an iterator() method (an
+   asyncIterator() method for "for await"): spec/types.md section 17. "of" is
+   contextual. Destructuring targets: not supported yet. *)
+
+deferStmt          = "defer" ( block | expression ";" ) ;
+(* "defer" is contextual: it starts a statement only when a name, "await",
+   "this", "new", "super" or "{" follows it on the same line. The statements
+   after it in the block are the body of a try whose finally is the deferred
+   code, so deferred code runs last-in first-out on return, throw, break and
+   continue. spec/types.md section 17. *)
 
 continueStmt       = "continue" [ identifier ] ";" ;   (* labels: not supported yet *)
 breakStmt          = "break" [ identifier ] ";" ;
@@ -200,6 +210,7 @@ finallyClause      = "finally" block ;
 expression         = assignmentExpr ;
 
 assignmentExpr     = arrowFunction
+                   | yieldExpr
                    | conditionalExpr [ assignmentOp assignmentExpr ] ;
 assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
                    | "&&=" | "||=" | "??=" ;
@@ -420,7 +431,7 @@ reservedWord       = "abstract" | "as" | "async" | "await" | "break" | "case"
 (* Reserved for future use, rejected with an explanatory message rather than
    silently treated as an identifier: *)
 futureReserved     = "undefined" | "in" | "void"
-                   | "with" | "eval" | "var" | "yield" | "namespace"
+                   | "with" | "eval" | "var" | "namespace"
                    | "declare" | "module" | "any" | "unknown" | "symbol" ;
 
 (* ======================================================================
@@ -491,3 +502,16 @@ propPattern        = propertyName [ ":" pattern ] ;
       the compiler warns when a "return" is followed by an expression on the
       next line.
    ====================================================================== *)
+
+(* ======================================================================
+   Stage 21: generators
+
+   "yield" is a keyword. A "function*" (or a class method "*name" and
+   "async *name") is a generator; "yield" is valid only directly in its
+   body. "yield* it" is a statement, the delegation to another iterable. The
+   operand of a yield is required and starts on the line of the keyword. *)
+
+yieldExpr          = "yield" [ "*" ] assignmentExpr ;
+(* Lowest precedence, like assignment; the value of "yield e" is what the
+   consumer passed to next(v), an N or null. *)
+generatorMethod    = [ "async" ] "*" identifier [ typeParams ] "(" [ paramList ] ")" ":" type block ;

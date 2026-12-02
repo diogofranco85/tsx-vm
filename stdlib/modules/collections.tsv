@@ -4,9 +4,11 @@
 // insertion order in parallel arrays; deleted entries leave a tombstone that
 // the next rehash drops.
 //
-// ponytail: keys(), values() and entries() return snapshot arrays, not
-// iterators, and forEach visits a snapshot, so an entry added during the loop
-// is not visited. Add iterator objects when generators exist.
+// ponytail: keys(), values() and entries() return snapshot arrays (an Array is
+// iterable, so `for...of` and `iterator()` work on them, and no program that
+// prints or sorts them breaks); iterator() is the lazy generator over them.
+// forEach and iterator() visit a snapshot, so an entry added during the loop
+// is not visited.
 
 native "Hash.code" function hashCode(x: $any): number
 native "Hash.same" function hashSame(a: $any, b: $any): boolean
@@ -134,6 +136,16 @@ export final class Map<K, V> {
     return out
   }
 
+  // iterator yields the entries like entries() does, skipping one deleted
+  // meanwhile (spec/types.md section 17).
+  iterator(): Iterator<[K, V], null, null> { return this.walk() }
+
+  private *walk(): Generator<[K, V], null, null> {
+    for (const e of this.entries()) {
+      if (this.has(e[0])) { yield e }
+    }
+  }
+
   forEach<F>(f: F): void {
     for (const e of this.entries()) {
       if (this.has(e[0])) { f(e[1], e[0], this) }
@@ -180,6 +192,14 @@ export final class Set<T> {
     const out: [T, T][] = []
     for (const v of this.m.keys()) { out.push([v, v]) }
     return out
+  }
+
+  iterator(): Iterator<T, null, null> { return this.walk() }
+
+  private *walk(): Generator<T, null, null> {
+    for (const v of this.m.keys()) {
+      if (this.m.has(v)) { yield v }
+    }
   }
 
   forEach<F>(f: F): void {

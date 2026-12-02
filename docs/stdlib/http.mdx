@@ -224,7 +224,7 @@ de proxy do ambiente são ignoradas para que não contornem o portão.
 
 ## Diferenças em relação à Web, ao Deno e ao Node
 
-- Sem `AbortSignal` (cancelamento e timeout chegam com a etapa 21), `FormData`, `Blob` nem
+- Sem `FormData`, `Blob` nem
   `ReadableStream`: o `Body` com `read()` faz o papel do stream.
 - Sem getters: use `res.body.bodyUsed`, não `res.bodyUsed`.
 - Uma resposta sem corpo tem um `Body` vazio, onde a Web tem `null`.

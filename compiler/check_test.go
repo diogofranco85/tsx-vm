@@ -839,7 +839,7 @@ func TestStage8Rejects(t *testing.T) {
 		{`let s = "a"; s++;`, "a.tsv:1:15: operator '++' requires number, i32 or i64, found string"},
 		{`const i = 0; i++;`, `a.tsv:1:14: cannot assign to constant "i"`},
 		{`const b = 1n; let c = b; c++;`, "a.tsv:1:27: operator '++' requires number, i32 or i64, found bigint"},
-		{`for (const x of 1) { }`, "a.tsv:1:17: 'for...of' needs an array, found number"},
+		{`for (const x of 1) { }`, "a.tsv:1:17: 'for...of' needs an array, a string or an iterable (a value with an 'iterator()' method), found number"},
 		{`for (const x of [1]) { x = 2; }`, `a.tsv:1:24: cannot assign to constant "x"`},
 		{`function f(xs: number[] | null): void { xs.length; }`,
 			"a.tsv:1:41: 'xs' is possibly null; check it with '!== null' or use '??' before reading 'length'"},

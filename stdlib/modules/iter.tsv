@@ -1,0 +1,104 @@
+// Iterators and generators (stage 21); see spec/concurrency.md section 12.
+//
+// A generator is an ordinary function whose body runs as a suspended frame of
+// its own (GEN_RESUME splices it onto the caller's call stack, GEN_YIELD lifts
+// it off), so nothing here is a state machine. `function* f(): Generator<T, R,
+// N>` compiles to a function that returns `new Generator<T, R, N>(body)`; the
+// helpers genMake, genNext, genReturn, genThrow and genTake exist only in this
+// file and are what the three opcodes and two natives are called with.
+//
+// The protocol is JavaScript's with two soundness changes: `done` is the
+// discriminant of a union, so `r.value` is a T until `r.done` is true and an R
+// after, and there is no `undefined`: a generator that returns nothing has
+// R = null.
+//
+// ponytail: return() and throw() live on Generator; the Iterator interface has
+// next() and close() (the lowered `for...of` calls close() when the loop
+// leaves early). Async generators have no request queue: a next() while a
+// previous one is still awaiting runs into the "generator is already running"
+// TypeError instead of waiting its turn.
+
+native "Gen.new" function genMake(body: $any): $any
+native "Gen.take" function genTakeRaw(g: $any): $any
+
+export type IteratorResult<T, R> = { done: false, value: T } | { done: true, value: R }
+
+// close is the iterator's `return()`: a `for...of` that ends early (break,
+// return, a throw) calls it, so a generator's pending finally and defer run.
+// An iterator with nothing to release has an empty close.
+export interface Iterator<T, R, N> {
+  next(v: N | null): IteratorResult<T, R>
+  close(): void
+}
+
+export interface Iterable<T> {
+  iterator(): Iterator<T, null, null>
+}
+
+export interface AsyncIterator<T, R, N> {
+  next(v: N | null): Promise<IteratorResult<T, R>>
+  close(): Promise<void>
+}
+
+export interface AsyncIterable<T> {
+  asyncIterator(): AsyncIterator<T, null, null>
+}
+
+export final class Generator<T, R = null, N = null> {
+  private g: $any
+
+  constructor(body: () => R) {
+    this.g = genMake(body)
+  }
+
+  private step(done: boolean): IteratorResult<T, R> {
+    if (done) { return { done: true, value: genTake<R>(this.g) } }
+    return { done: false, value: genTake<T>(this.g) }
+  }
+
+  // next resumes the body; v is what its pending `yield` evaluates to (the
+  // first call's v is dropped, as in JavaScript).
+  next(v?: N): IteratorResult<T, R> { return this.step(genNext(this.g, v)) }
+
+  // return ends the generator after running its pending finally and defer.
+  return(v: R): IteratorResult<T, R> { return this.step(genReturn(this.g, v)) }
+
+  // throw raises e at the pending `yield`.
+  throw(e: Error): IteratorResult<T, R> { return this.step(genThrow(this.g, e)) }
+
+  // close is what `for...of` calls when the loop leaves early.
+  close(): void { genReturn(this.g, null) }
+
+  iterator(): Iterator<T, R, N> { return this }
+}
+
+export final class AsyncGenerator<T, R = null, N = null> {
+  private g: $any
+
+  constructor(body: () => R) {
+    this.g = genMake(body)
+  }
+
+  private step(done: boolean): IteratorResult<T, R> {
+    if (done) { return { done: true, value: genTake<R>(this.g) } }
+    return { done: false, value: genTake<T>(this.g) }
+  }
+
+  async next(v?: N): Promise<IteratorResult<T, R>> { return this.step(genNext(this.g, v)) }
+
+  async return(v: R): Promise<IteratorResult<T, R>> { return this.step(genReturn(this.g, v)) }
+
+  async throw(e: Error): Promise<IteratorResult<T, R>> { return this.step(genThrow(this.g, e)) }
+
+  async close(): Promise<void> { genReturn(this.g, null) }
+
+  asyncIterator(): AsyncIterator<T, R, N> { return this }
+}
+
+export type IterableIterator<T> = Generator<T, null, null>
+export type AsyncIterableIterator<T> = AsyncGenerator<T, null, null>
+
+// iterate walks an array as an iterator, for code that wants an Iterable.
+export function* iterate<T>(xs: T[]): IterableIterator<T> {
+  for (const x of xs) { yield x }
+}

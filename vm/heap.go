@@ -82,6 +82,8 @@ func sizeOf(v Value) int {
 		return cellSize
 	case KindPromise:
 		return promiseSize + slotSize*len(asPromise(v).reactions)
+	case KindGen:
+		return genBase + slotSize*len(asGen(v).stack)
 	case KindBytes:
 		return bytesBase + len(asBytes(v).B)
 	case KindBigint:
@@ -191,7 +193,7 @@ func (m *Machine) collect() {
 	visit := func(v Value) {
 		h.add(v, false) // a value a native built and nobody registered yet
 		switch kindOf(v) {
-		case KindArray, KindObject, KindClosure, KindCell, KindPromise:
+		case KindArray, KindObject, KindClosure, KindCell, KindPromise, KindGen:
 			if header(v).mark() {
 				work = append(work, v)
 			}
@@ -216,6 +218,9 @@ func (m *Machine) collect() {
 			}
 			if f.promise != nil {
 				visit(Ref(f.promise))
+			}
+			if f.gen != nil {
+				visit(Ref(f.gen))
 			}
 		}
 	}
@@ -288,6 +293,19 @@ func (m *Machine) collect() {
 			}
 		case KindCell:
 			visit(asCell(v).V)
+		case KindGen:
+			x := asGen(v)
+			for _, e := range x.stack {
+				visit(e)
+			}
+			for _, e := range x.fr.up {
+				visit(e)
+			}
+			visit(x.out)
+			visit(x.ret)
+			if x.fn != nil {
+				visit(Ref(x.fn))
+			}
 		case KindPromise:
 			x := asPromise(v)
 			visit(x.value)
@@ -348,6 +366,9 @@ func poison(v Value) {
 	case KindPromise:
 		x := asPromise(v)
 		x.value, x.reactions = Null, nil
+	case KindGen:
+		x := asGen(v)
+		x.stack, x.fr, x.out, x.ret, x.fn = nil, frame{}, Null, Null, nil
 	case KindBytes:
 		asBytes(v).B = nil
 	}

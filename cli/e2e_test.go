@@ -378,7 +378,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v7  entry=<module>  globals=0",
+		"TSX-VM bytecode v8  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",
@@ -979,5 +979,33 @@ console.log(f(Db.Ok(5)), f(Http.Ok(7)), Db.Ok(1))
 		if got, stderr, _ := runSrc(t, c.src); got != c.want {
 			t.Errorf("%s: got %q want %q (stderr %q)", c.name, got, c.want, stderr)
 		}
+	}
+}
+
+// Stage 21: generators, channels, a task group with cancellation and defer,
+// on the virtual clock, from source and from a built image.
+func TestRunConcurrencyExample(t *testing.T) {
+	want := strings.Join([]string{
+		"fib closed",
+		"fib: 0 1 1 2 3 5 8 13",
+		"squares: 1 4 9 16 25",
+		"quick done",
+		"quick finished",
+		"broken finished",
+		"slow finished",
+		"group failed: broken failed",
+		"select got job-1",
+		"select timed out",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "--virtual-clock", "examples/concurrency.tsv"); got != want {
+		t.Errorf("concurrency output:\n got %q\nwant %q", got, want)
+	}
+	out := filepath.Join(t.TempDir(), "c.tsvc")
+	runOK(t, "build", "examples/concurrency.tsv", "-o", out)
+	if got := runOK(t, "run", "--virtual-clock", out); got != want {
+		t.Errorf("concurrency from bytecode:\n got %q\nwant %q", got, want)
+	}
+	if dis := runOK(t, "disasm", out); !strings.Contains(dis, "GEN_YIELD") || !strings.Contains(dis, "GEN_RESUME") || !strings.Contains(dis, "finally") {
+		t.Errorf("disasm lacks the generator opcodes or the finally handlers")
 	}
 }

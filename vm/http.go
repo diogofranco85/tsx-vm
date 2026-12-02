@@ -195,9 +195,10 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status := 0
-	// ponytail: r.Context() is not watched: net/http cancels it on a client half-close
-	// (EOF after a full request), which must still get its response. A vanished client
-	// shows as a failed write; an idle one is dropped when the server closes.
+	// The response loop does not watch r.Context(): net/http cancels it on a client
+	// half-close (EOF after a full request), which must still get its response. A
+	// vanished client shows as a failed write, and Http.gone tells the program
+	// early (req.signal), where a half-close counts as a disconnect too.
 	for {
 		select {
 		case op := <-req.ops:
@@ -288,6 +289,7 @@ func init() {
 		// [status, statusText, finalUrl, bodyId, redirected, name, value...].
 		"Http.fetch": func(m *Machine, a []Value) (Value, error) {
 			method, raw, redirect := asStr(a[0]), asStr(a[1]), asStr(a[4])
+			token := int(asNum(a[5]))
 			if err := m.host.checkURL(raw); err != nil {
 				return Null, err
 			}
@@ -298,6 +300,9 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(false)
 			h, ctx := m.host, m.net.ctx
+			if c := m.net.ctxs[token]; c != nil {
+				ctx = c // an AbortSignal's token: aborting it cancels the request and its body
+			}
 			go func() {
 				resp, redirected, err := doFetch(ctx, h, method, raw, headers, body, redirect)
 				if err == nil {
@@ -398,6 +403,31 @@ func init() {
 					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target}
 					return m.strsValue(append(out, flatten(r.Header)...)), nil
 				})
+			}()
+			return Ref(p), nil
+		},
+		// gone(reqId) resolves to true when the client went away before the
+		// response ended, false once the request finished normally.
+		"Http.gone": func(m *Machine, a []Value) (Value, error) {
+			req := m.net.reqs[int(asNum(a[0]))]
+			if req == nil {
+				return Ref(m.resolved(Bool(false))), nil
+			}
+			p, done := m.beginAsyncWith(false)
+			quit := m.quit
+			go func() {
+				gone := false
+				select {
+				case <-req.r.Context().Done():
+					select {
+					case <-req.gone:
+					default:
+						gone = true
+					}
+				case <-req.gone:
+				case <-quit:
+				}
+				done(func(*Machine) (Value, error) { return Bool(gone), nil })
 			}()
 			return Ref(p), nil
 		},

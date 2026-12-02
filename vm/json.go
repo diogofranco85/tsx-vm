@@ -742,7 +742,7 @@ func stringifyValue(sb *strings.Builder, v Value, indent, cur string, path []Val
 		jsonQuote(sb, asStr(v))
 	case KindBigint:
 		return false, jsonType("Do not know how to serialize a BigInt")
-	case KindClosure, KindPromise:
+	case KindClosure, KindPromise, KindGen:
 		return false, nil
 	case KindArray:
 		return true, writeList(sb, asArr(v).Slots(), indent, cur, path, v)

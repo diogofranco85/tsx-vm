@@ -35,6 +35,8 @@
               "language/generics",
               "language/errors",
               "language/async",
+              "language/generators",
+              "language/concurrency",
               "language/modules",
               "language/decorators",
               "language/result-match",

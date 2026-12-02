@@ -53,6 +53,9 @@ type Lowering struct {
 	// `settle`). Async marks a native that returns a Promise.
 	Await bool
 	Async bool
+	// Resume emits GEN_RESUME with mode ResumeMode after the operands.
+	Resume     bool
+	ResumeMode byte
 	// Lit is an enum member, a constant of this literal type. Schema is the
 	// type JSON.parse<T> validates against: codegen appends its descriptor.
 	Lit    Type
@@ -165,6 +168,7 @@ var stringMethods = map[string]libFunc{
 	"padStart":    opt(fn("String.padStart", str, num, str), 1),
 	"padEnd":      opt(fn("String.padEnd", str, num, str), 1),
 	"split":       opt(fn("String.split", strArray, str), 1),
+	"codePoints":  fn("String.codePoints", strArray),
 	"replace":     fn("String.replace", str, str, str),
 	"replaceAll":  fn("String.replaceAll", str, str, str),
 }

@@ -389,7 +389,7 @@ func (o Opcode) Implemented() bool {
 }
 
 // implementedStage is the highest roadmap stage this VM can execute.
-const implementedStage = StageAsync
+const implementedStage = StageFlow
 
 // pending are the opcodes of implementedStage that arrive later. Stage 12 is
 // complete, so there are none; the next stage raises implementedStage and
@@ -493,6 +493,11 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 	case OpAwait:
 		if m := ins.u8(0); m > AwaitSettle {
 			return fmt.Errorf("AWAIT at offset %d has unknown mode %d", ins.PC, m)
+		}
+
+	case OpGenResume:
+		if m := ins.u8(0); m > GenThrow {
+			return fmt.Errorf("GEN_RESUME at offset %d has unknown mode %d", ins.PC, m)
 		}
 
 	case OpNewArray, OpArrayLit:

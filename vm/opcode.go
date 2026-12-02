@@ -11,7 +11,7 @@ import "fmt"
 // Opcode is the byte identifying an instruction.
 type Opcode byte
 
-// Bytecode v5 opcodes. See spec/bytecode.md for stack effects and traps.
+// Bytecode v8 opcodes. See spec/bytecode.md for stack effects and traps.
 const (
 	// Stack and constants, 0x00-0x0F.
 	OpHalt      Opcode = 0x00
@@ -184,6 +184,8 @@ const (
 	OpPromiseResolve Opcode = 0xe3
 	OpPromiseReject  Opcode = 0xe4
 	OpYield          Opcode = 0xe5
+	OpGenResume      Opcode = 0xe6
+	OpGenYield       Opcode = 0xe7
 )
 
 // Stage marks when an opcode becomes reachable from source code. The whole
@@ -199,6 +201,7 @@ const (
 	StageObjects    Stage = 9  // classes, interfaces, enums, closures
 	StageExceptions Stage = 10 // try/catch/finally
 	StageAsync      Stage = 12 // fibers, promises, await
+	StageFlow       Stage = 21 // generators
 )
 
 // opInfo describes an opcode: its mnemonic, how many immediate bytes follow,
@@ -368,6 +371,8 @@ var opTable = map[Opcode]opInfo{
 	OpPromiseResolve: {"PROMISE_RESOLVE", 0, StageAsync},
 	OpPromiseReject:  {"PROMISE_REJECT", 0, StageAsync},
 	OpYield:          {"YIELD", 0, StageAsync},
+	OpGenResume:      {"GEN_RESUME", 1, StageFlow},
+	OpGenYield:       {"GEN_YIELD", 0, StageFlow},
 }
 
 // Name returns the opcode mnemonic, or a hex form when unknown.
@@ -410,7 +415,7 @@ func Opcodes() []Opcode {
 // File format constants.
 const (
 	Magic   uint32 = 0x56535400
-	Version uint16 = 7
+	Version uint16 = 8
 
 	// FlagDebugInfo marks an image that carries line tables and local names.
 	FlagDebugInfo uint16 = 1 << 0

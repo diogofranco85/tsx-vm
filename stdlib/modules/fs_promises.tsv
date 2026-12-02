@@ -2,6 +2,10 @@
 // that posts its result to the completion queue, so every other fiber keeps
 // running while the file is read. The heap is only touched on the scheduler's
 // turn. A denied permission rejects the promise.
+//
+// Cancellation is best effort: `await abortable(readFile(p), signal)` (from
+// "flow", also a global) stops the wait at once with the signal's reason, but
+// the operation already handed to the host runs to its end.
 
 native "FsP.readFile" function fsReadFile(path: string): Promise<$any>
 native "FsP.writeFile" function fsWriteFile(path: string, data: $any): Promise<void>

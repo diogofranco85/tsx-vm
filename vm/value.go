@@ -28,6 +28,7 @@ const (
 	KindCell
 	KindPromise
 	KindBytes
+	KindGen
 )
 
 // Value is a runtime value: a 16-byte tagged word, built and read only
@@ -64,7 +65,7 @@ func (h *gcHeader) mark() bool {
 // strings, which stay outside the registry).
 func header(v Value) *gcHeader {
 	switch kindOf(v) {
-	case KindArray, KindObject, KindClosure, KindCell, KindPromise, KindBytes, KindBigint:
+	case KindArray, KindObject, KindClosure, KindCell, KindPromise, KindBytes, KindBigint, KindGen:
 		return (*gcHeader)(v.p)
 	}
 	return nil
@@ -141,7 +142,7 @@ func bigConst(b *big.Int) Value {
 }
 
 type heapPtr interface {
-	*Array | *Object | *Closure | *Cell | *Promise | *Bytes
+	*Array | *Object | *Closure | *Cell | *Promise | *Bytes | *Gen
 }
 
 // Ref wraps a heap pointer; a nil pointer is Null. It stamps the kind on the
@@ -164,6 +165,8 @@ func Ref[T heapPtr](p T) Value {
 		k = KindPromise
 	case *Bytes:
 		k = KindBytes
+	case *Gen:
+		k = KindGen
 	}
 	ptr := unsafe.Pointer(p)
 	(*gcHeader)(ptr).kind = k
@@ -187,13 +190,18 @@ var kindNames = [...]string{
 	KindNull: "Null", KindNumber: "Num", KindBool: "Bool", KindI32: "I32",
 	KindI64: "I64", KindTDZ: "TDZ", KindString: "Str", KindBigint: "Big",
 	KindArray: "Array", KindObject: "Object", KindClosure: "Closure",
-	KindCell: "Cell", KindPromise: "Promise", KindBytes: "Bytes",
+	KindCell: "Cell", KindPromise: "Promise", KindBytes: "Bytes", KindGen: "Gen",
 }
 
-// want panics unless v has kind k, as a failed type assertion did.
+// kindMismatch is the panic value of a typed read of the wrong kind. It can
+// only come from a bug (the checker types every read); safeExec turns it into
+// a TypeError trap with the stack trace instead of a host crash.
+type kindMismatch string
+
+// want panics with a kindMismatch unless v has kind k.
 func want(v Value, k Kind) {
 	if kindOf(v) != k {
-		panic("vm: " + kindNames[k] + " read on " + kindNames[kindOf(v)])
+		panic(kindMismatch("internal: " + kindNames[k] + " read on " + kindNames[kindOf(v)]))
 	}
 }
 
@@ -217,6 +225,7 @@ func asClosure(v Value) *Closure { want(v, KindClosure); return (*Closure)(v.p) 
 func asCell(v Value) *Cell       { want(v, KindCell); return (*Cell)(v.p) }
 func asPromise(v Value) *Promise { want(v, KindPromise); return (*Promise)(v.p) }
 func asBytes(v Value) *Bytes     { want(v, KindBytes); return (*Bytes)(v.p) }
+func asGen(v Value) *Gen         { want(v, KindGen); return (*Gen)(v.p) }
 
 // The tryX readers are the checked form of `x, ok := v.(T)`.
 

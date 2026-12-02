@@ -69,6 +69,7 @@ const (
 	KwAwait
 	KwImport
 	KwExport
+	KwYield
 	// KwInstanceof stays the last keyword: isNameToken takes every kind from
 	// KwLet to it as a property name.
 	KwInstanceof
@@ -138,7 +139,7 @@ var kindNames = map[TokenKind]string{
 	KwSuper: "super", KwExtends: "extends", KwInstanceof: "instanceof",
 	KwTypeof: "typeof", KwSwitch: "switch", KwCase: "case", KwDefault: "default", KwEnum: "enum",
 	KwTry: "try", KwCatch: "catch", KwFinally: "finally", KwThrow: "throw", KwDo: "do",
-	KwAsync: "async", KwAwait: "await", KwImport: "import", KwExport: "export",
+	KwAsync: "async", KwAwait: "await", KwImport: "import", KwExport: "export", KwYield: "yield",
 
 	PuncStarStarAssign: "**=", PuncAndAssign: "&&=", PuncOrAssign: "||=",
 	PuncNullishAssign: "??=", PuncStarStar: "**", PuncPlusPlus: "++", PuncMinusMinus: "--", PuncPlusAssign: "+=",
@@ -174,7 +175,7 @@ var Keywords = map[string]TokenKind{
 	"super": KwSuper, "extends": KwExtends, "instanceof": KwInstanceof,
 	"typeof": KwTypeof, "switch": KwSwitch, "case": KwCase, "default": KwDefault, "enum": KwEnum,
 	"try": KwTry, "catch": KwCatch, "finally": KwFinally, "throw": KwThrow, "do": KwDo,
-	"async": KwAsync, "await": KwAwait, "import": KwImport, "export": KwExport,
+	"async": KwAsync, "await": KwAwait, "import": KwImport, "export": KwExport, "yield": KwYield,
 }
 
 // rejected names the constructs TSX-VM deliberately omits, mapped to the
@@ -193,7 +194,6 @@ var rejected = map[string]string{
 	"eval":   "'eval' is not available; there is no runtime compiler",
 	"with":   "'with' is not available",
 	"void":   "", // a real keyword, listed here only to document the overlap
-	"yield":  "'yield' is not available; generators are out of scope",
 }
 
 // punctuators, longest first: the order implements maximal munch, so "===" is
@@ -396,7 +396,9 @@ func tokenize(source, file string) ([]Token, []Comment, error) {
 			// Reject an omitted construct here, where the message can explain
 			// the omission and name the replacement.
 			// After a '.' the word is a property name (`Promise.any`).
-			afterDot := len(toks) > 0 && toks[len(toks)-1].Kind == PuncDot
+			// A method called `any` (`static any(...)`, as AbortSignal.any) too.
+			afterDot := len(toks) > 0 && (toks[len(toks)-1].Kind == PuncDot ||
+				(toks[len(toks)-1].Kind == TokIdent && toks[len(toks)-1].Text == "static"))
 			if why, banned := rejected[text]; banned && why != "" && !afterDot {
 				return nil, nil, newError(l.file, l.line, col, "%s", why)
 			}

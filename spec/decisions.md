@@ -759,3 +759,74 @@ Added by the owner after stage 16. It runs after stage 28.
   limit, not fixed: an arrow bound to a `const` does not carry arity or
   defaults in its function type, and `extension T[]` does not apply to
   `readonly T[]` (a ponytail: the checker's `this` is a writable array).
+
+## Stage 21 (taken without consultation)
+
+- Stage 21. `defer` is a contextual statement scoped to the **block**, lowered
+  by the parser to a `try`/`finally` over the statements that follow it. Go
+  scopes it to the function; the block is what `finally` gives for free and
+  makes a `defer` in a loop run per iteration. Justified in spec/types.md §17.
+- Stage 21. Generators run **on the resumer's stack** (a `Gen` heap value; a
+  frame splice by `GEN_RESUME`/`GEN_YIELD`), not on a fiber of their own. Reason:
+  a fiber per generator would need the scheduler for every `next()`, and the
+  spec forbids host recursion in the loop; a splice is a fiber-free switch and
+  an `await` inside an async generator still works because the suspension moves
+  the generator frames with the async one. Bytecode version 8: two opcodes, a
+  flags byte on functions, a `finally` byte on handlers.
+- Stage 21. `IteratorResult<T, R>` is the union `{ done: false, value: T } |
+  { done: true, value: R }`; a generator that returns nothing has `R = null`
+  (`IterableIterator<T>` is `Generator<T, null, null>`). `Iterator<T, R, N>` has
+  `next` and `close` (our `return()` for early exit); `Generator` adds `return`
+  and `throw`. `next(v)` takes `v?: N` and a `yield` evaluates to `N | null`.
+- Stage 21. The iterable protocol is the method **`iterator()`** (and
+  `asyncIterator()`), found structurally, instead of `[Symbol.iterator]`
+  (there are no symbols). Strings iterate by UTF-16 code unit.
+- Stage 21. `yield*` is a **statement** (lowered to a loop), not an expression,
+  and does not forward `next(v)` or the inner return value.
+- Stage 21. Iterator adoption: `Map` and `Set` are iterable and `for...of`
+  uses `iterator()`; `keys()/values()/entries()` **stay arrays** because
+  changing them breaks printing, sorting and indexing in existing programs
+  (including the owner's `collections.tsv` and `stdlib.tsv` expectations) and an
+  `Array` already is iterable. `Body` and `Socket` gained `asyncIterator()`.
+  No owner file output changed.
+- Stage 21. Cancellation: reasons are `Error`s; `AbortSignal` has `onAbort`/
+  `offAbort` instead of `addEventListener`; `AbortSignal.timeout` keeps the
+  program alive until it fires (Node unrefs it); `TimeoutError` extends
+  `AbortError`. `fs/promises` is best effort (`abortable(p, signal)` stops the
+  wait, not the host operation). `req.signal` fires on a client disconnect and
+  also on a half-close.
+- Stage 21. Task group: the **first error** is rethrown after every child ended
+  (no AggregateError); a child receives the group's `AbortSignal`. The API is
+  `taskGroup(async (g) => { g.spawn(...) })`, not `await using`, which needs
+  `Symbol.asyncDispose`.
+- Stage 21. `select` is an API (`select([ch.recv(), ch.sendCase(v), after(ms)])`)
+  returning a discriminated result, with rotating start for fairness.
+  `receive()` resolves to `null` when closed and drained. A deadlock report
+  names the channel through `Promise.label`.
+- Stage 21. The new names (`Channel`, `select`, `AbortController`, `sleep`,
+  `taskGroup`... and the generator types) are globals linked on mention, like
+  `Map` (modules `flow` and `iter`); `import ... from "flow"` also works.
+- Stage 21. The lexer treats a method named `any` after `static` as a name, so
+  `AbortSignal.any` can be declared like the Web.
+- Stage 21. Format: `function*`, `yield*` and `*name()` keep the star tight to
+  the word that follows; a method called `return` or `throw` keeps its `(`
+  tight.
+- Stage 21 review, D-21g. A finished generator keeps its final value: `Gen.ret`
+  is remembered and every later `next()` reports `{ done: true, value: ret }`
+  (option ii), so the checker's `R` holds at run time with no `R | null`
+  union to narrow. A generator that ended with a throw has no `R`; `next()`
+  on it is a `TypeError` ("generator is closed"), not a fabricated null
+  (JS gives undefined; we have none). A `return(v)` travelling through a
+  `finally` that yields keeps `v` in `ret` apart from the yielded `out`, so it
+  completes with `v`, unless the finally returns or throws (that wins).
+- Stage 21 review, D-21h. `for...of` over a string yields **code points**
+  (new native `String.codePoints`), like JS; `length` and indices stay UTF-16
+  (owner decision). Supersedes the UTF-16 iteration note above.
+- Stage 21 review. A typed-read mismatch in the VM (`want`) panics with a
+  `kindMismatch`; `safeExec` turns it into `TypeError: internal: ...` with the
+  stack trace. Defence in depth, the checker is the guarantee.
+- Stage 21 review. `Channel.close()` never throws: a select waiting to send
+  rejects its promise. `AbortSignal.offAbort` is O(log n) with amortized
+  compaction; `any()` signals have `detach()` (no weak refs), documented. A
+  generator runs in the DI scope of its resumer. `AbortSignal.timeout` stays
+  referenced until it fires (documented).

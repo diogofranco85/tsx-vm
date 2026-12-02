@@ -18,6 +18,12 @@ var stdNames = map[string]string{
 	"ClassHandle": "decorators", "TypeRef": "decorators", "TypeRefKind": "decorators", "ClassMetadata": "decorators",
 	"MetadataView": "decorators", "MetadataWriter": "decorators",
 	"Result": "result", "Ok": "result", "Err": "result", "unwrapOr": "result",
+	"Generator": "iter", "AsyncGenerator": "iter", "IterableIterator": "iter", "AsyncIterableIterator": "iter",
+	"Iterator": "iter", "Iterable": "iter", "AsyncIterator": "iter", "AsyncIterable": "iter", "IteratorResult": "iter",
+	"iterate":         "iter",
+	"AbortController": "flow", "AbortSignal": "flow", "AbortError": "flow", "TimeoutError": "flow", "abortable": "flow",
+	"sleep": "flow", "Channel": "flow", "select": "flow", "after": "flow", "Selected": "flow", "Case": "flow",
+	"TaskGroup": "flow", "taskGroup": "flow",
 	"fetch": "http", "serve": "http", "Server": "http", "Request": "http", "Response": "http", "Headers": "http",
 }
 

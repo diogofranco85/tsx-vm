@@ -523,8 +523,10 @@ func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 	if err != nil {
 		return sig, err
 	}
-	if err := c.checkAsyncResult(fn, result); err != nil {
-		return sig, err
+	if !fn.Gen {
+		if err := c.checkAsyncResult(fn, result); err != nil {
+			return sig, err
+		}
 	}
 	sig.Result = result
 	return sig, nil
@@ -563,6 +565,11 @@ func (c *checker) checkFunc(fn *FuncDecl) error {
 // body checks a function's parameters and body in the current c.fn and
 // c.scope, and records its frame layout.
 func (c *checker) body(fn *FuncDecl, sig Signature) error {
+	if fn.Gen {
+		if err := c.wrapGenerator(fn, sig); err != nil {
+			return err
+		}
+	}
 	for i := range fn.Params {
 		p := &fn.Params[i]
 		// A method's receiver is a typed, immutable parameter.
@@ -581,7 +588,7 @@ func (c *checker) body(fn *FuncDecl, sig Signature) error {
 		// implicit return value, so this is a soundness requirement, not a
 		// style rule.
 		if result := c.fn.result; c.fn.inferred || !c.fn.infer {
-			if result != TypeVoid && !c.alwaysReturns(fn.Body) {
+			if result != TypeVoid && !(fn.GenBody && result == TypeNull) && !c.alwaysReturns(fn.Body) {
 				if err := c.notExhaustive(fn.Body); err != nil {
 					return err
 				}
@@ -889,6 +896,9 @@ func (c *checker) stmt(s Stmt) error {
 		return nil
 
 	case *ExprStmt:
+		if y, ok := x.Expr.(*YieldExpr); ok && y.Delegate {
+			return c.yieldFrom(x, y)
+		}
 		_, err := c.expr(x.Expr)
 		return err
 
@@ -907,11 +917,15 @@ func (c *checker) forOf(x *ForOf) error {
 	if err != nil {
 		return err
 	}
+	if x.Await {
+		return c.forIterator(x, t)
+	}
 	elem := TypeInvalid
-	if coll := c.stdCollection(t); coll != "" {
-		// A Map yields its [key, value] entries and a Set its values: the
-		// loop walks the snapshot array the library builds for it.
-		method := map[string]string{"Map": "entries", "Set": "values", "URLSearchParams": "entries", "Headers": "entries"}[coll]
+	if coll := c.stdCollection(t); coll == "URLSearchParams" || coll == "Headers" {
+		// These yield their [name, value] entries: the loop walks the
+		// snapshot array entries() builds. A Map and a Set are iterables
+		// (iterator()) and take the generic path below.
+		method := "entries"
 		m := &Member{Pos: x.Iter.Position(), Object: x.Iter, Name: method, NamePos: x.Iter.Position()}
 		call := &Call{Pos: x.Iter.Position(), Callee: m}
 		got, err := c.objectMethodCall(call, m, t)
@@ -938,8 +952,20 @@ func (c *checker) forOf(x *ForOf) error {
 		elem = t.Elem()
 	case t.IsTuple():
 		elem = tupleElem(t)
+	case t == TypeString:
+		// A string yields its code points, as in JavaScript (D-21h);
+		// length and indices stay UTF-16.
+		m := &Member{Pos: x.Iter.Position(), Object: &Checked{Inner: x.Iter, Type: t}, Name: "codePoints", NamePos: x.Iter.Position()}
+		call := &Call{Pos: x.Iter.Position(), Callee: m}
+		got, err := c.expr(call)
+		if err != nil {
+			return err
+		}
+		x.Iter, elem = call, got.Elem()
+	case c.iterates(t) || c.isGenerator(t):
+		return c.forIterator(x, t)
 	default:
-		return c.errAt(x.Iter.Position(), "'for...of' needs an array, found %s", t)
+		return c.errAt(x.Iter.Position(), "'for...of' needs an array, a string or an iterable (a value with an 'iterator()' method), found %s", t)
 	}
 	c.declare(x, x.Name, elem, x.IsConst)
 	c.fn.loopDepth++
@@ -1150,6 +1176,9 @@ func (c *checker) returnStmt(r *Return) error {
 	}
 	want := c.fn.result
 	if r.Value == nil {
+		if fn.GenBody && want == TypeNull {
+			return nil // the generator's R is null: a bare return is `return null`
+		}
 		if want != TypeVoid {
 			return c.errAt(r.Pos, "%s must return a value of type %s", fnLabel(fn), want)
 		}
@@ -1437,6 +1466,10 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.tokenRef(x, TypeInvalid)
 	case *AwaitExpr:
 		return c.await(x)
+	case *YieldExpr:
+		return c.yieldExpr(x)
+	case *Checked:
+		return x.Type, nil
 	case *BlockExpr:
 		return c.blockExpr(x, TypeInvalid)
 	case *Pipe:
@@ -2037,6 +2070,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 			return c.genericCall(call, g)
 		}
 	}
+	if genHelpers[name] && c.env != nil && c.env.mod.Std {
+		return c.genHelper(call, name)
+	}
 	if timerFuncs[name] {
 		return c.timerCall(call, name)
 	}
@@ -2375,6 +2411,10 @@ func children(n Node) []Node {
 		add(x.Expr)
 	case *AwaitExpr:
 		add(x.Operand)
+	case *YieldExpr:
+		add(x.Value)
+	case *Checked:
+		add(x.Inner)
 	case *InitField:
 		add(x.Assign)
 	}
@@ -2467,8 +2507,10 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 		if err != nil {
 			return TypeInvalid, err
 		}
-		if err := c.checkAsyncResult(fn, t); err != nil {
-			return TypeInvalid, err
+		if !fn.Gen {
+			if err := c.checkAsyncResult(fn, t); err != nil {
+				return TypeInvalid, err
+			}
 		}
 		sig.Result = t
 	}

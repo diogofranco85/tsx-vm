@@ -271,7 +271,13 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		// A void function may fall off the end; the checker proved a
 		// non-void one cannot, so the trailing RET is only reachable for void.
 		g.mark(Pos{Line: lastLine(fn), File: fn.Pos.File})
-		g.emit(vm.OpRet)
+		if fn.GenBody && !g.voidFn {
+			// Falling off the end of a generator whose R is null returns null.
+			g.emit(vm.OpPushNull)
+			g.emit(vm.OpRetVal)
+		} else {
+			g.emit(vm.OpRet)
+		}
 	}
 
 	locals := g.locals
@@ -289,6 +295,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		LocalCount: uint16(locals),
 		MaxStack:   uint16(g.maxStack),
 		Async:      fn.Async,
+		Gen:        fn.GenBody,
 		Upvalues:   ups,
 		Code:       g.code,
 		Handlers:   g.handlers,
@@ -409,6 +416,9 @@ func (g *gen) stmt(s Stmt) error {
 		return g.discard(x.Assign)
 
 	case *ExprStmt:
+		if x.Lowered != nil {
+			return g.stmt(x.Lowered)
+		}
 		g.mark(x.Pos)
 		return g.discard(x.Expr)
 
@@ -419,6 +429,9 @@ func (g *gen) stmt(s Stmt) error {
 	case *For:
 		return g.forStmt(x)
 	case *ForOf:
+		if x.Lowered != nil {
+			return g.stmt(x.Lowered)
+		}
 		return g.forOf(x)
 	case *Return:
 		return g.returnStmt(x)
@@ -644,6 +657,9 @@ func (g *gen) returnStmt(x *Return) error {
 		if err := g.expr(x.Value); err != nil {
 			return err
 		}
+	} else if !g.voidFn {
+		g.emit(vm.OpPushNull) // a bare `return` in a generator whose R is null
+		g.push(1)
 	}
 	return g.returnOut()
 }
@@ -742,6 +758,17 @@ func (g *gen) value(e Expr) error {
 
 	case *TemplateLit:
 		return g.template(x)
+
+	case *Checked:
+		return g.value(x.Inner)
+
+	case *YieldExpr:
+		if err := g.expr(x.Value); err != nil {
+			return err
+		}
+		g.mark(x.Pos)
+		g.emit(vm.OpGenYield)
+		return nil
 
 	case *AwaitExpr:
 		if err := g.expr(x.Operand); err != nil {
@@ -961,6 +988,8 @@ func (g *gen) lowered(e Expr, l *Lowering) error {
 		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n, l.Async), n)
 	case l.Await:
 		g.emitU8(vm.OpAwait, vm.AwaitSettle)
+	case l.Resume:
+		g.emitU8(vm.OpGenResume, l.ResumeMode)
 	}
 	for _, op := range l.Ops {
 		g.emit(op)

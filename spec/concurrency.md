@@ -215,7 +215,7 @@ so the trace is captured at throw time, not at report time.
 | preemption at arbitrary points | would break the atomicity rule | none: a macrotask runs to completion; `YIELD` only ticks the virtual clock |
 | a stack trace on a rejection never thrown | `Promise.reject(new Error(...))` has no trace, unlike Node | `throw` inside an async function |
 | adopting a promise returned by a `then` callback | takes one microtask tick fewer than in JS | an async function with `return` |
-| `async` iterators / generators | a separate suspension mechanism | arrays and `Promise.all` |
+| preemption inside a generator | same atomicity rule | none |
 
 Parallelism is not blocked by this design: a future version can run several
 schedulers, each with its own heap, communicating by message passing. The
@@ -248,3 +248,95 @@ timer remembers the context of the fiber that armed it and runs its callback
 with it. The VM never looks inside the value; the collector treats it as a
 root. The standard module `"di"` keeps its request scope there, so a scope is
 inherited by child fibers and never shared between two concurrent ones.
+
+## 12. Generators (stage 21)
+
+A generator is **not** a fiber and not a compiler state machine. It is a heap
+value (`Gen`) holding one suspended frame and its window of the operand stack.
+`GEN_RESUME` (`next`, `return` or `throw`) copies the window onto the
+*resumer's* operand stack and pushes the frame on the resumer's call stack, so
+the interpreter loop keeps running in the same flat loop: resuming is a frame
+splice, never a host call. `GEN_YIELD`, a return, or a throw that leaves the
+body lifts the frame off again and leaves `done` for the resumer. Consequences:
+
+- A generator runs on whatever fiber resumes it, so it sees that fiber's
+  context (DI scope, abort signals).
+- An `await` inside an async generator suspends the fiber that resumed it. The
+  suspension moves the async frame **and the generator frames above it** to a
+  fiber of their own (`suspend` in vm/fiber.go), exactly as it does for an
+  async function called from another frame.
+- `return()` unwinds the body as a throw of the generator itself, caught only by
+  handlers flagged `finally`, so pending `finally` and `defer` blocks run. A
+  throw that leaves the body marks the generator failed; it then reports `done`.
+- A generator that is never finished is garbage once unreachable: the collector
+  roots a `Gen` through whoever references it (its saved window, upvalues and
+  pending value included), nothing else. Its `finally` does not run.
+- Resuming a running generator is a `TypeError`. An async generator has no
+  request queue: overlapping `next()` calls hit that error.
+
+A generator runs in the DI scope of whoever resumes it, not the scope where it
+was created. A finished generator repeats the value it completed with (`R`);
+one that ended with a throw has none, so `next()` on it is a `TypeError`
+(decision D-21g).
+
+## 13. Cancellation
+
+`AbortController` makes an `AbortSignal`; `abort(reason?)` aborts it once with
+`reason` (default an `AbortError`), `AbortSignal.timeout(ms)` aborts after the
+delay with a `TimeoutError` (a subclass of `AbortError`), `AbortSignal.any(list)`
+follows the first of the list and `AbortSignal.abort(reason?)` is already
+aborted. `onAbort(cb)` returns the id `offAbort(id)` takes (O(log n); slots are
+blanked and compacted, amortized O(1)). A signal made by `any` keeps a callback
+on each input until one aborts or `detach()` is called on it (there are no weak
+references); loops deriving signals from a long-lived one should `detach()`.
+`AbortSignal.timeout` counts as pending work until it fires (Node unrefs it). An aborted wait
+**rejects with the signal's reason**, an `Error`.
+
+| Where | Behavior |
+|-------|----------|
+| `sleep(ms, signal?)` | rejects at once and clears its timer |
+| `fetch(url, { signal })` | the signal's token cancels the host request and body; rejects with the reason |
+| `serve` | `req.signal` aborts when the client disconnects before the response ends (a half-close counts); the handler may be cancelled by watching it |
+| `Socket.read(signal?)` | rejects at once and interrupts the host read; bytes that arrived at that instant may be dropped |
+| `fs/promises` | best effort: `await abortable(readFile(p), signal)` stops waiting, the host operation runs to its end |
+| `select`, `Channel.send/receive(signal)` | reject with the reason and leave the channel as they found it |
+| generators | cooperative: check `signal.throwIfAborted()` between yields |
+| `taskGroup` | its signal aborts when a child fails, the group is cancelled or an outer signal aborts |
+
+## 14. Channels and `select`
+
+`new Channel<T>(capacity = 0, name?)` is a queue of promise resolvers: capacity 0
+is unbuffered (`send` waits for a receiver). `send(v)` resolves once a receiver
+or the buffer took `v` and rejects on a closed channel; `receive()` resolves to
+a value or to **`null` once closed and drained** (so a `Channel<T | null>` cannot
+tell a null value from the end); `close()` wakes waiting receivers with `null`
+and waiting senders with an error; `trySend`/`tryReceive` never wait; `for await
+(const v of ch)` reads until the end. Waiting is FIFO.
+
+`select(cases, signal?)` takes `ch.recv()`, `ch.sendCase(v)` and `after(ms)` and
+resolves to a **discriminated result** `{ kind: "recv", index, value } | { kind:
+"sent", index } | { kind: "timeout", index }`. It does the first ready case,
+starting from a **rotating position** so no case starves when several are
+ready; with none ready it waits on all and the first to fire wins (the others
+are disarmed). Why an API and not syntax: it needs no new keyword, and the
+result narrows with the same `kind` discriminant as every other union.
+
+## 15. Structured concurrency
+
+`await taskGroup(async (g) => { g.spawn((signal) => child(signal)) })` returns
+only once the body and **every child** ended: a child cannot outlive the call.
+When any child (or the body) throws, the group's signal aborts, so siblings that
+watch it stop, the group waits for all of them, and then rethrows the **first
+error** (not an AggregateError: the first error is what caused the
+cancellation, and the others are usually its echoes of `AbortError`). Children
+are fibers started inside the call, so they inherit the fiber context and with
+it the DI scope. A `signal` argument makes an outer abort cancel the group.
+
+## 16. Deadlock reports with channels
+
+A pending channel operation labels its promise (`Promise.label`), and the report
+names it: `fiber #2 awaiting channel jobs (receive) created at ...`, or
+`select over a (receive), b (receive)`. Nothing else changes: a channel waiter
+is an awaiting fiber, so it is a deadlock exactly when nothing can run, no timer
+is pending and the entry fiber is blocked.
+

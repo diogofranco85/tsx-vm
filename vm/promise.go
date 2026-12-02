@@ -33,8 +33,10 @@ type Promise struct {
 	// unhandled.
 	handled   bool
 	reactions []reaction
-	// site is where the promise was created, for the deadlock report.
-	site TraceEntry
+	// site is where the promise was created, for the deadlock report; label
+	// says what it stands for ("channel jobs (receive)"), when set.
+	site  TraceEntry
+	label string
 }
 
 // newPromise allocates a pending promise created at the current position.
@@ -288,10 +290,14 @@ func (m *Machine) deadlock() error {
 			label = " (entry)"
 		}
 		site := TraceEntry{Function: "<unknown>"}
+		what := "a promise"
 		if f.awaiting != nil {
 			site = f.awaiting.site
+			if f.awaiting.label != "" {
+				what = f.awaiting.label
+			}
 		}
-		report += fmt.Sprintf("\n  fiber #%d%s awaiting a promise created at %s", f.id, label, site)
+		report += fmt.Sprintf("\n  fiber #%d%s awaiting %s created at %s", f.id, label, what, site)
 		for i := len(f.calls) - 1; i >= 0; i-- {
 			fr := f.calls[i]
 			report += fmt.Sprintf("\n    at %s", m.entryOf(fr.fn, fr.pc, false))

@@ -674,6 +674,7 @@ Checked statically:
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |
+| `yield` outside a generator, `yield` with no value, `yield` as a value of `undefined` | there is no `undefined` | `yield null`, a generator with `R = null` |
 | decorators that replace or wrap what they decorate | the checker could no longer prove the types | native decorators that only attach metadata (§14) |
 
 `as` exists only for narrowing a union to one of its members. It cannot
@@ -1162,3 +1163,92 @@ parameter nullable, and `x?: T` is `T | null`. Verified to be errors:
 arithmetic, indexing, calls, `for...of`, `-x`, `<`, templates' `?:` conditions
 and field reads on a nullable value. Not narrowed by design: fields
 (`this.p`), since another call may change them.
+
+## 17. Flow and concurrency (stage 21)
+
+### `defer`
+
+`defer expr` and `defer { block }` run when the enclosing **block** exits, last
+in first out: on `return`, on a throw, on `break` and `continue`, and in an
+async function after its last `await`. This is Go's `defer` and the TC39
+explicit-resource-management idea (`using`) in the form that needs no
+`Symbol.dispose` and no special object; it is not TypeScript syntax, which is
+why it is justified here. It is a statement the parser rewrites: the statements
+after `defer` in the same block become the body of a `try` whose `finally` is
+the deferred code, so it uses the `finally` machinery as is (spec/bytecode.md,
+`finally` handlers) and costs nothing when unused. Two differences from Go:
+the scope is the block, not the function (so a `defer` in a loop body runs at
+the end of each iteration), and the expression is evaluated when the block
+exits, not when `defer` runs. `defer` is contextual: `const defer = 1` still
+works.
+
+### Generators
+
+`function* f(...): Generator<T, R, N>` (or `IterableIterator<T>`, which is
+`Generator<T, null, null>`) and the class method `*name()` are sync
+generators; `async function*` and `async *name()` return
+`AsyncGenerator<T, R, N>` (or `AsyncIterableIterator<T>`). The return type is
+mandatory and must be one of those. `yield e` needs a value (there is no
+`undefined`), must fit `T`, and evaluates to what `next(v)` sent: an `N` or
+`null`. `return e` must fit `R`; with `R = null` falling off the end, or a bare
+`return`, returns `null`. `yield` is valid only directly in the generator's own
+body, not in a nested function. `yield* it` is a **statement** that delegates
+to an iterable (it is lowered to a `for...of` that yields each value; the
+values `next(v)` sends are not forwarded and the inner return value is dropped).
+
+The protocol is JavaScript's, with the result typed as a union discriminated by
+`done`:
+
+```typescript
+type IteratorResult<T, R> = { done: false, value: T } | { done: true, value: R }
+interface Iterator<T, R, N> { next(v: N | null): IteratorResult<T, R>; close(): void }
+class Generator<T, R, N> { next(v?: N), return(v: R), throw(e: Error), close(), iterator() }
+```
+
+`r.value` is a `T` while `r.done` is false and an `R` after, so no `undefined`
+is needed. `next()` can be called with no argument (a generator's `N`
+defaults to `null`). `return(v)` ends the generator after running its pending
+`finally` and `defer` blocks and gives `{ done: true, value: v }`; `throw(e)`
+raises `e` at the pending `yield`. A finished generator stays finished.
+Resuming one that is running is a `TypeError`.
+
+### Iterables and `for...of`
+
+The TS-closest way to say `[Symbol.iterator]` without symbols is a method
+named **`iterator()`** that returns an `Iterator<T, null, null>`, recognized
+structurally: any class or object type with such a method is an `Iterable<T>`
+(`asyncIterator()` for `for await`). `for...of` accepts, in this order, a
+`Map`/`Set`/`Headers`/`URLSearchParams`/byte array as before (see below), an
+array or tuple, a `string` (one UTF-16 code unit at a time), and any iterable
+or iterator (a `Generator` is its own iterator). Over an iterable it lowers to
+
+```typescript
+{ const $it = it.iterator(); try { while (true) { const $r = $it.next(null)
+  if ($r.done) { break } const x = $r.value; body } } finally { $it.close() } }
+```
+
+so `break`, `return` and a throw in the body close the iterator, which for a
+generator runs its `finally` and `defer`. `for await` is the same with
+`asyncIterator()` and an `await` on `next` and `close`.
+
+`Map` and `Set` have an `iterator()` method (a generator that skips entries
+deleted meanwhile) and `for (const e of map)` yields `[K, V]` tuples, a set its
+values. `keys()`, `values()` and `entries()` keep **returning arrays**
+(snapshots): changing them to iterators would break every program that prints,
+sorts or indexes them (`examples/inventory.tsv`, `examples/stdlib.tsv` and the
+owner's `collections.tsv` do), and an `Array` already is iterable. `Body`
+(http) and `Socket` (net) have `asyncIterator()`, so `for await (const chunk of
+res.body)` works alongside `read()`.
+
+### Cancellation, channels, structured concurrency
+
+`AbortController`, `AbortSignal` (`aborted`, `reason`, `throwIfAborted()`,
+`AbortSignal.abort/timeout/any`), `AbortError` and `TimeoutError` (a subclass),
+`sleep(ms, signal?)`, `Channel<T>`, `select`, `after`, `taskGroup` and
+`TaskGroup` are global names of the standard module `"flow"`, and the types of
+generators are globals of `"iter"`; spec/concurrency.md sections 12 to 16
+describe how they behave. Differences from the Web: `reason` is an `Error`
+(never an arbitrary value), `addEventListener` is `onAbort(cb)` / `offAbort(id)`,
+and a signal is aborted only by its own controller (a `TimeoutError` for
+`timeout`).
+

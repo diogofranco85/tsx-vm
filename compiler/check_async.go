@@ -92,7 +92,7 @@ func (c *checker) resolvePromise(tn *TypeNode) (Type, error) {
 // of mutable globals and of variables some closure assigns are dropped, like
 // after any call to user code.
 func (c *checker) await(x *AwaitExpr) (Type, error) {
-	if !c.fn.decl.Async && c.fn.decl != c.info.Module {
+	if !c.fn.decl.Async && !c.fn.decl.GenAsync && c.fn.decl != c.info.Module {
 		return TypeInvalid, c.errAt(x.Pos, "'await' is only allowed in an async function or at the top level of the module")
 	}
 	t, err := c.value(x.Operand, "'await'")

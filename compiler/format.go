@@ -25,6 +25,9 @@ const (
 	roleHdrClose
 	// roleTopic is the '%' of a pipe step: a value, not the remainder operator.
 	roleTopic
+	// roleGenStar is the `*` of `function*` and `yield*`: it sticks to the
+	// keyword and a space follows. A method's `*name` is a unary star.
+	roleGenStar
 )
 
 // emitted is what was last written: a token or a comment.
@@ -231,6 +234,9 @@ func calleeLike(e *emitted) bool {
 
 func (f *formatter) top() *bracket { return &f.stack[len(f.stack)-1] }
 
+var classModifiers = map[string]bool{"static": true, "public": true, "private": true, "protected": true,
+	"abstract": true, "override": true, "final": true, "async": true}
+
 // roleOf is the role of token ti given what was written before it.
 func (f *formatter) roleOf(ti int) role {
 	t := f.toks[ti]
@@ -250,6 +256,17 @@ func (f *formatter) roleOf(ti int) role {
 			return roleBinary
 		}
 		return roleTopic
+	case PuncStar:
+		if l := f.lastTok; l != nil && l.kind == TokIdent && classModifiers[l.text] && f.toks[ti+1].Kind == TokIdent {
+			return roleUnary // `private *walk()`: a generator method after a modifier
+		}
+		if valueEnd(f.lastTok) {
+			return roleBinary
+		}
+		if f.lastTok != nil && (f.lastTok.kind == KwFunction || f.lastTok.kind == KwYield) {
+			return roleGenStar
+		}
+		return roleUnary
 	case PuncBang, PuncEllipsis:
 		return roleUnary
 	case PuncQuestion:
@@ -356,6 +373,8 @@ func (f *formatter) noSpaceBefore(t Token, r role, p *emitted) bool {
 	switch r {
 	case rolePostfix, roleColon, roleOptQ, roleAngleClose:
 		return true
+	case roleGenStar:
+		return true
 	case roleAngleOpen:
 		// `f<T>` and `Array<T>` stick to the name; the `<T>` of a generic
 		// arrow (`const id = <T>(x: T)`) keeps its space after '='.
@@ -425,6 +444,8 @@ func (f *formatter) needSpace(ti int, r role, text string) bool {
 	case t.Kind == PuncLParen && p.kind == TokIdent && p.text == "readonly" && f.readonlyType(ti-1):
 	case t.Kind == PuncLParen && calleeLike(p) && !(&parser{toks: f.toks, i: ti - 1}).atMatch():
 		space = false
+	case t.Kind == PuncLParen && (p.kind == KwReturn || p.kind == KwThrow) && f.methodParams(ti):
+		space = false
 	case t.Kind == PuncLParen && overloadable[p.kind] && ti >= 2 && f.toks[ti-2].Kind == TokIdent && f.toks[ti-2].Str == "operator":
 		space = false
 	case t.Kind == PuncLBracket && valueEnd(p) && !(p.kind == TokIdent && p.text == "when"):
@@ -434,6 +455,71 @@ func (f *formatter) needSpace(ti int, r role, text string) bool {
 		return true
 	}
 	return space
+}
+
+// methodParams reports the '(' at token ti as the parameter list of a method
+// called `return` or `throw` (the iterator protocol's names), not the
+// operand of the statement: the keyword opens a class member line, that is
+// it follows a '{', ';', '}' or a modifier, never an expression.
+func (f *formatter) methodParams(ti int) bool {
+	if ti < 2 {
+		return false
+	}
+	switch prev := f.toks[ti-2]; prev.Kind {
+	case PuncLBrace, PuncRBrace, PuncSemi, KwAsync:
+		// `{ return (x) ...` in a body is a statement too: tell them apart by
+		// the line the keyword starts and the ':' after the parameters.
+		start := f.toks[ti-1]
+		if prev.Kind == KwAsync {
+			start = prev
+		}
+		return start.NewlineBefore && f.closesWithColon(ti) && !f.arrowAfter(ti)
+	}
+	return false
+}
+
+// closesWithColon reports that the '(' at ti closes with `): `.
+func (f *formatter) closesWithColon(ti int) bool {
+	depth := 0
+	for i := ti; i < len(f.toks); i++ {
+		switch f.toks[i].Kind {
+		case PuncLParen:
+			depth++
+		case PuncRParen:
+			if depth--; depth == 0 {
+				return i+1 < len(f.toks) && f.toks[i+1].Kind == PuncColon
+			}
+		}
+	}
+	return false
+}
+
+// arrowAfter reports that the parameters at ti are followed by `=> `, once
+// the result type is skipped: the keyword was a `return` of an arrow.
+func (f *formatter) arrowAfter(ti int) bool {
+	depth := 0
+	for i := ti; i < len(f.toks); i++ {
+		switch f.toks[i].Kind {
+		case PuncLParen, PuncLBrace, PuncLBracket:
+			depth++
+		case PuncRParen, PuncRBracket:
+			depth--
+		case PuncRBrace:
+			depth--
+		case PuncArrow:
+			if depth == 0 {
+				return true
+			}
+		case PuncSemi:
+			if depth == 0 {
+				return false
+			}
+		}
+		if depth < 0 {
+			return false
+		}
+	}
+	return false
 }
 
 // readonlyType reports the `readonly` at token ri as a type modifier, as in

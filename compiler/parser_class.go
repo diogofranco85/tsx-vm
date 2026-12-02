@@ -6,7 +6,7 @@ package compiler
 // `private x` is a modifier but a member called `private` is not.
 func (p *parser) atModifier(words ...string) bool {
 	t, next := p.peek(), p.ahead(1)
-	if t.Kind != TokIdent || next.Kind != TokIdent && next.Kind != PuncLBracket && !isNameToken(next) {
+	if t.Kind != TokIdent || next.Kind != TokIdent && next.Kind != PuncLBracket && next.Kind != PuncStar && !isNameToken(next) {
 		return false
 	}
 	for _, w := range words {
@@ -249,9 +249,13 @@ func (p *parser) classMember(d *ClassDecl) error {
 			m.Access = t.Str
 		}
 	}
-	if p.at(KwAsync) && (isNameToken(p.ahead(1)) || p.ahead(1).Kind == PuncLt) && p.ahead(1).Kind != PuncLParen {
+	if p.at(KwAsync) && (isNameToken(p.ahead(1)) || p.ahead(1).Kind == PuncLt || p.ahead(1).Kind == PuncStar) && p.ahead(1).Kind != PuncLParen {
 		p.advance()
 		m.Async = true
+	}
+	if p.at(PuncStar) {
+		p.advance()
+		m.Gen = true
 	}
 	name, err := p.methodName()
 	if err != nil {
@@ -361,7 +365,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		return err
 	}
 	fn := &FuncDecl{Pos: posOf(name), Name: name.Str, NamePos: posOf(name), Params: params, Result: result,
-		Method: !m.Static, TypeParams: tparams, Async: m.Async}
+		Method: !m.Static, TypeParams: tparams, Async: m.Async, Gen: m.Gen}
 	if m.Abstract {
 		if p.at(PuncLBrace) {
 			return p.errorAt(name, "abstract method %s cannot have a body", strQuote(name.Str))

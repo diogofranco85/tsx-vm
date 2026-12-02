@@ -65,6 +65,9 @@ type frame struct {
 	// set on the frame of an async function, and on the root frame of a
 	// fiber made by SPAWN.
 	promise *Promise
+	// gen is the generator this frame runs: set by GEN_RESUME while the
+	// body is spliced onto the resumer's call stack (generator.go).
+	gen *Gen
 }
 
 // NativeFunc is a host function callable through CALL_NATIVE. Arguments arrive
@@ -1090,6 +1093,20 @@ func (m *Machine) exec() error {
 			if err := m.yield(); err != nil {
 				return err
 			}
+		case OpGenResume:
+			mode := code[f.pc]
+			f.pc++
+			v := m.pop()
+			g := asGen(m.pop())
+			if err := m.genResume(g, mode, v); err != nil {
+				return err
+			}
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
+		case OpGenYield:
+			m.genYield()
+			f = &m.calls[len(m.calls)-1]
+			code = f.fn.Code
 
 		default:
 			// The loader rejects unknown and not-yet-implemented opcodes, so
@@ -1281,6 +1298,11 @@ func (m *Machine) closure(f *frame, target *Function) *Closure {
 // caller instead of a value; a void return settles it with null.
 func (m *Machine) ret(v Value, hasValue bool) bool {
 	f := m.calls[len(m.calls)-1]
+	if f.gen != nil {
+		m.calls = m.calls[:len(m.calls)-1]
+		m.genReturned(f, v)
+		return false
+	}
 	// ponytail: the dropped slots are not cleared, so a string (or poisoned
 	// handle) left there stays resident in Go until the slot is reused; the
 	// ceiling is the fiber stack's high-water mark. Clear stack[sp:oldSp]

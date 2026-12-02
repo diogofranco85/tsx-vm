@@ -483,6 +483,7 @@ func (p *parser) genericArrowDecl() (*FuncDecl, error) {
 func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	kw := p.advance() // 'function'
 	fn := &FuncDecl{Pos: posOf(kw), Name: anonymous, NamePos: posOf(kw)}
+	fn.Gen = p.accept(PuncStar)
 	if isDecl || p.at(TokIdent) {
 		name, err := p.expect(TokIdent)
 		if err != nil {
@@ -924,22 +925,80 @@ func (p *parser) block() (*Block, error) {
 		return nil, err
 	}
 	b := &Block{Pos: posOf(open)}
-	for !p.at(PuncRBrace) {
-		if p.at(TokEOF) {
-			return nil, newError(p.file, open.Line, open.Col, "unterminated block, missing %s", strQuote("}"))
-		}
-		s, err := p.statement()
-		if err != nil {
-			return nil, err
-		}
-		b.Stmts = append(b.Stmts, s)
+	if err := p.stmtsInto(b, open); err != nil {
+		return nil, err
 	}
 	p.advance() // '}'
 	return b, nil
 }
 
+// stmtsInto parses statements up to the closing '}' (not consumed). A
+// `defer` makes the statements after it the body of a `try` whose `finally`
+// is the deferred code, so deferred code runs last-in first-out on every way
+// out, through the existing finally machinery (spec/types.md section 16).
+func (p *parser) stmtsInto(b *Block, open Token) error {
+	for !p.at(PuncRBrace) {
+		if p.at(TokEOF) {
+			return newError(p.file, open.Line, open.Col, "unterminated block, missing %s", strQuote("}"))
+		}
+		if p.atDefer() {
+			kw := p.advance()
+			deferred, err := p.deferBody()
+			if err != nil {
+				return err
+			}
+			rest := &Block{Pos: posOf(kw)}
+			if err := p.stmtsInto(rest, open); err != nil {
+				return err
+			}
+			b.Stmts = append(b.Stmts, &Try{Pos: posOf(kw), Block: rest, Finally: deferred})
+			return nil
+		}
+		s, err := p.statement()
+		if err != nil {
+			return err
+		}
+		b.Stmts = append(b.Stmts, s)
+	}
+	return nil
+}
+
+// atDefer recognizes the `defer` statement. `defer` stays a contextual word:
+// it starts a statement only when an operand or a block follows it on the
+// same line, so a variable called `defer` keeps working.
+func (p *parser) atDefer() bool {
+	t, next := p.peek(), p.ahead(1)
+	if t.Kind != TokIdent || t.Str != "defer" || next.Line != t.Line {
+		return false
+	}
+	switch next.Kind {
+	case TokIdent, KwAwait, KwThis, KwNew, KwSuper, PuncLBrace:
+		return true
+	}
+	return false
+}
+
+// deferBody parses what follows `defer`: a block, or one expression.
+func (p *parser) deferBody() (*Block, error) {
+	if p.at(PuncLBrace) {
+		return p.block()
+	}
+	pos := posOf(p.peek())
+	e, err := p.expression()
+	if err != nil {
+		return nil, err
+	}
+	return &Block{Pos: pos, Stmts: []Stmt{&ExprStmt{Pos: pos, Expr: e}}}, p.endStmt()
+}
+
 func (p *parser) statement() (Stmt, error) {
 	switch p.peek().Kind {
+	case PuncSemi:
+		// The empty statement (spec/grammar.ebnf emptyStmt), as after a
+		// `try { } finally { };`: an empty block does the same and needs
+		// no node of its own.
+		t := p.advance()
+		return &Block{Pos: posOf(t)}, nil
 	case KwLet, KwConst:
 		d, err := p.varDecl()
 		if err != nil {
@@ -1088,12 +1147,20 @@ func (p *parser) whileStmt() (Stmt, error) {
 
 func (p *parser) forStmt() (Stmt, error) {
 	kw := p.advance()
+	isAwait := p.accept(KwAwait)
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
 
 	if p.atForOf() {
-		return p.forOf(kw)
+		s, err := p.forOf(kw)
+		if f, ok := s.(*ForOf); ok {
+			f.Await = isAwait
+		}
+		return s, err
+	}
+	if isAwait {
+		return nil, p.errorAt(p.peek(), "'for await' needs the form 'for await (const x of iterable)'")
 	}
 
 	f := &For{Pos: posOf(kw)}
@@ -1320,6 +1387,9 @@ func isLvalue(e Expr) bool {
 
 // assignment is right-associative and requires an lvalue on the left.
 func (p *parser) assignment() (Expr, error) {
+	if p.at(KwYield) {
+		return p.yieldExpr()
+	}
 	if arrow, ok, err := p.tryArrow(); ok || err != nil {
 		return arrow, err
 	}
@@ -1352,6 +1422,22 @@ func (p *parser) assignment() (Expr, error) {
 		a.Combined = &Binary{Pos: posOf(eq), Op: base, Left: left, Right: value}
 	}
 	return a, nil
+}
+
+// yieldExpr parses `yield e` and `yield* it`. The operand is required: there
+// is no undefined to yield, and it must start on the same line.
+func (p *parser) yieldExpr() (Expr, error) {
+	kw := p.advance()
+	y := &YieldExpr{Pos: posOf(kw), Delegate: p.accept(PuncStar)}
+	if t := p.peek(); t.NewlineBefore || !startsOperand(t) {
+		return nil, p.errorAt(t, "'yield' needs a value on the same line, found %s", describe(t))
+	}
+	v, err := p.assignment()
+	if err != nil {
+		return nil, err
+	}
+	y.Value = v
+	return y, nil
 }
 
 // conditional parses `c ? a : b`. Both branches are full assignment

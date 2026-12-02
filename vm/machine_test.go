@@ -787,3 +787,14 @@ func TestCompactSurvivesEmpty(t *testing.T) {
 		t.Error("the array lost its compact form")
 	}
 }
+
+// A typed read of the wrong kind (only a bug can cause it) ends the program
+// with an internal TypeError, never a host panic.
+func TestWrongKindReadIsATrapNotAPanic(t *testing.T) {
+	p := expr(t, []Constant{str("a"), num(1)},
+		asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpAddNum))
+	msg := runErr(t, p)
+	if !strings.Contains(msg, "internal: Num read on Str") || !strings.Contains(msg, "at <module>") {
+		t.Fatalf("got %q", msg)
+	}
+}

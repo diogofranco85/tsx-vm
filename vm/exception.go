@@ -286,6 +286,19 @@ func (m *Machine) unwind(err error) (bool, error) {
 			f.pc = pc
 			return true, nil
 		}
+		if g := f.gen; g != nil {
+			// The body ends here. A return() travelling through it (the
+			// thrown value is the generator) completes it with done=true;
+			// anything else leaves it failed and goes on to the resumer.
+			m.calls = m.calls[:i]
+			if kindOf(value) == KindGen && asGen(value) == g {
+				m.genReturned(*f, g.ret)
+				return true, nil
+			}
+			g.state = genFailed
+			g.stack, g.fr = nil, frame{}
+			continue
+		}
 		if f.promise == nil {
 			continue
 		}
@@ -308,8 +321,16 @@ func (m *Machine) unwind(err error) (bool, error) {
 // first), covering the instruction f is executing and catching value.
 func (m *Machine) handlerFor(f *frame, value Value) (int, bool) {
 	at := uint32(max(0, f.pc-1))
+	closing := kindOf(value) == KindGen
 	for _, h := range f.fn.Handlers {
 		if at < h.StartPC || at >= h.EndPC {
+			continue
+		}
+		if closing {
+			// A generator being closed is no error: only `finally` runs.
+			if h.Finally {
+				return int(h.HandlerPC), true
+			}
 			continue
 		}
 		if h.TypeIndex == 0 {

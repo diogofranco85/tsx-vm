@@ -45,6 +45,9 @@ type Handler struct {
 	EndPC     uint32
 	HandlerPC uint32
 	TypeIndex uint32
+	// Finally marks the handler of a `finally` block (or a `defer`): the one
+	// kind of handler that also runs when a generator is closed with return().
+	Finally bool
 }
 
 // Field is one object field. Repr tells the garbage collector whether the slot
@@ -95,7 +98,10 @@ type Function struct {
 	MaxStack   uint16
 	// Async marks an async function: calling it creates the Promise its
 	// frame settles (spec/concurrency.md).
-	Async    bool
+	Async bool
+	// Gen marks the body of a generator: GEN_NEW makes a generator of its
+	// closure and GEN_YIELD suspends it (spec/bytecode.md, stage 21).
+	Gen      bool
 	Upvalues []Upvalue
 	Code     []byte
 	Handlers []Handler
@@ -372,7 +378,7 @@ func (p *Program) Marshal() ([]byte, error) {
 	w.u32(uint32(len(p.Functions)))
 	for _, f := range p.Functions {
 		w.str(f.Name)
-		w.u8(boolByte(f.Async))
+		w.u8(boolByte(f.Async) | boolByte(f.Gen)<<1)
 		w.u16(f.ParamCount)
 		w.u16(f.LocalCount)
 		w.u16(f.MaxStack)
@@ -389,6 +395,7 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.u32(h.EndPC)
 			w.u32(h.HandlerPC)
 			w.u32(h.TypeIndex)
+			w.bool(h.Finally)
 		}
 		w.u32(uint32(len(f.Lines)))
 		for _, l := range f.Lines {
@@ -796,9 +803,14 @@ func readFunction(r *reader) (*Function, error) {
 	if f.Name, err = r.str(); err != nil {
 		return nil, err
 	}
-	if f.Async, err = r.bool(); err != nil {
+	flags, err := r.u8()
+	if err != nil {
 		return nil, err
 	}
+	if flags > 3 {
+		return nil, fmt.Errorf("function %q has unknown flags %#x", f.Name, flags)
+	}
+	f.Async, f.Gen = flags&1 != 0, flags&2 != 0
 	if f.ParamCount, err = r.u16(); err != nil {
 		return nil, err
 	}
@@ -835,7 +847,7 @@ func readFunction(r *reader) (*Function, error) {
 		return nil, err
 	}
 
-	nHandlers, err := r.count(16)
+	nHandlers, err := r.count(17)
 	if err != nil {
 		return nil, err
 	}
@@ -851,6 +863,9 @@ func readFunction(r *reader) (*Function, error) {
 			return nil, err
 		}
 		if h.TypeIndex, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if h.Finally, err = r.bool(); err != nil {
 			return nil, err
 		}
 		f.Handlers = append(f.Handlers, h)

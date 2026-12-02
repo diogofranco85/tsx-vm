@@ -9,13 +9,15 @@
 // time (null at the end) for streaming. A Response or Request without a body
 // still has an empty Body, where the Web has null.
 //
-// ponytail: only http and https URLs, no AbortSignal (cancellation arrives in
-// stage 21), no FormData, Blob or ReadableStream (the Body above is the
+// ponytail: only http and https URLs, no FormData, Blob or ReadableStream (the Body above is the
 // stream), no cookies, no cache, no keep-alive between fetches, no HTTP/2
 // server, no request body size limit besides --max-memory. A body that is
 // never read or cancelled keeps its connection open until the program ends.
 
-native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string): Promise<string[]>
+import { AbortSignal, AbortError, cancelToken, abortable } from "flow"
+
+native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string, token: number): Promise<string[]>
+native "Http.gone" function httpGone(id: number): Promise<boolean>
 native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>
 native "Http.bodyClose" function httpBodyClose(id: number): void
 native "Http.serve" function httpServe(host: string, port: number): string[]
@@ -225,6 +227,15 @@ export final class Body {
     return await this.next()
   }
 
+  // asyncIterator makes `for await (const chunk of res.body)` read the chunks.
+  async *asyncIterator(): AsyncIterableIterator<Uint8Array> {
+    while (true) {
+      const c = await this.read()
+      if (c === null) { return }
+      yield c
+    }
+  }
+
   async bytes(): Promise<Uint8Array> {
     if (this.bodyUsed) { throw new TypeError("Body is unusable: Body has already been read") }
     this.bodyUsed = true
@@ -267,6 +278,7 @@ export interface RequestInit {
   headers?: [string, string][] | Headers
   body?: string | Uint8Array
   redirect?: string
+  signal?: AbortSignal
 }
 
 export interface ResponseInit {
@@ -287,6 +299,9 @@ export final class Request {
   readonly headers: Headers
   readonly body: Body
   readonly redirect: string
+  // signal aborts when the request is cancelled: for a server request, when
+  // the client disconnects (a half-close counts); for fetch, what init gave.
+  readonly signal: AbortSignal
 
   // The third parameter is the library's: a server request's body is a host
   // stream. A program passes none.
@@ -305,6 +320,7 @@ export final class Request {
     }
     withType(this.headers, b)
     this.body = source ?? bodyOf(b)
+    this.signal = (init === null ? null : init.signal) ?? new AbortSignal()
   }
 
   text(): Promise<string> { return this.body.text() }
@@ -390,7 +406,9 @@ export async function fetch(input: string | URL | Request, init?: RequestInit): 
   let headers = new Headers()
   let body: Uint8Array | null = null
   let redirect = "follow"
+  let signal: AbortSignal | null = null
   if (input instanceof Request) {
+    signal = input.signal
     method = input.method
     url = input.url
     headers = new Headers(input.headers)
@@ -400,6 +418,7 @@ export async function fetch(input: string | URL | Request, init?: RequestInit): 
     url = typeof input === "string" ? input : input.href
   }
   if (init !== null) {
+    signal = init.signal ?? signal
     const req = new Request(url, init)
     method = req.method
     url = req.url
@@ -412,9 +431,11 @@ export async function fetch(input: string | URL | Request, init?: RequestInit): 
     throw new FetchError("fetch failed", "unknown scheme " + JSON.stringify(target.protocol))
   }
   let info: string[] = []
+  if (signal !== null) { signal.throwIfAborted() }
   try {
-    info = await httpFetch(method, target.href, flat(headers), body, redirect)
+    info = await httpFetch(method, target.href, flat(headers), body, redirect, signal === null ? 0 : cancelToken(signal))
   } catch (e) {
+    if (signal !== null && signal.aborted) { throw signal.cause() }
     if (e instanceof NetError) { throw new FetchError("fetch failed", e.message) }
     throw e
   }
@@ -493,6 +514,7 @@ export final class Server {
       }
       const req = new Request(info[3], { method: info[2] }, new Body(null, null, Number(info[1])))
       for (let i = 4; i + 1 < info.length; i += 2) { req.headers.append(info[i], info[i + 1]) }
+      watchGone(id, req)
       let res: Response = new Response("Internal Server Error", { status: 500 })
       try {
         const h = this.handler
@@ -512,6 +534,11 @@ export final class Server {
 }
 
 function noop(): void {}
+
+// watchGone aborts req.signal when the client goes away before the response.
+async function watchGone(id: number, req: Request): Promise<void> {
+  if (await httpGone(id)) { req.signal.trigger(new AbortError("The client disconnected")) }
+}
 
 function validTarget(url: string): boolean {
   try {

@@ -1,0 +1,205 @@
+---
+title: "defer e generators"
+description: "defer, function*, yield, for...of sobre iteráveis, async function* e for await."
+---
+
+Esta página cobre as duas primeiras partes da etapa 21: `defer` e os generators, síncronos e
+assíncronos. Nada aqui usa máquina de estados: um generator é um quadro (frame) suspenso na
+heap da VM, e retomá-lo é encaixar esse quadro na pilha de quem chamou.
+
+## defer
+
+`defer expr` e `defer { bloco }` rodam quando o **bloco** que os contém termina, em ordem
+inversa (último a entrar, primeiro a sair): num `return`, num `throw`, num `break` ou
+`continue`, e numa função `async` depois do último `await`.
+
+```typescript
+function abre(): number {
+  console.log("abriu")
+  defer console.log("fecha 1")
+  defer { console.log("fecha 2") }
+  return 7
+}
+console.log(abre())
+```
+
+```text
+abriu
+fecha 2
+fecha 1
+7
+```
+
+Não é sintaxe do TypeScript; vem do Go (e da ideia de `using` do TC39), sem precisar de
+`Symbol.dispose`. O compilador reescreve as instruções que vêm depois do `defer` como o corpo
+de um `try` cujo `finally` é o código adiado, então o custo é o do `finally`. Duas diferenças
+do Go: o escopo é o **bloco** (um `defer` dentro de um laço roda ao fim de cada volta) e a
+expressão é avaliada quando o bloco termina. `defer` é contextual: `const defer = 1` continua
+funcionando.
+
+## Generators
+
+`function*` (e o método `*nome()` de uma classe) declara um generator. O tipo de retorno é
+obrigatório: `Generator<T, R, N>`, ou `IterableIterator<T>` quando não há valor de retorno nem
+de entrada (é `Generator<T, null, null>`).
+
+```typescript
+function* fib(): IterableIterator<number> {
+  let a = 0
+  let b = 1
+  try {
+    while (true) {
+      yield a
+      const next = a + b
+      a = b
+      b = next
+    }
+  } finally {
+    console.log("fib fechado")
+  }
+}
+
+function* take<T>(it: Iterable<T>, n: number): IterableIterator<T> {
+  let vistos = 0
+  for (const x of it) {
+    if (vistos >= n) { return }
+    yield x
+    vistos++
+  }
+}
+
+const primeiros: number[] = []
+for (const x of take<number>(fib(), 8)) { primeiros.push(x) }
+console.log(primeiros.join(" "))
+```
+
+```text
+fib fechado
+0 1 1 2 3 5 8 13
+```
+
+- `yield e` exige um valor (não existe `undefined`) do tipo `T`, e **vale** o que o consumidor
+  passou em `next(v)`: um `N` ou `null`.
+- `return e` precisa caber em `R`. Com `R = null`, chegar ao fim ou um `return` sem valor
+  devolve `null`.
+- `yield` só vale **diretamente** no corpo do generator, não numa função aninhada.
+- `yield* outro()` delega a um iterável. É uma **instrução**, não uma expressão, e não repassa
+  o `next(v)` nem o valor de retorno do interno.
+
+### O protocolo
+
+O resultado de `next` é uma união discriminada por `done`, sem `undefined`:
+
+```typescript
+type IteratorResult<T, R> = { done: false, value: T } | { done: true, value: R }
+```
+
+```typescript
+function* eco(): Generator<string, string, string> {
+  const a = yield "primeiro"
+  console.log("recebeu", a)
+  try { yield "segundo" } finally { console.log("fim") }
+  return "tchau"
+}
+const e = eco()
+console.log(e.next(null))
+console.log(e.next("oi"))
+console.log(e.return("cedo"))
+console.log(e.next(null))
+```
+
+```text
+{ done: false, value: 'primeiro' }
+recebeu oi
+{ done: false, value: 'segundo' }
+fim
+{ done: true, value: 'cedo' }
+{ done: true, value: 'cedo' }
+```
+
+| Método | O que faz |
+|--------|-----------|
+| `next(v?)` | retoma o corpo; o primeiro `v` é descartado, como no JS |
+| `return(v)` | encerra rodando os `finally` e `defer` pendentes; devolve `{ done: true, value: v }` |
+| `throw(e)` | lança `e` no `yield` pendente |
+| `close()` | `return(null)`; é o que o `for...of` chama ao sair cedo |
+
+Um generator terminado continua terminado e **repete o valor com que terminou** (o `R` do tipo
+continua valendo; no JS seria `undefined`). Se o corpo terminou com uma exceção não há `R` para
+devolver, então `next()` nele é um `TypeError`. Um `return(v)` que passa por um `finally` com
+`yield` conserva `v` até o fim. Retomar um que está rodando é um `TypeError`.
+
+Um generator roda no escopo de DI de **quem o retoma**, não de quem o criou.
+
+## for...of sobre iteráveis
+
+`for...of` aceita arrays, tuplas, `string` (por code point, como no JS; `length` e índices seguem em UTF-16), `Map` e `Set`, e qualquer
+valor com um método **`iterator()`** que devolva um `Iterator<T, null, null>`: é a forma sem
+símbolos de escrever `[Symbol.iterator]`, reconhecida pela estrutura.
+
+```typescript
+class Faixa {
+  constructor(private n: number) {}
+  iterator(): Iterator<number, null, null> { return this.gerar() }
+  private *gerar(): Generator<number, null, null> {
+    for (let i = 0; i < this.n; i++) { yield i }
+  }
+}
+for (const x of new Faixa(3)) { console.log(x) }
+```
+
+```text
+0
+1
+2
+```
+
+Sair do laço cedo (`break`, `return`, um `throw`) chama `close()` no iterador, e num generator
+isso roda o `finally` e o `defer` pendentes.
+
+`Map` e `Set` têm `iterator()`: `for (const e of mapa)` dá tuplas `[K, V]` e um `Set` dá os
+valores. `keys()`, `values()` e `entries()` **continuam devolvendo arrays** (cópias): mudar
+isso quebraria qualquer programa que imprime, ordena ou indexa o resultado, e um array já é
+iterável.
+
+## Generators assíncronos e for await
+
+`async function*` devolve `AsyncGenerator<T, R, N>` (ou `AsyncIterableIterator<T>`) e pode
+usar `await` e `yield` no mesmo corpo. `for await` consome qualquer valor com
+`asyncIterator()`.
+
+```typescript
+function dorme(ms: number): Promise<void> {
+  return new Promise<void>((res) => { setTimeout(() => res(), ms) })
+}
+async function* ticks(n: number): AsyncIterableIterator<number> {
+  try {
+    for (let i = 0; i < n; i++) { await dorme(10); yield i }
+  } finally { console.log("ticks fechado") }
+}
+async function main(): Promise<void> {
+  for await (const t of ticks(5)) {
+    console.log("tick", t)
+    if (t === 1) { break }
+  }
+}
+main()
+```
+
+```text
+tick 0
+tick 1
+ticks fechado
+```
+
+`Body` (do `http`) e `Socket` (do `net`) também têm `asyncIterator()`: `for await (const
+pedaco of res.body)` lê os pedaços, ao lado de `read()`. Um gerador assíncrono não tem fila de
+pedidos: dois `next()` sobrepostos dão o `TypeError` de "já está rodando".
+
+## Diferenças em relação ao JS/TS
+
+- Sem `undefined`: `yield` precisa de valor e um generator que não retorna nada tem `R = null`.
+- `done` discrimina a união, então `r.value` é `T` até `r.done` ser verdadeiro, e `R` depois.
+- `[Symbol.iterator]` é o método `iterator()`.
+- `yield*` é instrução.
+- Um generator abandonado sem terminar é coletado pelo GC e **não** roda o `finally`.

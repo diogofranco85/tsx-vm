@@ -174,7 +174,7 @@ func (g *gen) tryStmt(x *Try) error {
 	protectedEnd := len(g.code)
 	g.finallies = g.finallies[:len(g.finallies)-1]
 
-	handlers = append(handlers, vm.Handler{StartPC: uint32(start), EndPC: uint32(protectedEnd), HandlerPC: uint32(len(g.code))})
+	handlers = append(handlers, vm.Handler{StartPC: uint32(start), EndPC: uint32(protectedEnd), HandlerPC: uint32(len(g.code)), Finally: true})
 	g.stack = 0
 	g.push(1)
 	g.store(fin.value)

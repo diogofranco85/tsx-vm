@@ -862,3 +862,18 @@ func patString(p Pattern) string {
 	}
 	return "?"
 }
+
+// TestEmptyStatement: a lone ';' is the empty statement of the grammar, so
+// `try { } finally { };` and `if (c) ;` parse as in TypeScript.
+func TestEmptyStatement(t *testing.T) {
+	for _, src := range []string{
+		"function f(): void { ; }\n;\n",
+		"function f(): number { if (true) { }; return 2 }\n",
+		"if (true) ;\nwhile (false) ;\nfor (let i = 0; i < 3; i++) ;\n",
+		"function* g(): Generator<number, string, null> { try { yield 1 } finally { yield 2 }; return \"x\" }\n",
+	} {
+		if _, err := Parse(src, "a.tsv"); err != nil {
+			t.Errorf("%q: %v", src, err)
+		}
+	}
+}

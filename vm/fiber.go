@@ -104,7 +104,7 @@ func (m *Machine) finish() {
 func (m *Machine) drive(err error) error {
 	for {
 		if err == nil {
-			err = m.exec()
+			err = m.safeExec()
 		}
 		switch {
 		case err == nil:
@@ -126,6 +126,22 @@ func (m *Machine) drive(err error) error {
 			return nil
 		}
 	}
+}
+
+// safeExec is exec with a typed-read mismatch (kindMismatch) turned into a
+// TypeError trap, so a bug never crashes the host. Defence in depth: the
+// checker is the real guarantee.
+func (m *Machine) safeExec() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			km, ok := r.(kindMismatch)
+			if !ok {
+				panic(r)
+			}
+			err = m.trapKind(KindTypeError, "%s", string(km))
+		}
+	}()
+	return m.exec()
 }
 
 // resume continues a suspended fiber with the outcome of what it awaited.
@@ -175,21 +191,33 @@ func (m *Machine) run(f *Fiber) error {
 // awaits, so the top frame is the one that moves.
 func (m *Machine) suspend(on *Promise, mode byte) error {
 	f := m.cur
-	top := len(m.calls) - 1
-	split := top > 0 && m.calls[top].promise != nil
+	// The frames that move are the awaiting async frame and, above it, the
+	// generator frames of an async generator body it resumed: only those can
+	// sit between an async frame and the `await`.
+	ai := len(m.calls) - 1
+	for ai > 0 && m.calls[ai].promise == nil && m.calls[ai].gen != nil {
+		ai--
+	}
+	split := ai > 0 && m.calls[ai].promise != nil
 	if split {
-		fr := m.calls[top]
+		root := m.calls[ai]
 		nf := m.newFiber()
-		// The frame's window (locals and operands) moves to the new fiber.
-		nf.stack = append([]Value(nil), m.stack[fr.lbase:m.sp]...)
+		// The window (locals and operands) of those frames moves to the new
+		// fiber, rebased to start at 0.
+		nf.stack = append([]Value(nil), m.stack[root.lbase:m.sp]...)
 		nf.sp = len(nf.stack)
-		fr.base -= fr.lbase
-		fr.lbase, fr.ret = 0, 0
-		nf.calls = []frame{fr}
-		nf.promise = fr.promise
-		m.sp = m.calls[top].ret
-		m.calls = m.calls[:top]
-		m.push(Ref(fr.promise))
+		moved := append([]frame(nil), m.calls[ai:]...)
+		for i := range moved {
+			moved[i].lbase -= root.lbase
+			moved[i].base -= root.lbase
+			moved[i].ret -= root.lbase
+		}
+		moved[0].ret = 0
+		nf.calls = moved
+		nf.promise = root.promise
+		m.sp = root.ret
+		m.calls = m.calls[:ai]
+		m.push(Ref(root.promise))
 		f = nf
 	}
 	f.state, f.awaiting, f.mode = fiberBlocked, on, mode

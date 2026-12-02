@@ -155,6 +155,9 @@ func (p *Program) Disassemble() string {
 			if h.TypeIndex != 0 && int(h.TypeIndex) < len(p.Types) {
 				caught = p.Types[h.TypeIndex].Name
 			}
+			if h.Finally {
+				caught += " finally"
+			}
 			fmt.Fprintf(&sb, "  handler [%04d,%04d) -> %04d  catch %s\n",
 				h.StartPC, h.EndPC, h.HandlerPC, caught)
 		}
@@ -309,6 +312,9 @@ func (p *Program) operandText(f *Function, ins instruction) (operand, comment st
 			return "1", "wait for the outcome, never throw"
 		}
 		return "0", "value, or throw the rejection"
+
+	case OpGenResume:
+		return strconv.Itoa(int(ins.u8(0))), [...]string{"next", "return", "throw"}[min(ins.u8(0), GenThrow)]
 
 	default:
 		return "", ""

@@ -17,7 +17,7 @@ func TestDisassembleShape(t *testing.T) {
 	out := p.Disassemble()
 
 	for _, want := range []string{
-		"TSX-VM bytecode v7  entry=<module>  globals=0",
+		"TSX-VM bytecode v8  entry=<module>  globals=0",
 		"constants:",
 		`#0   number 10`,
 		`#1   string "fib("`,
@@ -370,5 +370,30 @@ func TestDecodeVariableWidthInstruction(t *testing.T) {
 	// A count that does not fit must be refused rather than read past the end.
 	if _, err := decode(asm(OpSwitchI32, u32b(9999)), 0); err == nil {
 		t.Error("decode accepted a jump table that does not fit")
+	}
+}
+
+// The v8 fields survive a round trip: the generator flag of a function and
+// the finally flag of a handler, which a version-7 reader would misparse.
+func TestGeneratorFlagsAndFinallyHandlerRoundTrip(t *testing.T) {
+	p := &Program{Entry: 0, Files: []string{""}, Functions: []*Function{
+		{Name: "<module>", Code: []byte{byte(OpRet)}},
+		{Name: "body", Gen: true, Async: true, Code: []byte{byte(OpPushNull), byte(OpPop), byte(OpEndTry), byte(OpPushNull), byte(OpRethrow)},
+			MaxStack: 2, Handlers: []Handler{{StartPC: 0, EndPC: 3, HandlerPC: 3, Finally: true}}},
+	}}
+	b, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := Unmarshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := q.Functions[1]
+	if !f.Gen || !f.Async || len(f.Handlers) != 1 || !f.Handlers[0].Finally {
+		t.Fatalf("round trip lost a flag: %+v", f)
+	}
+	if !strings.Contains(q.Disassemble(), "finally") {
+		t.Error("disassembly does not show the finally handler")
 	}
 }

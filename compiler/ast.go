@@ -1167,6 +1167,27 @@ type AwaitExpr struct {
 func (e *AwaitExpr) Position() Pos { return e.Pos }
 func (*AwaitExpr) exprNode()       {}
 
+// Checked is an expression the checker already typed, wrapped so a rewritten
+// statement can use it without checking it twice.
+type Checked struct {
+	Inner Expr
+	Type  Type
+}
+
+func (e *Checked) Position() Pos { return e.Inner.Position() }
+func (*Checked) exprNode()       {}
+
+// YieldExpr is `yield e` or `yield* it` inside a generator. Its value is what
+// the consumer passed to next(), or null.
+type YieldExpr struct {
+	Pos      Pos
+	Value    Expr
+	Delegate bool
+}
+
+func (e *YieldExpr) Position() Pos { return e.Pos }
+func (*YieldExpr) exprNode()       {}
+
 // ThisExpr is `this`: inside a method, a typed and immutable receiver.
 type ThisExpr struct{ Pos Pos }
 
@@ -1300,8 +1321,12 @@ type ForOf struct {
 	Name    string
 	NamePos Pos
 	IsConst bool
-	Iter    Expr
-	Body    Stmt
+	// Await marks `for await`, which walks an async iterable.
+	Await bool
+	Iter  Expr
+	Body  Stmt
+	// Lowered is the loop over an iterator the checker rewrote this one to.
+	Lowered *Block
 }
 
 // Return is `return [Value];`. Value is nil for a void return.
@@ -1320,6 +1345,8 @@ type Continue struct{ Pos Pos }
 type ExprStmt struct {
 	Pos  Pos
 	Expr Expr
+	// Lowered is the loop a `yield*` statement was rewritten to.
+	Lowered *ForOf
 }
 
 // FuncStmt is a function declaration nested in a block. It is hoisted to
@@ -1507,16 +1534,23 @@ func (p *Param) Position() Pos { return p.Pos }
 // helper (Synthetic). An arrow has either Body or ExprBody, and Result is nil
 // when its return type is inferred.
 type FuncDecl struct {
-	Pos       Pos
-	Name      string
-	Params    []Param
-	Result    *TypeNode
-	Body      *Block
-	ExprBody  Expr
-	NamePos   Pos
-	Arrow     bool
-	Async     bool
-	Synthetic bool
+	Pos      Pos
+	Name     string
+	Params   []Param
+	Result   *TypeNode
+	Body     *Block
+	ExprBody Expr
+	NamePos  Pos
+	Arrow    bool
+	Async    bool
+	// Gen marks `function*` and `*method`: the body may `yield`.
+	Gen bool
+	// GenBody marks the zero-parameter closure a generator function wraps
+	// its body in (the checker builds it); GenAsync that it may await. GenT
+	// and GenN are the yielded type and the type next(v) sends in.
+	GenBody, GenAsync bool
+	GenT, GenN        Type
+	Synthetic         bool
 	// Native is the key of a host function declared with `native "key"
 	// function f(...)`, which has no body (standard library only).
 	Native string
@@ -1649,6 +1683,7 @@ type ClassMember struct {
 	NamePos  Pos
 	Static   bool
 	Async    bool
+	Gen      bool
 	Abstract bool
 	Override bool
 	Final    bool
