@@ -1,0 +1,102 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "TSX-VM",
+  "scopeName": "source.tsv",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#template" },
+    { "include": "#number" },
+    { "include": "#decorator" },
+    { "include": "#declaration" },
+    { "include": "#keyword" },
+    { "include": "#type" },
+    { "include": "#constant" },
+    { "include": "#call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        { "name": "comment.line.double-slash.tsv", "match": "//.*$" },
+        { "name": "comment.block.tsv", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "string": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.tsv",
+          "begin": "\"", "end": "\"|$",
+          "patterns": [{ "name": "constant.character.escape.tsv", "match": "\\\\." }]
+        },
+        {
+          "name": "string.quoted.single.tsv",
+          "begin": "'", "end": "'|$",
+          "patterns": [{ "name": "constant.character.escape.tsv", "match": "\\\\." }]
+        }
+      ]
+    },
+    "template": {
+      "name": "string.template.tsv",
+      "begin": "`", "end": "`",
+      "patterns": [
+        { "name": "constant.character.escape.tsv", "match": "\\\\." },
+        { "name": "meta.template.expression.tsv", "begin": "\\$\\{", "end": "\\}", "patterns": [{ "include": "$self" }] }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.bigint.tsv", "match": "\\b\\d[\\d_]*n\\b" },
+        { "name": "constant.numeric.hex.tsv", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+        { "name": "constant.numeric.tsv", "match": "\\b\\d[\\d_]*(\\.\\d[\\d_]*)?([eE][+-]?\\d+)?\\b" }
+      ]
+    },
+    "decorator": {
+      "name": "entity.name.function.decorator.tsv",
+      "match": "@[A-Za-z_$][\\w$]*"
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(function)\\s*\\*?\\s*([A-Za-z_$][\\w$]*)",
+          "captures": { "1": { "name": "storage.type.function.tsv" }, "2": { "name": "entity.name.function.tsv" } }
+        },
+        {
+          "match": "\\b(class|interface|enum|trait|type)\\s+([A-Za-z_$][\\w$]*)",
+          "captures": { "1": { "name": "storage.type.class.tsv" }, "2": { "name": "entity.name.type.tsv" } }
+        },
+        { "match": "\\b(let|const)\\b", "name": "storage.type.tsv" }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "name": "keyword.control.tsv", "match": "\\b(if|else|while|for|do|break|continue|return|switch|case|default|try|catch|finally|throw|await|yield|match|when|defer|select)\\b" },
+        { "name": "keyword.control.import.tsv", "match": "\\b(import|export|from|as)\\b" },
+        { "name": "keyword.operator.expression.tsv", "match": "\\b(new|typeof|instanceof|of|in|is)\\b" },
+        { "name": "storage.modifier.tsv", "match": "\\b(async|static|readonly|abstract|final|override|public|private|protected|internal|extends|implements|declare|native|extension|impl)\\b" },
+        { "name": "variable.language.this.tsv", "match": "\\b(this|super)\\b" }
+      ]
+    },
+    "type": {
+      "patterns": [
+        { "name": "support.type.primitive.tsv", "match": "\\b(number|string|boolean|bigint|void|i32|i64|never)\\b" },
+        { "name": "entity.name.type.tsv", "match": "\\b[A-Z][A-Za-z0-9_$]*\\b" }
+      ]
+    },
+    "constant": {
+      "name": "constant.language.tsv",
+      "match": "\\b(true|false|null)\\b"
+    },
+    "call": {
+      "name": "entity.name.function.call.tsv",
+      "match": "\\b[A-Za-z_$][\\w$]*(?=\\s*(<[^>()]*>)?\\s*\\()"
+    },
+    "operator": {
+      "patterns": [
+        { "name": "keyword.operator.pipe.tsv", "match": "\\|>" },
+        { "name": "keyword.operator.arrow.tsv", "match": "=>" },
+        { "name": "keyword.operator.tsv", "match": "===|!==|<=|>=|&&|\\|\\||\\?\\?|\\?\\.|\\*\\*|[+\\-*/%<>=!&|^~?]" }
+      ]
+    }
+  }
+}

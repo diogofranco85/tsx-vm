@@ -302,6 +302,10 @@ func (p *Program) validateFunction(f *Function) error {
 		return fmt.Errorf("%d local names but only %d local slots", len(f.LocalNames), f.LocalCount)
 	}
 
+	if err := validateLocals(f); err != nil {
+		return err
+	}
+
 	// Pass 1: decode every instruction, recording boundaries so jump targets
 	// can be checked.
 	boundary := make([]bool, len(f.Code)+1)
@@ -341,6 +345,23 @@ func (p *Program) validateFunction(f *Function) error {
 		}
 		if i > 0 && l.Offset < f.Lines[i-1].Offset {
 			return fmt.Errorf("line table is not sorted at entry %d", i)
+		}
+	}
+	return nil
+}
+
+// validateLocals checks the debug locals table: slots in range, ranges inside
+// the code, rows ordered by where they start.
+func validateLocals(f *Function) error {
+	for i, lv := range f.Locals {
+		if lv.Slot >= f.LocalCount {
+			return fmt.Errorf("local %q has slot %d but there are %d local slots", lv.Name, lv.Slot, f.LocalCount)
+		}
+		if lv.Start > lv.End || int(lv.End) > len(f.Code) {
+			return fmt.Errorf("local %q has range [%d,%d), outside the %d bytes of code", lv.Name, lv.Start, lv.End, len(f.Code))
+		}
+		if i > 0 && lv.Start < f.Locals[i-1].Start {
+			return fmt.Errorf("locals table is not sorted at entry %d", i)
 		}
 	}
 	return nil
@@ -478,6 +499,8 @@ func (p *Program) validateOperands(f *Function, ins instruction, boundary []bool
 	case OpCallNative:
 		if idx := int(ins.u32(0)); idx >= len(p.Natives) {
 			return fmt.Errorf("native index %d out of range at offset %d", idx, ins.PC)
+		} else if argc, want := int(ins.u8(4)), int(p.Natives[idx].ArgCount); argc != want {
+			return fmt.Errorf("CALL_NATIVE at offset %d passes %d argument(s) to %q, which takes %d", ins.PC, argc, p.Natives[idx].Name, want)
 		}
 
 	case OpMakeClosure:

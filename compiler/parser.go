@@ -928,7 +928,7 @@ func (p *parser) block() (*Block, error) {
 	if err := p.stmtsInto(b, open); err != nil {
 		return nil, err
 	}
-	p.advance() // '}'
+	b.End = posOf(p.advance()) // '}'
 	return b, nil
 }
 

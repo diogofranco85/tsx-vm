@@ -150,6 +150,10 @@ func (p *Program) Disassemble() string {
 		sb.WriteString("\n")
 		p.disassembleCode(&sb, f)
 
+		for _, lv := range f.Locals {
+			fmt.Fprintf(&sb, "  local %s: %s  slot=%d  [%04d,%04d)\n", lv.Name, lv.Type, lv.Slot, lv.Start, lv.End)
+		}
+
 		for _, h := range f.Handlers {
 			caught := "any"
 			if h.TypeIndex != 0 && int(h.TypeIndex) < len(p.Types) {
@@ -165,16 +169,25 @@ func (p *Program) Disassemble() string {
 	return sb.String()
 }
 
+// posText is "line" or, in a debug image, "line:col".
+func posText(f *Function, pc int) string {
+	_, line, col := f.PosColAt(pc)
+	if col == 0 {
+		return strconv.Itoa(line)
+	}
+	return fmt.Sprintf("%d:%d", line, col)
+}
+
 func (p *Program) disassembleCode(sb *strings.Builder, f *Function) {
 	for pc := 0; pc < len(f.Code); {
 		ins, err := decode(f.Code, pc)
 		if err != nil {
-			fmt.Fprintf(sb, "  %04d  line %-4d <%v>\n", pc, f.LineAt(pc), err)
+			fmt.Fprintf(sb, "  %04d  line %-4s <%v>\n", pc, posText(f, pc), err)
 			return
 		}
 
 		operand, comment := p.operandText(f, ins)
-		line := fmt.Sprintf("  %04d  line %-4d %-16s %-10s", pc, f.LineAt(pc), ins.Op.Name(), operand)
+		line := fmt.Sprintf("  %04d  line %-4s %-16s %-10s", pc, posText(f, pc), ins.Op.Name(), operand)
 		line = strings.TrimRight(line, " ")
 		if comment != "" {
 			pad := 46 - len(line)

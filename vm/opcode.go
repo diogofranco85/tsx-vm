@@ -11,7 +11,7 @@ import "fmt"
 // Opcode is the byte identifying an instruction.
 type Opcode byte
 
-// Bytecode v8 opcodes. See spec/bytecode.md for stack effects and traps.
+// Bytecode v9 opcodes. See spec/bytecode.md for stack effects and traps.
 const (
 	// Stack and constants, 0x00-0x0F.
 	OpHalt      Opcode = 0x00
@@ -186,6 +186,10 @@ const (
 	OpYield          Opcode = 0xe5
 	OpGenResume      Opcode = 0xe6
 	OpGenYield       Opcode = 0xe7
+
+	// Debugging, 0xF0. Never in an image: the debugger patches it over the
+	// first byte of an instruction in its own copy of the code.
+	OpBreak Opcode = 0xf0
 )
 
 // Stage marks when an opcode becomes reachable from source code. The whole
@@ -202,6 +206,7 @@ const (
 	StageExceptions Stage = 10 // try/catch/finally
 	StageAsync      Stage = 12 // fibers, promises, await
 	StageFlow       Stage = 21 // generators
+	StageDebug      Stage = 24 // the debugger's BREAK
 )
 
 // opInfo describes an opcode: its mnemonic, how many immediate bytes follow,
@@ -373,6 +378,10 @@ var opTable = map[Opcode]opInfo{
 	OpYield:          {"YIELD", 0, StageAsync},
 	OpGenResume:      {"GEN_RESUME", 1, StageFlow},
 	OpGenYield:       {"GEN_YIELD", 0, StageFlow},
+
+	// BREAK is not Implemented: the loader refuses it, so it can only come
+	// from the debugger's own patching (vm/debug.go).
+	OpBreak: {"BREAK", 0, StageDebug},
 }
 
 // Name returns the opcode mnemonic, or a hex form when unknown.
@@ -415,9 +424,11 @@ func Opcodes() []Opcode {
 // File format constants.
 const (
 	Magic   uint32 = 0x56535400
-	Version uint16 = 8
+	Version uint16 = 9
 
-	// FlagDebugInfo marks an image that carries line tables and local names.
+	// FlagDebugInfo marks an image that carries columns in the line tables
+	// and the locals table; without it (a release image) the line table holds
+	// only offset, line and file, which is what stack traces need.
 	FlagDebugInfo uint16 = 1 << 0
 
 	// MaxFrames bounds one fiber's call stack. Frames live on the VM heap, so

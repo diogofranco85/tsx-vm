@@ -868,3 +868,24 @@ Added by the owner after stage 16. It runs after stage 28.
   `docCheck`, `testScope`, `container.snapshot()`): the language has no
   `internal` visibility for module exports. Global state (module variables,
   singletons) leaks between tests of a file, as in Vitest.
+
+## Stage 24: debugging (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Debug loop | **No second dispatch loop.** The fast loop got one `case OpBreak` that hands control to the debugger and re-dispatches the replaced opcode; nothing is tested per instruction, and the benchmark (spec/debug.md) shows no difference beyond noise. Stepping is done by patching `BREAK` over line starts, so it needs no per-instruction hook either. |
+| Evaluation is read-only | An expression containing `=`, a compound assignment, `++` or `--` is refused with `evaluation is read-only`. It runs in a sandbox on copies of the frame's values, so it could not change the program anyway; refusing is more honest than discarding writes. A closure, promise or generator in the frame cannot be copied into the sandbox. |
+| Debug image by default | `build`, `run`, `test` and `debug` produce debug images; `tsv build --release` strips them. A `.tsvc` carries the debug flag in its header, and `tsv run x.tsvc` works on either. Reason: the size is small and a trace never differs. |
+| Version 9 | Columns in line entries, the locals table and upvalue names/types exist only under the header flag (so a release image is smaller, not just emptier). v8 images are refused as before. |
+| Block ranges | A variable's range ends at the end of the statement that closes its block, not at the exact closing brace (`ponytail` in `closeScopes`). |
+| Pause | `pause` lands at a `YIELD` or a step site; a synchronous loop with nothing armed cannot be paused without charging the fast loop. |
+| Library code | `@std/` and prelude lines are not step sites; stepping into `xs.map(...)` stops in the user's callback, not in the library. |
+| `--attach` | Not implemented: the program runs in the `tsv debug` process; attaching to a running `tsv run` needs a debug port in the fast path. |
+| Extension | `editors/vscode/` with a declarative `debuggers` entry whose `program` is a 20-line plain-JS `adapter.js` that spawns `tsv debug` (the `runtime` is node). The binary is found by `TSV_PATH` or `PATH`. `.vscode/settings.json` keeps only `typescript.validate.enable: false` and a comment pointing to the extension; the snippets moved with their scope changed to `tsv`. |
+| Review: bounded evaluation | Every sandbox run counts BREAKs patched over function entries and loop heads: 5M hits and 1 s by default (`EvalLimits`, `launch.evalTimeoutMs`/`evalSteps`), 64 MiB. Breakpoint conditions use the same limit. A condition that errors or times out **stops** (like VS Code) and the error is shown as DAP `output` (REPL: printed). |
+| Review: evaluate in the frame's module | The expression is compiled with the frame's own file as entry, so names and types are that module's. Classes are matched by kind, name, declaration file and line and layout. For that, type entries of a debug image carry `file` and `line` (still version 9). Unrepresentable values give "type not available in this frame". |
+| Review: pause on exceptions UI | `initialize` advertises `all` (off) and `uncaught` (on, the default of VS Code's debuggers). `all` skips throws the library catches itself; `uncaught` still does not stop on an unhandled rejection (documented). |
+| Review: DAP robustness | Bodies over 16 MiB or a bad header end the server cleanly; malformed JSON gets an error response and the session survives. An invalid `hitCondition` marks the breakpoint unverified with a message. |
+| Review: pause and loops | Pause also lands when an awaiting fiber resumes. `threads` while running still reports thread 1 only (documented). After the exit, `threads`/`stackTrace` say the program has exited. |
+| Review: loader checks CALL_NATIVE | The verifier rejects a `CALL_NATIVE` whose argc differs from the native table entry, so an edited image cannot panic `callNative`. |
+| Review: generator return line | A generator's final `PUSH_NULL; RET_VAL` carries the closing brace line, so a breakpoint on the last `yield` fires once. |

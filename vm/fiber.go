@@ -117,6 +117,12 @@ func (m *Machine) drive(err error) error {
 			m.leave()
 			return nil
 		}
+		if m.dbg != nil && err != errSuspend {
+			if derr := m.dbg.onError(m, err); derr != nil {
+				m.leave()
+				return derr
+			}
+		}
 		resumed, ferr := m.unwind(err)
 		switch {
 		case resumed:
@@ -159,6 +165,13 @@ func (m *Machine) resume(f *Fiber, p *Promise) error {
 		return m.drive(&thrown{value: p.value})
 	default:
 		m.push(p.value)
+	}
+	if m.dbg != nil {
+		// A loop whose body awaits has no YIELD: the resume is where a pause lands.
+		if err := m.dbg.atYield(m); err != nil {
+			m.leave()
+			return err
+		}
 	}
 	return m.drive(nil)
 }
@@ -245,6 +258,11 @@ func (m *Machine) yield() error {
 		m.steps = 0
 		if m.interrupt != nil && m.interrupt.Load() {
 			return ErrInterrupted
+		}
+		if m.dbg != nil {
+			if err := m.dbg.atYield(m); err != nil {
+				return err
+			}
 		}
 		m.clock.Tick()
 	}

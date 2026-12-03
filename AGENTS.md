@@ -36,6 +36,8 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
 ./bin/tsv run --allow-net=127.0.0.1,api.example.com:443 <arquivo.tsv>  # rede (net, fetch, serve): host ou host:porta; sem valor libera tudo
 ./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
+./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
+./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ```
@@ -108,7 +110,7 @@ esgota a memória e derruba a sessão.
 21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels). *(concluída: `compiler/check_gen.go`, `stdlib/modules/iter.tsv`, `stdlib/modules/flow.tsv`, `vm/generator.go`, `examples/concurrency.tsv`, bytecode v8)*
 22. Test runner embutido (`tsv test`). *(concluída: `cli/test.go`, `stdlib/modules/test.tsv`, `test_http.tsv`, `test_di.tsv`, `vm/testnatives.go`, `spec/testing.md`, sem mudança de bytecode)*
 23. Formatter embutido (`tsv fmt`). *(feito)*
-24. Debug (tabelas de debug, DAP, REPL de debug).
+24. Debug (tabelas de debug, DAP, REPL de debug). *(concluída: `vm/debug.go`, `vm/debug_inspect.go`, `debugger/`, `compiler/eval.go`, `editors/vscode/`, `spec/debug.md`, bytecode v9)*
 25. Hot reload no modo dev (`tsv dev`).
 26. Tooling (LSP, REPL) e permissões estilo Deno.
 27. Marco: API de exemplo real.

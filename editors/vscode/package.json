@@ -1,0 +1,120 @@
+{
+  "name": "tsx-vm",
+  "displayName": "TSX-VM",
+  "description": "Highlighting, snippets and a debugger for .tsv programs",
+  "version": "0.1.0",
+  "publisher": "tsx-vm",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
+  "activationEvents": [],
+  "contributes": {
+    "languages": [
+      {
+        "id": "tsv",
+        "aliases": [
+          "TSX-VM",
+          "tsv"
+        ],
+        "extensions": [
+          ".tsv"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tsv",
+        "scopeName": "source.tsv",
+        "path": "./syntaxes/tsv.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "tsv",
+        "path": "./snippets/tsv.code-snippets"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "tsv"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "tsv",
+        "label": "TSX-VM",
+        "languages": [
+          "tsv"
+        ],
+        "program": "./adapter.js",
+        "runtime": "node",
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .tsv file to debug.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments of the program (process.argv)."
+              },
+              "allow": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Permission flags, as on `tsv run`: --allow-read, --allow-net=host:port, --allow-all ...",
+                "default": []
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first line.",
+                "default": false
+              },
+              "virtualClock": {
+                "type": "boolean",
+                "description": "Timers fire in due order without real waiting.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "tsv",
+            "request": "launch",
+            "name": "Debug this file",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "TSX-VM: Launch",
+            "description": "Debug a .tsv file",
+            "body": {
+              "type": "tsv",
+              "request": "launch",
+              "name": "Debug ${1:file}",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

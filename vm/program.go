@@ -23,6 +23,21 @@ type Line struct {
 	Offset uint32
 	Line   uint32
 	File   uint32
+	// Col is the 1-based column of the statement or expression the entry
+	// starts, 0 when unknown. It exists only in an image built with debug
+	// info (version 9).
+	Col uint32
+}
+
+// LocalVar is one row of a function's locals table (debug info, version 9): a
+// source variable, its static type as written in the language, the frame slot
+// that holds it and the half-open range of code offsets where it is live.
+type LocalVar struct {
+	Name  string
+	Type  string
+	Slot  uint16
+	Start uint32
+	End   uint32
 }
 
 // Upvalue describes how a closure captures one variable.
@@ -35,6 +50,10 @@ type Upvalue struct {
 	// rather than a value copied into the closure. The interpreter does not
 	// need it; the disassembler and the stage-11 collector do.
 	Cell bool
+	// Name and Type say which variable of the enclosing function the
+	// upvalue is and its static type. Debug info (version 9): empty in a
+	// release image.
+	Name, Type string
 }
 
 // Handler is one exception handler: the protected range, where to resume, and
@@ -88,6 +107,10 @@ type TypeInfo struct {
 	Fields     []Field
 	Methods    []Method
 	VTableSize uint16
+	// File and Line say where a class is declared (debug info, version 9):
+	// two classes of one name in different files differ in nothing else the
+	// bytecode records, and the debugger's evaluation must tell them apart.
+	File, Line uint32
 }
 
 // Function is one entry of the function table.
@@ -109,6 +132,8 @@ type Function struct {
 	// LocalNames names each local slot in slot order, parameters first. It is
 	// debug info: it may be empty, or shorter than LocalCount.
 	LocalNames []string
+	// Locals is the debug locals table: empty in a release image.
+	Locals []LocalVar
 }
 
 // LineAt returns the source line for a program counter, using the last entry
@@ -120,13 +145,19 @@ func (f *Function) LineAt(pc int) int {
 
 // PosAt is LineAt with the file index of the same line entry.
 func (f *Function) PosAt(pc int) (file uint32, line int) {
+	file, line, _ = f.PosColAt(pc)
+	return file, line
+}
+
+// PosColAt is PosAt with the column of the same entry (0 without debug info).
+func (f *Function) PosColAt(pc int) (file uint32, line, col int) {
 	for _, e := range f.Lines {
 		if int(e.Offset) > pc {
 			break
 		}
-		file, line = e.File, int(e.Line)
+		file, line, col = e.File, int(e.Line), int(e.Col)
 	}
-	return file, line
+	return file, line, col
 }
 
 // NativeRef is a native function this module calls. The VM resolves Name to a
@@ -319,6 +350,7 @@ func (p *Program) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("program is too large to serialize")
 	}
 
+	debug := p.Flags&FlagDebugInfo != 0
 	w := &writer{}
 	w.u32(Magic)
 	w.u16(Version)
@@ -373,6 +405,10 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.u32(m.FuncIndex)
 		}
 		w.u16(t.VTableSize)
+		if debug {
+			w.u32(t.File)
+			w.u32(t.Line)
+		}
 	}
 
 	w.u32(uint32(len(p.Functions)))
@@ -387,6 +423,10 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.bool(u.FromLocal)
 			w.u16(u.Index)
 			w.bool(u.Cell)
+			if debug {
+				w.str(u.Name)
+				w.str(u.Type)
+			}
 		}
 		w.bytes(f.Code)
 		w.u32(uint32(len(f.Handlers)))
@@ -402,10 +442,23 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.u32(l.Offset)
 			w.u32(l.Line)
 			w.u32(l.File)
+			if debug {
+				w.u32(l.Col)
+			}
 		}
 		w.u32(uint32(len(f.LocalNames)))
 		for _, name := range f.LocalNames {
 			w.str(name)
+		}
+		if debug {
+			w.u32(uint32(len(f.Locals)))
+			for _, lv := range f.Locals {
+				w.str(lv.Name)
+				w.str(lv.Type)
+				w.u16(lv.Slot)
+				w.u32(lv.Start)
+				w.u32(lv.End)
+			}
 		}
 	}
 
@@ -624,10 +677,10 @@ func Unmarshal(data []byte) (*Program, error) {
 	if p.Constants, err = readConstants(r); err != nil {
 		return nil, err
 	}
-	if p.Types, err = readTypes(r); err != nil {
+	if p.Types, err = readTypes(r, p.Flags&FlagDebugInfo != 0); err != nil {
 		return nil, err
 	}
-	if p.Functions, err = readFunctions(r); err != nil {
+	if p.Functions, err = readFunctions(r, p.Flags&FlagDebugInfo != 0); err != nil {
 		return nil, err
 	}
 	if p.Natives, err = readNatives(r); err != nil {
@@ -697,14 +750,14 @@ func readConstants(r *reader) ([]Constant, error) {
 	return out, nil
 }
 
-func readTypes(r *reader) ([]TypeInfo, error) {
+func readTypes(r *reader, debug bool) ([]TypeInfo, error) {
 	n, err := r.count(12)
 	if err != nil {
 		return nil, fmt.Errorf("reading type count: %w", err)
 	}
 	out := make([]TypeInfo, 0, n)
 	for i := 0; i < n; i++ {
-		t, err := readType(r)
+		t, err := readType(r, debug)
 		if err != nil {
 			return nil, fmt.Errorf("reading type %d: %w", i, err)
 		}
@@ -713,7 +766,7 @@ func readTypes(r *reader) ([]TypeInfo, error) {
 	return out, nil
 }
 
-func readType(r *reader) (TypeInfo, error) {
+func readType(r *reader, debug bool) (TypeInfo, error) {
 	var t TypeInfo
 	kind, err := r.u8()
 	if err != nil {
@@ -777,18 +830,24 @@ func readType(r *reader) (TypeInfo, error) {
 		t.Methods = append(t.Methods, m)
 	}
 
-	t.VTableSize, err = r.u16()
+	if t.VTableSize, err = r.u16(); err != nil || !debug {
+		return t, err
+	}
+	if t.File, err = r.u32(); err != nil {
+		return t, err
+	}
+	t.Line, err = r.u32()
 	return t, err
 }
 
-func readFunctions(r *reader) ([]*Function, error) {
+func readFunctions(r *reader, debug bool) ([]*Function, error) {
 	n, err := r.count(20)
 	if err != nil {
 		return nil, fmt.Errorf("reading function count: %w", err)
 	}
 	out := make([]*Function, 0, n)
 	for i := 0; i < n; i++ {
-		f, err := readFunction(r)
+		f, err := readFunction(r, debug)
 		if err != nil {
 			return nil, fmt.Errorf("reading function %d: %w", i, err)
 		}
@@ -797,7 +856,7 @@ func readFunctions(r *reader) ([]*Function, error) {
 	return out, nil
 }
 
-func readFunction(r *reader) (*Function, error) {
+func readFunction(r *reader, debug bool) (*Function, error) {
 	f := &Function{}
 	var err error
 	if f.Name, err = r.str(); err != nil {
@@ -836,6 +895,14 @@ func readFunction(r *reader) (*Function, error) {
 		if u.Cell, err = r.bool(); err != nil {
 			return nil, err
 		}
+		if debug {
+			if u.Name, err = r.str(); err != nil {
+				return nil, err
+			}
+			if u.Type, err = r.str(); err != nil {
+				return nil, err
+			}
+		}
 		f.Upvalues = append(f.Upvalues, u)
 	}
 
@@ -871,7 +938,11 @@ func readFunction(r *reader) (*Function, error) {
 		f.Handlers = append(f.Handlers, h)
 	}
 
-	nLines, err := r.count(12)
+	lineSize := 12
+	if debug {
+		lineSize = 16
+	}
+	nLines, err := r.count(lineSize)
 	if err != nil {
 		return nil, err
 	}
@@ -888,7 +959,13 @@ func readFunction(r *reader) (*Function, error) {
 		if err != nil {
 			return nil, err
 		}
-		f.Lines = append(f.Lines, Line{Offset: off, Line: line, File: file})
+		l := Line{Offset: off, Line: line, File: file}
+		if debug {
+			if l.Col, err = r.u32(); err != nil {
+				return nil, err
+			}
+		}
+		f.Lines = append(f.Lines, l)
 	}
 
 	nNames, err := r.count(4)
@@ -901,6 +978,32 @@ func readFunction(r *reader) (*Function, error) {
 			return nil, err
 		}
 		f.LocalNames = append(f.LocalNames, name)
+	}
+	if !debug {
+		return f, nil
+	}
+	nLocals, err := r.count(18)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nLocals; k++ {
+		var lv LocalVar
+		if lv.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if lv.Type, err = r.str(); err != nil {
+			return nil, err
+		}
+		if lv.Slot, err = r.u16(); err != nil {
+			return nil, err
+		}
+		if lv.Start, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if lv.End, err = r.u32(); err != nil {
+			return nil, err
+		}
+		f.Locals = append(f.Locals, lv)
 	}
 	return f, nil
 }
@@ -1113,4 +1216,36 @@ func readTypeRef(r *reader, depth int) (TypeRefInfo, error) {
 		t.Args = append(t.Args, a)
 	}
 	return t, nil
+}
+
+// Release returns a copy of p without the debug sections: no columns, no
+// locals table and header flag bit 0 clear. What traces need (offset, line and
+// file of each entry, and the local names a trap message uses) stays, so the
+// copy runs and fails exactly as p does. p itself is not changed.
+func (p *Program) Release() *Program {
+	out := *p
+	out.Flags &^= FlagDebugInfo
+	out.Functions = make([]*Function, len(p.Functions))
+	for i, f := range p.Functions {
+		g := *f
+		g.Locals = nil
+		g.Upvalues = make([]Upvalue, len(f.Upvalues))
+		for k, u := range f.Upvalues {
+			u.Name, u.Type = "", ""
+			g.Upvalues[k] = u
+		}
+		g.Lines = make([]Line, len(f.Lines))
+		for k, l := range f.Lines {
+			l.Col = 0
+			g.Lines[k] = l
+		}
+		out.Functions[i] = &g
+	}
+	out.Types = make([]TypeInfo, len(p.Types))
+	for i, t := range p.Types {
+		t.File, t.Line = 0, 0
+		out.Types[i] = t
+	}
+	out.metaIdx = nil
+	return &out
 }

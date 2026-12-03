@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"sort"
 
 	"github.com/diogofranco85/tsx-vm/vm"
 )
@@ -91,6 +92,13 @@ type gen struct {
 	voidFn    bool
 	finallies []*finallyCtx
 	handlers  []vm.Handler
+
+	// Debug info (the locals table). scopes are the scopes entered and not
+	// yet left, started where each variable becomes live, vars the finished
+	// rows of the function being generated.
+	scopes  [][]*symbol
+	started map[*symbol]int
+	vars    []vm.LocalVar
 }
 
 // loopCtx collects the jumps that break and continue must patch once the loop
@@ -170,7 +178,7 @@ func (g *gen) mark(p Pos) {
 	if g.synthetic || p.Line == 0 || (p.Line == g.lastLine && file == g.lastFile) {
 		return
 	}
-	g.lines = append(g.lines, vm.Line{Offset: uint32(len(g.code)), Line: uint32(p.Line), File: file})
+	g.lines = append(g.lines, vm.Line{Offset: uint32(len(g.code)), Line: uint32(p.Line), File: file, Col: uint32(p.Col)})
 	g.lastLine, g.lastFile = p.Line, file
 }
 
@@ -255,6 +263,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	g.voidFn = bodyResult(fn, g.info.Sigs[g.info.FuncOf[fn]].Result) == TypeVoid
 	g.finallies = nil
 	g.handlers = nil
+	g.scopes, g.started, g.vars = nil, map[*symbol]int{}, nil
 
 	g.mark(fn.Pos)
 	if err := g.enterScope(fn); err != nil {
@@ -270,7 +279,11 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		}
 		// A void function may fall off the end; the checker proved a
 		// non-void one cannot, so the trailing RET is only reachable for void.
-		g.mark(Pos{Line: lastLine(fn), File: fn.Pos.File})
+		end := Pos{Line: lastLine(fn), File: fn.Pos.File}
+		if fn.GenBody && fn.Body.End.Line > 0 {
+			end = Pos{Line: fn.Body.End.Line, Col: fn.Body.End.Col, File: fn.Pos.File} // the closing brace, not the last yield's line
+		}
+		g.mark(end)
 		if fn.GenBody && !g.voidFn {
 			// Falling off the end of a generator whose R is null returns null.
 			g.emit(vm.OpPushNull)
@@ -280,6 +293,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		}
 	}
 
+	g.closeScopes(0)
 	locals := g.locals
 	if locals > math.MaxUint16 {
 		return nil, g.errAt(fn.NamePos, "function %q needs too many locals (%d)", fn.Name, locals)
@@ -287,7 +301,8 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 
 	var ups []vm.Upvalue
 	for _, c := range g.info.Captures[fn] {
-		ups = append(ups, vm.Upvalue{FromLocal: c.FromLocal, Index: uint16(c.Index), Cell: c.Cell()})
+		ups = append(ups, vm.Upvalue{FromLocal: c.FromLocal, Index: uint16(c.Index), Cell: c.Cell(),
+			Name: c.sym.Name, Type: c.sym.Type.String()})
 	}
 	return &vm.Function{
 		Name:       fn.Name,
@@ -301,6 +316,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		Handlers:   g.handlers,
 		Lines:      g.lines,
 		LocalNames: g.info.LocalNames[fn],
+		Locals:     g.localsTable(),
 	}, nil
 }
 
@@ -328,6 +344,10 @@ func (g *gen) exprBody(fn *FuncDecl) error {
 // can call each other and anything declared after them.
 func (g *gen) enterScope(n Node) error {
 	syms := g.info.ScopeSyms[n]
+	g.scopes = append(g.scopes, syms)
+	for _, sym := range syms {
+		g.started[sym] = len(g.code)
+	}
 	for _, sym := range syms {
 		if !sym.isCell() {
 			continue
@@ -350,6 +370,40 @@ func (g *gen) enterScope(n Node) error {
 		g.store(Ref{Slot: sym.Slot, sym: sym})
 	}
 	return nil
+}
+
+// closeScopes leaves every scope entered after the first depth, turning its
+// variables into locals-table rows that end here. A scope entered inside an
+// expression (a block expression, a match arm) is left with the statement
+// around it, so its range may run a little past the arm.
+//
+// ponytail: ranges end at statement granularity; tighten when the debugger
+// shows a variable of a finished arm.
+func (g *gen) closeScopes(depth int) {
+	for len(g.scopes) > depth {
+		syms := g.scopes[len(g.scopes)-1]
+		g.scopes = g.scopes[:len(g.scopes)-1]
+		for _, sym := range syms {
+			start, ok := g.started[sym]
+			if !ok || sym.Global || start >= len(g.code) {
+				continue
+			}
+			g.vars = append(g.vars, vm.LocalVar{Name: sym.Name, Type: sym.Type.String(),
+				Slot: uint16(sym.Slot), Start: uint32(start), End: uint32(len(g.code))})
+			delete(g.started, sym)
+		}
+	}
+}
+
+// localsTable is the finished locals table, ordered by where a variable starts.
+func (g *gen) localsTable() []vm.LocalVar {
+	sort.SliceStable(g.vars, func(i, j int) bool {
+		if g.vars[i].Start != g.vars[j].Start {
+			return g.vars[i].Start < g.vars[j].Start
+		}
+		return g.vars[i].Slot < g.vars[j].Slot
+	})
+	return g.vars
 }
 
 // renewCells gives each cell variable of a loop scope a fresh cell holding
@@ -389,13 +443,18 @@ func (g *gen) block(b *Block) error {
 }
 
 func (g *gen) stmt(s Stmt) error {
+	defer g.closeScopes(len(g.scopes))
 	switch x := s.(type) {
 	case *VarDecl:
 		g.mark(x.Pos)
 		if err := g.expr(x.Value); err != nil {
 			return err
 		}
-		g.store(g.info.Refs[x])
+		r := g.info.Refs[x]
+		g.store(r)
+		if r.sym != nil && !r.Global {
+			g.started[r.sym] = len(g.code) // live once it holds its value
+		}
 		return nil
 
 	case *Block:

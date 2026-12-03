@@ -4,6 +4,7 @@ package main_test
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -378,7 +379,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v8  entry=<module>  globals=0",
+		"TSX-VM bytecode v9  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",
@@ -1007,5 +1008,63 @@ func TestRunConcurrencyExample(t *testing.T) {
 	}
 	if dis := runOK(t, "disasm", out); !strings.Contains(dis, "GEN_YIELD") || !strings.Contains(dis, "GEN_RESUME") || !strings.Contains(dis, "finally") {
 		t.Errorf("disasm lacks the generator opcodes or the finally handlers")
+	}
+}
+
+func TestBuildReleaseDropsDebugInfo(t *testing.T) {
+	dir := t.TempDir()
+	dbg, rel := filepath.Join(dir, "d.tsvc"), filepath.Join(dir, "r.tsvc")
+	runOK(t, "build", "--debug", "examples/fib.tsv", "-o", dbg)
+	runOK(t, "build", "--release", "examples/fib.tsv", "-o", rel)
+	a, _ := os.ReadFile(dbg)
+	b, _ := os.ReadFile(rel)
+	if len(b) >= len(a) {
+		t.Errorf("release image %d bytes, debug %d", len(b), len(a))
+	}
+	if d := runOK(t, "disasm", rel); strings.Contains(d, "  local ") || strings.Contains(d, "line 2:") {
+		t.Errorf("release disassembly shows debug info:\n%s", d)
+	}
+	if !strings.Contains(runOK(t, "disasm", dbg), "  local n: number") {
+		t.Error("debug disassembly lacks the locals table")
+	}
+	if runOK(t, "run", dbg) != runOK(t, "run", rel) {
+		t.Error("release and debug images print different output")
+	}
+}
+
+func TestDebugCommandOverStdio(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "p.tsv")
+	if err := os.WriteFile(src, []byte("const x = 40\nconsole.log(x + 2)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	frame := func(s string) string { return fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(s), s) }
+	in := frame(`{"seq":1,"type":"request","command":"initialize"}`) +
+		frame(`{"seq":2,"type":"request","command":"launch","arguments":{"program":"`+src+`"}}`) +
+		frame(`{"seq":3,"type":"request","command":"configurationDone"}`)
+	cmd := exec.Command(tsvBinary, "debug")
+	stdin, _ := cmd.StdinPipe()
+	stdout, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(stdin, in)
+	// Closing stdin is a disconnect, so keep it open until the program ended.
+	var got strings.Builder
+	buf := make([]byte, 4096)
+	for !strings.Contains(got.String(), `"event":"terminated"`) {
+		n, err := stdout.Read(buf)
+		got.Write(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	stdin.Close()
+	cmd.Wait()
+	out := []byte(got.String())
+	for _, want := range []string{`"event":"initialized"`, `"output":"42\n"`, `"event":"exited"`, `"exitCode":0`, `"event":"terminated"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("DAP output lacks %s:\n%s", want, out)
+		}
 	}
 }

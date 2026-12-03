@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 8. Little-endian. Signed integers are two's complement.
+Version 9. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -39,8 +39,8 @@ understand only by length, so every table is length-prefixed.
 | Field       | Type | Value                                      |
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
-| version     | u16  | `5`                                        |
-| flags       | u16  | bit 0: debug info present; others reserved |
+| version     | u16  | `9`                                        |
+| flags       | u16  | bit 0: debug info present (line columns and the locals table, version 9); others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
 | globals     | vec  | `str` name of each module-level variable   |
 | files       | vec  | `str` name of each source file; index 0 is "no file" (`""`) |
@@ -86,6 +86,7 @@ A `vec` of type descriptors. Index 0 is reserved for "no type".
 | fields      | vec   | field descriptors                               |
 | methods     | vec   | method slots                                    |
 | vtableSize  | u16   | total slots, including inherited                |
+| file, line  | u32, u32 | debug images only: where a class is declared (file table index, line); lets the debugger tell two classes of one name apart |
 
 Field descriptor:
 
@@ -162,6 +163,7 @@ A `vec` of functions:
 | handlers   | vec  | exception handlers                                     |
 | lines      | vec  | line table entries                                     |
 | localNames | vec  | `str` name per local slot, in slot order (debug info)  |
+| locals     | vec  | locals table, **only when header flag bit 0 is set** (version 9) |
 
 Upvalue descriptor:
 
@@ -199,7 +201,8 @@ block; the field stays for other producers. A `finally` block is compiled
 as a `typeIndex = 0` handler that rethrows after running (see
 "Exceptions"), so the interpreter needs no separate concept for it.
 
-Line table entry: `u32 offset`, `u32 line`, `u32 file`. Sorted by increasing
+Line table entry: `u32 offset`, `u32 line`, `u32 file`, and, **only when
+header flag bit 0 is set** (version 9), `u32 col` (1-based, `0` unknown). Sorted by increasing
 offset; the line and the file for a PC are the ones from the last entry with
 `offset <= pc`. `file` indexes the header's `files` vec and must be in range;
 `0` means no file (code of the embedded preludes), and the frame then prints
@@ -208,6 +211,17 @@ offset; the line and the file for a PC are the ones from the last entry with
 `localNames` names the local slots, parameters first, for the disassembler
 and debuggers. It may be empty (no debug info) or shorter than `localCount`;
 the loader rejects it when longer.
+
+Locals table entry (version 9, debug images only): `str name`, `str type`
+(the static type as written in the language, `number`, `Point`, `string | null`),
+`u16 slot`, `u32 start`, `u32 end`. The variable lives in `slot` for the offsets
+`start <= pc < end`; the loader checks `slot < localCount`, `start <= end <=
+len(code)` and that the rows are ordered by `start`. Two variables of
+different blocks may share a slot only if their ranges are disjoint; the
+compiler does not reuse slots today, so each slot has one row. A parameter
+starts at 0. A `--release` image has flag bit 0 clear, no columns and no
+locals table: stack traces only need offset, line and file, and an image
+without the debug sections runs identically.
 
 ### Native table
 
@@ -687,6 +701,12 @@ finally's, which covers the catch block too: innermost first.
 | `GEN_RESUME`    | 0xE6 | `u8` mode  | `gen v` → `done` | continues generator `gen` (mode 0 next with `v`, 1 return `v`, 2 throw `v`); pushes `done`, and `gen`'s value waits for the native `Gen.take` |
 | `GEN_YIELD`     | 0xE7 | —          | `v` → (on resume) `sent` | only in a generator body: lifts the frame off the call stack, keeps its window in the `Gen`, and gives the resumer `done = false` |
 
+### Debugging (0xF0)
+
+| Opcode  | Byte | Immediates | Stack | Notes |
+|---------|------|------------|-------|-------|
+| `BREAK` | 0xF0 | —          | —     | never in an image and refused by the loader; the debugger patches it over the first byte of an instruction in its own copy of the code (spec/debug.md) |
+
 **Generators (stage 21, version 8).** A generator is a heap value (`Gen`) that
 holds one suspended frame and its window of locals and operands. The native
 `Gen.new(body)` makes one from a zero-parameter function flagged `gen`.
@@ -808,6 +828,8 @@ Before any code runs, the loader checks:
   cycle; `interfaces` name interfaces; every method slot is below
   `vtableSize`, a class method names a function that takes a receiver and
   has no upvalues, and a view's methods have no function;
+- every `CALL_NATIVE` passes as many arguments as its native table entry
+  declares;
 - every object opcode names a type of the right kind (`NEW` a class or
   shape; `IS_TYPE`, `CAST` and `INVOKE_VIRTUAL` a class; `GET_FIELD` and
   `SET_FIELD` a class or shape; the view opcodes an interface or shape) and
@@ -826,7 +848,7 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v8  entry=<module>  globals=1
+TSX-VM bytecode v9  entry=<module>  globals=1
 
 files:
   %1   fib.tsv
@@ -972,6 +994,17 @@ container reads it through the natives `Meta.providerNums`,
 prints it under `metadata:` as `provider ...`, `provides ...` and `dep[i] ...`.
 The fiber context natives `Fiber.getContext` and `Fiber.setContext` are
 described in spec/concurrency.md, section 11.
+
+## Changes from version 8
+
+Version 9 (stage 24) adds the debug sections: a `col` in each line table entry
+and a locals table per function, both present only when header flag bit 0 is
+set (`tsv build --debug`, the default for `run`, `test` and `debug`;
+`--release` clears the flag and omits them), and reserves the opcode `BREAK`
+(0xF0). A v8 image is refused: its line entries are 12 bytes. The disassembler
+prints `line:col` and a `locals:` list under each function of a debug image.
+Debug images also carry `file` and `line` in each type entry (the version stays
+9: the stage is unreleased).
 
 ## Changes from version 7
 

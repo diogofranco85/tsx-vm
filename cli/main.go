@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/diogofranco85/tsx-vm/compiler"
+	"github.com/diogofranco85/tsx-vm/debugger"
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
@@ -31,7 +32,12 @@ usage:
       --only                        run only tests marked .only (a file with none runs nothing)
       --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
       --allow-read[=paths] ...      same permission flags as run (denied by default)
-  tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
+  tsv build [--debug|--release] <file.tsv> [-o out]
+                                   compile to bytecode (.tsvc); --release drops columns and the
+                                   locals table, --debug (the default) keeps them
+  tsv debug [flags] <file.tsv>     debug a program: a DAP server on stdio (VS Code), or with
+      --port <n>                    listen on a TCP port instead
+      --repl                        a command line debugger on stdin (see docs/tooling/debug.mdx)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
   tsv get <module>[@<version>]     add or update a remote package in tsv.package.json and tsv.sum
@@ -62,6 +68,8 @@ func run(args []string) error {
 		return cmdBuild(args[1:])
 	case "disasm":
 		return cmdDisasm(args[1:])
+	case "debug":
+		return cmdDebug(args[1:])
 	case "test":
 		return cmdTest(args[1:])
 	case "fmt":
@@ -213,8 +221,13 @@ func manifestEnvFiles(entry string) ([]string, error) {
 
 func cmdBuild(args []string) error {
 	var src, out string
+	release := false
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--release":
+			release = true
+		case "--debug":
+			release = false
 		case "-o":
 			if i+1 >= len(args) {
 				return fmt.Errorf("-o needs a file name")
@@ -223,13 +236,13 @@ func cmdBuild(args []string) error {
 			i++
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build <file.tsv> [-o out.tsvc]")
+				return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build <file.tsv> [-o out.tsvc]")
+		return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
 	}
 	if out == "" {
 		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
@@ -238,6 +251,9 @@ func cmdBuild(args []string) error {
 	p, err := load(src)
 	if err != nil {
 		return err
+	}
+	if release {
+		p = p.Release()
 	}
 	image, err := p.Marshal()
 	if err != nil {
@@ -260,4 +276,52 @@ func cmdDisasm(args []string) error {
 	}
 	fmt.Print(p.Disassemble())
 	return nil
+}
+
+// cmdDebug runs a program under the debugger: a DAP server on stdio or TCP, or
+// the command line debugger with --repl.
+func cmdDebug(args []string) error {
+	const use = "usage: tsv debug [--port N | --repl] [--allow-...] [--virtual-clock] <file.tsv> [args...]"
+	cfg := debugger.Config{}
+	port, repl := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if cfg.Path != "" {
+			cfg.Args = append(cfg.Args, a)
+			continue
+		}
+		if _, _, ok := vm.ParsePermissionFlag(a); ok || a == "--allow-all" {
+			cfg.Perms = append(cfg.Perms, a)
+			continue
+		}
+		switch a {
+		case "--repl":
+			repl = true
+		case "--virtual-clock":
+			cfg.VirtualClock = true
+		case "--port":
+			if i+1 >= len(args) {
+				return errors.New("--port needs a number")
+			}
+			if n, err := strconv.Atoi(args[i+1]); err != nil || n < 0 || n > 65535 {
+				return fmt.Errorf("--port needs a port number, got %q", args[i+1])
+			}
+			port = args[i+1]
+			i++
+		default:
+			cfg.Path = a
+		}
+	}
+	switch {
+	case repl:
+		if cfg.Path == "" {
+			return errors.New(use)
+		}
+		return debugger.RunREPL(cfg, os.Stdin, os.Stdout)
+	case port != "":
+		return debugger.ListenAndServe("127.0.0.1:"+port, cfg.Path, os.Stderr)
+	}
+	srv := debugger.NewServer(os.Stdin, os.Stdout)
+	srv.Program = cfg.Path
+	return srv.Serve()
 }

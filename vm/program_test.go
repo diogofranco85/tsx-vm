@@ -17,7 +17,7 @@ func TestDisassembleShape(t *testing.T) {
 	out := p.Disassemble()
 
 	for _, want := range []string{
-		"TSX-VM bytecode v8  entry=<module>  globals=0",
+		"TSX-VM bytecode v9  entry=<module>  globals=0",
 		"constants:",
 		`#0   number 10`,
 		`#1   string "fib("`,
@@ -183,6 +183,11 @@ func TestValidateRejectsStructurallyBrokenCode(t *testing.T) {
 			&Program{Entry: 0, Functions: []*Function{{Name: "f",
 				Code: asm(OpCallNative, u32b(3), byte(0), OpRet)}}},
 			"native index 3 out of range"},
+
+		{"native argument count differs from the table",
+			&Program{Entry: 0, Natives: []NativeRef{{Name: "Math.abs", ArgCount: 1}}, Functions: []*Function{{Name: "f",
+				Code: asm(OpCallNative, u32b(0), byte(9), OpRet)}}},
+			"passes 9 argument(s) to \"Math.abs\", which takes 1"},
 
 		// A jump into the middle of an instruction would desynchronize the
 		// decoder, which is why the loader walks boundaries first.

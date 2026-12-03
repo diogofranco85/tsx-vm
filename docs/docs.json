@@ -74,6 +74,17 @@
         ]
       },
       {
+        "tab": "Ferramentas",
+        "groups": [
+          {
+            "group": "Ferramentas",
+            "pages": [
+              "tooling/debug"
+            ]
+          }
+        ]
+      },
+      {
         "tab": "Pacotes",
         "groups": [
           {

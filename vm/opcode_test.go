@@ -108,7 +108,7 @@ func TestOperandBytesAreSane(t *testing.T) {
 func TestEveryOpcodeHasAStage(t *testing.T) {
 	valid := map[Stage]bool{
 		StageCore: true, StageStdlib: true, StageObjects: true,
-		StageExceptions: true, StageAsync: true, StageFlow: true,
+		StageExceptions: true, StageAsync: true, StageFlow: true, StageDebug: true,
 	}
 	for _, op := range Opcodes() {
 		if !valid[op.Stage()] {
@@ -181,8 +181,8 @@ func TestNumericSemanticsAreDocumented(t *testing.T) {
 // TestVersionBumpIsDeliberate: v1 used int/float with different division
 // semantics, so the loader must reject a v1 image instead of reinterpreting it.
 func TestVersionBumpIsDeliberate(t *testing.T) {
-	if Version != 8 {
-		t.Fatalf("Version = %d, want 8", Version)
+	if Version != 9 {
+		t.Fatalf("Version = %d, want 9", Version)
 	}
 	// Normalize wrapping before searching, so reflowing a paragraph does not
 	// break the test.

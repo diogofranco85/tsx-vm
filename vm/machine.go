@@ -146,6 +146,9 @@ type Machine struct {
 	// interrupt and onFault are the Options of the same names.
 	interrupt *atomic.Bool
 	onFault   func(error, int) bool
+	// dbg is the debugger driving this machine, nil in a normal run: the
+	// fast loop never looks at it (see debug.go).
+	dbg *Debugger
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
@@ -251,6 +254,13 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	if err != nil {
 		return err
 	}
+	m.configure(o)
+	runErr := m.Run()
+	return m.shutdown(runErr, o)
+}
+
+// configure applies the options a run starts with.
+func (m *Machine) configure(o Options) {
 	m.SetMemoryLimit(o.MemoryLimit)
 	if o.Clock != nil {
 		m.SetClock(o.Clock)
@@ -265,7 +275,11 @@ func RunWith(p *Program, out, errOut io.Writer, o Options) error {
 	if o.Start != nil {
 		o.Start(m)
 	}
-	runErr := m.Run()
+}
+
+// shutdown shuts a run down: signals and sockets stop, the stats are reported
+// and the output is flushed even when the program trapped.
+func (m *Machine) shutdown(runErr error, o Options) error {
 	m.stopSignals()
 	m.stopNet()
 	if o.Stats != nil {
@@ -372,9 +386,23 @@ func (m *Machine) exec() error {
 		f.pc++
 		m.steps++
 
+	dispatch:
 		switch op {
 		case OpHalt:
 			return nil
+
+		// BREAK exists only in the debugger's private copy of the code. The
+		// case costs the normal path nothing: it is one more entry of the
+		// switch's jump table, and no instruction tests a flag. The debugger
+		// decides whether to stop, then hands back the instruction it
+		// replaced, which runs next (spec/debug.md).
+		case OpBreak:
+			orig, err := m.dbg.hit(m, f)
+			if err != nil {
+				return err
+			}
+			op = orig
+			goto dispatch
 
 		case OpPop:
 			m.sp--

@@ -1288,6 +1288,8 @@ type VarDecl struct {
 type Block struct {
 	Pos   Pos
 	Stmts []Stmt
+	// End is the closing brace of a parsed block, zero for a synthesized one.
+	End Pos
 }
 
 // If is `if (Cond) Then [else Else]`. Else is nil when absent.
