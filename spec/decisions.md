@@ -221,6 +221,30 @@ Added by the owner after stage 16. It runs after stage 28.
 - `new Snowflake(machineId = 0, epoch = 1577836800000, clock = Date.now)`: the third parameter injects the clock, for tests. An invalid machine id or epoch throws `RangeError` in the constructor; an epoch in the future throws on `next()`, as does a timestamp beyond 41 bits.
 - Written in TSX-VM over `bigint` multiplication (the language has no `<<` or `&`), with no new native and no bytecode change.
 
+## Stage 31: native primitives for drivers written in TSX-VM
+
+Added by the owner on 2026-12-03, after TDBC (stage 30). Its purpose is to let
+stage 32 write a database driver (Postgres first) **in TSX-VM, over `net`, with
+no cgo**. Everything here is native (Go, in vm/) because doing it in the
+language would be slow or impossible; the protocol logic stays in TSX-VM.
+
+| Topic | Scope |
+|---|---|
+| Binary `Buffer` access | the Node methods `readUInt8/16/32`, `readInt8/16/32`, `readBigInt64`/`readBigUInt64`, `readFloat`/`readDouble`, each in `BE` and `LE`, and the matching `write*`, with Node's offset and range errors. `readUInt32BE` returns `number`, the 64-bit ones `bigint` |
+| `crypto.pbkdf2` | `pbkdf2(password, salt, iterations, keylen, digest): Promise<Buffer>` and `pbkdf2Sync`, as Node, running on a goroutine like Argon2 (SCRAM-SHA-256 needs it) |
+| TLS in `net` | `connect({ host, port, tls: true, servername?, ca?, rejectUnauthorized? })` and `socket.startTls(options)`, which upgrades an open socket in place (Postgres and SMTP negotiate TLS after a plain request). Certificates are verified by default against the system roots. Still gated by `--allow-net` |
+| Framed reads | a native buffered reader on `Socket` (`readExactly(n)` and a length-prefixed message reader), so a driver does not reassemble chunks byte by byte in the language |
+
+## Stage 32: Postgres driver for TDBC in TSX-VM
+
+Implements the TDBC `Driver` interface in TSX-VM over `net` using stage 31:
+the extended query protocol (Parse/Bind/Describe/Execute/Sync), SCRAM-SHA-256
+and md5 authentication, the main type OIDs (int2/4/8, float4/8, numeric as
+string, text/varchar, bool, bytea, timestamp/date as string, json as string,
+uuid), SQLSTATE error codes in `TdbcError.code`, and TLS (`sslmode`). Tests
+run against a real server only when `TSV_TEST_DATABASE_URL` is set; the URL is
+never written to the repository.
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.

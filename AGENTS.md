@@ -121,6 +121,8 @@ esgota a memória e derruba a sessão.
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
 29. IDs Snowflake no pacote `crypto`. *(concluída: classe `Snowflake` em `stdlib/modules/crypto.tsv`, `examples/snowflake/`, sem mudança de bytecode)*
+31. Primitivas nativas para drivers escritos em TSV: leitura e escrita binária no `Buffer` (`readInt32BE`, `writeUInt16BE`, `readBigInt64BE`, `readDoubleBE`...), `pbkdf2` no `crypto`, TLS no `net` (`connect({ tls })`, `socket.startTls()`) e um leitor de mensagens com prefixo de tamanho. Permite a etapa 32 sem cgo.
+32. Driver Postgres para o TDBC escrito em TSV sobre `net` (protocolo estendido, SCRAM-SHA-256, tipos principais, TLS).
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
