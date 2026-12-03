@@ -1,6 +1,7 @@
 package vm_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/diogofranco85/tsx-vm/vm"
@@ -21,6 +22,7 @@ process.env.delete("SECRET")
 console.log(process.env.keys())
 console.log(process.env.toObject().get("HOME"), process.env.toObject().size)
 console.log(process.env)
+console.log(process.platform, [process.env])
 class Env {}
 console.log(new Env())
 `
@@ -31,7 +33,8 @@ console.log(new Env())
 func TestEnvKeysListsTheVisibleEnvironment(t *testing.T) {
 	got, err := runHost(t, envKeysSrc, envHost(vm.Permissions{Env: []string{""}}))
 	want := "[ '1X', 'HOME', 'MINE', 'PORT' ]\n/h 4\n" +
-		"Env { '1X': 'odd', HOME: '/h', MINE: 'm', PORT: '8080' }\nEnv {}\n"
+		"Env { '1X': 'odd', HOME: '/h', MINE: 'm', PORT: '8080' }\n" +
+		"linux [ Env { '1X': 'odd', HOME: '/h', MINE: 'm', PORT: '8080' } ]\nEnv {}\n"
 	if err != nil || got != want {
 		t.Errorf("err %v\n got %q\nwant %q", err, got, want)
 	}
@@ -49,5 +52,13 @@ func TestEnvKeysHonoursAScopedGrant(t *testing.T) {
 	got, err = runHost(t, src, envHost(vm.Permissions{}))
 	if want := "[] Env {}\n"; err != nil || got != want {
 		t.Errorf("no grant: err %v\n got %q\nwant %q", err, got, want)
+	}
+}
+
+// Printing process itself expands its env field, as Node does.
+func TestConsoleLogProcessShowsTheEnvironment(t *testing.T) {
+	got, err := runHost(t, "console.log(process)\n", envHost(vm.Permissions{Env: []string{"HOME"}}))
+	if want := "Env { HOME: '/h' }"; err != nil || !strings.Contains(got, "env: "+want) {
+		t.Errorf("err %v\n got %q\nwant it to contain env: %s", err, got, want)
 	}
 }

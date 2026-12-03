@@ -198,6 +198,11 @@ func inspectObject(o *Object, path []Value) string {
 	if text, ok := inspectBytes(o); ok {
 		return text
 	}
+	if envInspector != nil {
+		if text, ok := envInspector(o); ok {
+			return text
+		}
+	}
 	path = append(path, Ref(o))
 	if text, ok := inspectWeb(o, path); ok {
 		return text

@@ -146,7 +146,7 @@ func TestRunModulesExample(t *testing.T) {
 		`{"level":30,"time":T,"msg":"main starts"}`,
 		`{"level":30,"time":T,"msg":"hello modules"}`,
 		`{"level":20,"time":T,"msg":"shape"}`,
-		"process Process { argv: [ 'examples/modules/main.tsv' ], env: Env {}, platform: 'linux' }",
+		"process Process { argv: [ 'examples/modules/main.tsv' ], env: Env { TSV_ENV: 'development' }, platform: 'linux' }",
 		"buffer Uint8Array(3) [ 1, 2, 3 ]",
 	}, "\n") + "\n"
 	out := runOK(t, "run", "--allow-env=TSV_ENV", "--env-file=examples/modules/.env", "examples/modules/main.tsv")

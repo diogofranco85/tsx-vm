@@ -46,26 +46,22 @@ func joinArgs(args []Value) string {
 	return strings.Join(parts, " ")
 }
 
-// joinConsole is joinArgs, except that process.env prints the variables the
-// program may read, as Node prints its process.env object. Only a top-level
-// argument is expanded: formatting has no host to read from.
+// envInspector renders the standard library's Env object (stdlib/modules/
+// process.tsv: a final class with no fields) as the variables the program may
+// read, as Node prints process.env, wherever it appears in a console line.
+// Formatting has no host, so console sets it for the duration of one line;
+// the VM is single-threaded, and every other caller of Inspect sees nil.
+var envInspector func(o *Object) (string, bool)
+
+// joinConsole is joinArgs with process.env expanded.
 func (m *Machine) joinConsole(args []Value) string {
-	parts := make([]string, len(args))
-	for i, a := range args {
-		if text, ok := m.inspectEnv(a); ok {
-			parts[i] = text
-			continue
-		}
-		parts[i] = Inspect(a)
-	}
-	return strings.Join(parts, " ")
+	envInspector = m.inspectEnv
+	defer func() { envInspector = nil }()
+	return joinArgs(args)
 }
 
-// inspectEnv renders the standard library's Env object (stdlib/modules/
-// process.tsv: a final class with no fields) as its visible variables.
-func (m *Machine) inspectEnv(v Value) (string, bool) {
-	o, ok := tryObj(v)
-	if !ok || o.Shape.Info.Name != "Env" || len(o.Fields) != 0 || !m.isStdEnv(o.Shape.Info) {
+func (m *Machine) inspectEnv(o *Object) (string, bool) {
+	if o.Shape.Info.Name != "Env" || len(o.Fields) != 0 || !m.isStdEnv(o.Shape.Info) {
 		return "", false
 	}
 	names := m.host.envNames()
