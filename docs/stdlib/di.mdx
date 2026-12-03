@@ -207,7 +207,8 @@ token de uma classe precisa produzir essa classe.
 ## Configuração tipada
 
 `config.string`, `config.required`, `config.int` e `config.bool` leem o ambiente pelo
-`process.env` tipado (precisam de `--allow-env`), e `fromEnv` entrega o mesmo como provider:
+`process.env` tipado (precisam de `--allow-env`, ou dos nomes em `permissions.env` do
+`tsv.package.json`, veja [dotenv](/stdlib/dotenv#no-tsv-package-json)), e `fromEnv` entrega o mesmo como provider:
 
 ```typescript
 container.register<number>("PORTA", fromEnv.int("PORTA", 8080))

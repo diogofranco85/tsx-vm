@@ -55,7 +55,13 @@ as entradas seguintes "unreachable code".
 
 As mesmas flags do [`tsv run`](/packages/cli#tsv-run): `--allow-read`, `--allow-write`, `--allow-env`,
 `--allow-net`, `--allow-import`, `--allow-all` e `--permission-profile=<nome>`, mais o manifesto do diretório
-atual. Tudo é **negado por padrão** ([permissões](/tooling/permissions)). Os imports relativos e os aliases
+atual: a seção `permissions` e o `envFiles` do `tsv.package.json` valem como no `tsv run`.
+
+```json
+{ "tsv": { "envFiles": [".env"], "permissions": { "env": true, "read": ["./data"] } } }
+```
+
+Com esse manifesto, `tsv repl` já lê o ambiente e `./data` sem flags. Tudo é **negado por padrão** ([permissões](/tooling/permissions)). Os imports relativos e os aliases
 resolvem a partir do diretório atual.
 
 ## Sem edição de linha

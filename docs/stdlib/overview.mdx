@@ -85,4 +85,4 @@ compilação:
 | `isNaN("x")` converte o argumento | erro de tipo; só aceita `number` |
 | `JSON.parse` devolve `any` | `JSON.parse<T>` valida e devolve `T`; sem `T`, devolve `JsonValue` |
 | `process.env.NOME` | `process.env.get("NOME")`, que devolve `string \| null` e exige `--allow-env` |
-| `fs` e `process.env` funcionam sempre | exigem `--allow-read`, `--allow-write`, `--allow-env` |
+| `fs` e `process.env` funcionam sempre | exigem `--allow-read`, `--allow-write`, `--allow-env`, ou as chaves em `permissions` do `tsv.package.json` ([permissões](/tooling/permissions)) |

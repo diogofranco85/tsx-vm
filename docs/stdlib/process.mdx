@@ -52,8 +52,45 @@ PermissionDenied: read access to "./secret.txt" denied; run with --allow-read=./
 env access to "HOME" denied; run with --allow-env=HOME
 ```
 
-Toda E/S passa por um único ponto de verificação na VM (`Host.CheckPath` e `Host.CheckEnv`),
-e as permissões também podem vir do `tsv.package.json`, com perfis: veja [permissões](/tooling/permissions).
+Toda E/S passa por um único ponto de verificação na VM (`Host.CheckPath` e `Host.CheckEnv`).
+
+### No tsv.package.json
+
+As mesmas permissões podem ficar no manifesto do projeto, sem flags. Cada chave corresponde a
+uma flag: `true` libera o tipo inteiro e uma lista restringe.
+
+```json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "tsv": {
+    "permissions": {
+      "read": ["./data", "./config"],
+      "write": ["./out"],
+      "env": ["PORT", "HOME"],
+      "net": ["127.0.0.1:8080"],
+      "profiles": {
+        "dev": { "env": true, "write": ["./tmp"] },
+        "prod": { "net": ["0.0.0.0:8080"] }
+      }
+    }
+  }
+}
+```
+
+| Chave | Flag |
+|---|---|
+| `read`, `write` | `--allow-read`, `--allow-write` (caminhos relativos ao manifesto) |
+| `env` | `--allow-env` |
+| `net` | `--allow-net` ([exemplos](/stdlib/net#no-tsv-package-json)) |
+| `import` | `--allow-import` |
+| `all` | `--allow-all` |
+| `profiles.<nome>` | `--permission-profile=<nome>`; soma à base |
+
+Com manifesto, a negação cita também a chave:
+`env access to "HOME" denied; run with --allow-env=HOME or add it to permissions.env in tsv.package.json`.
+Uma flag na linha de comando substitui o que o manifesto dava àquele tipo. Veja
+[Permissões](/tooling/permissions) para a precedência e o comando `tsv permissions`.
 
 ## Sinais
 

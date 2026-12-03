@@ -70,6 +70,44 @@ Repetível. A precedência é **ambiente do processo > arquivos > padrões**, e 
 não exige `--allow-read`; ler as variáveis dentro do programa continua exigindo
 `--allow-env`. Um arquivo que não abre aborta com `--env-file: ...`.
 
+## No tsv.package.json
+
+Em vez de repetir flags, declare os arquivos `.env` e as permissões no manifesto do projeto:
+
+```json
+{
+  "name": "api",
+  "version": "0.1.0",
+  "tsv": {
+    "envFiles": [".env", ".env.local"],
+    "permissions": {
+      "env": ["PORT", "DATABASE_URL", "LOG_LEVEL"],
+      "read": ["./.env"],
+      "profiles": {
+        "dev": { "env": true },
+        "test": { "env": true }
+      }
+    }
+  }
+}
+```
+
+| Chave | Equivale a | Observação |
+|---|---|---|
+| `envFiles` | `--env-file` | carregados antes do programa, nessa ordem (o último vence); caminhos relativos ao manifesto |
+| `permissions.env` | `--allow-env` | lista de nomes, ou `true` para todas as variáveis |
+| `permissions.read` | `--allow-read` | só é preciso para `config()` no código, que lê o arquivo como qualquer leitura |
+| `profiles.<nome>.env` | `--permission-profile=<nome>` | soma à base; `tsv dev` usa `dev` e `tsv test` usa `test` |
+
+- `envFiles` vale para `tsv run`, `tsv dev`, `tsv test` e `tsv repl`, rodando o arquivo de
+  qualquer diretório. Um `--env-file` na linha de comando **substitui** a lista inteira.
+- Com `envFiles`, o programa não precisa chamar `config()`.
+- As flags `--allow-*` vencem o manifesto, por tipo de permissão. `tsv permissions show` mostra
+  o que vale de fato.
+
+Com o manifesto acima, `tsv run app.tsv` lê `PORT`, `DATABASE_URL` e `LOG_LEVEL` sem flags, e
+`tsv dev app.tsv` lê qualquer variável. Veja [Permissões](/tooling/permissions).
+
 ## process.env
 
 | | |
@@ -107,7 +145,8 @@ das outras. Sem permissão, `keys()` devolve `[]` e `console.log(process.env)` i
 ## Permissões
 
 `config` precisa de `--allow-read` para o arquivo e de `--allow-env` para ler e gravar as
-variáveis; tudo passa pelo mesmo ponto de verificação (`Host.CheckPath` e `Host.CheckEnv`).
+variáveis (no manifesto, `permissions.read` e `permissions.env`); tudo passa pelo mesmo ponto
+de verificação (`Host.CheckPath` e `Host.CheckEnv`).
 Sem a permissão (de leitura ou de ambiente), `config` devolve o erro em `error` e `process.env.set` lança
 `PermissionDenied`.
 

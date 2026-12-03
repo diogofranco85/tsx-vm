@@ -65,7 +65,24 @@ Sem socket e sem `--allow-net`. Veja também a especificação em `spec/testing.
 
 ## Permissões e saída
 
-Negadas por padrão, com as mesmas flags `--allow-*` do `run`. O código de saída é 0 se tudo passa e 1 se algo falha, se um arquivo não compila ou se nenhum teste roda (a menos que haja `--pass-with-no-tests`).
+Negadas por padrão, com as mesmas flags `--allow-*` do `run`. No `tsv.package.json`, o perfil
+`test` é usado automaticamente pelo `tsv test` (outro perfil se escolhe com
+`--permission-profile`), e o `envFiles` é carregado antes dos testes:
+
+```json
+{
+  "tsv": {
+    "envFiles": [".env.test"],
+    "permissions": {
+      "read": ["./fixtures"],
+      "profiles": { "test": { "env": true, "write": ["./tmp"] } }
+    }
+  }
+}
+```
+
+Uma flag na linha de comando substitui o que o manifesto dava àquele tipo. Todos os caminhos
+de uma execução precisam pertencer ao mesmo `tsv.package.json`. O código de saída é 0 se tudo passa e 1 se algo falha, se um arquivo não compila ou se nenhum teste roda (a menos que haja `--pass-with-no-tests`).
 
 ## Não incluído
 

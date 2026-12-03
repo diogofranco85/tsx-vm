@@ -20,15 +20,42 @@ no `tsv.package.json`.
 
 ## No manifesto
 
+As permissões ficam em `tsv.permissions` do `tsv.package.json`, ao lado de `envFiles` (os
+arquivos `.env` carregados antes do programa, equivalentes a `--env-file`):
+
 ```json
-{ "tsv": { "permissions": {
-    "read": ["./data"], "env": ["PORT"], "import": ["github.com"],
-    "profiles": { "dev": { "write": ["./out"] }, "test": { "env": true } }
-} } }
+{
+  "name": "api",
+  "version": "0.1.0",
+  "tsv": {
+    "envFiles": [".env"],
+    "permissions": {
+      "read": ["./data", "./.env"],
+      "write": ["./out"],
+      "env": ["PORT", "DATABASE_URL"],
+      "net": ["127.0.0.1:8080", "db.local:5432"],
+      "import": ["github.com"],
+      "profiles": {
+        "dev": { "env": true, "write": ["./tmp"] },
+        "test": { "env": true },
+        "prod": { "net": ["0.0.0.0:8080"] }
+      }
+    }
+  }
+}
 ```
 
-Para a rede (`net`, `fetch` e `serve`), veja o exemplo completo em
-[net: no tsv.package.json](/stdlib/net#no-tsv-package-json).
+| Chave | Flag | Onde se usa |
+|---|---|---|
+| `read`, `write` | `--allow-read`, `--allow-write` | [fs](/stdlib/fs), `config()` do [dotenv](/stdlib/dotenv#no-tsv-package-json) |
+| `env` | `--allow-env` | [process.env](/stdlib/process#no-tsv-package-json), [dotenv](/stdlib/dotenv#no-tsv-package-json), configuração do [DI](/stdlib/di) |
+| `net` | `--allow-net` | [net](/stdlib/net#no-tsv-package-json), [fetch e serve](/stdlib/http#permissao) |
+| `import` | `--allow-import` | pacotes remotos |
+| `all` | `--allow-all` | tudo |
+| `envFiles` (fora de `permissions`) | `--env-file` | [dotenv](/stdlib/dotenv#no-tsv-package-json) |
+
+Os comandos que leem o manifesto: `tsv run`, `tsv dev` (perfil `dev`), `tsv test` (perfil
+`test`) e `tsv repl`. O `tsv debug` não lê.
 
 Caminhos relativos valem a partir da pasta do manifesto. Chaves desconhecidas e tipos errados dão
 erro com `arquivo:linha:coluna`.

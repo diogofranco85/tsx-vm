@@ -12,6 +12,28 @@ tsv dev --allow-net=127.0.0.1 --env-file=.env server.tsv
 `tsv.package.json` e os arquivos `.env` em uso. Aceita as flags de permissão e `--env-file` de `tsv run`.
 A saída do programa passa direto; as mensagens do `tsv dev` começam com `tsv dev:` no stderr.
 
+Com um `tsv.package.json`, o `tsv dev` usa o perfil `dev` (quando existe) e o `envFiles`, então
+não precisa de flags:
+
+```json
+{
+  "tsv": {
+    "envFiles": [".env"],
+    "permissions": {
+      "net": ["127.0.0.1"],
+      "profiles": { "dev": { "env": true, "read": ["./data"], "write": ["./tmp"] } }
+    }
+  }
+}
+```
+
+```sh
+tsv dev server.tsv     # equivale a --allow-net=127.0.0.1 --allow-env --allow-read=./data --allow-write=./tmp --env-file=.env
+```
+
+Editar o `tsv.package.json` reinicia o programa já com as novas permissões. Veja
+[Permissões](/tooling/permissions).
+
 ## O que acontece em cada mudança
 
 | Mudança | Resultado |

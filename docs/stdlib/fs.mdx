@@ -9,7 +9,14 @@ import { readFile } from "fs/promises"
 ```
 
 Também se importa com `node:fs` e `node:fs/promises`. Todas as chamadas exigem
-[permissão](/stdlib/process#permissoes).
+[permissão](/stdlib/process#permissoes): `--allow-read` e `--allow-write`, ou no
+`tsv.package.json`:
+
+```json
+{ "tsv": { "permissions": { "read": ["./data"], "write": ["./out"] } } }
+```
+
+Caminhos relativos do manifesto valem a partir da pasta dele, não do diretório de trabalho.
 
 | `fs` (síncrono) | `fs/promises` |
 |---|---|

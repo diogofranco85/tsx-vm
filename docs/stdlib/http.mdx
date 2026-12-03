@@ -219,7 +219,22 @@ bye
 ## Permissão
 
 Veja [`net`](/stdlib/net#permissao) para as regras de `--allow-net`; `fetch` e `serve` passam
-pelo mesmo portão. Cada conexão, a de um redirecionamento inclusive, é conferida, e as variáveis
+pelo mesmo portão. No `tsv.package.json`, a chave é `net`:
+
+```json
+{
+  "tsv": {
+    "permissions": {
+      "net": ["127.0.0.1:8099", "api.example.com:443"],
+      "profiles": { "prod": { "net": ["0.0.0.0:8099"] } }
+    }
+  }
+}
+```
+
+Assim `tsv run servidor.tsv` já pode escutar em `127.0.0.1:8099` e chamar
+`https://api.example.com` com `fetch`, sem flags. Veja
+[net: no tsv.package.json](/stdlib/net#no-tsv-package-json). Cada conexão, a de um redirecionamento inclusive, é conferida, e as variáveis
 de proxy do ambiente são ignoradas para que não contornem o portão.
 
 ## Diferenças em relação à Web, ao Deno e ao Node

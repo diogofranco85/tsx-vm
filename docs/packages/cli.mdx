@@ -44,7 +44,10 @@ tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 | `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
 | `--virtual-clock` | timers disparam na ordem certa sem esperar o tempo real; para programas cuja saída depende da ordem dos timers, e para testes |
 
-As permissões são **negadas por padrão** ([detalhes](/stdlib/process#permissoes)). O que vem
+As permissões são **negadas por padrão** ([detalhes](/stdlib/process#permissoes)). Todas as
+flags acima, menos `--gc-stats`, `--max-memory` e `--virtual-clock`, também podem ficar no
+`tsv.package.json` (`tsv.permissions` e `tsv.envFiles`); veja
+[Permissões: no manifesto](/tooling/permissions#no-manifesto). O que vem
 depois do arquivo `.tsv` são os argumentos do programa (`process.argv`).
 
 Compila se preciso e executa. O arquivo é a **entrada** do programa: os `import`s são
