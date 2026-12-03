@@ -192,3 +192,17 @@ func TestAnalysisGuardsAgainstLoadErrors(t *testing.T) {
 		t.Errorf("no keywords on a load error: %v", got)
 	}
 }
+
+func TestAnalysisHoverInsideSpread(t *testing.T) {
+	a := analyze(t, "const xs = [1, 2]\nconst ys = [0, ...xs, 3]\n")
+	if a.Err != nil {
+		t.Fatal(a.Err)
+	}
+	h, ok := a.Hover(2, 20) // xs inside the spread
+	if !ok || !strings.Contains(h.Text, "const xs: number[]") {
+		t.Errorf("hover = %q (%v)", h.Text, ok)
+	}
+	if h, ok := a.Hover(2, 7); !ok || !strings.Contains(h.Text, "number[]") {
+		t.Errorf("hover ys = %q (%v)", h.Text, ok)
+	}
+}

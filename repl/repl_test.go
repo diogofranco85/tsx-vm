@@ -147,3 +147,10 @@ func TestExitCodeIsPropagated(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestSpread(t *testing.T) {
+	got := run(t, nil, "const xs = [1, 2]\n[...xs, 3]\n")
+	if got != "[ 1, 2, 3 ]\n" {
+		t.Errorf("got %q", got)
+	}
+}

@@ -71,7 +71,7 @@ console.log("olá"[2])                        // á
 
 Uma string também aceita `s[i]`, que devolve uma `string` de uma unidade UTF-16, mas não
 aceita escrita: `s[0] = "x"` é erro (`cannot assign to a character of a string; strings are
-immutable`). Spread (`[...xs]`) e vírgula final (`[1, 2,]`) ainda não são aceitos. Veja
+immutable`). Spread existe em arrays (`[...xs]`, veja [Arrays](/language/types#spread-em-arrays)); a vírgula final (`[1, 2,]`) ainda não é aceita. Veja
 [Arrays](/language/types#arrays).
 
 ## Template strings
@@ -133,7 +133,7 @@ reclamar de uma "variável indefinida":
 | `eval` | `'eval' is not available; there is no runtime compiler` |
 | `==` | `use '===' instead of '=='; TSX-VM has no loose equality` |
 | `import()` dinâmico | `dynamic import is not supported; use a static 'import' at the top of the file` |
-| spread (`[...xs]`), rest (`...xs`) | `spread syntax '...' is not supported yet`, `rest parameters are not supported yet` |
+| spread em chamadas e objetos (`f(...xs)`, `{ ...o }`), rest (`...xs`) | `spread syntax '...' is not supported yet`, `rest parameters are not supported yet` |
 | desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` |
 
 `class`, `new`, `this`, `enum`, `interface`, `switch`, `case`, `default`, `typeof`,

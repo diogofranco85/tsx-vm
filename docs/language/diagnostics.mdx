@@ -79,7 +79,8 @@ Erros novos da etapa 10:
 | `class Error {}` | `cannot redeclare the built-in class "Error"` |
 | `t[2]` com `t: [number, string]` | `index 2 is out of range for the tuple [number, string] of length 2` |
 | `const t: [number, string] = [1]` | `the tuple [number, string] needs 2 element(s), found 1` |
-| `[...xs]` | `spread syntax '...' is not supported yet` |
+| `[...n]` com `n: number` | `cannot spread number: only arrays, tuples, strings and iterables can be spread` |
+| `f(...xs)`, `{ ...o }` | `spread syntax '...' is not supported yet` |
 | `function f(...xs: number[])` | `rest parameters are not supported yet` |
 | `const [a, b] = [1, 2]` | `destructuring is not supported yet; declare each variable on its own` |
 | `function f({ x }: P)` | `destructuring is not supported yet; take the value as one parameter` |

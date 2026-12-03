@@ -60,3 +60,9 @@ func TestEvalParseErrorAtTheEndIsRemapped(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestEvalProgramSpread(t *testing.T) {
+	if _, err := EvalProgram("e.tsv", evalSrc, "[...xs, 1].length", []EvalParam{{"xs", "number[]"}}); err != nil {
+		t.Fatal(err)
+	}
+}

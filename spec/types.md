@@ -670,7 +670,7 @@ Checked statically:
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
 | getters and setters | deferred: the type table has no accessor slots yet | methods |
-| spread, rest, destructuring | deferred: not supported yet, with a dedicated diagnostic | index and loop explicitly |
+| rest, destructuring; spread in calls and object literals | deferred: not supported yet, with a dedicated diagnostic (spread in array literals exists, §3) | index and loop explicitly |
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |

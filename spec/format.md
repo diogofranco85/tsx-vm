@@ -24,7 +24,7 @@ untouched.
 | Semicolons | a `;` that ends a statement or member is **removed** when a line break, `}` or the end of file follows, unless the next line starts with a token that could continue the expression (`(`, `[`, a template, `+`, `-`, ...). `for (;;)` headers, and `;` between things on one line, stay |
 | Strings | double quotes; `\'` becomes `'`, `"` becomes `\"`; no other escape changes |
 | Numbers, bigints, templates | kept exactly as written |
-| Spaces | one around binary operators, `=`, `=>`, `?`/`:` of a conditional and `\|` in types; one after `,`, `;` and a type or property `:`; none before them; none inside `()` and `[]`; one inside `{ }` (none in `{}`); `if (`, `for (`, `while (`, `switch (`, `catch (`, `function (`; none after a unary operator or before a call's `(`; none in `Array<T>` |
+| Spaces | one around binary operators, `=`, `=>`, `?`/`:` of a conditional and `\|` in types; one after `,`, `;` and a type or property `:`; none before them; none inside `()` and `[]`; one inside `{ }` (none in `{}`); `if (`, `for (`, `while (`, `switch (`, `catch (`, `function (`; none after a unary operator or a spread `...` or before a call's `(`; none in `Array<T>` |
 | Commas | trailing commas and `,` or `;` separators are kept as written |
 | Comments | every comment is kept, in order. A comment that follows code on its line stays on that line, one space after it; a comment on its own line takes the indentation of the next token (the inner level before a closer); a block comment whose lines all start with `*` is re-aligned; any other multi-line block comment is kept verbatim |
 

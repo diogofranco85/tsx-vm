@@ -195,7 +195,7 @@ func (c *checker) forIterator(x *ForOf, t Type) error {
 		return err
 	}
 	var closer Stmt
-	if sym, ok := c.scope.lookup("$it"); ok && hasMemberNamed(sym.Type, "close") {
+	if sym, ok := c.scope.lookup("$it"); ok && hasMemberNamed(sym.Type, "close") && !x.NoClose {
 		closer = &Block{Pos: pos, Stmts: []Stmt{&ExprStmt{Pos: pos, Expr: call(id("$it"), "close")}}}
 	}
 	if closer != nil {

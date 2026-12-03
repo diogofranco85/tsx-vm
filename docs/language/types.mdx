@@ -197,6 +197,27 @@ if (first !== null) {
 }
 ```
 
+## Spread em arrays
+
+`[...xs]` copia (superficialmente) os elementos de `xs` para um array novo. Aceita tudo o que o
+`for...of` aceita: arrays, tuplas, `string` (por code points), `Set`, `Map` (vira tuplas
+`[K, V]`) e iteráveis/geradores. Os elementos são avaliados da esquerda para a direita, e cada
+spread é percorrido por inteiro antes do próximo elemento.
+
+```ts
+const base = [1, 2, 3]
+const mais = [0, ...base, 4]                    // number[]
+const misto: (number | string)[] = [...base, "x"] // o tipo de contexto vale
+const letras = [..."héy"]                       // string[]
+```
+
+O tipo dos elementos segue a regra dos literais de array (um tipo só, ou união de classes);
+com tipo de contexto, cada elemento e cada item espalhado precisam caber nele. O resultado é
+sempre um array, nunca uma tupla: espalhar dentro de um tipo tupla é erro. Espalhar um valor
+não iterável, ou `T | null`, é erro de compilação:
+`cannot spread number: only arrays, tuples, strings and iterables can be spread`. Spread em
+chamadas (`f(...xs)`) e em objetos (`{ ...o }`) continua sem suporte.
+
 ## Tuplas
 
 `[number, string]` tem tamanho fixo e um tipo por posição. Rótulos (`[x: number, y: string]`)

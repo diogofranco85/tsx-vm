@@ -975,3 +975,21 @@ Specs: `spec/lsp.md`, `spec/repl.md`. No bytecode change (still version 9).
 | Review: `.type` errors | the line and column of an error are relative to the expression, and an error at the end of an unfinished expression is placed at its end |
 | Review: hover | a method of a generic instance shows the instance's substituted types; `importTarget` and completion no longer assume the program loaded (a load error still offers keywords and globals) |
 | Review: lspclient | a server that cannot start (ENOENT) rejects `initialize` and every pending or later request, and `stdin` errors (EPIPE) are swallowed |
+
+## Array spread (taken without consultation)
+
+No bytecode change. Code: `compiler/check_spread.go`, `Spread` in `compiler/ast_expr.go`.
+
+| Topic | Decision |
+|---|---|
+| Scope | `[...xs]` in array literals only. `f(...xs)` and `{ ...o }` keep `spread syntax '...' is not supported yet` |
+| Lowering | the checker rewrites a literal with a spread to `do { const %arr: T[] = []; %arr.push(a); for (const %s of xs) { %arr.push(%s) } ...; %arr }` (`Info.Desugar`, like pipe and `?`). **No new opcode.** The for...of path is reused as is (arrays, tuples, strings by code point, Set, Map, Bytes, generators, iterables), so there is no second iteration protocol. A literal with no spread takes the old path: `tsv build` is byte-identical to HEAD for every example |
+| Not iterable | `cannot spread T: only arrays, tuples, strings and iterables can be spread`, at the operand. `T \| null` is the same error |
+| Element type | the same join as plain literals (`joinElem`, shared with `arrayLit`). With a contextual array type each element and each spread's element type must be assignable to it |
+| Tuples | the result is always an array. A tuple context is an error (`cannot spread into the tuple ...`), because a tuple's length would have to be known; tuples are only typed contextually here as well. Spreading *from* a tuple works (its elements' union) |
+| Order | left to right; a spread runs to completion (generator side effects included) before the next element is evaluated |
+| Copy | always a fresh array (shallow). Appends one element at a time (amortized O(1)), so 1e6 elements is linear. `ponytail`: a bulk `concat` fast path for a plain array source needs a native with the right `repr` handling; add it when a profile shows the loop |
+| Compact `number[]` | the literal's array type picks `repr 2` as for any `number[]`; a mixed literal gets a boxed array. Both go through `push` |
+| Tooling | formatter prints `...x` with no space (existing unary rule); golden `compiler/testdata/fmt/spread.tsv`. LSP hover works inside a spread; debugger eval and REPL work (tests added) |
+
+Correction (spread inside expressions): the lowered loop sets `ForOf.NoClose`, so no try/finally is emitted. The codegen cannot place a `try` while operands are on the stack (`console.log(1, [...new Set(...)])`). Closing is not needed: a spread always drains the iterator, and the only body is a `push`, so nothing exits the loop early; if the iterator itself throws, it is already finished. Tests: `TestSpreadInsideExpressions`.

@@ -1416,6 +1416,14 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		return t, nil
 	}
 	lit, ok := e.(*ArrayLit)
+	if ok && hasSpread(lit) && want.NonNull().IsArray() {
+		t, err := c.spreadLit(lit, want.NonNull().Elem())
+		if err != nil {
+			return TypeInvalid, err
+		}
+		c.info.Types[e] = t
+		return t, nil
+	}
 	if ok && want.NonNull().IsTuple() {
 		return c.tupleLit(lit, want.NonNull())
 	}
@@ -1521,6 +1529,8 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.yieldExpr(x)
 	case *Checked:
 		return x.Type, nil
+	case *Spread:
+		return TypeInvalid, c.errAt(x.Pos, "spread syntax is only supported in array literals")
 	case *BlockExpr:
 		return c.blockExpr(x, TypeInvalid)
 	case *Pipe:
@@ -1620,39 +1630,59 @@ func (c *checker) arrayLit(x *ArrayLit) (Type, error) {
 		return TypeInvalid, c.errAt(x.Pos,
 			"cannot infer the element type of an empty array; annotate it, e.g. 'let xs: number[] = []'")
 	}
-	base, nullable := TypeInvalid, false
+	if hasSpread(x) {
+		return c.spreadLit(x, TypeInvalid)
+	}
+	var j elemJoin
 	for _, el := range x.Elems {
 		t, err := c.expr(el)
 		if err != nil {
 			return TypeInvalid, err
 		}
-		switch {
-		case t == TypeVoid:
-			return TypeInvalid, c.errAt(el.Position(), "a void value cannot be an array element")
-		case t == TypeNull:
-			nullable = true
-			continue
-		case t.IsNullable():
-			nullable = true
-		}
-		t = inferred(t)
-		if base == TypeInvalid {
-			base = t.NonNull()
-		} else if j, ok := join(base, t.NonNull()); ok && j.IsUnion() {
-			// Instances of different classes make a union, as in TypeScript.
-			base = j
-		} else if base != t.NonNull() {
-			return TypeInvalid, c.errAt(el.Position(),
-				"array elements must share one type: found %s after %s; annotate the array to mix them", t, base)
+		if err := c.joinElem(&j, t, el.Position()); err != nil {
+			return TypeInvalid, err
 		}
 	}
-	if base == TypeInvalid {
-		return TypeInvalid, c.errAt(x.Pos, "cannot infer the element type of an array of nulls; annotate it")
+	return c.joinResult(&j, x.Pos)
+}
+
+// elemJoin accumulates the element type of an array literal.
+type elemJoin struct {
+	base     Type
+	nullable bool
+}
+
+// joinElem folds one element type into j: they share one type, a null makes
+// the result nullable, and instances of different classes make a union.
+func (c *checker) joinElem(j *elemJoin, t Type, at Pos) error {
+	switch {
+	case t == TypeVoid:
+		return c.errAt(at, "a void value cannot be an array element")
+	case t == TypeNull:
+		j.nullable = true
+		return nil
+	case t.IsNullable():
+		j.nullable = true
 	}
-	if nullable {
-		base = base.OrNull()
+	t = inferred(t)
+	if j.base == TypeInvalid {
+		j.base = t.NonNull()
+	} else if u, ok := join(j.base, t.NonNull()); ok && u.IsUnion() {
+		j.base = u
+	} else if j.base != t.NonNull() {
+		return c.errAt(at, "array elements must share one type: found %s after %s; annotate the array to mix them", t, j.base)
 	}
-	return ArrayOf(base), nil
+	return nil
+}
+
+func (c *checker) joinResult(j *elemJoin, at Pos) (Type, error) {
+	if j.base == TypeInvalid {
+		return TypeInvalid, c.errAt(at, "cannot infer the element type of an array of nulls; annotate it")
+	}
+	if j.nullable {
+		j.base = j.base.OrNull()
+	}
+	return ArrayOf(j.base), nil
 }
 
 // conditional checks `c ? a : b`. Each branch sees what the condition
@@ -2381,6 +2411,8 @@ func children(n Node) []Node {
 		fnBody(x.Fn)
 	case *ArrayLit:
 		exprs(x.Elems)
+	case *Spread:
+		add(x.Operand)
 	case *Cond:
 		add(x.Cond, x.Then, x.Else)
 	case *BlockExpr:

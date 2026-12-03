@@ -161,6 +161,11 @@ func (c *checker) resolveTuple(n *TypeNode) (Type, error) {
 // element per position, each assignable to that position's type.
 func (c *checker) tupleLit(lit *ArrayLit, want Type) (Type, error) {
 	elems := want.TupleElems()
+	for _, el := range lit.Elems {
+		if sp, ok := el.(*Spread); ok {
+			return TypeInvalid, c.errAt(sp.Pos, "cannot spread into the tuple %s; spread into an array instead", want)
+		}
+	}
 	if len(lit.Elems) != len(elems) {
 		return TypeInvalid, c.errAt(lit.Pos, "the tuple %s needs %d element(s), found %d", want, len(elems), len(lit.Elems))
 	}

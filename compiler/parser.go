@@ -1666,10 +1666,15 @@ func (p *parser) list(end TokenKind) ([]Expr, error) {
 	var out []Expr
 	if !p.at(end) {
 		for {
-			if p.at(PuncEllipsis) {
+			var e Expr
+			var err error
+			if end == PuncRBracket && p.at(PuncEllipsis) {
+				e, err = p.spread()
+			} else if p.at(PuncEllipsis) {
 				return nil, p.errorAt(p.peek(), "spread syntax '...' is not supported yet")
+			} else {
+				e, err = p.expression()
 			}
-			e, err := p.expression()
 			if err != nil {
 				return nil, err
 			}
@@ -1683,6 +1688,16 @@ func (p *parser) list(end TokenKind) ([]Expr, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// spread parses `...expr` in an array literal.
+func (p *parser) spread() (Expr, error) {
+	t := p.advance()
+	e, err := p.expression()
+	if err != nil {
+		return nil, err
+	}
+	return &Spread{Pos: posOf(t), Operand: e}, nil
 }
 
 func (p *parser) primary() (Expr, error) {

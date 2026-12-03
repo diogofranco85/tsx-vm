@@ -1325,8 +1325,12 @@ type ForOf struct {
 	IsConst bool
 	// Await marks `for await`, which walks an async iterable.
 	Await bool
-	Iter  Expr
-	Body  Stmt
+	// NoClose skips the try/finally that closes the iterator: a spread loop
+	// runs inside an expression, where a try cannot be emitted, and its body
+	// (a push) cannot throw.
+	NoClose bool
+	Iter    Expr
+	Body    Stmt
 	// Lowered is the loop over an iterator the checker rewrote this one to.
 	Lowered *Block
 }

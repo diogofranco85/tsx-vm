@@ -112,3 +112,13 @@ func (*PLit) patNode()       {}
 func (*PQual) patNode()      {}
 func (*PObject) patNode()    {}
 func (*PArray) patNode()     {}
+
+// Spread is `...xs` inside an array literal. The checker lowers the literal
+// that holds it to a BlockExpr (Info.Desugar), so codegen never sees it.
+type Spread struct {
+	Pos     Pos
+	Operand Expr
+}
+
+func (e *Spread) Position() Pos { return e.Pos }
+func (*Spread) exprNode()       {}

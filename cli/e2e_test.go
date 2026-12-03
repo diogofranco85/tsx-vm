@@ -605,6 +605,13 @@ func TestRunGenerics(t *testing.T) {
 	}
 }
 
+func TestRunSpread(t *testing.T) {
+	want := "0,1,2,3,4\n3 4\n1,2,3,x\n3\n1,2\nana 30\n3,2,1,0\na,b\n"
+	if got := runOK(t, "run", "examples/spread.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEveryExampleRuns(t *testing.T) {
 	// A new example in examples/ is covered automatically.
 	entries, err := os.ReadDir("../examples")
