@@ -1,6 +1,6 @@
 ---
 title: "crypto"
-description: "Hashes, HMAC, números aleatórios e senhas com Argon2id."
+description: "Hashes, HMAC, números aleatórios, senhas com Argon2id e IDs Snowflake."
 ---
 
 ```typescript
@@ -40,6 +40,7 @@ Malformed password hash: not an argon2id PHC string
 | `timingSafeEqual(a, b)` | tempo constante; tamanhos diferentes lançam `RangeError` |
 | `hashPassword(senha)` | `Promise<string>` |
 | `verifyPassword(senha, hash)` | `Promise<boolean>` |
+| `new Snowflake(maquina?, epoca?, relogio?)` | gerador de IDs de 64 bits; `.next()` devolve `bigint` e `.nextString()` a string decimal |
 
 ## Senhas
 
@@ -53,11 +54,43 @@ consuma a máquina.
 O trabalho do Argon2 roda numa goroutine e volta pela fila de conclusões: os outros fibers e
 os timers continuam andando enquanto a senha é calculada.
 
+## IDs Snowflake
+
+`Snowflake` gera IDs de 64 bits no layout do Twitter: 41 bits de milissegundos desde a época,
+10 bits de máquina (0 a 1023) e 12 bits de sequência (4096 IDs por milissegundo por máquina).
+Os IDs crescem com o tempo, então ordenam por criação.
+
+```typescript
+import { Snowflake } from "crypto"
+const ids = new Snowflake(7)          // máquina 7, época 2020-01-01T00:00:00Z
+const id: bigint = ids.next()
+console.log(ids.nextString())         // para JSON e APIs: bigint não cabe num number
+console.log((id / 4096n) % 1024n)     // 7n
+```
+
+| Parâmetro | Padrão | Observação |
+|---|---|---|
+| `maquina` | `0` | inteiro de 0 a 1023; fora disso lança `RangeError` |
+| `epoca` | `1577836800000` | milissegundos Unix; uma época no futuro lança no `next()` |
+| `relogio` | `Date.now` | uma função `() => number`, útil em testes |
+
+O relógio é lógico: `next()` é síncrono e nunca repete nem diminui um ID.
+
+- **Sequência esgotada no mesmo milissegundo:** o gerador avança para o milissegundo seguinte
+  em vez de esperar.
+- **Relógio voltando até 5 s** (`Snowflake.maxBackwardMs`): o gerador continua a partir do
+  último timestamp.
+- **Relógio voltando mais que isso:** `next()` lança `Error: Snowflake: the clock moved back N
+  ms; refusing to generate ids`.
+
+Os 41 bits duram cerca de 69 anos a partir da época. Veja os testes em
+`examples/snowflake/snowflake.test.tsv`.
+
 ## Diferenças em relação ao Node
 
 - `digest()` e `digest(encoding)` são duas assinaturas escolhidas pelo número de argumentos.
 - `update` guarda os blocos e calcula no `digest`, então uma entrada enorme fica toda em memória.
 - Não há `crypto.subtle`, cifras, assinaturas nem `scrypt` ou `pbkdf2`.
-- `hashPassword` e `verifyPassword` não existem no Node; vêm da decisão do projeto.
+- `hashPassword`, `verifyPassword` e `Snowflake` não existem no Node; vêm da decisão do projeto.
 - `verifyPassword` rejeita números com zero à esquerda (`t=02`) e custos fora do intervalo com `Malformed password hash: ...`.
 - `Hash.digest` junta os blocos guardados, então o pico de memória é cerca do dobro da entrada.

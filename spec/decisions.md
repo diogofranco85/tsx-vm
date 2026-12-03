@@ -213,6 +213,13 @@ Added by the owner after stage 16. It runs after stage 28.
 | Format | **classic Twitter layout**, 64 bits: 41 bits of milliseconds since a configurable epoch (default 2020-01-01T00:00:00Z), 10 bits of machine id (0-1023), 12 bits of sequence (4096 ids per millisecond per machine) |
 | Type | **`gen.next()` returns a `bigint`**, exact; **`gen.nextString()`** returns the decimal string, the form APIs and JSON use |
 | Clock moving backwards | **wait until it catches up**: for a small step back the generator waits, without blocking other fibers, until it is past the last timestamp; for a large one it throws a clear error. It never repeats an id |
+| Waiting vs a synchronous `next()` (asked 2026-12-03) | **logical clock**: `next()` stays synchronous; on a small step back (up to `Snowflake.maxBackwardMs`, 5000 ms) or when the 4096 sequence of a millisecond runs out, it continues from the last timestamp (+1) instead of waiting; ids never repeat nor decrease; a larger step back throws |
+| Where it lives (owner, 2026-12-03) | in the `crypto` module: `import { Snowflake } from "crypto"` |
+
+### Stage 29 (taken without consultation)
+
+- `new Snowflake(machineId = 0, epoch = 1577836800000, clock = Date.now)`: the third parameter injects the clock, for tests. An invalid machine id or epoch throws `RangeError` in the constructor; an epoch in the future throws on `next()`, as does a timestamp beyond 41 bits.
+- Written in TSX-VM over `bigint` multiplication (the language has no `<<` or `&`), with no new native and no bytecode change.
 
 ## How the stages are run
 

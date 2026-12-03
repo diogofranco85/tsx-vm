@@ -120,7 +120,7 @@ esgota a memória e derruba a sessão.
 26. Tooling (LSP, REPL) e permissões estilo Deno. *(concluída: 26a permissões no manifesto, perfis, `--permission-profile`, `import`, `tsv permissions`, `compiler/permissions.go`, `cli/perms.go`, `spec/permissions.md`; 26b `tsv lsp` e `tsv repl`: `lsp/`, `repl/`, `compiler/analysis.go`, `compiler/session.go`, `vm/repl.go`, `spec/lsp.md`, `spec/repl.md`, sem mudança de bytecode)*
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
-29. IDs Snowflake no pacote `crypto`.
+29. IDs Snowflake no pacote `crypto`. *(concluída: classe `Snowflake` em `stdlib/modules/crypto.tsv`, `examples/snowflake/`, sem mudança de bytecode)*
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
