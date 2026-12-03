@@ -94,6 +94,63 @@ PermissionDenied: net access to "127.0.0.1:0" (listen) denied; run with --allow-
 Como `listen` com porta `0` não sabe a porta escolhida, a flag sugerida é só o host. Tudo passa
 por um único portão (`Host.CheckNet`), o mesmo de `fetch` e `serve`.
 
+### No tsv.package.json
+
+Em vez de repetir `--allow-net` a cada comando, declare a rede na chave `net` de
+`tsv.permissions`. Os destinos seguem as mesmas regras da flag:
+
+```json
+{
+  "name": "api",
+  "version": "0.1.0",
+  "tsv": {
+    "permissions": {
+      "net": ["127.0.0.1:8080", "api.example.com:443"],
+      "profiles": {
+        "dev": { "net": ["localhost", "127.0.0.1"] },
+        "prod": { "net": ["0.0.0.0:8080", "db.interno:5432"] }
+      }
+    }
+  }
+}
+```
+
+| Valor de `net` | Efeito |
+|---|---|
+| `["host:porta", "host", "[::1]:8080"]` | só esses destinos; `host` sem porta libera todas as portas |
+| `true` | qualquer destino, como `--allow-net` sem valor |
+| `false` ou `[]` | nenhum (o padrão) |
+
+- A seção base vale sempre. No exemplo, `tsv run app.tsv` pode escutar em `127.0.0.1:8080` e
+  conectar em `api.example.com:443`.
+- Um perfil **soma** à base quando escolhido: `tsv run --permission-profile=prod app.tsv` libera
+  também `0.0.0.0:8080` e `db.interno:5432`. `tsv dev` usa o perfil `dev` e `tsv test` usa o
+  `test`, quando existem.
+- `--allow-net` na linha de comando **substitui** tudo o que o manifesto dava à rede.
+  `tsv run --allow-net=127.0.0.1:3000 app.tsv` libera só esse destino.
+- Uma porta inválida é erro antes de rodar, com a posição:
+  `tsv.package.json:1:53: "exemplo.com:99999" has an invalid port (use 0-65535)`.
+- Com manifesto, a negação cita também a chave:
+  `net access to "127.0.0.1:9090" (listen) denied; run with --allow-net=127.0.0.1:9090 or add it to permissions.net in tsv.package.json`.
+
+Para ver o que vale de fato, use `tsv permissions show`:
+
+```bash
+tsv permissions show --permission-profile=prod
+```
+
+```text
+manifest: tsv.package.json
+profile: prod
+read: none
+write: none
+env: none
+net: 127.0.0.1:8080, api.example.com:443, 0.0.0.0:8080, db.interno:5432
+import: all (no restriction)
+```
+
+Veja [Permissões](/tooling/permissions) para os outros tipos e a ordem de precedência.
+
 ## O programa continua vivo, e o deadlock
 
 Um **listener ou servidor aberto mantém o processo vivo**: um cliente ainda pode conectar, então
