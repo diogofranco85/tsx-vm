@@ -1,0 +1,61 @@
+---
+title: Permissões
+description: Flags, perfis no tsv.package.json e o comando tsv permissions.
+---
+
+Tudo que toca a máquina é **negado por padrão** e nenhum prompt é mostrado. Libere com flags ou
+no `tsv.package.json`.
+
+## Tipos
+
+| Tipo | Flag | Chave no manifesto |
+|---|---|---|
+| leitura / escrita | `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | `read`, `write` |
+| ambiente | `--allow-env[=nomes]` | `env` |
+| rede | `--allow-net[=host[:porta],...]` | `net` |
+| pacotes remotos | `--allow-import[=hosts]` | `import` |
+| tudo | `--allow-all` | `all` |
+
+`true` (ou a flag sem valor) libera o tipo inteiro; uma lista restringe.
+
+## No manifesto
+
+```json
+{ "tsv": { "permissions": {
+    "read": ["./data"], "env": ["PORT"], "import": ["github.com"],
+    "profiles": { "dev": { "write": ["./out"] }, "test": { "env": true } }
+} } }
+```
+
+Caminhos relativos valem a partir da pasta do manifesto. Chaves desconhecidas e tipos errados dão
+erro com `arquivo:linha:coluna`.
+
+## Precedência
+
+1. a seção base `permissions`;
+2. mais o perfil: `--permission-profile=<nome>`, ou `test` em `tsv test` e `dev` em `tsv dev`
+   quando existirem. Perfis **somam** à base; um perfil inexistente é erro;
+3. as flags da linha de comando vencem **por tipo**: uma flag substitui por inteiro o que o
+   manifesto dava àquele tipo. `--allow-all` libera tudo.
+
+Sem a chave `import`, pacotes remotos listados em `dependencies` são permitidos. Com ela, só os
+hosts listados. A flag `--allow-import` sem valor **remove** a restrição (qualquer host), e com valor substitui a lista do manifesto. Um import negado é erro de compilação que cita `--allow-import=<host>`.
+
+## tsv permissions
+
+```bash
+tsv permissions list                       # perfis do manifesto
+tsv permissions show --permission-profile=dev --allow-net=a.com
+tsv permissions describe                   # explica cada tipo e flag
+tsv permissions check app.tsv              # o que o programa pode alcançar e o que falta
+```
+
+`check` compila o programa e lista os nativos protegidos que ele liga, por tipo. É um limite
+superior: importar `fs` liga leitura e escrita mesmo que só uma seja chamada.
+
+`tsv test` com vários caminhos exige que todos pertençam ao mesmo `tsv.package.json`. As permissões de uma dependência remota são ignoradas: só valem as do projeto raiz. Em `tsv dev`, editar o `tsv.package.json` reinicia o programa já com as novas permissões.
+
+<Note>`tsv debug` **ignora** o manifesto: use as flags `--allow-*` (veja [debug](/tooling/debug)).</Note>
+
+As mensagens de negação citam a flag e o manifesto:
+`env access to "B" denied; run with --allow-env=B or add it to permissions.env in tsv.package.json`.

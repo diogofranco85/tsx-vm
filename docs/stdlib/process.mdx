@@ -53,7 +53,7 @@ env access to "HOME" denied; run with --allow-env=HOME
 ```
 
 Toda E/S passa por um único ponto de verificação na VM (`Host.CheckPath` e `Host.CheckEnv`),
-que a etapa 26 estende com perfis e `tsv.package.json`.
+e as permissões também podem vir do `tsv.package.json`, com perfis: veja [permissões](/tooling/permissions).
 
 ## Sinais
 

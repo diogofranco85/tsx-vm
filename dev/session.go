@@ -21,6 +21,12 @@ type Config struct {
 	Entry string
 	Args  []string
 	Perms vm.Permissions
+	// Manifest and Build carry the manifest permissions (stage 26a).
+	Manifest string
+	Build    compiler.BuildOptions
+	// Resolve, when set, recomputes Perms, Manifest and Build on every fresh
+	// start, so an edit of tsv.package.json takes effect on the restart.
+	Resolve func() (vm.Permissions, string, compiler.BuildOptions, error)
 	// EnvFiles are the dotenv files in use; they are watched, and read again
 	// on every start.
 	EnvFiles []string
@@ -116,7 +122,15 @@ func (s *Session) Restart(reason string) Event {
 
 func (s *Session) fresh(verb string) Event {
 	s.stop()
-	img, files, err := compiler.BuildImage(s.cfg.Entry, s.cfg.Read, nil)
+	if s.cfg.Resolve != nil {
+		perms, man, build, err := s.cfg.Resolve()
+		if err != nil {
+			s.track(nil)
+			return s.event(Rejected, "permissions error, nothing is running; fix it and save\n%s", err)
+		}
+		s.cfg.Perms, s.cfg.Manifest, s.cfg.Build = perms, man, build
+	}
+	img, files, err := compiler.BuildImage(s.cfg.Entry, s.cfg.Read, nil, s.cfg.Build)
 	s.track(files)
 	if err != nil {
 		return s.event(Rejected, "type error, nothing is running; fix it and save\n%s", err)
@@ -149,7 +163,7 @@ func (s *Session) track(files []string) {
 }
 
 func (s *Session) launch(img *vm.Image) error {
-	host := &vm.Host{Perms: s.cfg.Perms, Args: append([]string{s.cfg.Entry}, s.cfg.Args...),
+	host := &vm.Host{Perms: s.cfg.Perms, Manifest: s.cfg.Manifest, Args: append([]string{s.cfg.Entry}, s.cfg.Args...),
 		// The session owns the OS signals: the program's handlers are fed
 		// through Deliver and Stop, so none is installed behind its back.
 		Watch: func(string, bool) {}}
@@ -272,7 +286,7 @@ func (s *Session) Stop() { s.stop() }
 // function bodies differ, by a restart when they cannot, not at all when the
 // build fails.
 func (s *Session) Apply() Event {
-	img, files, err := compiler.BuildImage(s.cfg.Entry, s.cfg.Read, s.priorImage())
+	img, files, err := compiler.BuildImage(s.cfg.Entry, s.cfg.Read, s.priorImage(), s.cfg.Build)
 	var re *vm.RestartError
 	if errors.As(err, &re) {
 		return s.Restart(re.Reason)

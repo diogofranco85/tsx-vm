@@ -34,6 +34,9 @@ func AllowAll() Permissions { return Permissions{All: true} }
 // Host is what a program may ask of the machine it runs on.
 type Host struct {
 	Perms Permissions
+	// Manifest names the tsv.package.json that governs the run, when there is
+	// one; denials then also point at its "permissions" section.
+	Manifest string
 	// Args is process.argv: the program and its arguments.
 	Args []string
 	// Env looks a variable up; nil means the process environment.
@@ -72,8 +75,13 @@ const PermissionDenied = "PermissionDenied"
 
 // denied builds the error of a refused operation, naming the permission and
 // the exact flag that grants it.
-func denied(kind, what, flag string) error {
-	return &kindError{kind: PermissionDenied, plain: true, msg: fmt.Sprintf("%s access to %s denied; run with %s", kind, what, flag)}
+func (h *Host) denied(kind, what, flag string) error {
+	msg := fmt.Sprintf("%s access to %s denied; run with %s", kind, what, flag)
+	if h.Manifest != "" {
+		// Stage 26a: the manifest is the other way to grant it.
+		msg += fmt.Sprintf(" or add it to permissions.%s in %s", kind, h.Manifest)
+	}
+	return &kindError{kind: PermissionDenied, plain: true, msg: msg}
 }
 
 func (h *Host) cwd() string {
@@ -173,7 +181,7 @@ func (h *Host) CheckPath(write bool, path string) error {
 			return nil
 		}
 	}
-	return denied(kind, fmt.Sprintf("%q", path), flag+"="+path)
+	return h.denied(kind, fmt.Sprintf("%q", path), flag+"="+path)
 }
 
 // CheckEnv gates process.env: name is the variable read.
@@ -186,7 +194,7 @@ func (h *Host) CheckEnv(name string) error {
 			return nil
 		}
 	}
-	return denied("env", fmt.Sprintf("%q", name), "--allow-env="+name)
+	return h.denied("env", fmt.Sprintf("%q", name), "--allow-env="+name)
 }
 
 // lookupEnv reads a variable: what the program set, then the process
@@ -419,5 +427,5 @@ func (h *Host) netDenied(listen bool, host string, port int) error {
 			flag = "--allow-net=" + host
 		}
 	}
-	return denied("net", what, flag)
+	return h.denied("net", what, flag)
 }

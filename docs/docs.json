@@ -80,7 +80,8 @@
             "group": "Ferramentas",
             "pages": [
               "tooling/debug",
-              "tooling/dev"
+              "tooling/dev",
+              "tooling/permissions"
             ]
           }
         ]

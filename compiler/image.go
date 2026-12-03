@@ -22,8 +22,8 @@ import (
 // stay compatible with it. It also returns the files the program is made of
 // (absolute paths, even when the build fails after loading), which is what
 // the watcher polls.
-func BuildImage(entry string, read ReadFunc, prior *vm.Image) (*vm.Image, []string, error) {
-	mods, err := LoadProgram(entry, read)
+func BuildImage(entry string, read ReadFunc, prior *vm.Image, opts ...BuildOptions) (*vm.Image, []string, error) {
+	mods, err := LoadProgram(entry, read, opts...)
 	if err != nil {
 		return nil, nil, err
 	}

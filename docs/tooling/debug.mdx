@@ -12,7 +12,7 @@ tsv debug --port 4711 app.tsv # DAP em TCP, 127.0.0.1:4711
 tsv debug --repl app.tsv      # linha de comando
 ```
 
-As flags de permissão de `tsv run` (`--allow-read`, `--allow-net`, ...) e `--virtual-clock` valem aqui também.
+As flags de permissão de `tsv run` (`--allow-read`, `--allow-net`, ...) e `--virtual-clock` valem aqui também. O `tsv debug` **não lê** a seção `permissions` do `tsv.package.json` (veja [permissões](/tooling/permissions)).
 
 ## VS Code
 

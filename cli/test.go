@@ -39,6 +39,8 @@ type testOptions struct {
 	color         bool
 	backstop      time.Duration
 	permsExplicit bool
+	manifest      string
+	build         compiler.BuildOptions
 	maxMemory     int
 }
 
@@ -73,13 +75,6 @@ type fileResult struct {
 	Ms     int          `json:"ms"`
 }
 
-// testPermissionProfile is where stage 26 plugs the `test` permission profile
-// in: it returns the permissions of that profile for the project at dir, and
-// whether one exists. Until profiles exist none does, so a test starts with
-// nothing granted, as `tsv run` does. The command-line flags are applied on
-// top of whatever it returns.
-func testPermissionProfile(dir string) (vm.Permissions, bool) { return vm.Permissions{}, false }
-
 func parseTestArgs(args []string) (*testOptions, error) {
 	o := &testOptions{stdout: os.Stdout, backstop: 10 * time.Second}
 	// TSV_TEST_BACKSTOP overrides the wall-clock backstop (a Go duration);
@@ -87,23 +82,15 @@ func parseTestArgs(args []string) (*testOptions, error) {
 	if d, err := time.ParseDuration(os.Getenv("TSV_TEST_BACKSTOP")); err == nil && d > 0 {
 		o.backstop = d
 	}
-	if prof, ok := testPermissionProfile("."); ok {
-		o.perms = prof
-	}
+	var pf permFlags
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if class, scopes, ok := vm.ParsePermissionFlag(a); ok {
-			if class == "net" {
-				if err := vm.ValidateNetScopes(scopes); err != nil {
-					return nil, err
-				}
-			}
-			o.perms.Grant(class, scopes)
+		if ok, err := pf.take(a); err != nil {
+			return nil, err
+		} else if ok {
 			continue
 		}
 		switch {
-		case a == "--allow-all":
-			o.perms = vm.AllowAll()
 		case a == "-t" || a == "--testNamePattern":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("%s needs a name filter", a)
@@ -139,6 +126,29 @@ func parseTestArgs(args []string) (*testOptions, error) {
 	}
 	if len(o.paths) == 0 {
 		o.paths = []string{"."}
+	}
+	// Every path must belong to the same manifest (or none): one run, one
+	// permission set. ponytail: resolving per path would need a set per file.
+	var rp *resolved
+	for _, path := range o.paths {
+		dir := path
+		if st, err := os.Stat(dir); err == nil && !st.IsDir() {
+			dir = filepath.Dir(dir)
+		}
+		r, err := resolvePerms(dir, &pf, "test")
+		if err != nil {
+			return nil, err
+		}
+		if rp != nil && (rp.manifest == nil) != (r.manifest == nil) || rp != nil && rp.manifest != nil && rp.manifest.Dir != r.manifest.Dir {
+			return nil, fmt.Errorf("the paths %s and %s belong to different tsv.package.json files; run `tsv test` once per project", o.paths[0], path)
+		}
+		if rp == nil {
+			rp = r
+		}
+	}
+	o.perms, o.manifest, o.build = rp.perms, "", rp.build()
+	if rp.manifest != nil {
+		o.manifest = rp.manifest.Path()
 	}
 	if st, err := os.Stdout.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 && os.Getenv("NO_COLOR") == "" {
 		o.color = true
@@ -268,13 +278,13 @@ func cmdTest(args []string) error {
 // ponytail: a restart runs beforeAll hooks and the file's top level again.
 func runTestSource(o *testOptions, label, path, source string) fileResult {
 	res := fileResult{File: label}
-	prog, uses, err := compiler.BuildSourceUses(path, source)
+	prog, uses, err := compiler.BuildSourceUses(path, source, o.build)
 	if err == nil && uses["di"] {
 		// The container is put back after every test, so the isolation call
 		// must run before the runner starts.
 		// Appended, never prepended, so the user's line numbers hold.
 		isolated := strings.Replace(source, "await __tsvtest.runAll()", "import * as __tsvdi from \"test/di\"\n__tsvdi.isolateContainer()\nawait __tsvtest.runAll()", 1)
-		prog, _, err = compiler.BuildSourceUses(path, isolated)
+		prog, _, err = compiler.BuildSourceUses(path, isolated, o.build)
 	}
 	if err != nil {
 		res.Err = err.Error()
@@ -331,7 +341,7 @@ func runOnce(o *testOptions, prog *vm.Program, path string, res *fileResult, don
 	if o.only {
 		only = "1"
 	}
-	host := &vm.Host{Perms: o.perms, Args: []string{path}}
+	host := &vm.Host{Perms: o.perms, Manifest: o.manifest, Args: []string{path}}
 	if envFiles, err := manifestEnvFiles(path); err == nil && len(envFiles) > 0 {
 		if defaults, err := vm.EnvFileDefaults(envFiles); err == nil {
 			host.EnvDefaults = defaults

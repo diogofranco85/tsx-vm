@@ -179,7 +179,7 @@ Decided before running stages 19 to 26 in one go.
 | `toMatch` | substring (no RegExp) |
 | Doctest rule | `//=>` asserts the printed form of the line above; one rule, nothing else compared |
 | Hang protection | 5000 ms of virtual time per test plus a 10 s wall-clock backstop that interrupts the VM and restarts the file without the finished tests |
-| `test` permission profile | `testPermissionProfile` in `cli/test.go` is the stage-26 hook; none exists yet |
+| `test` permission profile | the `test` profile of `tsv.package.json` applies to `tsv test` when it exists (stage 26a) |
 | JSON reporter | `--reporter=json`, one document with files, tests and a summary |
 
 ## Overloading
@@ -909,3 +909,27 @@ Added by the owner after stage 16. It runs after stage 28.
 | Review: restart reason | The file named for changed top-level code is the one at the first differing instruction, skipping prelude files. A changed decorator argument is top-level code and is reported as such (not `changed its decorators`). |
 | Review: signals | `Session.SetSignal` records the received signal and the program's handlers get that one (SIGINT stays SIGINT); grace period unchanged. |
 
+
+## Stage 26a: permissions (taken without consultation)
+
+Spec: `spec/permissions.md`. Decisions:
+
+| Topic | Decision |
+|---|---|
+| Import default | no `import` key (or `true`) restricts nothing, so stage-17 projects keep working; a list restricts to modules at or below the listed hosts/prefixes; `[]` denies every remote import. A package must still be listed in `dependencies` |
+| Import flag | `--allow-import[=host,...]` replaces the manifest's `import`; bare means all. Applies to `run`, `build`, `test`, `dev` and `permissions` |
+| Per-kind override | any `--allow-<kind>` given on the command line replaces that kind's manifest grant wholly; kinds not given keep the manifest's. `--allow-all` grants everything |
+| `all` in the manifest | `"all": true` in the base or a profile; a flag for one kind then narrows only that kind |
+| Profiles | add (union of scopes) to the base; `--permission-profile=x` unknown is an error listing the declared profiles; the implicit `test`/`dev` profile is used only when it exists; an explicit flag wins over the implicit one |
+| Manifest paths | `read`/`write` relative scopes resolve against the manifest's directory (flags stay relative to the cwd); `net` scopes are validated when the manifest loads |
+| Denials | when a manifest governs the run, a `PermissionDenied` message ends with ` or add it to permissions.<kind> in <manifest>`; without a manifest the text is unchanged |
+| Import denial | compile error at the import: `import of remote module "m" is not allowed; run with --allow-import=<host> or list "<host>" in permissions.import of tsv.package.json` |
+| `tsv permissions check` | compiles the program and lists the gated natives that are **linked** (upper bound, not a call trace) via `vm.NativePermission`, one explicit table; exits 1 when a reached kind is not granted. Importing `fs` links every fs native, so it reports read and write |
+| Prompts | none; no `--no-prompt` flag since nothing prompts |
+| Debugger | `tsv debug` keeps its own `--allow-*` flags and does not read the manifest (deferred) |
+| Bytecode runs | a `.tsvc` has no manifest: only flags apply |
+| Review: dev | `tsv dev` re-resolves permissions, manifest and import policy on every fresh start (`dev.Config.Resolve`), so editing or removing a grant applies on the restart; a broken manifest rejects the start like a build error |
+| Review: positions | manifest keys are located by walking the JSON tokens with their nesting path, so equal key names elsewhere never mislead; `null` is an error for every kind |
+| Review: manifest path | messages show the manifest relative to the cwd when below it, else absolute |
+| Review: `tsv test` paths | all paths must belong to the same manifest (or none), otherwise an error; simpler than a permission set per file |
+| Review: dependencies | a dependency's `permissions` section is not parsed: it is ignored, so a malformed one cannot break the root's build |

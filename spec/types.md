@@ -778,7 +778,7 @@ package whose config declares them; a remote package uses its own.
 
 **tsv.package.json** (strict JSON, since `tsv get` and `tidy` rewrite it):
 `name`, `version` and `"tsv": { dependencies, envFiles, permissions }`.
-`permissions` is parsed and kept, not enforced (stage 26). `envFiles` are the
+`permissions` is enforced since stage 26a (spec/permissions.md). `envFiles` are the
 default of `--env-file` when the flag is absent. The directory of the nearest
 manifest is the **package root**: `export internal` is visible to every file
 under it (without a manifest, to the same directory, as before). A remote
@@ -813,7 +813,7 @@ not only the selected versions, are listed in `tsv.sum`.
 **Boundaries.** A remote package may import only its own files (a `../` that
 leaves its root is an error) and its own dependencies. Remote code is compiled
 from source; no bytecode is fetched. `loader.allowImport` is the single hook
-where stage 26's `import` permission will gate each remote module.
+where the `import` permission (spec/permissions.md) gates each remote module.
 
 Commands: `tsv get <module>[@<version>]` (no version: latest semver tag),
 `tsv tidy`, `tsv vendor` (copies the graph into `./vendor`; when it exists the

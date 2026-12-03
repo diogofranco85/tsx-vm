@@ -27,6 +27,10 @@ usage:
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
       --virtual-clock               timers fire in due order without real waiting
+      --allow-import[=host,...]     remote module hosts (see docs/tooling/permissions.mdx)
+      --permission-profile=<name>   add a profile of tsv.package.json "permissions"; flags override the manifest
+  tsv permissions list|show|describe|check <file.tsv>
+                                   inspect the permissions: profiles, the effective set, what a program needs
   tsv dev [flags] <file.tsv> [args...]
                                    run and reload on every change: a body-only edit applies live
                                    and keeps state, anything else restarts (see docs/tooling/dev.mdx)
@@ -78,6 +82,8 @@ func run(args []string) error {
 		return cmdDev(args[1:])
 	case "test":
 		return cmdTest(args[1:])
+	case "permissions":
+		return cmdPermissions(args[1:])
 	case "fmt":
 		return cmdFmt(args[1:])
 	case "get":
@@ -98,11 +104,11 @@ func run(args []string) error {
 
 // load produces a program from either a source file or a bytecode image,
 // deciding by extension so `tsv run` works on both.
-func load(path string) (*vm.Program, error) {
+func load(path string, opts ...compiler.BuildOptions) (*vm.Program, error) {
 	if !strings.HasSuffix(path, ".tsvc") {
 		// Diagnostics name the entry by its base name and every other file
 		// relative to the entry's directory, so they stay short and stable.
-		return compiler.BuildFile(path)
+		return compiler.BuildFile(path, opts...)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -119,6 +125,7 @@ func cmdRun(args []string) error {
 	const use = "usage: tsv run [flags] <file.tsv|file.tsvc> [args...]"
 	var opts vm.Options
 	host := &vm.Host{}
+	var pf permFlags
 	var file string
 	var rest, envFiles []string
 	for i := 0; i < len(args); i++ {
@@ -127,13 +134,9 @@ func cmdRun(args []string) error {
 			rest = append(rest, a) // everything after the program is its own
 			continue
 		}
-		if class, scopes, ok := vm.ParsePermissionFlag(a); ok {
-			if class == "net" {
-				if err := vm.ValidateNetScopes(scopes); err != nil {
-					return err
-				}
-			}
-			host.Perms.Grant(class, scopes)
+		if ok, err := pf.take(a); err != nil {
+			return err
+		} else if ok {
 			continue
 		}
 		if path, ok := strings.CutPrefix(a, "--env-file="); ok {
@@ -147,8 +150,6 @@ func cmdRun(args []string) error {
 			return errors.New("--env-file needs a file: --env-file=<file>")
 		}
 		switch a {
-		case "--allow-all":
-			host.Perms = vm.AllowAll()
 		case "--gc-stats":
 			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
 		case "--virtual-clock":
@@ -172,7 +173,12 @@ func cmdRun(args []string) error {
 	if file == "" {
 		return errors.New(use)
 	}
-	p, err := load(file)
+	rp, err := resolvePerms(entryDir(file), &pf, "")
+	if err != nil {
+		return err
+	}
+	rp.host(host)
+	p, err := load(file, rp.build())
 	if err != nil {
 		return err
 	}
@@ -227,8 +233,14 @@ func manifestEnvFiles(entry string) ([]string, error) {
 
 func cmdBuild(args []string) error {
 	var src, out string
+	var pf permFlags
 	release := false
 	for i := 0; i < len(args); i++ {
+		if ok, err := pf.take(args[i]); err != nil {
+			return err
+		} else if ok {
+			continue
+		}
 		switch args[i] {
 		case "--release":
 			release = true
@@ -254,7 +266,11 @@ func cmdBuild(args []string) error {
 		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
 	}
 
-	p, err := load(src)
+	rp, err := resolvePerms(entryDir(src), &pf, "")
+	if err != nil {
+		return err
+	}
+	p, err := load(src, rp.build())
 	if err != nil {
 		return err
 	}

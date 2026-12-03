@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/diogofranco85/tsx-vm/compiler"
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
@@ -489,4 +490,33 @@ console.log("up")
 	if out := p.out.String(); !strings.Contains(out, "got-int") || strings.Contains(out, "got-term") {
 		t.Errorf("wrong signal:\n%s", out)
 	}
+}
+
+func TestManifestPermissionChangeAppliesOnRestart(t *testing.T) {
+	const src = `import * as fs from "fs"
+try { fs.readFileSync("/etc/hostname", "utf8"); console.log("read ok") } catch (e) { console.log("denied") }
+setInterval(() => {}, 10)
+`
+	man := func(perm string) string { return `{"tsv":{"permissions":` + perm + `}}` }
+	p := newProject(t, map[string]string{"main.tsv": src, "tsv.package.json": man(`{}`)}, func(c *Config) {
+		dir := filepath.Dir(c.Entry)
+		c.Resolve = func() (vm.Permissions, string, compiler.BuildOptions, error) {
+			proj, err := compiler.FindProject(dir)
+			if err != nil {
+				return vm.Permissions{}, "", compiler.BuildOptions{}, err
+			}
+			spec, err := proj.Manifest.Effective("")
+			return spec.VM(), "tsv.package.json", compiler.BuildOptions{}, err
+		}
+	})
+	p.s.Start()
+	waitFor(t, p.out, "denied")
+	p.write("tsv.package.json", man(`{"read": true}`))
+	if ev := p.s.Handle([]string{filepath.Join(p.dir, "tsv.package.json")}); ev.Kind != Restarted {
+		t.Fatalf("got %v %q", ev.Kind, ev.Text)
+	}
+	waitFor(t, p.out, "read ok")
+	p.write("tsv.package.json", man(`{}`))
+	p.s.Handle([]string{filepath.Join(p.dir, "tsv.package.json")})
+	waitFor(t, p.out, "denied\nread ok\ndenied")
 }

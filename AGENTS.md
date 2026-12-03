@@ -34,6 +34,8 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv run --gc-stats --max-memory <bytes> <arquivo.tsv>  # estatísticas do GC / limite de memória
 ./bin/tsv run --env-file=.env --allow-env app.tsv   # carrega um .env antes do programa (repetível; o ambiente do processo vence)
 ./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
+./bin/tsv run --permission-profile=prod --allow-import=github.com app.tsv   # perfil do tsv.package.json + permissão de import; as flags vencem o manifesto
+./bin/tsv permissions list|show|describe|check <arquivo.tsv>  # perfis, permissões efetivas, o que o programa alcança
 ./bin/tsv run --allow-net=127.0.0.1,api.example.com:443 <arquivo.tsv>  # rede (net, fetch, serve): host ou host:porta; sem valor libera tudo
 ./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
 ./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
@@ -113,7 +115,7 @@ esgota a memória e derruba a sessão.
 23. Formatter embutido (`tsv fmt`). *(feito)*
 24. Debug (tabelas de debug, DAP, REPL de debug). *(concluída: `vm/debug.go`, `vm/debug_inspect.go`, `debugger/`, `compiler/eval.go`, `editors/vscode/`, `spec/debug.md`, bytecode v9)*
 25. Hot reload no modo dev (`tsv dev`). *(concluída: `dev/`, `vm/hotreload.go`, `compiler/image.go`, `spec/hotreload.md`, sem mudança de bytecode)*
-26. Tooling (LSP, REPL) e permissões estilo Deno.
+26. Tooling (LSP, REPL) e permissões estilo Deno. *(26a concluída: permissões no manifesto, perfis, `--permission-profile`, `import`, `tsv permissions`, `compiler/permissions.go`, `cli/perms.go`, `spec/permissions.md`; falta LSP e REPL)*
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
 29. IDs Snowflake no pacote `crypto`.

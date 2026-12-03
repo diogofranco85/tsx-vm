@@ -162,7 +162,7 @@ func (r *remoteSet) manifest(n node) (*Manifest, error) {
 	path := filepath.Join(dir, manifestFile)
 	var m *Manifest
 	if _, serr := os.Stat(path); serr == nil {
-		if m, err = loadManifest(path, n.mod+"/"+manifestFile); err != nil {
+		if m, err = loadManifestWith(path, n.mod+"/"+manifestFile, false); err != nil {
 			return nil, err
 		}
 		m.Dir = dir

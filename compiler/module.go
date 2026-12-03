@@ -102,6 +102,8 @@ type loader struct {
 	local  *pkgCtx
 	remote *remoteSet
 	pkgs   map[node]*pkgCtx
+	// imports is the `import` permission: which remote hosts may be used.
+	imports ImportPolicy
 }
 
 // displayName is the name of a source file in diagnostics: the path relative
@@ -118,7 +120,7 @@ func (l *loader) displayName(abs string) string {
 // returns the modules in link order: standard-library chunks, then each
 // module after its dependencies, the entry last. The entry's diagnostics use
 // its base name; other files are named relative to its directory.
-func LoadProgram(entry string, read ReadFunc) ([]*Module, error) {
+func LoadProgram(entry string, read ReadFunc, opts ...BuildOptions) ([]*Module, error) {
 	abs, err := filepath.Abs(entry)
 	if err != nil {
 		return nil, err
@@ -127,14 +129,17 @@ func LoadProgram(entry string, read ReadFunc) ([]*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadFrom(abs, string(src), read)
+	return loadFrom(abs, string(src), read, opts...)
 }
 
 // loadFrom is LoadProgram for an entry whose source is already in hand.
-func loadFrom(abs, source string, read ReadFunc) ([]*Module, error) {
+func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Module, error) {
 	l, err := newLoader(abs, read)
 	if err != nil {
 		return nil, err
+	}
+	if o := firstOpts(opts); o.Import != nil {
+		l.imports = *o.Import
 	}
 	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
 	if err != nil {
@@ -157,6 +162,9 @@ func newLoader(abs string, read ReadFunc) (*loader, error) {
 		local: &pkgCtx{cfg: proj.Config, man: proj.Manifest, root: dir}, remote: newRemoteSet(proj.Manifest, false)}
 	if proj.Manifest != nil {
 		l.local.root = proj.Manifest.Dir
+		if proj.Manifest.Perms != nil {
+			l.imports = proj.Manifest.Perms.Base.ImportPolicy()
+		}
 	}
 	return l, nil
 }
@@ -348,9 +356,15 @@ func (l *loader) viaAlias(from *Module, r *aliasRule, star, spec string, errAt f
 	return nil, errAt("cannot find module %q: alias %q has no existing target (tried %s)%s", spec, r.pattern, strings.Join(tried, ", "), hint)
 }
 
-// allowImport is the hook stage 26 fills in: the `import` permission gates
-// each remote module here before it is read. Today every import is allowed.
-func (l *loader) allowImport(from *Module, mod string) error { return nil }
+// allowImport is the `import` permission (stage 26a): it gates each remote
+// module here before it is read.
+func (l *loader) allowImport(from *Module, mod string) error {
+	if l.imports.Allows(mod) {
+		return nil
+	}
+	host, _, _ := strings.Cut(mod, "/")
+	return errorf("import of remote module %q is not allowed; run with --allow-import=%s or list %q in permissions.import of tsv.package.json", mod, host, host)
+}
 
 // viaRemote resolves host/owner/repo[/path] against the manifest of the
 // package that imports it: the longest listed module that prefixes the path.
@@ -637,8 +651,8 @@ func (l *loader) target(m *Module, ref *ModuleRef) *Module {
 func osRead(path string) ([]byte, error) { return os.ReadFile(path) }
 
 // BuildFile compiles the program whose entry is the file at path.
-func BuildFile(path string) (*vm.Program, error) {
-	mods, err := LoadProgram(path, osRead)
+func BuildFile(path string, opts ...BuildOptions) (*vm.Program, error) {
+	mods, err := LoadProgram(path, osRead, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -662,12 +676,12 @@ func BuildSource(path, source string) (*vm.Program, error) {
 
 // BuildSourceUses is BuildSource for a caller that also needs to know which
 // standard modules the program links (by file name without extension).
-func BuildSourceUses(path, source string) (*vm.Program, map[string]bool, error) {
+func BuildSourceUses(path, source string, opts ...BuildOptions) (*vm.Program, map[string]bool, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	mods, err := loadFrom(abs, source, osRead)
+	mods, err := loadFrom(abs, source, osRead, opts...)
 	if err != nil {
 		return nil, nil, err
 	}

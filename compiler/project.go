@@ -40,11 +40,13 @@ type Manifest struct {
 	TSV     struct {
 		Dependencies map[string]string `json:"dependencies,omitempty"`
 		EnvFiles     []string          `json:"envFiles,omitempty"`
-		// Permissions is reserved for stage 26: parsed and kept, not enforced.
+		// Permissions is kept raw so `tsv get` and `tidy` rewrite it intact;
+		// Perms is its parsed form (stage 26a).
 		Permissions json.RawMessage `json:"permissions,omitempty"`
 	} `json:"tsv"`
-	File string `json:"-"` // as shown in diagnostics
-	Dir  string `json:"-"` // the package root
+	Perms *ManifestPerms `json:"-"`
+	File  string         `json:"-"` // as shown in diagnostics
+	Dir   string         `json:"-"` // the package root
 }
 
 // Project is what the nearest tsv.config.json and tsv.package.json describe.
@@ -209,7 +211,11 @@ func (c *Config) aliasMatch(spec string) (rule *aliasRule, star string, err erro
 	return rule, star, nil
 }
 
-func loadManifest(path, name string) (*Manifest, error) {
+func loadManifest(path, name string) (*Manifest, error) { return loadManifestWith(path, name, true) }
+
+// loadManifestWith is loadManifest; perms false skips the "permissions"
+// section, as for a dependency, whose permissions are ignored.
+func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -241,6 +247,11 @@ func loadManifest(path, name string) (*Manifest, error) {
 		}
 		if !validVersion(ver) {
 			return nil, keyErr(file, src, mod, "version %q of %s must be an exact semver tag (v1.2.3) or a commit hash", ver, mod)
+		}
+	}
+	if perms && len(m.TSV.Permissions) > 0 {
+		if m.Perms, err = parsePerms(file, src, m.Dir, m.TSV.Permissions); err != nil {
+			return nil, err
 		}
 	}
 	return m, nil

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/diogofranco85/tsx-vm/compiler"
 	"github.com/diogofranco85/tsx-vm/dev"
 	"github.com/diogofranco85/tsx-vm/vm"
 )
@@ -17,6 +19,7 @@ import (
 // (spec/hotreload.md). It takes the permission and --env-file flags of run.
 func cmdDev(args []string) error {
 	const use = "usage: tsv dev [--allow-...] [--env-file=<file>] <file.tsv> [args...]"
+	var pf permFlags
 	cfg := dev.Config{Stdout: os.Stdout, Stderr: os.Stderr, Status: os.Stderr}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -24,13 +27,9 @@ func cmdDev(args []string) error {
 			cfg.Args = append(cfg.Args, a)
 			continue
 		}
-		if class, scopes, ok := vm.ParsePermissionFlag(a); ok {
-			if class == "net" {
-				if err := vm.ValidateNetScopes(scopes); err != nil {
-					return err
-				}
-			}
-			cfg.Perms.Grant(class, scopes)
+		if ok, err := pf.take(a); err != nil {
+			return err
+		} else if ok {
 			continue
 		}
 		if path, ok := strings.CutPrefix(a, "--env-file="); ok && path != "" {
@@ -38,8 +37,6 @@ func cmdDev(args []string) error {
 			continue
 		}
 		switch {
-		case a == "--allow-all":
-			cfg.Perms = vm.AllowAll()
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unknown flag %q for tsv dev\n%s", a, use)
 		default:
@@ -48,6 +45,21 @@ func cmdDev(args []string) error {
 	}
 	if cfg.Entry == "" || strings.HasSuffix(cfg.Entry, ".tsvc") {
 		return errors.New(use)
+	}
+	dir := filepath.Dir(cfg.Entry)
+	cfg.Resolve = func() (vm.Permissions, string, compiler.BuildOptions, error) {
+		rp, err := resolvePerms(dir, &pf, "dev")
+		if err != nil {
+			return vm.Permissions{}, "", compiler.BuildOptions{}, err
+		}
+		man := ""
+		if rp.manifest != nil {
+			man = rp.manifest.Path()
+		}
+		return rp.perms, man, rp.build(), nil
+	}
+	if _, _, _, err := cfg.Resolve(); err != nil {
+		return err
 	}
 	if len(cfg.EnvFiles) == 0 {
 		files, err := manifestEnvFiles(cfg.Entry)
