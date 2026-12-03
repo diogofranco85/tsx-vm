@@ -154,3 +154,10 @@ func TestSpread(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestAccessors(t *testing.T) {
+	got := run(t, nil, "class T { c = 0\n get f(): number { return this.c + 32 }\n set f(v: number) { this.c = v - 32 } }\nconst t = new T()\nt.f = 100\nt.f\nt.f += 1\nt.c\n")
+	if got != "100\n100\n101\n69\n" {
+		t.Errorf("got %q", got)
+	}
+}

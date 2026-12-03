@@ -93,8 +93,9 @@ accessModifier     = "public" | "private" | "protected" ;
 fieldDef           = propertyName [ "?" ] [ ":" type ] [ "=" expression ] ";" ;
 methodDef          = [ "async" ] propertyName [ typeParams ]
                      "(" [ params ] ")" ":" type ( block | ";" ) ;
-accessorDef        = ( "get" propertyName "(" ")" ":" type block )
-                   | ( "set" propertyName "(" param ")" block ) ;   (* refused: deferred *)
+accessorDef        = ( "get" propertyName "(" ")" ":" type ( block | ";" ) )
+                   | ( "set" propertyName "(" param ")" [ ":" "void" ] ( block | ";" ) ) ;
+                                                       (* ";" only when "abstract"; see spec/types.md §8 *)
 (* "abstract", "override", "final", "static", the access modifiers, "readonly", "get", "set" and
    "implements" are contextual. A field needs a type or an initializer; an
    abstract method ends in ";". A method with type parameters is not
@@ -318,7 +319,7 @@ propertyName       = identifier | stringLiteral | numberLiteral ;
 (* Not supported yet, each refused with a dedicated diagnostic rather than a
    generic parse error: spread ("..." in arguments and object literals; array literals
    accept it), rest parameters, destructuring patterns in declarations,
-   parameters and catch. Getters and setters are refused the same way. Optional parameters ("x?: T") are accepted in
+   parameters and catch. Optional parameters ("x?: T") are accepted in
    constructors only, where an omitted argument is null.
 
    ======================================================================

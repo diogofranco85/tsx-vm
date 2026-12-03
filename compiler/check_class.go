@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // Object types, interfaces and classes (stage 9b). See spec/types.md §8.
@@ -36,6 +37,8 @@ type classInfo struct {
 	gmethods map[string]*ClassMember
 	gstatics map[string]*ClassMember
 	state    classState
+	// saccs are the static getters and setters by hidden name ("get$x").
+	saccs map[string]*ClassMember
 }
 
 type classState int
@@ -67,6 +70,11 @@ type methodInfo struct {
 	final  bool
 	owner  *classInfo
 	fn     *FuncDecl // nil when abstract
+	// accessor is "get" or "set" for the hidden method of a getter or
+	// setter, and prop the property it serves; the method is named
+	// "get$prop" or "set$prop".
+	accessor string
+	prop     string
 	// params are the declared parameters, without the receiver; callers fill
 	// the omitted optional ones from them.
 	params []Param
@@ -103,6 +111,12 @@ func (k *classInfo) method(name string) *methodInfo {
 		}
 	}
 	return nil
+}
+
+// accessors returns the getter and the setter of property name, which are
+// the hidden methods get$name and set$name; either may be nil.
+func (k *classInfo) accessors(name string) (get, set *methodInfo) {
+	return k.method("get$" + name), k.method("set$" + name)
 }
 
 func (k *classInfo) static(name string) *staticField {
@@ -153,6 +167,10 @@ const (
 	AccDirect
 	// AccInterface is INVOKE_INTERFACE through a structural view.
 	AccInterface
+	// AccAccessor is a property read or write that calls a getter or a
+	// setter: Get and Set are calls of the hidden methods (AccDirect or
+	// AccVirtual, or AccDirect of a plain function for a static accessor).
+	AccAccessor
 )
 
 // Access is a resolved member access: the static type whose layout or view
@@ -163,6 +181,10 @@ type Access struct {
 	Type Type
 	Slot int
 	Func int
+	// Get and Set are set for AccAccessor; nil when that half is missing.
+	Get, Set *Access
+	// Static: the accessor is a static one and has no receiver.
+	Static bool
 }
 
 // Bound is a method used as a value: Recv holds the receiver, which the
@@ -411,6 +433,16 @@ func (c *checker) buildClass(k *classInfo) error {
 		if prev, ok := own[key]; ok {
 			return c.errAt(at, "member %q is already declared at line %d", name, prev.Line)
 		}
+		pre := key[:len(key)-len(name)]
+		others := []string{"get$" + name, "set$" + name}
+		if strings.HasPrefix(name, "get$") || strings.HasPrefix(name, "set$") {
+			others = []string{name[4:]}
+		}
+		for _, o := range others {
+			if prev, ok := own[pre+o]; ok {
+				return c.errAt(at, "member %q is already declared at line %d; a getter or setter cannot share a name with a field or method", name[strings.Index(name, "$")+1:], prev.Line)
+			}
+		}
 		own[key] = at
 		if !static && k.base != nil && k.base.field(name) != nil {
 			return c.errAt(at, "field %q is already declared in base class %q", name, k.base.field(name).owner.name)
@@ -423,6 +455,11 @@ func (c *checker) buildClass(k *classInfo) error {
 		}
 		if k.base != nil && k.base.method(f.name) != nil {
 			return c.errAt(f.pos, "field %q conflicts with a method of base class %q", f.name, k.base.name)
+		}
+		if k.base != nil {
+			if g, st := k.base.accessors(f.name); g != nil || st != nil {
+				return c.errAt(f.pos, "field %q conflicts with a getter or setter of base class %q", f.name, k.base.name)
+			}
 		}
 		f.slot, f.owner = len(k.fields), k
 		k.fields = append(k.fields, f)
@@ -467,9 +504,15 @@ func (c *checker) buildClass(k *classInfo) error {
 	if !d.Abstract {
 		for _, mi := range k.vtable {
 			if mi.fn == nil {
+				if mi.accessor != "" {
+					return c.errAt(d.NamePos, "class %q must implement the abstract %ster %q of %q", k.name, mi.accessor, mi.prop, mi.owner.name)
+				}
 				return c.errAt(d.NamePos, "class %q must implement the abstract method %q of %q", k.name, mi.name, mi.owner.name)
 			}
 		}
+	}
+	if err := c.checkAccessorPairs(k); err != nil {
+		return err
 	}
 	k.typ.obj().members = publicMembers(k)
 	return c.buildCtor(k)
@@ -484,11 +527,61 @@ func publicMembers(k *classInfo) []member {
 		}
 	}
 	for _, m := range k.vtable {
-		if m.access == "" {
+		if m.access == "" && m.accessor == "" {
 			out = append(out, member{Name: m.name, Type: m.typ, Method: true})
 		}
 	}
 	return out
+}
+
+// checkAccessorPairs requires a getter and a setter of one property to have
+// the same type, counting the half a class inherits (spec/decisions.md).
+func (c *checker) checkAccessorPairs(k *classInfo) error {
+	for _, g := range k.vtable {
+		if g.accessor != "get" {
+			continue
+		}
+		_, s := k.accessors(g.prop)
+		if s == nil || (g.owner != k && s.owner != k) {
+			continue
+		}
+		if g.access != s.access {
+			return c.errAt(accessorPos(k, g.prop), "the getter and the setter of '%s' must have the same visibility", g.prop)
+		}
+		if st := s.typ.Params()[0]; !equivalent(g.typ.Result(), st) {
+			return c.errAt(accessorPos(k, g.prop), "the getter of '%s' returns %s but its setter takes %s; both must have the same type",
+				g.prop, g.typ.Result(), st)
+		}
+	}
+	for name, g := range k.saccs {
+		if g.Accessor != "get" {
+			continue
+		}
+		s := k.saccs["set$"+name[4:]]
+		if s == nil {
+			continue
+		}
+		gt, st := c.info.Sigs[c.info.FuncOf[g.Fn]], c.info.Sigs[c.info.FuncOf[s.Fn]]
+		if g.Access != s.Access {
+			return c.errAt(s.NamePos, "the getter and the setter of '%s' must have the same visibility", g.Prop)
+		}
+		if !equivalent(gt.Result, st.Params[0]) {
+			return c.errAt(s.NamePos, "the getter of '%s' returns %s but its setter takes %s; both must have the same type",
+				g.Prop, gt.Result, st.Params[0])
+		}
+	}
+	return nil
+}
+
+// accessorPos is where a getter or setter of prop is declared in k, for
+// diagnostics; the class name when both are inherited.
+func accessorPos(k *classInfo, prop string) Pos {
+	for _, m := range k.decl.Members {
+		if m.Prop == prop && !m.Static {
+			return m.NamePos
+		}
+	}
+	return k.decl.NamePos
 }
 
 // methodSig resolves a method's signature without the receiver.
@@ -499,16 +592,45 @@ func (c *checker) methodSig(fn *FuncDecl) (Signature, error) {
 	return c.signature(fn)
 }
 
+// label names a method, getter or setter in a message.
+func (m *ClassMember) label() string {
+	if m.Accessor != "" {
+		return m.Accessor + "ter"
+	}
+	return "method"
+}
+
+// shown is the name the user wrote.
+func (m *ClassMember) shown() string {
+	if m.Accessor != "" {
+		return m.Prop
+	}
+	return m.Name
+}
+
 func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos, bool) error) error {
 	fn := m.Fn
+	what, name := m.label(), m.shown()
+	if m.Accessor != "" {
+		if k.base != nil && k.base.field(m.Prop) != nil {
+			return c.errAt(m.NamePos, "%s %q conflicts with a field of base class %q", what, name, k.base.name)
+		}
+		if k.base != nil && k.base.method(m.Prop) != nil {
+			return c.errAt(m.NamePos, "%s %q conflicts with a method of base class %q", what, name, k.base.name)
+		}
+	} else if k.base != nil {
+		if g, st := k.base.accessors(m.Name); g != nil || st != nil {
+			return c.errAt(m.NamePos, "method %q conflicts with a getter or setter of base class %q", m.Name, k.base.name)
+		}
+	}
 	if err := claim(m.Name, m.NamePos, m.Static); err != nil {
 		return err
 	}
 	if m.Abstract && !k.decl.Abstract {
-		return c.errAt(m.NamePos, "abstract method %q can only be declared in an abstract class", m.Name)
+		return c.errAt(m.NamePos, "abstract %s %q can only be declared in an abstract class", what, name)
 	}
 	if m.Abstract && m.Static {
-		return c.errAt(m.NamePos, "a static method cannot be abstract")
+		return c.errAt(m.NamePos, "a static %s cannot be abstract", what)
 	}
 	if m.Name == "constructor" {
 		return c.errAt(m.NamePos, "'constructor' cannot be a method name")
@@ -541,10 +663,16 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 	if m.Static {
 		k.smethods[m.Name] = fn
 		c.register(fn, sig)
+		if m.Accessor != "" {
+			if k.saccs == nil {
+				k.saccs = map[string]*ClassMember{}
+			}
+			k.saccs[m.Name] = m
+		}
 		return nil
 	}
 	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, final: m.Final, owner: k,
-		params: fn.Params}
+		params: fn.Params, accessor: m.Accessor, prop: m.Prop}
 	if !m.Abstract {
 		mi.fn = fn
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
@@ -556,31 +684,31 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 	}
 	if prev := k.method(m.Name); prev != nil {
 		if mi.fn == nil {
-			return c.errAt(m.NamePos, "abstract method %q cannot override a method of %q", m.Name, prev.owner.name)
+			return c.errAt(m.NamePos, "abstract %s %q cannot override a %s of %q", what, name, what, prev.owner.name)
 		}
 		if prev.access == "private" {
-			return c.errAt(m.NamePos, "method %q cannot override the private method of %q", m.Name, prev.owner.name)
+			return c.errAt(m.NamePos, "%s %q cannot override the private %s of %q", what, name, what, prev.owner.name)
 		}
 		if !m.Override {
-			return c.errAt(m.NamePos, "method %q overrides a method of %q and must be declared 'override'",
-				m.Name, prev.owner.name)
+			return c.errAt(m.NamePos, "%s %q overrides a %s of %q and must be declared 'override'",
+				what, name, what, prev.owner.name)
 		}
 		if prev.final {
-			return c.errAt(m.NamePos, "method %q is final in %q and cannot be overridden", m.Name, prev.owner.name)
+			return c.errAt(m.NamePos, "%s %q is final in %q and cannot be overridden", what, name, prev.owner.name)
 		}
 		if why := overrideMismatch(prev.typ, mi.typ); why != "" {
-			return c.errAt(m.NamePos, "method %q does not match the type %s it has in %q: %s",
-				m.Name, prev.typ, prev.owner.name, why)
+			return c.errAt(m.NamePos, "%s %q does not match the type %s it has in %q: %s",
+				what, name, prev.typ, prev.owner.name, why)
 		}
 		if accessRank(mi.access) < accessRank(prev.access) {
-			return c.errAt(m.NamePos, "method %q cannot be less visible than it is in %q", m.Name, prev.owner.name)
+			return c.errAt(m.NamePos, "%s %q cannot be less visible than it is in %q", what, name, prev.owner.name)
 		}
 		mi.slot = prev.slot
 		k.vtable[prev.slot] = mi
 		return nil
 	}
 	if m.Override {
-		return c.errAt(m.NamePos, "method %q is marked 'override' but base class has no such method", m.Name)
+		return c.errAt(m.NamePos, "%s %q is marked 'override' but base class has no such %s", what, name, what)
 	}
 	if k.base != nil && k.base.field(m.Name) != nil {
 		return c.errAt(m.NamePos, "method %q conflicts with a field of base class %q", m.Name, k.base.name)
@@ -967,6 +1095,9 @@ func (c *checker) checkAccess(at Pos, name, access string, owner *classInfo, rec
 
 // staticMember resolves `C.x` and `C.m` as a value.
 func (c *checker) staticMember(m *Member, k *classInfo) (Type, error) {
+	if t, ok, err := c.staticAccessor(m, k); ok {
+		return t, err
+	}
 	if st := k.static(m.Name); st != nil {
 		if err := c.checkAccess(m.NamePos, m.Name, st.access, k, TypeInvalid); err != nil {
 			return TypeInvalid, err
@@ -1021,6 +1152,9 @@ func (c *checker) objectMember(m *Member, t Type) (Type, error) {
 			c.info.Access[m] = &Access{Kind: AccField, Type: t, Slot: f.slot}
 			return f.typ, nil
 		}
+		if get, set := k.accessors(m.Name); get != nil || set != nil {
+			return c.accessorMember(m, t, k, get, set)
+		}
 		if mi := k.method(m.Name); mi != nil {
 			if err := c.checkAccess(m.NamePos, m.Name, mi.access, mi.owner, t); err != nil {
 				return TypeInvalid, err
@@ -1041,6 +1175,100 @@ func (c *checker) objectMember(m *Member, t Type) (Type, error) {
 	}
 	c.info.Access[m] = &Access{Kind: AccProp, Type: t, Slot: slot}
 	return mem.Type, nil
+}
+
+// methodAccess says how a call of the vtable method mi on a receiver of
+// class type t compiles: direct when no subclass can replace it.
+func (c *checker) methodAccess(k *classInfo, t Type, mi *methodInfo, isSuper bool) *Access {
+	if isSuper || ((mi.final || !k.overridden(mi.slot)) && k.vtable[mi.slot].fn != nil) {
+		return &Access{Kind: AccDirect, Type: t, Slot: mi.slot, Func: c.info.FuncOf[k.vtable[mi.slot].fn]}
+	}
+	return &Access{Kind: AccVirtual, Type: t, Slot: mi.slot}
+}
+
+// accessorMember checks `o.x` where x is a getter or a setter. A plain
+// assignment (c.writing) needs only the setter; every other use reads.
+func (c *checker) accessorMember(m *Member, t Type, k *classInfo, get, set *methodInfo) (Type, error) {
+	_, isSuper := m.Object.(*SuperExpr)
+	writing := c.writing == m
+	if get == nil && !writing {
+		return TypeInvalid, c.errAt(m.NamePos, "cannot read '%s': it has a setter but no getter", m.Name)
+	}
+	var typ Type
+	if get != nil {
+		typ = get.typ.Result()
+	} else {
+		typ = set.typ.Params()[0]
+	}
+	recv := t
+	if isSuper {
+		recv = TypeInvalid
+	}
+	acc := &Access{Kind: AccAccessor, Type: t}
+	for _, half := range []*methodInfo{get, set} {
+		if half == nil || (writing && half == get) {
+			continue
+		}
+		if err := c.checkAccess(m.NamePos, m.Name, half.access, half.owner, recv); err != nil {
+			return TypeInvalid, err
+		}
+		if _, onThis := m.Object.(*ThisExpr); onThis && c.inCtorOf(k) && half.access != "private" && !half.final && !k.decl.Final {
+			return TypeInvalid, c.errAt(m.NamePos,
+				"%ster '%s' can be overridden and is used through 'this' in a constructor; make it 'final' or 'private', or the class 'final'",
+				half.accessor, m.Name)
+		}
+		if isSuper && half.fn == nil {
+			return TypeInvalid, c.errAt(m.NamePos, "abstract %ster '%s' cannot be used through 'super'", half.accessor, m.Name)
+		}
+		if half == get {
+			acc.Get = c.methodAccess(k, t, half, isSuper)
+		} else {
+			acc.Set = c.methodAccess(k, t, half, isSuper)
+		}
+	}
+	c.info.Access[m] = acc
+	c.invalidateCalls()
+	return typ, nil
+}
+
+// staticAccessor resolves `C.x` where x is a static getter or setter.
+func (c *checker) staticAccessor(m *Member, k *classInfo) (Type, bool, error) {
+	g, s := k.saccs["get$"+m.Name], k.saccs["set$"+m.Name]
+	if g == nil && s == nil {
+		return TypeInvalid, false, nil
+	}
+	writing := c.writing == m
+	if g == nil && !writing {
+		return TypeInvalid, true, c.errAt(m.NamePos, "cannot read '%s': it has a setter but no getter", m.Name)
+	}
+	acc := &Access{Kind: AccAccessor, Type: k.typ, Static: true}
+	var typ Type
+	for _, half := range []*ClassMember{g, s} {
+		if half == nil {
+			continue
+		}
+		sig := c.info.Sigs[c.info.FuncOf[half.Fn]]
+		if half == g {
+			typ = sig.Result
+		} else if typ == TypeInvalid || typ == 0 {
+			typ = sig.Params[0]
+		}
+		if half == g && writing {
+			continue
+		}
+		if err := c.checkAccess(m.NamePos, m.Name, half.Access, k, TypeInvalid); err != nil {
+			return TypeInvalid, true, err
+		}
+		call := &Access{Kind: AccDirect, Type: k.typ, Func: c.info.FuncOf[half.Fn]}
+		if half == g {
+			acc.Get = call
+		} else {
+			acc.Set = call
+		}
+	}
+	c.info.Access[m] = acc
+	c.invalidateCalls()
+	return typ, true, nil
 }
 
 // bindMethod turns `obj.m` used as a value into `(args) => recv.m(args)`,
@@ -1205,6 +1433,12 @@ func (c *checker) writableMember(m *Member) error {
 	if m.Optional {
 		return c.errAt(m.Pos, "cannot assign through '?.'")
 	}
+	if acc, ok := c.info.Access[m]; ok && acc.Kind == AccAccessor {
+		if acc.Set == nil {
+			return c.errAt(m.NamePos, "cannot assign to '%s': it has a getter but no setter", m.Name)
+		}
+		return nil
+	}
 	if ref, ok := c.info.Refs[m]; ok {
 		if ref.sym.IsConst {
 			return c.errAt(m.NamePos, "cannot assign to '%s' because it is a read-only property", m.Name)
@@ -1241,7 +1475,9 @@ func (c *checker) assignMember(a *Assign, m *Member) (Type, error) {
 	if a.Combined != nil {
 		got, err = c.expr(a.Combined)
 	} else {
+		c.writing = m
 		_, err = c.expr(m)
+		c.writing = nil
 	}
 	if err != nil {
 		return TypeInvalid, err

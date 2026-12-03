@@ -99,7 +99,6 @@ func TestParsesObjectExpressions(t *testing.T) {
 
 func TestClassSyntaxErrors(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"class A { get x(): number { return 1 } }", "a.tsv:1:11: getters and setters are not supported yet; use a method"},
 		{"class A { x }", "a.tsv:1:11: field 'x' needs a type annotation or an initializer"},
 		{"class A { abstract m(): void {} }", "a.tsv:1:20: abstract method 'm' cannot have a body"},
 		{"class A { constructor() {} constructor() {} }", "a.tsv:1:28: a class may have only one constructor"},

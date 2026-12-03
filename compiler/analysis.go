@@ -311,7 +311,10 @@ func (w *walker) class(c *ClassDecl) {
 func (w *walker) member(m *ClassMember) {
 	if m.Fn != nil {
 		kind := "method"
-		w.add(declInfo{Name: m.Name, Kind: kind, Pos: m.NamePos, Node: m, Mod: w.a.entry})
+		if m.Accessor != "" {
+			kind = "property"
+		}
+		w.add(declInfo{Name: m.shown(), Kind: kind, Pos: m.NamePos, Node: m, Mod: w.a.entry})
 		w.fn(m.Fn, kind)
 		return
 	}
@@ -681,6 +684,15 @@ func (a *Analysis) typeMember(t Type, name string) (declInfo, bool) {
 		if f := k.field(name); f != nil && f.pos.Line > 0 {
 			return declInfo{Name: name, Kind: "property", Pos: f.pos, Node: &ClassMember{Name: name, Type: &TypeNode{Known: f.typ}}, Mod: a.moduleOf(f.pos), sym: nil}, true
 		}
+		if g, st := k.accessors(name); g != nil || st != nil {
+			mi := g
+			if mi == nil {
+				mi = st
+			}
+			if mi.fn != nil {
+				return declInfo{Name: name, Kind: "property", Pos: mi.fn.NamePos, Node: &ClassMember{Name: name, Type: &TypeNode{Known: accessorType(mi)}}, Mod: a.moduleOf(mi.fn.Pos)}, true
+			}
+		}
 		if mi := k.method(name); mi != nil && mi.fn != nil {
 			return declInfo{Name: name, Kind: "method", Pos: mi.fn.NamePos, Node: mi.fn, Mod: a.moduleOf(mi.fn.Pos)}, true
 		}
@@ -734,6 +746,9 @@ func (a *Analysis) signature(d declInfo, use bool) string {
 	case *FuncDecl:
 		return a.funcSig("function ", n)
 	case *ClassMember:
+		if n.Accessor != "" {
+			return "(property) " + n.Prop + ": " + a.accessorText(n)
+		}
 		if n.Fn != nil {
 			return a.funcSig("(method) ", n.Fn)
 		}
@@ -927,6 +942,10 @@ func (a *Analysis) classSig(c *ClassDecl) string {
 		if m.Access == "private" {
 			continue
 		}
+		if m.Accessor != "" {
+			b.WriteString("  " + m.Accessor + " " + m.Prop + ": " + a.accessorText(m) + "\n")
+			continue
+		}
 		if m.Fn != nil {
 			b.WriteString("  " + strings.TrimPrefix(a.funcSig("", m.Fn), "") + "\n")
 			continue
@@ -1002,10 +1021,10 @@ func (a *Analysis) Symbols() []Symbol {
 		}
 		for _, m := range c.Members {
 			kind := "property"
-			if m.Fn != nil {
+			if m.Fn != nil && m.Accessor == "" {
 				kind = "method"
 			}
-			s.Children = append(s.Children, sym(m.Name, kind, "", m.NamePos))
+			s.Children = append(s.Children, sym(m.shown(), kind, "", m.NamePos))
 		}
 		out = append(out, s)
 	}
@@ -1170,6 +1189,13 @@ func (a *Analysis) membersOf(t Type) []Completion {
 				add(f.name, "property", f.typ.String())
 			}
 			for _, m := range k.vtable {
+				if m.accessor != "" {
+					if m.access != "private" && !seen[m.prop] {
+						seen[m.prop] = true
+						add(m.prop, "property", accessorType(m).String())
+					}
+					continue
+				}
 				if m.access == "private" || seen[m.name] || m.name == "constructor" {
 					continue
 				}
@@ -1292,4 +1318,27 @@ func blockHolds(b *Block, line, col int) bool {
 	after := line > b.Pos.Line || line == b.Pos.Line && col > b.Pos.Col
 	before := b.End.Line == 0 || line < b.End.Line || line == b.End.Line && col <= b.End.Col
 	return after && before
+}
+
+// accessorType is the type of the property a getter or a setter serves.
+func accessorType(m *methodInfo) Type {
+	if m.accessor == "get" {
+		return m.typ.Result()
+	}
+	return m.typ.Params()[0]
+}
+
+// accessorText is the type of the property a getter or a setter declares.
+func (a *Analysis) accessorText(m *ClassMember) string {
+	if a.Info == nil {
+		return ""
+	}
+	if i, ok := a.Info.FuncOf[m.Fn]; ok && i < len(a.Info.Sigs) {
+		sig := a.Info.Sigs[i]
+		if m.Accessor == "get" {
+			return sig.Result.String()
+		}
+		return sig.Params[len(sig.Params)-1].String()
+	}
+	return ""
 }

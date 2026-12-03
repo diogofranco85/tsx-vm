@@ -993,3 +993,25 @@ No bytecode change. Code: `compiler/check_spread.go`, `Spread` in `compiler/ast_
 | Tooling | formatter prints `...x` with no space (existing unary rule); golden `compiler/testdata/fmt/spread.tsv`. LSP hover works inside a spread; debugger eval and REPL work (tests added) |
 
 Correction (spread inside expressions): the lowered loop sets `ForOf.NoClose`, so no try/finally is emitted. The codegen cannot place a `try` while operands are on the stack (`console.log(1, [...new Set(...)])`). Closing is not needed: a spread always drains the iterator, and the only body is a `push`, so nothing exits the loop early; if the iterator itself throws, it is already finished. Tests: `TestSpreadInsideExpressions`.
+
+## Getters and setters (taken without consultation)
+
+No bytecode change. Code: `ClassMember.Accessor`/`Prop` in `compiler/ast.go`, `compiler/parser_class.go`, `accessorMember`/`staticAccessor`/`checkAccessorPairs` in `compiler/check_class.go`, `AccAccessor` in `compiler/codegen_class.go`. Tests: `compiler/accessor_test.go`, `examples/accessors.tsv`.
+
+| Topic | Decision |
+|---|---|
+| Lowering | an accessor is a hidden method `get$x` / `set$x` in the vtable (static: a plain function with that name). `o.x` is a call of the getter, `o.x = v` of the setter, through the normal paths (`CALL` when no subclass overrides, else `INVOKE_VIRTUAL`). **No new opcode**; classes without accessors produce byte-identical `.tsvc` for all 48 programs of `examples/` and `stdlib/` against HEAD |
+| Reserved names | a method or field called `get$...` or `set$...` is a parse error, so the hidden names cannot clash |
+| Compound forms | `o.x op= v`, `o.x++`, `??=` read through the getter and write through the setter, `o` evaluated once (the existing `once`/`reloads` path) |
+| Type rule | getter and setter of one property must have **equivalent** types (the sound rule; TS 5.1 allows unrelated types) and the same visibility. The getter's return type is required, like a method's. A setter has one plain parameter (no `?`, default or rest) and returns nothing or `void` |
+| Read-only / write-only | getter only: `cannot assign to 'x': it has a getter but no setter`. Setter only: `cannot read 'x': it has a setter but no getter` (a plain `o.x = v` is allowed, `o.x += v` is not) |
+| Names | an accessor cannot share a name with a field or method of its class, nor override a field or method of a base class, nor can a field or method override an accessor. Static accessors live in the static namespace like static methods |
+| Inheritance | accessors are virtual and need `override` (stage 15 rules per half: variance, visibility, `final`, `private`). **Overriding only the getter keeps the inherited setter** (as in TS); the type-equality rule is rechecked on the merged pair. `abstract get x(): T;` is allowed in abstract classes and an unimplemented one is `class "B" must implement the abstract getter "x" of "A"`. `super.x` works for reads and writes; `static` accessors cannot be `override` or `final` |
+| Constructors | using an overridable accessor through `this` in a constructor is an error, like a method call (initialization order) |
+| Narrowing | an accessor value is never narrowed (`if (o.x !== null) o.x.length` is an error). A read or write of an accessor counts as user code in `effectsOf`, so it drops the narrowing of mutable globals, like a call |
+| Interfaces | `interface I { get x(): number; set x(v: number) }` and `readonly x: number` parse; a getter alone is `readonly`, getter plus setter is a plain property. A class **field** satisfies them. A class **accessor does not** satisfy an interface or object type property (`... is a getter or setter ...`): interface properties are read by slot with `GET_PROP`, and keeping that bytecode unchanged and fast leaves no sound path for a getter. The cost is a clear compile error; use a field or a method |
+| Structural types | an accessor is not part of the class's public structural members, so `type P = { x: number }` does not match a class with a getter `x` |
+| Decorators | on an accessor: `decorators on getters and setters are not supported; decorate a field or a method` (the metadata and DI tables are built from fields and methods and stay unchanged) |
+| Not allowed | `async`, generator, generic, `readonly` accessors (parse errors with position). Optional chaining on an accessor read is not special-cased |
+| JSON and printing | `JSON.stringify`, `console.log` and the debugger's variable view show **fields only**, unlike JS; getters are never called implicitly. The debugger's `print obj.x` evaluates the getter because the user wrote it |
+| Tooling | LSP: hover `(property) x: T`, completion lists `x` once as a property, documentSymbol kind property. Formatter: `get`/`set` stay modifiers (`compiler/testdata/fmt/accessors.tsv`). REPL, debugger and `tsv dev` need no special code: hot reload sees `get$x`/`set$x` as methods, so a body change is live and adding or removing one is a layout change (restart) |

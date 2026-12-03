@@ -742,6 +742,11 @@ func structuralMismatch(from, to Type, seen map[typePair]bool) string {
 		got, ok := src.member(want.Name)
 		switch {
 		case !ok:
+			if k := src.class; k != nil {
+				if g, st := k.accessors(want.Name); g != nil || st != nil {
+					return fmt.Sprintf("'%s' is a getter or setter, which a structural type or interface cannot be satisfied by; use a field or a method", want.Name)
+				}
+			}
 			return fmt.Sprintf("property '%s' is missing", want.Name)
 		case want.Method:
 			if !got.Type.IsFunc() || !equivalentIn(got.Type, want.Type, seen) {
@@ -922,6 +927,10 @@ type PropSig struct {
 	Optional bool
 	Readonly bool
 	Method   bool
+	// Accessor: written as `get x(): T` and/or `set x(v: T)`; HasGet and
+	// HasSet say which. The formatter keeps the spelling.
+	Accessor       bool
+	HasGet, HasSet bool
 }
 
 func (n *TypeNode) String() string {
@@ -1699,6 +1708,10 @@ type ClassMember struct {
 	Type     *TypeNode
 	Value    Expr
 	Fn       *FuncDecl
+	// Accessor is "get" or "set" for a getter or setter, which is a method
+	// named "get$x" or "set$x" (Name) for property x (Prop).
+	Accessor string
+	Prop     string
 	// Toks are the tokens of a generic method, parsed again per instance.
 	Toks []Token
 	// Decorators are the `@d` written before the member, in source order.

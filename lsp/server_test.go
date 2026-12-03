@@ -409,3 +409,37 @@ func TestRecoverPerMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessorsInHoverCompletionAndSymbols(t *testing.T) {
+	uri := pathToURI(filepath.Join(t.TempDir(), "main.tsv"))
+	src := "class Sq {\n  constructor(private s: number) {}\n  get area(): number { return this.s * this.s }\n  set side(v: number) { this.s = v }\n}\nconst q = new Sq(3)\nlet r = q.area\n"
+	c := &client{t: t}
+	c.start()
+	open(c, uri, src)
+	hov := c.request("textDocument/hover", at(uri, 6, 11))
+	syms := c.request("textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": uri}})
+	change(c, uri, 2, src+"q.\n")
+	comp := c.request("textDocument/completion", at(uri, 7, 2))
+	c.finish()
+	o, _ := c.run()
+	var h hover
+	json.Unmarshal(o.response(hov).Result, &h)
+	if !strings.Contains(h.Contents.Value, "(property) area: number") {
+		t.Errorf("hover = %+v", h)
+	}
+	var ds []documentSymbol
+	json.Unmarshal(o.response(syms).Result, &ds)
+	if len(ds) == 0 || len(ds[0].Children) < 2 || ds[0].Children[0].Name != "constructor" && ds[0].Children[0].Name != "area" {
+		t.Errorf("symbols = %+v", ds)
+	}
+	var list completionList
+	json.Unmarshal(o.response(comp).Result, &list)
+	var labels []string
+	for _, it := range list.Items {
+		labels = append(labels, it.Label)
+	}
+	got := strings.Join(labels, ",")
+	if !strings.Contains(got, "area") || !strings.Contains(got, "side") || strings.Contains(got, "$") {
+		t.Errorf("completion = %v", labels)
+	}
+}

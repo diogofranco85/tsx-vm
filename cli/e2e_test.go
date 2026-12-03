@@ -1075,3 +1075,17 @@ func TestDebugCommandOverStdio(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessorsExample(t *testing.T) {
+	want := strings.Join([]string{
+		"square 9",
+		"make",
+		"231 3",
+		"6",
+		"ab",
+		`{"celsius":110.55555555555556,"reads":3}`,
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/accessors.tsv"); got != want {
+		t.Errorf("accessors output:\n got %q\nwant %q", got, want)
+	}
+}

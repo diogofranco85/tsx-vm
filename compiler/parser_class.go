@@ -1,5 +1,7 @@
 package compiler
 
+import "strings"
+
 // Classes, interfaces, object types and object literals (stage 9b).
 
 // atModifier reports a contextual modifier keyword that a name follows, so
@@ -113,11 +115,27 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 			p.advance()
 			sig.Readonly = true
 		}
+		accessor := ""
+		if p.atModifier("get", "set") && p.ahead(2).Kind == PuncLParen {
+			accessor = p.advance().Str
+			if sig.Readonly {
+				return nil, p.errorAt(p.peek(), "an accessor cannot be 'readonly'")
+			}
+		}
 		name, err := p.keyName()
 		if err != nil {
 			return nil, err
 		}
 		sig.Pos, sig.Name = posOf(name), name.Str
+		if accessor != "" {
+			if err := p.accessorSig(sig, accessor, name, &out); err != nil {
+				return nil, err
+			}
+			if !p.accept(PuncSemi) && !p.accept(PuncComma) && !p.at(PuncRBrace) && !p.peek().NewlineBefore {
+				return nil, p.errorAt(p.peek(), "expected ';' or '}' after a member, found %s", describe(p.peek()))
+			}
+			continue
+		}
 		if p.at(PuncLParen) {
 			if sig.Readonly {
 				return nil, p.errorAt(name, "a method cannot be 'readonly'")
@@ -157,6 +175,57 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 		}
 	}
 	return out, nil
+}
+
+// accessorSig parses `get x(): T` and `set x(v: T)` in an interface or an
+// object type. They describe a property: a getter alone is readonly, and a
+// getter with its setter is a plain property. A class that satisfies one with
+// a getter is refused by the checker (spec/decisions.md).
+func (p *parser) accessorSig(sig *PropSig, accessor string, name Token, out *[]*PropSig) error {
+	p.advance() // '('
+	params, err := p.params(true)
+	if err != nil {
+		return err
+	}
+	var typ *TypeNode
+	if accessor == "get" {
+		if len(params) != 0 {
+			return p.errorAt(name, "a getter takes no parameters")
+		}
+		if _, err := p.expect(PuncColon); err != nil {
+			return err
+		}
+		if typ, err = p.typeAnnotation(); err != nil {
+			return err
+		}
+	} else {
+		if len(params) != 1 || params[0].Type == nil {
+			return p.errorAt(name, "a setter takes exactly one typed parameter")
+		}
+		typ = params[0].Type
+		if p.accept(PuncColon) {
+			if r, err := p.typeAnnotation(); err != nil || !r.isVoid() {
+				return p.errorAt(name, "a setter returns nothing; remove the return type or use 'void'")
+			}
+		}
+	}
+	for _, prev := range *out {
+		if prev.Name != name.Str {
+			continue
+		}
+		if !prev.Accessor || prev.Method || prev.Type.String() != typ.String() {
+			return p.errorAt(name, "member %s is already declared", strQuote(name.Str))
+		}
+		if accessor == "get" && prev.HasGet || accessor == "set" && prev.HasSet {
+			return p.errorAt(name, "member %s is already declared", strQuote(name.Str))
+		}
+		prev.Readonly = false
+		prev.HasGet, prev.HasSet = true, true
+		return nil
+	}
+	*out = append(*out, &PropSig{Pos: sig.Pos, Name: sig.Name, Type: typ, Readonly: accessor == "get",
+		Accessor: true, HasGet: accessor == "get", HasSet: accessor == "set"})
+	return nil
 }
 
 func (p *parser) classDecl() (*ClassDecl, error) {
@@ -243,7 +312,10 @@ func (p *parser) classMember(d *ClassDecl) error {
 		case "final":
 			m.Final = true
 		case "get", "set":
-			return p.errorAt(t, "getters and setters are not supported yet; use a method")
+			if m.Accessor != "" {
+				return p.errorAt(t, "an accessor cannot be both 'get' and 'set'")
+			}
+			m.Accessor = t.Str
 		case "public":
 		default:
 			m.Access = t.Str
@@ -262,6 +334,9 @@ func (p *parser) classMember(d *ClassDecl) error {
 		return err
 	}
 	m.Name, m.NamePos = name.Str, posOf(name)
+	if m.Accessor == "" && (strings.HasPrefix(m.Name, "get$") || strings.HasPrefix(m.Name, "set$")) {
+		return p.errorAt(name, "names starting with 'get$' or 'set$' are reserved for getters and setters")
+	}
 
 	if m.Async && !(p.at(PuncLt) || p.at(PuncLParen)) {
 		return p.errorAt(name, "only a method can be 'async'")
@@ -298,6 +373,9 @@ func (p *parser) classMember(d *ClassDecl) error {
 	if p.at(PuncLt) || p.at(PuncLParen) {
 		return p.method(d, m, name, startIdx)
 	}
+	if m.Accessor != "" {
+		return p.errorAt(p.peek(), "expected '(' after the name of a %s, found %s", m.Accessor+"ter", describe(p.peek()))
+	}
 	if m.Abstract || m.Override || m.Final {
 		return p.errorAt(start, "a field cannot be 'abstract', 'override' or 'final'")
 	}
@@ -326,6 +404,13 @@ func (p *parser) classMember(d *ClassDecl) error {
 // method parses `name(params): T { body }`, or `name(params): T;` when
 // abstract.
 func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) error {
+	if m.Accessor != "" {
+		if err := p.accessorHead(m, name); err != nil {
+			return err
+		}
+		m.Prop, name.Str = name.Str, m.Accessor+"$"+name.Str
+		m.Name = name.Str
+	}
 	if m.Readonly {
 		return p.errorAt(name, "a method cannot be 'readonly'")
 	}
@@ -357,12 +442,27 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 	if err != nil {
 		return err
 	}
-	if _, err := p.expect(PuncColon); err != nil {
-		return err
+	if m.Accessor != "" {
+		if err := p.accessorParams(m, name, params); err != nil {
+			return err
+		}
 	}
-	result, err := p.typeAnnotation()
-	if err != nil {
-		return err
+	var result *TypeNode
+	if m.Accessor == "set" && !p.at(PuncColon) {
+		result = &TypeNode{Pos: posOf(name), Name: "void"}
+	} else {
+		if _, err := p.expect(PuncColon); err != nil {
+			return err
+		}
+		if result, err = p.typeAnnotation(); err != nil {
+			return err
+		}
+		if m.Accessor == "set" && !result.isVoid() {
+			return p.errorAt(name, "a setter returns nothing; remove the return type or use 'void'")
+		}
+		if m.Accessor == "get" && result.isVoid() {
+			return p.errorAt(name, "a getter must return a value")
+		}
 	}
 	fn := &FuncDecl{Pos: posOf(name), Name: name.Str, NamePos: posOf(name), Params: params, Result: result,
 		Method: !m.Static, TypeParams: tparams, Async: m.Async, Gen: m.Gen}
@@ -386,6 +486,38 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		m.Toks = p.capture(startIdx)
 	}
 	d.Members = append(d.Members, m)
+	return nil
+}
+
+// accessorHead rejects what a getter or setter cannot be.
+func (p *parser) accessorHead(m *ClassMember, name Token) error {
+	switch {
+	case m.Async || m.Gen:
+		return p.errorAt(name, "a %s cannot be 'async' or a generator", m.Accessor+"ter")
+	case p.at(PuncLt):
+		return p.errorAt(name, "a %s cannot be generic", m.Accessor+"ter")
+	case m.Readonly:
+		return p.errorAt(name, "an accessor cannot be 'readonly'; leave out the setter instead")
+	case len(m.Decorators) > 0:
+		return newError(p.file, m.Decorators[0].Pos.Line, m.Decorators[0].Pos.Col,
+			"decorators on getters and setters are not supported; decorate a field or a method")
+	case m.Static && (m.Override || m.Final):
+		return p.errorAt(name, "a static accessor cannot be 'override' or 'final'")
+	}
+	return nil
+}
+
+// accessorParams checks the parameter list of a getter (none) or a setter
+// (exactly one, plain).
+func (p *parser) accessorParams(m *ClassMember, name Token, params []Param) error {
+	switch {
+	case m.Accessor == "get" && len(params) != 0:
+		return p.errorAt(name, "a getter takes no parameters")
+	case m.Accessor == "set" && len(params) != 1:
+		return p.errorAt(name, "a setter takes exactly one parameter")
+	case m.Accessor == "set" && (params[0].Optional || params[0].Default != nil || params[0].Rest || len(params[0].Decorators) > 0):
+		return p.errorAt(name, "the parameter of a setter cannot be optional, have a default, be a rest parameter or be decorated")
+	}
 	return nil
 }
 

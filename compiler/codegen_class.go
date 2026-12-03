@@ -114,6 +114,10 @@ func (g *gen) member(m *Member) error {
 		g.push(1)
 		return nil
 	}
+	if acc := g.info.Access[m]; acc != nil && acc.Static {
+		g.getMember(acc)
+		return nil
+	}
 	if err := g.expr(m.Object); err != nil {
 		return err
 	}
@@ -121,7 +125,33 @@ func (g *gen) member(m *Member) error {
 	return nil
 }
 
+// callAccessor emits the call of a getter or setter: the receiver (absent
+// for a static one) and the argument, if any, are on the stack. A getter
+// leaves its value; the setter leaves nothing.
+func (g *gen) callAccessor(call *Access, static bool, argc int) {
+	switch call.Kind {
+	case AccDirect:
+		g.emitCall(vm.OpCall, call.Func, argc+1-b2i(static))
+	default:
+		g.emitInvoke(vm.OpInvokeVirtual, call.Type, call.Slot, argc)
+	}
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func (g *gen) getMember(acc *Access) {
+	if acc.Kind == AccAccessor {
+		g.callAccessor(acc.Get, acc.Static, 0)
+		if acc.Static {
+			g.push(1)
+		}
+		return
+	}
 	op := vm.OpGetField
 	if acc.Kind == AccProp {
 		op = vm.OpGetProp
@@ -140,6 +170,14 @@ func (g *gen) setMember(acc *Access, keep bool) {
 	op := vm.OpSetField
 	if acc.Kind == AccProp {
 		op = vm.OpSetProp
+	}
+	if acc.Kind == AccAccessor {
+		g.callAccessor(acc.Set, acc.Static, 1)
+		g.pop(2 - b2i(acc.Static))
+		if keep {
+			g.load(saved)
+		}
+		return
 	}
 	g.emitTyped(op, acc.Type, acc.Slot)
 	g.pop(2)
@@ -165,11 +203,15 @@ func (g *gen) assignMember(x *Assign, m *Member, keep bool) error {
 		return nil
 	}
 	acc := g.info.Access[m]
-	if x.Combined == nil {
+	switch {
+	case acc.Static:
+		g.reloads[m] = func() error { g.getMember(acc); return nil }
+		defer delete(g.reloads, m)
+	case x.Combined == nil:
 		if err := g.expr(m.Object); err != nil {
 			return err
 		}
-	} else {
+	default:
 		reload, err := g.once(m.Object, true)
 		if err != nil {
 			return err
@@ -207,12 +249,16 @@ func (g *gen) updateMember(x *Update, m *Member, keep bool, step func() error) e
 		return nil
 	}
 	acc := g.info.Access[m]
-	reload, err := g.once(m.Object, true)
-	if err != nil {
-		return err
+	if acc.Static {
+		g.getMember(acc)
+	} else {
+		reload, err := g.once(m.Object, true)
+		if err != nil {
+			return err
+		}
+		reload()
+		g.getMember(acc)
 	}
-	reload()
-	g.getMember(acc)
 	if !keep || x.Prefix {
 		if err := step(); err != nil {
 			return err

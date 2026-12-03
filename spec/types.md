@@ -481,8 +481,7 @@ A function value is a pair of (code pointer, captured environment).
 
 ## 8. Classes and interfaces
 
-*Implemented in stage 9b*, except getters and setters, which are refused
-(`getters and setters are not supported yet; use a method`).
+*Implemented in stage 9b*; getters and setters are described below.
 
 - `class` is **nominal**: two classes with identical fields are different
   types. `interface`, an object type literal `{ x: number; m(): void }` and
@@ -556,6 +555,39 @@ A function value is a pair of (code pointer, captured environment).
   `final` on a method forbids overriding it; `final class` forbids extending
   it. Methods are dispatched through a vtable (`INVOKE_VIRTUAL`); a `final`
   method, or one no subclass overrides, is devirtualized to a direct `CALL`.
+- **Getters and setters.** `get x(): T { ... }` and `set x(v: T) { ... }`,
+  also `static`, `private`, `protected`, `override`, `final`, and
+  `abstract get x(): T;` in an abstract class. They compile to hidden methods
+  `get$x` and `set$x` of the class (no new opcode, no change to the type table
+  format): `o.x` is a call of `get$x`, `o.x = v` a call of `set$x`, devirtualized
+  to a direct `CALL` exactly like a method that no subclass overrides, else
+  `INVOKE_VIRTUAL`. A static accessor is a plain function. `o.x op= v`, `o.x++`
+  and `??=` call the getter then the setter with `o` evaluated once. The
+  getter's return type is required, as for a method; a setter takes exactly
+  one plain parameter and returns `void` (written or not). Rules:
+  getter-only is read-only (`cannot assign to 'x': it has a getter but no
+  setter`), setter-only is write-only (`cannot read 'x': it has a setter but no
+  getter`); with both, the types must be **equivalent** (TS 5.1 allows
+  unrelated types; this language does not) and the visibility the same. An
+  accessor cannot share a name with a field or method, in its class or across
+  a base class. Overriding needs `override` and follows the method rules
+  (variance, visibility, `final`, `private` not overridable), per half: a
+  subclass that overrides only the getter inherits the base setter, as in TS.
+  An accessor is never narrowed: `if (o.x !== null) o.x.length` is an error,
+  since a getter may return another value each time; reading one counts as
+  running user code, so it also drops the narrowing of mutable globals. Using
+  an overridable accessor through `this` in a constructor is an error, like
+  a method. An accessor is not a field: it is not in the object layout, not
+  printed, not in `JSON.stringify` (unlike JS), not part of the structural
+  type of its class, and `metadataOf`, DI and the debugger's variable view do
+  not see it (inspection never runs user code). A class with an accessor does
+  **not** satisfy an `interface` or object type that declares that property
+  (`class A does not implement I: ... is a getter or setter`): interface
+  properties are read by slot, so a getter has no sound path there; use a field or
+  a method. Interfaces and object types may spell a property `get x(): T`
+  (readonly) and `set x(v: T)`; with both it is a plain mutable property.
+  Decorators on accessors are refused, and accessors are not supported by
+  `async`, generators or type parameters.
 - **Initialization order.** In a constructor, calling through `this` a method
   that a subclass could override is an error, because the subclass's fields
   are not assigned yet. `final` and `private` methods, and any method of a
@@ -669,7 +701,6 @@ Checked statically:
 | prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
-| getters and setters | deferred: the type table has no accessor slots yet | methods |
 | rest, destructuring; spread in calls and object literals | deferred: not supported yet, with a dedicated diagnostic (spread in array literals exists, §3) | index and loop explicitly |
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |

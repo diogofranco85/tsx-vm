@@ -61,3 +61,34 @@ func TestREPLReportsErrorsWithoutDying(t *testing.T) {
 		}
 	}
 }
+
+// A getter shows up in neither the locals nor the object: inspecting never
+// runs user code. An explicit expression may call it.
+func TestREPLAccessors(t *testing.T) {
+	path := program(t, `class Sq {
+  constructor(private s: number) {}
+  get area(): number { return this.s * this.s }
+  set side(v: number) { this.s = v }
+}
+function f(q: Sq): number {
+  const r = q.area
+  return r
+}
+const q = new Sq(3)
+console.log(f(q))
+`)
+	var out strings.Builder
+	script := "break prog.tsv:7\nrun\nlocals\nprint q.area\nprint q.area + 1\ncontinue\nquit"
+	if err := RunREPL(Config{Path: path, VirtualClock: true}, strings.NewReader(script), &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	for _, want := range []string{"q: Sq = Sq {s: 3}", "\n9\n", "\n10\n", "program exited with code 0"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "area:") {
+		t.Errorf("the getter was listed as a field:\n%s", got)
+	}
+}

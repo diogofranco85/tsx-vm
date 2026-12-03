@@ -266,6 +266,9 @@ type checker struct {
 	class    *classInfo
 	ctorOf   *classInfo
 	inStatic bool
+	// writing is the member being assigned by a plain `o.x = v`, which may
+	// be a setter without a getter.
+	writing *Member
 
 	// Modules (check_module.go): env is the name environment of the module
 	// being checked, envs finds the environment of the module that declares
@@ -2307,6 +2310,9 @@ func (c *checker) effectsOf(nodes ...Node) (names map[string]bool, calls bool) {
 			if id, ok := x.Target.(*Ident); ok {
 				names[id.Name] = true
 			}
+		case *Member:
+			// A getter or a setter is user code.
+			calls = calls || c.userMethods["get$"+x.Name] || c.userMethods["set$"+x.Name]
 		case *Call:
 			calls = calls || c.runsUserCode(x)
 		case *NewExpr:

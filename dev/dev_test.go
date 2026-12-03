@@ -520,3 +520,21 @@ setInterval(() => {}, 10)
 	p.s.Handle([]string{filepath.Join(p.dir, "tsv.package.json")})
 	waitFor(t, p.out, "denied\nread ok\ndenied")
 }
+
+// A getter body change is live; adding or removing an accessor changes the
+// class layout and restarts.
+func TestAccessorChanges(t *testing.T) {
+	const base = "class A { n = 1\n  get v(): number { return this.n * K } }\nconst K = 2\nconst a = new A()\nsetInterval(() => console.log(\"v=\" + String(a.v)), 10)\n"
+	live := strings.Replace(base, "this.n * K", "this.n * 10", 1)
+	p, ev := reloadCase(t, base, live, "v=2")
+	if ev.Kind == Restarted || ev.Kind == Rejected || ev.Kind == Unchanged {
+		t.Fatalf("a getter body change reported %v %q", ev.Kind, ev.Text)
+	}
+	waitFor(t, p.out, "v=10")
+	p.s.Stop()
+	added := strings.Replace(base, "get v()", "set v(x: number) { this.n = x }\n  get v()", 1)
+	_, ev = reloadCase(t, base, added, "v=2")
+	if ev.Kind != Restarted {
+		t.Fatalf("adding a setter reported %v %q", ev.Kind, ev.Text)
+	}
+}
