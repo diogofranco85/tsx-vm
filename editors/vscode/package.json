@@ -1,7 +1,7 @@
 {
   "name": "tsx-vm",
   "displayName": "TSX-VM",
-  "description": "Highlighting, snippets and a debugger for .tsv programs",
+  "description": "Highlighting, snippets, a language server and a debugger for .tsv programs",
   "version": "0.1.0",
   "publisher": "tsx-vm",
   "license": "UNLICENSED",
@@ -13,7 +13,9 @@
     "Programming Languages",
     "Debuggers"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onLanguage:tsv"
+  ],
   "contributes": {
     "languages": [
       {
@@ -115,6 +117,17 @@
           }
         ]
       }
-    ]
-  }
+    ],
+    "configuration": {
+      "title": "TSX-VM",
+      "properties": {
+        "tsv.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path of the tsv binary used for the language server (tsv lsp). Empty: TSV_PATH, then tsv on PATH."
+        }
+      }
+    }
+  },
+  "main": "./extension.js"
 }

@@ -279,6 +279,26 @@ type checker struct {
 	allClasses []*classInfo
 	// natives are the signatures of the standard library's host functions.
 	natives map[*FuncDecl]Signature
+	// seedGlobals maps the global names of a running program (`tsv repl`) to
+	// their index; nil in a normal check.
+	seedGlobals map[string]int
+	// inputStarts are the lines (of the entry) where a `tsv repl` input
+	// begins; nil in a normal check.
+	inputStarts []int
+}
+
+// newInput reports that a `tsv repl` input begins between statements prev and
+// next of the entry module's top level.
+func (c *checker) newInput(prev, next Stmt) bool {
+	if len(c.inputStarts) == 0 || c.scope != c.globals || c.env == nil || c.env.mod != c.mods[len(c.mods)-1] {
+		return false
+	}
+	for _, b := range c.inputStarts {
+		if b > prev.Position().Line && b <= next.Position().Line {
+			return true
+		}
+	}
+	return false
 }
 
 // register appends a function to the table and returns its index.
@@ -644,9 +664,15 @@ func (c *checker) declare(node Node, name string, t Type, isConst bool) *symbol 
 		assigned: c.assignedNames[c.assignKey(c.env.mod)][name], mod: c.assignKey(c.env.mod)}
 	if c.scope == c.globals {
 		sym.Global = true
-		sym.Slot = len(c.info.Globals)
-		c.info.Globals = append(c.info.Globals, c.globalName(name))
-		c.info.GlobalSyms = append(c.info.GlobalSyms, sym)
+		gname := c.globalName(name)
+		if i, seeded := c.seedGlobals[gname]; seeded && c.info.GlobalSyms[i] == nil {
+			sym.Slot = i
+			c.info.GlobalSyms[i] = sym
+		} else {
+			sym.Slot = len(c.info.Globals)
+			c.info.Globals = append(c.info.Globals, gname)
+			c.info.GlobalSyms = append(c.info.GlobalSyms, sym)
+		}
 	} else {
 		f := c.fn
 		sym.Slot = f.nextSlot
@@ -778,11 +804,17 @@ func (c *checker) checkStmts(stmts []Stmt) error {
 		}
 	}
 	for i, s := range stmts {
+		if i > 0 && c.newInput(stmts[i-1], s) {
+			// `tsv repl`: the previous input may have stopped anywhere (a throw)
+			// and the event loop ran between inputs, which can assign any
+			// global, like an await: start from the declared types.
+			c.globals.narrowed = map[*symbol]Type{}
+		}
 		if err := c.stmt(s); err != nil {
 			return err
 		}
 		if c.exits(s) {
-			if next := nextStatement(stmts[i+1:]); next != nil {
+			if next := nextStatement(stmts[i+1:]); next != nil && !c.newInput(s, next) {
 				return c.errAt(next.Position(), "unreachable code")
 			}
 		}

@@ -65,8 +65,21 @@ type Delta struct {
 
 // Plan compares the running image with the next one. It returns a
 // *RestartError when the change needs a new process.
-func Plan(old, next *Image) (*Delta, error) {
-	if err := sameGlobals(old.Globals, next.Globals); err != nil {
+func Plan(old, next *Image) (*Delta, error) { return plan(old, next, false) }
+
+// PlanAppend is Plan for `tsv repl`: the program only grows. The globals of
+// the running program must be a prefix of the next one's, and the entry
+// function is the new input's, so its code differs by design.
+func PlanAppend(old, next *Image) (*Delta, error) { return plan(old, next, true) }
+
+func plan(old, next *Image, appendOnly bool) (*Delta, error) {
+	if appendOnly {
+		for i, g := range old.Globals {
+			if i >= len(next.Globals) || next.Globals[i] != g {
+				return nil, restartf("the globals of the session changed")
+			}
+		}
+	} else if err := sameGlobals(old.Globals, next.Globals); err != nil {
 		return nil, err
 	}
 	op, np := old.Prog, next.Prog
@@ -107,7 +120,7 @@ func Plan(old, next *Image) (*Delta, error) {
 			return nil, restartf("function %s changed its signature (%s to %s)", f.Name, fm.Sig, nm.Sig)
 		}
 		if codeDiffers(f, nf) {
-			if i == op.Entry {
+			if i == op.Entry && !appendOnly {
 				return nil, restartf("the top-level code of %s changed (it already ran)", changedFile(op, f, nf))
 			}
 			d.Code++
@@ -400,6 +413,9 @@ func (m *Machine) Reload(d *Delta) error {
 	}
 	if err := m.bindNatives(); err != nil {
 		return err
+	}
+	for len(m.globals) < len(next.Globals) { // `tsv repl` declares new ones
+		m.globals = append(m.globals, tdz)
 	}
 	m.growShapes(len(old.Types))
 	m.retargetClosures(d.retarget)

@@ -1,6 +1,6 @@
 ---
 title: "cli"
-description: "O binário tsv: run, build, disasm, fmt e test."
+description: "O binário tsv: run, build, disasm, fmt, test, lsp e repl."
 ---
 
 O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador e a VM.
@@ -16,6 +16,15 @@ tsv test [flags] [caminhos...]
 ```
 
 Roda os `*.test.tsv` e os doctests sob os caminhos (padrão `.`). Flags: `-t <nome>`, `--only`, `--no-doctests`, `--pass-with-no-tests`, `--real-clock`, `--reporter=json` e as flags `--allow-*` do `run`. Detalhes em [test](/stdlib/test).
+
+## `tsv lsp` e `tsv repl`
+
+```bash
+tsv lsp                      # servidor de linguagem (LSP) em stdio
+tsv repl [flags --allow-*]   # sessão interativa; mesmas flags de permissão do run
+```
+
+Veja [servidor de linguagem](/tooling/lsp) e [REPL](/tooling/repl).
 
 ## `tsv run`
 

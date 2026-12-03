@@ -81,6 +81,8 @@
             "pages": [
               "tooling/debug",
               "tooling/dev",
+              "tooling/lsp",
+              "tooling/repl",
               "tooling/permissions"
             ]
           }

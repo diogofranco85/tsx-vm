@@ -170,6 +170,9 @@ func (p ImportPolicy) Allows(mod string) bool {
 // the import policy comes from the base permissions of the manifest.
 type BuildOptions struct {
 	Import *ImportPolicy
+	// Offline makes a remote package missing from the cache and vendor/ an
+	// error instead of a download (the language server never uses the network).
+	Offline bool
 }
 
 func firstOpts(opts []BuildOptions) BuildOptions {

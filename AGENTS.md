@@ -43,6 +43,8 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
 ./bin/tsv dev [flags] arquivo.tsv   # roda e recarrega a cada mudança (spec/hotreload.md)
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
+./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion (spec/lsp.md)
+./bin/tsv repl [--allow-...]    # REPL numa VM persistente; .help, .type <expr>, .exit (spec/repl.md)
 ```
 Rode a suíte com timeout (`go test ./... -timeout 120s`): um laço infinito num teste
 esgota a memória e derruba a sessão.
@@ -115,7 +117,7 @@ esgota a memória e derruba a sessão.
 23. Formatter embutido (`tsv fmt`). *(feito)*
 24. Debug (tabelas de debug, DAP, REPL de debug). *(concluída: `vm/debug.go`, `vm/debug_inspect.go`, `debugger/`, `compiler/eval.go`, `editors/vscode/`, `spec/debug.md`, bytecode v9)*
 25. Hot reload no modo dev (`tsv dev`). *(concluída: `dev/`, `vm/hotreload.go`, `compiler/image.go`, `spec/hotreload.md`, sem mudança de bytecode)*
-26. Tooling (LSP, REPL) e permissões estilo Deno. *(26a concluída: permissões no manifesto, perfis, `--permission-profile`, `import`, `tsv permissions`, `compiler/permissions.go`, `cli/perms.go`, `spec/permissions.md`; falta LSP e REPL)*
+26. Tooling (LSP, REPL) e permissões estilo Deno. *(concluída: 26a permissões no manifesto, perfis, `--permission-profile`, `import`, `tsv permissions`, `compiler/permissions.go`, `cli/perms.go`, `spec/permissions.md`; 26b `tsv lsp` e `tsv repl`: `lsp/`, `repl/`, `compiler/analysis.go`, `compiler/session.go`, `vm/repl.go`, `spec/lsp.md`, `spec/repl.md`, sem mudança de bytecode)*
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
 29. IDs Snowflake no pacote `crypto`.

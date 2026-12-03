@@ -1,6 +1,6 @@
 # TSX-VM for VS Code
 
-Highlighting, snippets and a debugger for `.tsv` programs. It is not published:
+Highlighting, snippets, a language server and a debugger for `.tsv` programs. It is not published:
 build a `.vsix` and install it from the file.
 
 ## Build and install
@@ -13,7 +13,25 @@ code --install-extension tsx-vm-0.1.0.vsix
 
 `vsce` asks for a repository and a license; `package.json` is `private`, so it
 is never uploaded anywhere. There is no build step: the extension is a
-`package.json`, a TextMate grammar, a snippets file and a 20-line `adapter.js`.
+`package.json`, a TextMate grammar, a snippets file, the 20-line `adapter.js` (debugger) and
+`extension.js` with `lspclient.js` (language server). The extension has **no npm
+dependency**: `lspclient.js` is a small hand-written JSON-RPC client over stdio,
+so `vscode-languageclient` is not needed.
+
+## Language server
+
+The extension starts `tsv lsp` when a `.tsv` file opens (activation `onLanguage:tsv`) and
+connects its answers to VS Code: diagnostics (syntax and type errors with their exact
+range), hover (types and signatures), go to definition (across modules, aliases and
+remote packages already in the cache or `vendor/`), completion (names in scope, members
+after `.`, keywords) and the outline. Unsaved buffers are what is checked; nothing is
+downloaded. The binary is found as for the debugger, or with the `tsv.path` setting.
+
+If `tsv` cannot be started, a warning says so and highlighting, snippets and the
+debugger keep working: `adapter.js` does not depend on `extension.js`.
+
+`node editors/vscode/test.js [path/to/tsv]` drives `lspclient.js` against a real
+`tsv lsp` (no VS Code needed).
 
 ## Debug
 

@@ -933,3 +933,38 @@ Spec: `spec/permissions.md`. Decisions:
 | Review: manifest path | messages show the manifest relative to the cwd when below it, else absolute |
 | Review: `tsv test` paths | all paths must belong to the same manifest (or none), otherwise an error; simpler than a permission set per file |
 | Review: dependencies | a dependency's `permissions` section is not parsed: it is ignored, so a malformed one cannot break the root's build |
+
+## Stage 26b: LSP and REPL (taken without consultation)
+
+Specs: `spec/lsp.md`, `spec/repl.md`. No bytecode change (still version 9).
+
+| Topic | Decision |
+|---|---|
+| Position index | **no hook in the checker.** `compiler/analysis.go` reads the AST and the `Info` the checker already builds (`Refs`, `Types`, `Sigs`, `FuncOf`, class tables) after the fact. Chosen over a recording hook because the zero-cost-when-off requirement is then true by construction: `tsv build`/`run` do not run a line of it. The cost is that a few lookups (members of a type, hover on an expression) are re-derived from the AST instead of being recorded |
+| One change to the checker | `checkModules` became `checkAll(mods, checkOpts)`: the same body, but it returns the `Info` built so far with an error and takes two options (`keep`, `globals`) used only by the REPL. `checkModules` calls it with the zero options. `BenchmarkFastLoop` and compile time are unchanged (see below) |
+| One diagnostic | the checker stops at its first error, so the LSP shows one diagnostic per document. Making the checker recover was rejected: it would touch every phase and risk the soundness of the real build |
+| Diagnostic range | the token at the reported position (`file:line:col` of the compiler's error), else one character; no end position exists in the AST |
+| Error in an imported file | shown at the `import` that leads to it, with that file's `name:line:col:` kept in the message |
+| Sync | full document sync; the last change's text replaces the buffer. Incremental sync was not worth the bookkeeping while every change re-checks the whole program |
+| Debounce | none: a change is analyzed when it arrives, in order, on the reading goroutine. Messages are small and the examples check in milliseconds. `ponytail`: add a debounce and cancellation when a project makes a check take over ~100 ms |
+| Overlay | open buffers shadow the disk for the whole program through the loader's `ReadFunc`; editing a file re-analyzes the other open documents that import it |
+| Offline | `BuildOptions.Offline` makes a missing remote tree an error instead of a `git` download. Cache, `vendor/` and `tsv.sum` verification work as in a build |
+| Completion | after `.` the line is analyzed with the member replaced by a probe name, so text that does not parse still completes; elsewhere the names come from the syntax tree (so they exist while the document has a type error), plus library globals and keywords. Block scoping is by block range. Not offered: auto-imports, snippets, parameter hints |
+| Hover content | declaration signature in a ` ```tsv ` block for declarations and uses; the static type otherwise |
+| Symbols | `documentSymbol` from the syntax tree only |
+| LSP positions | UTF-16 code units on the wire, characters inside the compiler, converted in `lsp/server.go` |
+| VS Code client | no `vscode-languageclient`: `lspclient.js` (a ~100-line JSON-RPC/stdio client) and `extension.js` (providers), no npm dependency. `adapter.js` (DAP) does not load `extension.js`, so the debugger works whether or not the server starts. `tsv.path` setting or `TSV_PATH`. `.vscode/` untouched |
+| REPL approach | **the stage-25 seeded rebuild plus `Machine.Reload`, not `eval.go`.** The debugger's eval compiles one expression in a throwaway machine and cannot make a `let` persist; reload already gives "same VM, new code, same indices". A `Session` keeps the accepted text, checks all of it each time, and runs only the new statements (`checkOpts.keep`), seeding global indices (`checkOpts.globals`) so a global keeps its slot |
+| REPL consequences | functions and classes cannot be redefined (normal redeclaration errors; restart the session); a failed input is dropped whole; each input costs a full check (quadratic in session length, fine for interactive use) |
+| REPL printing | the last expression statement is rewritten to `const $N = <expr>` and the global is read back with the `console.log` formatter. Not printed: `void`, function literals. Strings print quoted, as Node |
+| REPL statement boundary | each accepted input is followed by `;` in the stored text, so `"a"` then `[1]` is never read as `"a"[1]` |
+| REPL async | an input runs the entry function and then the event loop to quiescence, so top-level `await`, timers and promises settle before the next prompt. The scheduler's leftover entry fiber is dropped between inputs |
+| REPL line editing | none, no readline dependency. The prompt only shows on a terminal (`os.ModeCharDevice`, no `x/term`); `rlwrap` is the documented way to get history |
+| REPL commands | `.help`, `.type <expr>`, `.exit` (`.quit` too). Unknown `.cmd` is an error and the session goes on |
+| REPL permissions | `cli/perms.go` as in `run`, manifest of the current directory, no default profile |
+| Vm additions | `vm.PlanAppend` (Plan for an append-only program: globals must be a prefix, the entry's code may differ), `Machine.ReplLoad/ReplRun/InspectGlobal`, and `Reload` grows the globals. All unreachable from `tsv run`; `CALL`, `exec` and the fast loop are unchanged |
+| Review: input boundary | the checker drops every narrowing of globals and its reachability check at each input boundary (`checker.newInput`, driven by the line each accepted input ends on). A narrowing made after a statement that threw, or before the event loop ran (an implicit await), no longer reaches typed bytecode; a top-level `throw` no longer makes the next input "unreachable code". A normal build has no boundaries and is unchanged |
+| Review: exit code | `process.exit(n)` in the REPL ends the process with `n` (`repl.ExitError`) |
+| Review: `.type` errors | the line and column of an error are relative to the expression, and an error at the end of an unfinished expression is placed at its end |
+| Review: hover | a method of a generic instance shows the instance's substituted types; `importTarget` and completion no longer assume the program loaded (a load error still offers keywords and globals) |
+| Review: lspclient | a server that cannot start (ENOENT) rejects `initialize` and every pending or later request, and `stdin` errors (EPIPE) are swallowed |

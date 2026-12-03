@@ -245,6 +245,31 @@ func (c *checker) globalName(name string) string {
 }
 
 func checkModules(mods []*Module) (*Info, error) {
+	info, err := checkAll(mods, checkOpts{})
+	if err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
+// checkOpts are what `tsv repl` and the language server ask of the checker;
+// the zero value is a normal check.
+type checkOpts struct {
+	// keep, when set, picks the top-level statements the module function runs
+	// (`tsv repl` skips what already ran).
+	keep func(*Module, Stmt) bool
+	// globals, when set, are the global names of the running program, in
+	// index order: a global keeps its index, new ones follow (`tsv repl`).
+	globals []string
+	// inputs are the first lines of the inputs of a `tsv repl` session.
+	inputs []int
+}
+
+// checkAll is checkModules for callers that want more. The Info built so far
+// is returned with an error (the language server reads it; the checker stops
+// at its first error).
+func checkAll(mods []*Module, o checkOpts) (*Info, error) {
+	keep := o.keep
 	entry := mods[len(mods)-1]
 	module := &FuncDecl{Pos: Pos{Line: 1, Col: 1, File: fileID(entry.Name)}, Name: ModuleName, Body: &Block{}}
 	c := &checker{
@@ -288,6 +313,15 @@ func checkModules(mods []*Module) (*Info, error) {
 		mods:          mods,
 		natives:       map[*FuncDecl]Signature{},
 	}
+	c.inputStarts = o.inputs
+	if o.globals != nil {
+		c.seedGlobals = map[string]int{}
+		for i, g := range o.globals {
+			c.seedGlobals[g] = i
+		}
+		c.info.Globals = append([]string(nil), o.globals...)
+		c.info.GlobalSyms = make([]*symbol, len(o.globals))
+	}
 	for _, m := range mods {
 		m.env = newEnv(m)
 		c.envs[fileID(m.Name)] = m.env
@@ -308,12 +342,21 @@ func checkModules(mods []*Module) (*Info, error) {
 
 	for _, m := range mods {
 		if err := c.checkModule(m); err != nil {
-			return nil, err
+			return c.info, err
 		}
-		module.Body.Stmts = append(module.Body.Stmts, m.File.Stmts...)
+		stmts := m.File.Stmts
+		if keep != nil {
+			stmts = nil
+			for _, st := range m.File.Stmts {
+				if keep(m, st) {
+					stmts = append(stmts, st)
+				}
+			}
+		}
+		module.Body.Stmts = append(module.Body.Stmts, stmts...)
 	}
 	if err := c.diValidate(); err != nil {
-		return nil, err
+		return c.info, err
 	}
 	c.info.LocalCount[module] = c.modFn.maxSlot
 	c.info.LocalNames[module] = c.modFn.localNames

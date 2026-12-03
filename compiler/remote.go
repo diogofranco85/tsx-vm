@@ -27,14 +27,16 @@ type remoteSet struct {
 	root *Manifest // the project's manifest; nil when there is none
 	// learn records the hash of a tree that tsv.sum does not list yet (tsv get
 	// and tsv tidy); a build leaves it false and treats that as an error.
-	learn  bool
-	sum    map[string]string // "module version" -> h1:...
-	loaded bool
-	dirty  bool
-	vendor string // <root>/vendor when it exists; trees are read from there
-	trees  map[node]string
-	mans   map[node]*Manifest
-	g      *graph
+	learn bool
+	// offline: never download a missing tree (the language server).
+	offline bool
+	sum     map[string]string // "module version" -> h1:...
+	loaded  bool
+	dirty   bool
+	vendor  string // <root>/vendor when it exists; trees are read from there
+	trees   map[node]string
+	mans    map[node]*Manifest
+	g       *graph
 }
 
 func newRemoteSet(root *Manifest, learn bool) *remoteSet {
@@ -131,6 +133,9 @@ func (r *remoteSet) tree(n node) (string, error) {
 	if _, err := os.Stat(dir); err != nil {
 		if r.vendor != "" {
 			return "", errorf("vendor/ has no copy of %s; run `tsv vendor`", n)
+		}
+		if r.offline {
+			return "", errorf("%s is not in the cache; run `tsv get` (the language server never downloads)", n)
 		}
 		if err := download(n.mod, n.ver, dir); err != nil {
 			return "", err

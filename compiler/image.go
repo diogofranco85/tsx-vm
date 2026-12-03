@@ -37,12 +37,23 @@ func BuildImage(entry string, read ReadFunc, prior *vm.Image, opts ...BuildOptio
 	if err != nil {
 		return nil, files, err
 	}
+	img, err := imageOf(mods, info, prior)
+	return img, files, err
+}
+
+// imageOf generates the program of checked modules and the facts about it that
+// the next seeded build compares or keeps (shared by `tsv dev` and `tsv repl`).
+func imageOf(mods []*Module, info *Info, prior *vm.Image) (*vm.Image, error) {
 	p, g, err := compile(mods[len(mods)-1].File, info, prior)
 	if err != nil {
-		return nil, files, err
+		return nil, err
 	}
 	img := &vm.Image{Prog: p, Funcs: make([]vm.FuncMeta, len(p.Functions)), TypeSigs: g.typeSigs, Literals: info.Literals}
 	for i, sym := range info.GlobalSyms {
+		if sym == nil { // a seeded global nothing declares any more (`tsv repl`)
+			img.Globals = append(img.Globals, info.Globals[i]+": null")
+			continue
+		}
 		img.Globals = append(img.Globals, info.Globals[i]+": "+sym.Type.String())
 	}
 	for i := range info.Funcs {
@@ -69,7 +80,7 @@ func BuildImage(entry string, read ReadFunc, prior *vm.Image, opts ...BuildOptio
 			}
 		}
 	}
-	return img, files, nil
+	return img, nil
 }
 
 // funcKeys names every function so that it can be found again in the next

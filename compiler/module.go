@@ -141,6 +141,7 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 	if o := firstOpts(opts); o.Import != nil {
 		l.imports = *o.Import
 	}
+	l.remote.offline = firstOpts(opts).Offline
 	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
 	if err != nil {
 		return nil, err
