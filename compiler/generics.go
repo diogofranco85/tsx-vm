@@ -79,6 +79,7 @@ type inst struct {
 	name    string
 	args    []Type
 	parent  *inst
+	at      Pos // where the instantiation was asked for
 }
 
 func typeKey(ts []Type) string {
@@ -112,7 +113,7 @@ func (c *checker) withEnv(env map[string]Type, in *inst) func() {
 // the instances being built, for the same generic again with a type that
 // contains an earlier argument would expand without end: that is the cycle.
 func (c *checker) enter(generic, name string, args []Type, at Pos) (*inst, error) {
-	in := &inst{generic: generic, name: name, args: args, parent: c.cur}
+	in := &inst{generic: generic, name: name, args: args, parent: c.cur, at: at}
 	for a := c.cur; a != nil; a = a.parent {
 		if a.generic != generic || !c.grows(args, a.args) {
 			continue

@@ -767,7 +767,8 @@ export default function () {}            // also a class, an interface or an exp
 - The path is relative and ends in `.tsv`; a missing extension or file is an
   error naming the path. Aliases and remote packages are in "Packages" below.
 - The standard modules `fs`, `fs/promises`, `path` and `process` are imported
-  by name, with or without the `node:` prefix.
+  by name, with or without the `node:` prefix. So are `crypto`, `url`, `net`, `http`, `di`, `test` and
+  `tdbc` (database access, `spec/tdbc.md`).
 - An import cycle is a compile error that prints the whole cycle:
   `import cycle: a.tsv -> b.tsv -> a.tsv`.
 - `export internal function f()` (any declaration) can be imported only by

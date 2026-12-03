@@ -1,0 +1,49 @@
+// TDBC: a typed, async database layer; here over an in-memory SQLite.
+import { TDBC, Param, TdbcError } from "tdbc"
+
+interface User { id: number; name: string; age: number | null }
+
+async function main(): Promise<void> {
+  const db = await TDBC.connect("sqlite::memory:")
+  console.log("driver:", db.driver)
+  await db.exec("create table users (id integer primary key, name text not null unique, age integer)")
+
+  const insert = await db.prepare("insert into users (name, age) values (?, ?)")
+  const ana: Param[] = ["ana", 30]
+  const bob: Param[] = ["bob", null]
+  console.log("inserted", (await insert.run(ana)).lastInsertId)
+  console.log("inserted", (await insert.run(bob)).lastInsertId)
+  await insert.close()
+
+  const min: Param[] = [18]
+  for (const u of await db.query<User>("select * from users where age > ? or age is null order by id", min)) {
+    console.log(u.id, u.name, u.age)
+  }
+
+  try {
+    await db.transaction(async (tx) => {
+      await tx.exec("insert into users (name) values ('carol')")
+      throw new Error("rolled back on purpose")
+    })
+  } catch (e) {
+    console.log("transaction:", (e as Error).message)
+  }
+  console.log("users:", (await db.rows("select count(*) as n from users"))[0].num("n"))
+
+  try {
+    await db.exec("insert into users (name) values ('ana')")
+  } catch (e) {
+    const err = e as TdbcError
+    console.log(err.code, "-", err.message)
+  }
+
+  try {
+    await db.query<User>("select id, 'x' as name, 1 as age from users")
+    await db.query<User>("select name from users")
+  } catch (e) {
+    console.log((e as TdbcError).code, "-", (e as Error).message)
+  }
+  await db.close()
+}
+
+main()

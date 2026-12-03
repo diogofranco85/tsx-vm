@@ -47,7 +47,7 @@ arquivos `.env` carregados antes do programa, equivalentes a `--env-file`):
 
 | Chave | Flag | Onde se usa |
 |---|---|---|
-| `read`, `write` | `--allow-read`, `--allow-write` | [fs](/stdlib/fs), `config()` do [dotenv](/stdlib/dotenv#no-tsv-package-json) |
+| `read`, `write` | `--allow-read`, `--allow-write` | [fs](/stdlib/fs), [tdbc](/stdlib/tdbc#permissoes) (arquivo SQLite), `config()` do [dotenv](/stdlib/dotenv#no-tsv-package-json) |
 | `env` | `--allow-env` | [process.env](/stdlib/process#no-tsv-package-json), [dotenv](/stdlib/dotenv#no-tsv-package-json), configuração do [DI](/stdlib/di) |
 | `net` | `--allow-net` | [net](/stdlib/net#no-tsv-package-json), [fetch e serve](/stdlib/http#permissao) |
 | `import` | `--allow-import` | pacotes remotos |

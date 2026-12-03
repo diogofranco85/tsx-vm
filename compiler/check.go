@@ -1419,6 +1419,9 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		return t, nil
 	}
 	lit, ok := e.(*ArrayLit)
+	if ok {
+		want = c.arrayOfUnion(want)
+	}
 	if ok && hasSpread(lit) && want.NonNull().IsArray() {
 		t, err := c.spreadLit(lit, want.NonNull().Elem())
 		if err != nil {
@@ -1445,6 +1448,37 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 	}
 	c.info.Types[e] = want.NonNull()
 	return want.NonNull(), nil
+}
+
+// arrayOfUnion is the array member of a union of exactly one array and one
+// Map (`Param[] | Map<string, Param>`, TDBC's Params), which an array literal in
+// that context takes its element type from. Every other type, tuples and
+// unions with other members included, is returned unchanged, so no program that
+// type-checked before is typed differently.
+func (c *checker) arrayOfUnion(want Type) Type {
+	nn := want.NonNull()
+	if !nn.IsUnion() {
+		return want
+	}
+	var arr Type
+	maps := 0
+	for _, m := range nn.Members() {
+		switch {
+		case m.IsArray():
+			if arr != TypeInvalid {
+				return want
+			}
+			arr = m
+		case c.stdCollection(m) == "Map":
+			maps++
+		default:
+			return want
+		}
+	}
+	if arr == TypeInvalid || maps != 1 {
+		return want
+	}
+	return arr
 }
 
 // describeExpr names an expression in a "possibly null" diagnostic.
@@ -2157,6 +2191,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	}
 	if name == "typeIndex" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 0 {
 		return c.typeIndexCall(call)
+	}
+	if name == "rowSchema" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 0 {
+		return c.rowSchemaCall(call)
 	}
 	if name == "cast" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
 		return c.castCall(call)

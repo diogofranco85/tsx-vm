@@ -1,0 +1,387 @@
+import { test, describe, expect, beforeEach, afterEach } from "test"
+import { TDBC, Connection, Param, Row, TdbcError } from "tdbc"
+
+interface User { id: number; name: string; age: number | null }
+interface Wide { id: bigint; big: bigint }
+interface Flags { id: number; active: boolean }
+interface Strict { id: number; name: string; age: number }
+interface Small { name: string }
+interface Blob { id: number; data: Uint8Array }
+
+let db: Connection = await TDBC.connect("sqlite::memory:")
+
+async function fresh(): Promise<Connection> {
+  const c = await TDBC.connect("sqlite::memory:")
+  await c.exec("create table users (id integer primary key, name text not null unique, age integer)")
+  return c
+}
+
+describe("crud", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("insert, query and update", async () => {
+    const a: Param[] = ["ana", 30]
+    const r = await db.run("insert into users (name, age) values (?, ?)", a)
+    expect(r.changes).toBe(1)
+    expect(r.lastInsertId).toBe(1)
+    expect(db.lastInsertId()).toBe(1)
+    const b: Param[] = ["bob", null]
+    await db.run("insert into users (name, age) values (?, ?)", b)
+    const users = await db.query<User>("select * from users order by id")
+    expect(users).toEqual([{ id: 1, name: "ana", age: 30 }, { id: 2, name: "bob", age: null }])
+    const older: Param[] = [18]
+    expect((await db.query<User>("select * from users where age > ?", older)).length).toBe(1)
+    const up: Param[] = [31, "ana"]
+    expect((await db.run("update users set age = ? where name = ?", up)).changes).toBe(1)
+    expect((await db.run("delete from users")).changes).toBe(2)
+  })
+
+  test("queryOne gives null when there is no row", async () => {
+    const id: Param[] = [9]
+    expect(await db.queryOne<User>("select * from users where id = ?", id)).toBeNull()
+    await db.exec("insert into users (name, age) values ('z', 1)")
+    const one = await db.queryOne<User>("select * from users")
+    expect(one !== null && one.name === "z").toBe(true)
+  })
+
+  test("exec runs a script and counts changes", async () => {
+    const n = await db.exec("insert into users (name) values ('a'); insert into users (name) values ('b')")
+    expect(n).toBe(2)
+  })
+
+  test("a prepared statement runs many times and iterates", async () => {
+    const st = await db.prepare("insert into users (name, age) values (?, ?)")
+    for (let i = 0; i < 5; i++) {
+      const p: Param[] = ["u" + String(i), i]
+      await st.run(p)
+    }
+    await st.close()
+    const sel = await db.prepare("select * from users where age >= ? order by id")
+    const from: Param[] = [3]
+    const names: string[] = []
+    for await (const u of sel.iterate<User>(from)) { names.push(u.name) }
+    expect(names).toEqual(["u3", "u4"])
+    await sel.close()
+  })
+
+  test("named parameters", async () => {
+    const st = await db.prepare("insert into users (name, age) values (:name, :age)")
+    const p = new Map<string, Param>()
+    p.set(":name", "carol")
+    p.set("age", 41)
+    await st.run(p)
+    const row = await db.queryOne<User>("select * from users")
+    expect(row !== null && row.name === "carol").toBe(true)
+    const bad = new Map<string, Param>()
+    bad.set(":nope", 1)
+    let msg = ""
+    try { await st.run(bad) } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("no parameter named :nope")
+  })
+
+  test("Row reads columns by name", async () => {
+    await db.exec("insert into users (name, age) values ('ana', 30), ('bob', null)")
+    const rows = await db.rows("select id, name, age from users order by id")
+    expect(rows.length).toBe(2)
+    expect(rows[0].columns()).toEqual(["id", "name", "age"])
+    expect(rows[0].str("name")).toBe("ana")
+    expect(rows[0].num("age")).toBe(30)
+    expect(rows[0].numOrNull("age")).toBe(30)
+    expect(rows[1].isNull("age")).toBe(true)
+    expect(rows[1].numOrNull("age")).toBeNull()
+    expect(rows[0].bigint("id")).toBe(1n)
+    expect(() => { rows[0].str("age") }).toThrow("column \"age\": expected string, found number")
+    expect(() => { rows[0].num("zzz") }).toThrow("no column \"zzz\"")
+  })
+})
+
+describe("types", () => {
+  beforeEach(async () => { db = await TDBC.connect("sqlite::memory:") })
+  afterEach(async () => { await db.close() })
+
+  test("blobs round trip and may be empty", async () => {
+    await db.exec("create table b (id integer primary key, data blob)")
+    const p: Param[] = [new Uint8Array([0, 255, 7])]
+    await db.run("insert into b (data) values (?)", p)
+    const e: Param[] = [new Uint8Array(0)]
+    await db.run("insert into b (data) values (?)", e)
+    const rows = await db.query<Blob>("select * from b order by id")
+    expect(rows[0].data.length).toBe(3)
+    expect(rows[0].data[1]).toBe(255)
+    expect(rows[1].data.length).toBe(0)
+  })
+
+  test("bigint binds as int64 and reads back as bigint", async () => {
+    await db.exec("create table w (id integer primary key, big integer)")
+    const p: Param[] = [9007199254740993n]
+    await db.run("insert into w (big) values (?)", p)
+    const rows = await db.query<Wide>("select * from w")
+    expect(rows[0].big).toBe(9007199254740993n)
+    expect(rows[0].id).toBe(1n)
+    const huge: Param[] = [1180591620717411303424n]
+    let msg = ""
+    try { await db.run("insert into w (big) values (?)", huge) } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("does not fit a 64-bit integer")
+  })
+
+  test("a big INTEGER is not a number", async () => {
+    await db.exec("create table w (id integer primary key, big integer)")
+    const p: Param[] = [9007199254740993n]
+    await db.run("insert into w (big) values (?)", p)
+    let msg = ""
+    try { await db.query<User>("select 1 as id, 'x' as name, big as age from w") } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("column \"age\": expected number | null, found bigint")
+  })
+
+  test("booleans bind as 0 and 1 and read from 0 and 1", async () => {
+    await db.exec("create table f (id integer primary key, active integer)")
+    const t: Param[] = [true]
+    const f: Param[] = [false]
+    await db.run("insert into f (active) values (?)", t)
+    await db.run("insert into f (active) values (?)", f)
+    const rows = await db.query<Flags>("select * from f order by id")
+    expect(rows[0].active).toBe(true)
+    expect(rows[1].active).toBe(false)
+    await db.exec("insert into f (active) values (2)")
+    let msg = ""
+    try { await db.query<Flags>("select * from f") } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("row 2, column \"active\": expected boolean, found number")
+  })
+
+  test("numbers bind as integers or doubles", async () => {
+    await db.exec("create table n (v)")
+    const a: Param[] = [3]
+    const b: Param[] = [1.5]
+    await db.run("insert into n values (?)", a)
+    await db.run("insert into n values (?)", b)
+    const rows = await db.rows("select typeof(v) as t, v from n")
+    expect(rows[0].str("t")).toBe("integer")
+    expect(rows[1].str("t")).toBe("real")
+    expect(rows[1].num("v")).toBe(1.5)
+  })
+
+  test("text keeps unicode and the empty string", async () => {
+    await db.exec("create table s (v text)")
+    const a: Param[] = ["ação ✓"]
+    const b: Param[] = [""]
+    await db.run("insert into s values (?)", a)
+    await db.run("insert into s values (?)", b)
+    const rows = await db.rows("select v from s order by rowid")
+    expect(rows[0].str("v")).toBe("ação ✓")
+    expect(rows[1].str("v")).toBe("")
+  })
+})
+
+describe("validation", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("a missing column names it", async () => {
+    await db.exec("insert into users (name) values ('a')")
+    let err: TdbcError | null = null
+    try { await db.query<User>("select id, name from users") } catch (e) { err = e as TdbcError }
+    expect(err !== null && err.code === "TDBC_TYPE").toBe(true)
+    expect(err !== null ? err.message : "").toBe("row 0: missing column \"age\"")
+  })
+
+  test("a wrong type names the row, the column and both types", async () => {
+    await db.exec("insert into users (name, age) values ('a', 1), ('b', 'old')")
+    let msg = ""
+    try { await db.query<User>("select * from users order by id") } catch (e) { msg = (e as Error).message }
+    expect(msg).toBe("row 1, column \"age\": expected number | null, found string")
+  })
+
+  test("null where the type forbids it", async () => {
+    await db.exec("insert into users (name) values ('a')")
+    let msg = ""
+    try { await db.query<Strict>("select * from users") } catch (e) { msg = (e as Error).message }
+    expect(msg).toBe("row 0, column \"age\": expected number, found null")
+  })
+
+  test("extra columns are ignored", async () => {
+    await db.exec("insert into users (name, age) values ('a', 1)")
+    const rows = await db.query<Small>("select * from users")
+    expect(rows).toEqual([{ name: "a" }])
+  })
+
+  test("the error carries the sql", async () => {
+    let err: TdbcError | null = null
+    try { await db.query<User>("select 'x' as id, 'y' as name, 1 as age") } catch (e) { err = e as TdbcError }
+    expect(err !== null ? err.sql : "").toBe("select 'x' as id, 'y' as name, 1 as age")
+  })
+})
+
+describe("errors", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("a constraint has its code and the statement", async () => {
+    await db.exec("insert into users (name) values ('a')")
+    let err: TdbcError | null = null
+    try { await db.exec("insert into users (name) values ('a')") } catch (e) { err = e as TdbcError }
+    expect(err !== null && err.code === "SQLITE_CONSTRAINT").toBe(true)
+    expect(err !== null ? err.message : "").toContain("UNIQUE constraint failed: users.name")
+    expect(err !== null ? err.sql : "").toContain("insert into users")
+  })
+
+  test("a syntax error", async () => {
+    let err: TdbcError | null = null
+    try { await db.prepare("selec 1") } catch (e) { err = e as TdbcError }
+    expect(err !== null && err.code === "SQLITE_ERROR").toBe(true)
+    expect(err !== null ? err.message : "").toContain("syntax error")
+  })
+
+  test("a wrong parameter count", async () => {
+    const st = await db.prepare("select ?")
+    const none: Param[] = []
+    let err: TdbcError | null = null
+    try { await st.rows(none) } catch (e) { err = e as TdbcError }
+    expect(err !== null && err.code === "SQLITE_RANGE").toBe(true)
+  })
+
+  test("prepare takes one statement", async () => {
+    let msg = ""
+    try { await db.prepare("select 1; select 2") } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("one statement")
+  })
+
+  test("a closed statement and a closed connection say so", async () => {
+    const st = await db.prepare("select 1 as a")
+    await db.close()
+    let m1 = ""
+    try { await st.rows() } catch (e) { m1 = (e as Error).message }
+    expect(m1).toBe("the statement is closed")
+    let m2 = ""
+    try { await db.exec("select 1") } catch (e) { m2 = (e as Error).message }
+    expect(m2).toBe("the connection is closed")
+    await db.close()
+    db = await fresh()
+  })
+
+  test("a TdbcError is an Error", async () => {
+    let caught = false
+    try { await db.exec("nonsense") } catch (e) { caught = e instanceof TdbcError && e instanceof Error }
+    expect(caught).toBe(true)
+  })
+
+  test("an unknown driver and a DSN without one", async () => {
+    let m1 = ""
+    try { await TDBC.connect("oracle://x") } catch (e) { m1 = (e as Error).message }
+    expect(m1).toContain("no driver for \"oracle\"")
+    let m2 = ""
+    try { await TDBC.connect("nowhere") } catch (e) { m2 = (e as Error).message }
+    expect(m2).toContain("has no driver")
+  })
+})
+
+describe("transactions", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  async function count(): Promise<number> {
+    const r = await db.rows("select count(*) as n from users")
+    return r[0].num("n")
+  }
+
+  test("commit on success", async () => {
+    const out = await db.transactionOf<number>(async (tx) => {
+      await tx.exec("insert into users (name) values ('a')")
+      return 7
+    })
+    expect(out).toBe(7)
+    expect(await count()).toBe(1)
+    expect(db.inTransaction()).toBe(false)
+  })
+
+  test("rollback when the callback throws, and the error is rethrown", async () => {
+    let msg = ""
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec("insert into users (name) values ('a')")
+        throw new Error("boom")
+      })
+    } catch (e) { msg = (e as Error).message }
+    expect(msg).toBe("boom")
+    expect(await count()).toBe(0)
+    expect(db.inTransaction()).toBe(false)
+  })
+
+  test("nested transactions are savepoints", async () => {
+    await db.transaction(async (tx) => {
+      await tx.exec("insert into users (name) values ('outer')")
+      try {
+        await tx.transaction(async (inner) => {
+          await inner.exec("insert into users (name) values ('inner')")
+          throw new Error("no")
+        })
+      } catch (e) {}
+      await tx.transaction(async (inner) => { await inner.exec("insert into users (name) values ('kept')") })
+    })
+    const names = (await db.rows("select name from users order by id")).map((r: Row): string => r.str("name"))
+    expect(names).toEqual(["outer", "kept"])
+  })
+
+  test("beginTransaction, commit and rollBack", async () => {
+    await db.beginTransaction()
+    await db.exec("insert into users (name) values ('a')")
+    expect(db.inTransaction()).toBe(true)
+    await db.rollBack()
+    expect(await count()).toBe(0)
+    await db.beginTransaction()
+    await db.exec("insert into users (name) values ('b')")
+    await db.commit()
+    expect(await count()).toBe(1)
+    let msg = ""
+    try { await db.commit() } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("no transaction")
+  })
+
+  test("a failed statement inside a transaction rolls it back", async () => {
+    await db.exec("insert into users (name) values ('a')")
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec("insert into users (name) values ('b')")
+        await tx.exec("insert into users (name) values ('a')")
+      })
+    } catch (e) {}
+    expect(await count()).toBe(1)
+  })
+})
+
+describe("concurrency", () => {
+  test("many fibers share one connection in order", async () => {
+    const c = await fresh()
+    const jobs: Promise<number>[] = []
+    for (let i = 0; i < 50; i++) {
+      jobs.push((async (): Promise<number> => {
+        const p: Param[] = ["user" + String(i), i]
+        const r = await c.run("insert into users (name, age) values (?, ?)", p)
+        const q: Param[] = [i]
+        const rows = await c.rows("select name from users where age = ?", q)
+        const id = r.lastInsertId
+        return (typeof id === "number" ? id : 0) * 1000 + rows.length
+      })())
+    }
+    const out = await Promise.all(jobs)
+    let sum = 0
+    for (const v of out) { sum += v % 1000 }
+    expect(sum).toBe(50)
+    const total = await c.rows("select count(*) as n from users")
+    expect(total[0].num("n")).toBe(50)
+    await c.close()
+  })
+
+  test("a query does not block other fibers", async () => {
+    const c = await TDBC.connect("sqlite::memory:")
+    let ticks = 0
+    const timer = (async (): Promise<void> => {
+      for (let i = 0; i < 3; i++) { await new Promise<void>((resolve, reject) => { setTimeout(() => { resolve() }, 1) }); ticks++ }
+    })()
+    const heavy = await c.rows("with recursive r(n) as (select 1 union all select n + 1 from r where n < 200000) select count(*) as n from r")
+    await timer
+    expect(heavy[0].num("n")).toBe(200000)
+    expect(ticks).toBe(3)
+    await c.close()
+  })
+})

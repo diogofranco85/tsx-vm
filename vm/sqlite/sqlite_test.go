@@ -1,0 +1,216 @@
+//go:build cgo && !nosqlite
+
+package sqlite
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func mustOpen(t *testing.T) *DB {
+	t.Helper()
+	db, err := Open(":memory:", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return db
+}
+
+func TestRoundTripAllKinds(t *testing.T) {
+	db := mustOpen(t)
+	if _, err := db.Exec("create table t (i integer, f real, s text, b blob, n integer)"); err != nil {
+		t.Fatal(err)
+	}
+	ins, err := db.Prepare("insert into t values (?, ?, ?, ?, ?)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := ins.Run([]Cell{{Kind: Int, I: 1 << 60}, {Kind: Float, F: 1.5}, {Kind: Text, S: ""}, {Kind: Blob, B: []byte{0, 1, 2}}, {}}, nil)
+	if err != nil || r.Changes != 1 || r.LastID != 1 {
+		t.Fatalf("insert: %+v %v", r, err)
+	}
+	sel, _ := db.Prepare("select * from t")
+	r, err = sel.Run(nil, nil)
+	if err != nil || len(r.Rows) != 1 {
+		t.Fatalf("select: %+v %v", r, err)
+	}
+	row := r.Rows[0]
+	if row[0].I != 1<<60 || row[1].F != 1.5 || row[2].Kind != Text || row[2].S != "" || string(row[3].B) != "\x00\x01\x02" || row[4].Kind != Null {
+		t.Fatalf("row = %+v", row)
+	}
+	if len(r.Columns) != 5 || r.Columns[3] != "b" {
+		t.Fatalf("columns = %v", r.Columns)
+	}
+}
+
+func TestNamedAndCountErrors(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (a, b)")
+	st, _ := db.Prepare("insert into t values (:a, :b)")
+	if _, err := st.Run([]Cell{{Kind: Int, I: 1}, {Kind: Int, I: 2}}, []string{":a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Run([]Cell{{Kind: Int, I: 1}}, []string{"zzz"}); err == nil {
+		t.Fatal("an unknown name must fail")
+	}
+	if _, err := st.Run([]Cell{{Kind: Int, I: 1}}, nil); err == nil {
+		t.Fatal("a wrong count must fail")
+	}
+}
+
+func TestConstraintCode(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (a integer primary key)")
+	_, err := db.Exec("insert into t values (1); insert into t values (1)")
+	if e, ok := err.(*Error); !ok || e.Code != "SQLITE_CONSTRAINT" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAttachAndExtensionsAreBlocked(t *testing.T) {
+	db := mustOpen(t)
+	dir := t.TempDir()
+	for _, sql := range []string{
+		"attach database '" + filepath.Join(dir, "x.db") + "' as x",
+		"select load_extension('/nonexistent')",
+		"vacuum into '" + filepath.Join(dir, "y.db") + "'",
+	} {
+		if _, err := db.Exec(sql); err == nil {
+			t.Errorf("%q must be refused", sql)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x.db")); err == nil {
+		t.Error("attach created a file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "y.db")); err == nil {
+		t.Error("vacuum into created a file")
+	}
+}
+
+func TestReadOnlyAndMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	if _, err := Open(path, true); err == nil {
+		t.Fatal("a read-only open must not create the file")
+	}
+	db, err := Open(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Exec("create table t (a)")
+	db.Close()
+	ro, err := Open(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if _, err := ro.Exec("insert into t values (1)"); err == nil {
+		t.Fatal("a read-only connection must refuse a write")
+	} else if e := err.(*Error); e.Code != "SQLITE_READONLY" {
+		t.Fatalf("code = %s", e.Code)
+	}
+}
+
+func TestClosedAndScripts(t *testing.T) {
+	db := mustOpen(t)
+	st, _ := db.Prepare("select 1")
+	if _, err := db.Prepare("select 1; select 2"); err == nil {
+		t.Fatal("two statements must be refused by prepare")
+	}
+	st.Close()
+	st.Close()
+	if _, err := st.Run(nil, nil); err == nil {
+		t.Fatal("a closed statement must fail")
+	}
+	db.Close()
+	if _, err := db.Exec("select 1"); err == nil {
+		t.Fatal("a closed connection must fail")
+	}
+}
+
+func TestDangerousFunctionsAndPragmasAreRefused(t *testing.T) {
+	db := mustOpen(t)
+	dir := t.TempDir()
+	for _, sql := range []string{
+		"select fts3_tokenizer('simple', x'4141414141414141')",
+		"select fts3_tokenizer('simple')",
+		"pragma writable_schema=1",
+		"pragma temp_store_directory='" + dir + "'",
+		"pragma data_store_directory='" + dir + "'",
+		"pragma temp_store_directory='/nonexistent-dir-for-tdbc'",
+	} {
+		if _, err := db.Exec(sql); err == nil {
+			t.Errorf("%q must be refused", sql)
+		}
+	}
+	// The exploit of the review: with the tokenizer refused, this cannot jump.
+	if _, err := db.Exec("create virtual table v using fts3(x, tokenize=simple); insert into v values ('hello')"); err != nil {
+		t.Fatalf("the built-in tokenizer must still work: %v", err)
+	}
+	for _, sql := range []string{"pragma foreign_keys=1", "pragma user_version=3", "pragma table_info(v)"} {
+		if _, err := db.Exec(sql); err != nil {
+			t.Errorf("%q is allowed: %v", sql, err)
+		}
+	}
+}
+
+func TestDefensiveModeBlocksWritableSchema(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (a)")
+	if _, err := db.Exec("update sqlite_master set name='x' where name='t'"); err == nil {
+		t.Error("sqlite_master must not be writable")
+	}
+}
+
+func TestRunChangesIsADeltaAndTrailingCommentsAreAccepted(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (a)")
+	ins, _ := db.Prepare("insert into t values (1) -- trailing comment\n; /* more */ ")
+	if ins == nil {
+		t.Fatal("a trailing comment must be accepted")
+	}
+	if r, err := ins.Run(nil, nil); err != nil || r.Changes != 1 {
+		t.Fatalf("insert: %+v %v", r, err)
+	}
+	ddl, _ := db.Prepare("create table u (b)")
+	if r, err := ddl.Run(nil, nil); err != nil || r.Changes != 0 {
+		t.Fatalf("a DDL statement must report 0 changes, got %+v %v", r, err)
+	}
+	pr, _ := db.Prepare("pragma user_version=2")
+	if r, err := pr.Run(nil, nil); err != nil || r.Changes != 0 {
+		t.Fatalf("a pragma must report 0 changes, got %+v %v", r, err)
+	}
+	if _, err := db.Prepare("select 1; select 2 -- x"); err == nil {
+		t.Error("a second statement must still be refused")
+	}
+}
+
+func TestNulBytesAreErrors(t *testing.T) {
+	db := mustOpen(t)
+	if _, err := db.Prepare("select 1;\x00 drop table x"); err == nil {
+		t.Error("prepare must refuse a NUL byte")
+	}
+	if _, err := db.Exec("select 1;\x00select 2"); err == nil {
+		t.Error("exec must refuse a NUL byte")
+	}
+	if _, err := Open("a\x00b", false); err == nil {
+		t.Error("open must refuse a NUL byte")
+	}
+}
+
+func TestOpenRefusesURIs(t *testing.T) {
+	dir := t.TempDir()
+	for _, p := range []string{
+		"file:" + filepath.Join(dir, "a.db"),
+		"file:" + filepath.Join(dir, "a.db") + "?immutable=1&vfs=unix-none",
+	} {
+		if db, err := Open(p, false); err == nil {
+			db.Close()
+			t.Errorf("%q must be refused", p)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.db")); err == nil {
+		t.Error("a URI open created a file")
+	}
+}

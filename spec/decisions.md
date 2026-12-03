@@ -1039,3 +1039,42 @@ No bytecode change. Code: `ClassMember.Accessor`/`Prop` in `compiler/ast.go`, `c
 | Not allowed | `async`, generator, generic, `readonly` accessors (parse errors with position). Optional chaining on an accessor read is not special-cased |
 | JSON and printing | `JSON.stringify`, `console.log` and the debugger's variable view show **fields only**, unlike JS; getters are never called implicitly. The debugger's `print obj.x` evaluates the getter because the user wrote it |
 | Tooling | LSP: hover `(property) x: T`, completion lists `x` once as a property, documentSymbol kind property. Formatter: `get`/`set` stay modifiers (`compiler/testdata/fmt/accessors.tsv`). REPL, debugger and `tsv dev` need no special code: hot reload sees `get$x`/`set$x` as methods, so a body change is live and adding or removing one is a layout change (restart) |
+
+## TDBC
+
+Owner decisions (binding), then what was taken without consultation. Spec: `spec/tdbc.md`.
+
+1. **Driver build.** cgo against the system libsqlite3, with no new Go module (no mattn, no modernc). The binding is own code in `vm/sqlite`. The machine has `libsqlite3.so.0` but no `sqlite3.h` or `libsqlite3.so`, so the cgo preamble declares the prototypes and links `-l:libsqlite3.so.0` (a `ponytail:` note in the code). Build tag `nosqlite`, or `CGO_ENABLED=0`, builds without SQLite and `TDBC.connect("sqlite:...")` throws a clear `TdbcError`. The AGENTS.md dependency rule stands: there is no new Go module.
+2. **API style.** PDO-like, typed, async (Promise-based). One goroutine per connection serializes its operations and answers through the completion queue; the VM heap is only touched on the scheduler's thread.
+3. **Rows.** `query<T>` validates every row against `T`, reusing the `JSON.parse<T>` validator. A generic `Row` (`str`, `num`, `bool`, `bigint`, `bytes`, `isNull`, `columns`, nullable readers) serves dynamic queries. No `any`.
+4. **Driver interface.** `Driver`, `DriverConnection`, `DriverStatement`; the high-level `Connection`, `Statement` and `Row` are written once in TSX-VM over it; drivers register with `TDBC.registerDriver`; `connect` dispatches on the DSN scheme. A fake driver in the tests proves it.
+5. **Permissions.** A sqlite file goes through `Host.CheckPath` (read, plus write unless `mode=ro`); `:memory:` needs nothing; ATTACH and `load_extension` are refused by the authorizer.
+
+### TDBC (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Module names | `tdbc` (the import), `tdbc/core` and `tdbc/sqlite`, with or without `node:` (the `tsv:` prefix does not exist yet, stage 28). The names `TDBC`, `Connection`... are not implicit globals, so a program must import them |
+| Transactions | `transaction(fn)` returns `void`; `transactionOf<R>(fn)` returns the value. The checker cannot infer `R` from an async arrow. Nesting is `SAVEPOINT tdbc_sp<depth>`. A failing `rollBack` after a failed callback is not swallowed |
+| INTEGER reading | a number up to 2^53, a `bigint` beyond: no silent rounding. Reading a big integer into a `number` field is a `TDBC_TYPE` error, into `bigint` is always fine |
+| Booleans | a `boolean` target accepts only the integers 0 and 1 |
+| Named parameters | `Map<string, Param>`; a bare name (`age`) matches `:age`, `@age` and `$age`; an unknown name is `SQLITE_RANGE`. The map and the array are told apart by a native (`Tdbc.isMap`), because `instanceof` takes no generic class |
+| Array literal in a union | `expect` now gives an array literal the element type of the one array member of a union context (`Param[] \| Map<..>`), so `run(sql, ["ana", 30])` type-checks. Compiler change in `arrayOfUnion` (`compiler/check.go`) |
+| Row schemas | `rowSchema<T>()` is a library-only intrinsic, like `typeIndex<T>()`; the schema adds the kinds `g` (bigint) and `y` (Uint8Array) and rejects arrays, tuples and nested objects |
+| Errors | `TdbcError` is a class of `stdlib/modules/tdbc_core.tsv`, thrown by name from natives like `FsError`; the VM sets `sql` to `""` and the layer fills it in. `LOAD_EXTENSION` reports `SQLITE_ERROR` (the function is refused), ATTACH and VACUUM INTO `SQLITE_AUTH` |
+| `Db.open` permission | `vm.NativePermission` reports `write`, the upper bound; `mode=ro` only needs read at run time |
+| Streaming | no cursors: a result set is fetched whole; `iterate` yields from memory |
+| `--max-memory` | checked when a result set arrives, not while SQLite builds it. Documented |
+| Deadlock | a pending db operation is real I/O (`pendingIO`), never a deadlock; a promise nobody can settle is still reported once the queries are done |
+| Closed handles | a statement used after its connection closed (or after its own `close()`) throws `TDBC_CLOSED`: "the statement is closed" |
+
+### TDBC review fixes (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Authorizer | denies `fts3_tokenizer` and `load_extension`, and every pragma outside an allowlist; `SQLITE_DBCONFIG_DEFENSIVE` on. A denylist of pragmas was rejected: SQLite adds them over time |
+| Transactions | per-connection queue (`txTail`); the callback gets a scoped handle, so a nested `transaction()` through it is a savepoint and does not wait for itself. A failed `BEGIN` rolls nothing back |
+| Row types | exactly `Uint8Array` (a subclass is a compile error). Duplicate result columns are an error when asked for. A REAL never satisfies `boolean` or `bigint` (`RawResult.reals` carries the whole-valued REAL cells, since a number cannot tell `1.0` from `1`) |
+| `lastInsertId` | `number \| bigint`, a bigint past 2^53; `Row.num` throws on such an integer |
+| `arrayOfUnion` | applies only to a union of exactly one array and one `Map`; every other union (tuples included) types as before |
+| Shutdown | queued jobs are dropped before the running statement is interrupted |

@@ -60,6 +60,8 @@ type Lowering struct {
 	// type JSON.parse<T> validates against: codegen appends its descriptor.
 	Lit    Type
 	Schema Type
+	// Rows makes Schema a database row descriptor (rowSchema<T>()).
+	Rows bool
 }
 
 func fn(native string, result Type, params ...Type) libFunc {

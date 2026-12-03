@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -25,6 +26,9 @@ type jsonSchema struct {
 	Shape  int           `json:"t,omitempty"`
 	Lit    any           `json:"l,omitempty"`
 	lit    string
+	// db marks a database row schema (TDBC): it adds the kinds g (bigint) and
+	// y (Uint8Array), and lets a boolean be read from the integer 0 or 1.
+	db bool
 }
 
 type jsonField struct {
@@ -40,6 +44,17 @@ func parseSchema(src string) (*jsonSchema, error) {
 	}
 	t.prepare()
 	return t, nil
+}
+
+// markDB turns the schema into a database row schema, throughout.
+func (t *jsonSchema) markDB() {
+	t.db = true
+	for _, e := range t.Elems {
+		e.markDB()
+	}
+	for _, f := range t.Fields {
+		f.Type.markDB()
+	}
 }
 
 // prepare computes the canonical text of every literal.
@@ -64,8 +79,10 @@ func (t *jsonSchema) prepare() {
 
 // jsonNode is a parsed JSON value, before it becomes a heap value.
 type jsonNode struct {
-	kind   byte // n s b z a o
+	kind   byte // n s b z a o; g (bigint) and y (bytes) only in a database row
 	num    float64
+	isInt  bool  // a database INTEGER that fits a number exactly
+	val    Value // the cell itself, for g and y (a database row)
 	str    string
 	bool   bool
 	elems  []*jsonNode
@@ -344,6 +361,10 @@ func (n *jsonNode) describe() string {
 		return "null"
 	case 'a':
 		return "array"
+	case 'g':
+		return "bigint"
+	case 'y':
+		return "Uint8Array"
 	}
 	return "object"
 }
@@ -374,7 +395,20 @@ func (t *jsonSchema) validate(n *jsonNode, path string) string {
 		if string(n.kind) == t.Kind {
 			return ""
 		}
+		if t.db && t.Kind == "b" && n.kind == 'n' && n.isInt && (n.num == 0 || n.num == 1) {
+			return ""
+		}
 		return bad(t.word())
+	case "g":
+		if n.kind == 'g' || (n.kind == 'n' && n.isInt) {
+			return ""
+		}
+		return bad("bigint")
+	case "y":
+		if n.kind == 'y' {
+			return ""
+		}
+		return bad("Uint8Array")
 	case "l":
 		if n.canon() == t.lit {
 			return ""
@@ -461,6 +495,10 @@ func (t *jsonSchema) word() string {
 		return "tuple"
 	case "o":
 		return "object"
+	case "g":
+		return "bigint"
+	case "y":
+		return "Uint8Array"
 	case "l":
 		return t.lit
 	case "u":
@@ -556,9 +594,21 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 	switch t.Kind {
 	case "n":
 		return Num(n.num)
+	case "g":
+		if n.kind == 'g' {
+			return n.val
+		}
+		b := Big(new(big.Int).SetInt64(int64(n.num)))
+		m.heap.register(b)
+		return b
+	case "y":
+		return n.val
 	case "s":
 		return Str(n.str)
 	case "b":
+		if n.kind == 'n' {
+			return Bool(n.num == 1)
+		}
 		return Bool(n.bool)
 	case "z":
 		return Null

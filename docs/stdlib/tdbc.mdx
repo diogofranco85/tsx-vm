@@ -1,0 +1,229 @@
+---
+title: "tdbc"
+description: "Acesso a bancos de dados no estilo PDO/JDBC: API tipada e assíncrona, drivers plugáveis e SQLite nativo."
+---
+
+```typescript
+import { TDBC, Connection, Statement, Row, TdbcError, Param } from "tdbc"
+```
+
+Também se importa com `node:tdbc`. TDBC (Tsv Database Connection) é uma camada **independente de
+banco**: `Connection`, `Statement`, `query<T>`, transações e `Row` são escritos uma vez em TSX-VM, em
+cima de uma interface de driver. O driver **SQLite** vem embutido; outros (Postgres, MySQL) podem ser
+escritos na própria linguagem e registrados sem mexer no TDBC.
+
+Tudo é **assíncrono**: uma consulta lenta suspende só o fiber que a pediu.
+
+## Uso
+
+```typescript
+import { TDBC, Param, TdbcError } from "tdbc"
+
+interface User { id: number; name: string; age: number | null }
+
+async function main(): Promise<void> {
+  const db = await TDBC.connect("sqlite:./app.db")      // ou "sqlite::memory:"
+  await db.exec("create table if not exists users (id integer primary key, name text not null unique, age integer)")
+
+  const insert = await db.prepare("insert into users (name, age) values (?, ?)")
+  const ana: Param[] = ["ana", 30]
+  const r = await insert.run(ana)                       // { changes: 1, lastInsertId: 1 }
+  await insert.close()
+
+  const min: Param[] = [18]
+  const users = await db.query<User>("select * from users where age > ?", min)   // User[]
+  const one = await db.queryOne<User>("select * from users where id = ?", [1])   // User | null
+
+  await db.transaction(async (tx) => {                  // commit se terminar, rollback se lançar
+    await tx.exec("update users set age = age + 1")
+  })
+  await db.close()
+}
+main()
+```
+
+### Parâmetros
+
+`type Param = string | number | bigint | boolean | null | Uint8Array`. Passe um array (por posição)
+ou um `Map<string, Param>` (por nome, com ou sem `:`):
+
+```typescript
+const p = new Map<string, Param>()
+p.set(":name", "bob")
+p.set("age", 4)
+await db.run("insert into users (name, age) values (:name, :age)", p)
+```
+
+Um `boolean` vira 0 ou 1; um `bigint` vira inteiro de 64 bits (fora disso dá erro); um `number` é
+inteiro quando é integral e `double` quando não é; `Uint8Array` é BLOB.
+
+### Tipos das colunas
+
+| Coluna | Chega como |
+|---|---|
+| INTEGER | `number`, ou `bigint` quando passa de 2^53 (sem arredondar em silêncio; `Row.num` lança nesse caso e `Row.bigint` lê; `lastInsertId` segue a mesma regra) |
+| REAL | `number` |
+| TEXT | `string` |
+| BLOB | `Uint8Array` |
+| NULL | `null` |
+
+`query<T>` **valida cada linha contra `T`**, como `JSON.parse<T>`: por nome e tipo de coluna. `T` é
+uma interface de colunas (`number`, `bigint`, `string`, `boolean`, `Uint8Array`, `null`, uniões e
+campos opcionais). Um `boolean` aceita só os inteiros 0 e 1 e `bigint` só inteiros (um REAL, mesmo `1.0`, é recusado); uma coluna a mais é ignorada; o tipo `Uint8Array` não aceita subclasses (`Buffer`): leia `Uint8Array` e use `Buffer.from(row.data)`. Colunas com o mesmo nome no resultado são um erro: dê apelidos (`select a as x`).
+
+```text
+row 1, column "age": expected number | null, found string
+row 0: missing column "age"
+```
+
+Para consultas dinâmicas há o `Row`, lido coluna a coluna: `str`, `num`, `bool`, `bigint`, `bytes`,
+`isNull`, `columns` e as versões que aceitam nulo (`strOrNull`, `numOrNull`...).
+
+```typescript
+for (const row of await db.rows("select id, name from users")) {
+  console.log(row.num("id"), row.str("name"))
+}
+```
+
+### Transações
+
+Duas chamadas de `transaction()` na mesma conexão são enfileiradas: a segunda espera a primeira
+terminar (uma chamada feita pelo `tx` do callback em andamento é um savepoint). Consultas comuns de
+outros fibers não esperam e rodam dentro da transação aberta, como no PDO.
+
+`transaction(fn)` devolve `void`; use `transactionOf<R>(fn)` quando o callback devolve um valor (o
+checker não infere `R` de uma arrow assíncrona). Dentro de outra transação, vira um **savepoint**.
+Há também `beginTransaction()`, `commit()` e `rollBack()`.
+
+### Erros
+
+`TdbcError` estende `Error`, com `code` e `sql`. O `code` é o nome do código do SQLite
+(`SQLITE_CONSTRAINT`, `SQLITE_BUSY`...) ou do TDBC: `TDBC_TYPE` (linha que não bate com o tipo),
+`TDBC_CLOSED`, `TDBC_NO_DRIVER`, `TDBC_PARAM`, `TDBC_ERROR`.
+
+## Permissões
+
+Abrir `sqlite:./app.db` é acesso a arquivo e passa por `Host.CheckPath`, o mesmo portão do `fs`:
+**leitura** e, a menos que o DSN traga `?mode=ro`, também **escrita**. `sqlite::memory:` não pede
+nada. O SQL não escapa disso: `ATTACH`, `VACUUM INTO`, `load_extension`, `fts3_tokenizer` e os pragmas fora de uma lista de permitidos (`temp_store_directory`, `writable_schema`...) são recusados.
+
+O SQLite cria `-journal`, `-wal` e `-shm` ao lado do banco, então a permissão de escrita deve cobrir a
+**pasta** do arquivo (`--allow-write=./data`), não só o arquivo.
+
+```json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "tsv": {
+    "permissions": {
+      "read": ["./data"],
+      "write": ["./data"]
+    }
+  }
+}
+```
+
+```text
+tsv run --allow-read=./data --allow-write=./data app.tsv
+```
+
+## Escrevendo um driver
+
+Um driver é uma classe que implementa `Driver`, `DriverConnection` e `DriverStatement` (importe-as
+de `"tdbc"`). O exemplo abaixo é completo: um banco falso em memória com uma tabela `(id, name)`.
+
+```typescript
+import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param } from "tdbc"
+
+class MemStatement implements DriverStatement {
+  private sql: string
+  private rows: Cell[][]
+
+  constructor(sql: string, rows: Cell[][]) {
+    this.sql = sql
+    this.rows = rows
+  }
+
+  // run recebe os valores (e os nomes, se o programa passou um Map) e devolve o resultado cru.
+  async run(values: Param[], names: string[] | null): Promise<RawResult> {
+    if (this.sql.startsWith("insert")) {
+      const name = values[0]
+      this.rows.push([this.rows.length + 1, typeof name === "string" ? name : null])
+      return { columns: [], rows: [], changes: 1, lastInsertId: this.rows.length }
+    }
+    return { columns: ["id", "name"], rows: this.rows.slice(), changes: 0, lastInsertId: 0 }
+  }
+
+  async close(): Promise<void> { }
+}
+
+class MemConnection implements DriverConnection {
+  private rows: Cell[][] = []
+
+  async prepare(sql: string): Promise<DriverStatement> { return new MemStatement(sql, this.rows) }
+  async exec(sql: string): Promise<number> { return 0 }
+  async begin(): Promise<void> { }
+  async commit(): Promise<void> { }
+  async rollback(): Promise<void> { }
+  async savepoint(name: string): Promise<void> { }
+  async release(name: string): Promise<void> { }
+  async rollbackTo(name: string): Promise<void> { }
+  async close(): Promise<void> { }
+}
+
+class MemDriver implements Driver {
+  readonly name: string = "mem"
+
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> {
+    return new MemConnection()
+  }
+}
+
+TDBC.registerDriver(new MemDriver())
+
+interface Person { id: number; name: string }
+
+async function main(): Promise<void> {
+  const db = await TDBC.connect("mem://qualquer")     // o esquema antes de ":" escolhe o driver
+  const p: Param[] = ["ana"]
+  await db.run("insert into people", p)
+  console.log(await db.query<Person>("select * from people"))
+}
+main()
+```
+
+```text
+[ { id: 1, name: 'ana' } ]
+```
+
+Regras do contrato:
+
+- `name` é o esquema do DSN (`sqlite:`, `postgres://`...). `connect` recebe o DSN inteiro.
+- `run` devolve `columns`, `rows` (células `string | number | bigint | null | Uint8Array`), `changes` e
+  `lastInsertId`. O TDBC valida as linhas contra `T`, então o driver não precisa conhecer o tipo.
+- Os erros são `TdbcError` (importe de `"tdbc"`); o TDBC acrescenta o `sql`.
+- Transações aninhadas chegam como `savepoint`, `release` e `rollbackTo` com o nome `tdbc_sp<n>`.
+- Um driver que usa a rede importa `"net"` e herda a permissão `--allow-net`; o TDBC não abre outro
+  caminho para a máquina.
+
+## Como o SQLite roda
+
+O driver liga a `libsqlite3` do sistema por cgo, sem dependência Go nova. Cada conexão tem uma
+**goroutine** própria e uma fila: as operações de uma conexão são serializadas, na ordem em que os
+fibers as pediram, e nunca tocam a heap da VM fora do escalonador. Uma operação pendente conta como
+E/S real (não é deadlock). Uma conexão aberta é raiz do GC até o `close()`; ao fim do programa a VM
+interrompe e fecha todas.
+
+Um fiber que usa a conexão enquanto outro tem uma transação aberta roda dentro dessa transação (como
+no PDO): dê uma conexão a cada unidade de trabalho concorrente, ou serialize-as com `transaction`.
+
+Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect("sqlite:...")` lança
+`TdbcError` com "this tsv was built without the sqlite driver".
+
+## Limites
+
+- O resultado é lido por inteiro antes da primeira linha (`iterate` itera sobre a memória). O limite
+  `--max-memory` é checado quando o resultado chega, não enquanto o SQLite o monta: limite consultas
+  grandes com `limit`.
+- `prepare` aceita um comando (comentários e espaços depois dele são aceitos); use `exec` para um script. Um byte NUL no SQL é erro.
+- Sem cursores, sem `blob` incremental, sem funções definidas pelo usuário.

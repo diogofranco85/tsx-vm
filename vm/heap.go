@@ -268,6 +268,7 @@ func (m *Machine) collect() {
 		visit(Ref(c))
 	}
 	m.net.roots(visit)
+	m.db.roots(visit)
 	for _, v := range m.globals {
 		visit(v)
 	}

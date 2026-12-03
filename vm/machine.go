@@ -127,6 +127,7 @@ type Machine struct {
 	pendingLocal int
 	quit         chan struct{}
 	net          *netState
+	db           *dbState
 	ioPromises   map[*Promise]struct{}
 	// steps counts instructions since the fiber was entered or last yielded;
 	// budget is how many a loop may run before YIELD checks for due work.
@@ -163,7 +164,7 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
 		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),
 		host: &Host{}, schemas: map[string]*jsonSchema{}, handlers: map[string][]*Closure{}, sigDone: make(chan struct{}),
-		quit: make(chan struct{}), net: newNetState()}
+		quit: make(chan struct{}), net: newNetState(), db: newDBState()}
 	// Every global starts in its temporal dead zone, like a JavaScript `let`:
 	// a function can run before the declaration that initializes it.
 	for i := range m.globals {
@@ -292,6 +293,7 @@ func (m *Machine) configure(o Options) {
 func (m *Machine) shutdown(runErr error, o Options) error {
 	m.stopSignals()
 	m.stopNet()
+	m.stopDB()
 	if o.Stats != nil {
 		o.Stats(m.Stats())
 	}

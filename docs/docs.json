@@ -65,6 +65,7 @@
               "stdlib/url",
               "stdlib/net",
               "stdlib/http",
+              "stdlib/tdbc",
               "stdlib/logger",
               "stdlib/dotenv",
               "stdlib/di",

@@ -1,0 +1,168 @@
+# TDBC (stage 30)
+
+TDBC, Tsv Database Connection, is a database layer in the style of PHP's PDO and Java's JDBC:
+one typed, async API for every database, and drivers behind it. The core is written in
+TSX-VM (`stdlib/modules/tdbc_core.tsv`); the SQLite driver (`tdbc_sqlite.tsv`) is a thin class over
+natives (`vm/db.go`) and a cgo binding (`vm/sqlite`). No bytecode change.
+
+```ts
+import { TDBC, Connection, Statement, Row, TdbcError, Param } from "tdbc"   // also "node:tdbc"
+```
+
+Modules: `tdbc` (what a program imports: the core plus the SQLite driver, registered on import),
+`tdbc/core` (the core alone, what a driver imports) and `tdbc/sqlite`.
+
+## 1. API
+
+| Call | Result |
+|---|---|
+| `TDBC.connect(dsn, options?)` | `Promise<Connection>`, dispatching on the scheme before the first `:` |
+| `TDBC.registerDriver(driver)` / `TDBC.drivers()` | register by `driver.name`; list the names |
+| `db.exec(sql)` | `Promise<number>`: runs a script (several statements, no parameters), rows changed |
+| `db.prepare(sql)` | `Promise<Statement>`: exactly one statement |
+| `db.run(sql, params?)` | `Promise<{ changes, lastInsertId }>` (prepare, run, close) |
+| `db.query<T>(sql, params?)` | `Promise<T[]>`, every row checked against `T` |
+| `db.queryOne<T>(sql, params?)` | `Promise<T \| null>`, the first row |
+| `db.rows(sql, params?)` | `Promise<Row[]>`, untyped |
+| `db.transaction(fn)` / `db.transactionOf<R>(fn)` | commit on return, rollback and rethrow on throw; nested = savepoint. `fn` takes the `Connection` |
+| `db.beginTransaction()`, `commit()`, `rollBack()`, `inTransaction()` | explicit control; nesting uses savepoints `tdbc_sp<depth>` |
+| `db.lastInsertId()` | the id of the last write on this connection |
+| `db.close()` | finalizes the statements, closes the database |
+| `st.run / all<T> / one<T> / rows / iterate<T> / close` | the same on a prepared statement |
+
+`params` is `Param[]` (by position) or `Map<string, Param>` (by name, `":name"` or `"name"`).
+`type Param = string | number | bigint | boolean | null | Uint8Array`.
+
+Two limits of the checker shape the API: it does not infer a type argument from an async arrow, so
+`transaction` returns `void` and `transactionOf<R>` takes `R` explicitly; and an array literal of
+mixed values needs a context, which `Params` gives (`["ana", 30]` works as the argument).
+
+## 2. Driver interface
+
+```ts
+interface Driver { readonly name: string; connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> }
+interface DriverConnection { prepare, exec, begin, commit, rollback, savepoint, release, rollbackTo, close }
+interface DriverStatement { run(values: Param[], names: string[] | null): Promise<RawResult>; close(): Promise<void> }
+interface RawResult { columns: string[]; rows: Cell[][]; changes: number; lastInsertId: number }
+type Cell = string | number | bigint | null | Uint8Array
+```
+
+A driver is any class that implements these, in TSX-VM or over natives, registered with
+`TDBC.registerDriver`. `Connection`, `Statement`, `Row`, `query<T>` and the transactions are
+implemented once, above this interface. A driver throws `TdbcError`; the layer adds the SQL.
+`examples/tdbc/fake.test.tsv` is a driver with no database behind it.
+
+## 3. Types
+
+Binding: boolean is 0 or 1; bigint is int64 (a `RangeError` outside it); a number is
+an integer when it is integral and below 2^63, else a double; `Uint8Array` is a BLOB; null is NULL.
+
+Reading (`Cell`): INTEGER is a `number`, or a `bigint` when beyond 2^53 (a lossless rule, so a
+program never sees a rounded id); REAL is a `number`; TEXT a `string`; BLOB a `Uint8Array`; NULL null.
+
+`query<T>` checks each row against `T` with the `JSON.parse<T>` validator (`vm/json.go`, schema
+from `rowSchema<T>()`, library-only). `T` is an interface or object type of columns: `number`,
+`bigint`, `string`, `boolean`, `Uint8Array`, literals, `null` and unions of them, optional fields.
+Arrays, tuples, nested objects and classes are compile errors, and so is a `Uint8Array` subclass
+(`Buffer`, a user class): the check would accept a plain `Uint8Array`. Read a `Uint8Array` and wrap it
+(`Buffer.from(row.data)`). Such errors are reported at the `query<T>` call in the user's file.
+A result with the same column name twice is a `TDBC_TYPE` error when `T` asks for that column, and
+`Row` throws on that column (the other columns still read); alias the columns.
+
+| Target | Accepts |
+|---|---|
+| `number` | INTEGER within 2^53, REAL |
+| `bigint` | any INTEGER (a REAL is refused, even 3.0) |
+| `boolean` | the integers 0 and 1 (a REAL is refused, even 1.0) |
+| `string`, `Uint8Array` | TEXT, BLOB |
+| `T \| null`, optional `?` | NULL; an optional column may also be missing |
+
+A missing column, a type mismatch and a surprise NULL throw `TdbcError` with code `TDBC_TYPE`:
+`row 1, column "age": expected number | null, found string` and `row 0: missing column "age"`.
+An extra column is ignored.
+
+`lastInsertId` (of `run` and `db.lastInsertId()`) is a `number`, or a `bigint` past 2^53 like an
+INTEGER cell. `Row.num` throws on such an integer; `Row.bigint` reads it.
+
+`Row`: `get`, `str`, `num`, `bool`, `bigint`, `bytes`, `isNull`, `columns`, `has` and the nullable
+`strOrNull`, `numOrNull`, `boolOrNull`, `bigintOrNull`, `bytesOrNull`. A wrong type throws the same
+`TDBC_TYPE` error naming the column.
+
+## 4. Errors
+
+`class TdbcError extends Error { code: string; sql: string }`. `code` is SQLite's primary result
+name (`SQLITE_CONSTRAINT`, `SQLITE_ERROR`, `SQLITE_BUSY`, `SQLITE_RANGE` for a wrong parameter
+count or name, `SQLITE_AUTH`...), or the layer's: `TDBC_TYPE`, `TDBC_CLOSED` (a closed connection
+or statement), `TDBC_NO_DRIVER` (no driver for the scheme, or this build has no SQLite), `TDBC_PARAM`,
+`TDBC_ERROR`. `message` is SQLite's text; `sql` the failing statement. Opening a file without the
+grant throws `PermissionDenied`, as `fs` does.
+
+## 5. SQLite driver
+
+DSN: `sqlite:PATH`, `sqlite::memory:`, with `?mode=ro` (read only) or `?mode=rw` (the default,
+which creates a missing file). A read-only open never creates the file. `ConnectOptions.readOnly`
+is the same as `mode=ro`.
+
+- **Build.** cgo against the system `libsqlite3.so.0`, no Go module and no header: `vm/sqlite`
+  declares the prototypes it uses and links `-l:libsqlite3.so.0` (`ponytail:` in the code). The
+  tag `nosqlite`, or `CGO_ENABLED=0`, builds without it; `sqlite:` then throws `TdbcError`
+  (`TDBC_NO_DRIVER`, "this tsv was built without the sqlite driver").
+- **Threads.** A SQLite connection is not thread-safe. Each connection owns one goroutine and a
+  FIFO of jobs, so its operations are serialized, in the order the fibers asked, and run off the
+  scheduler thread; a slow query suspends only its fiber. A job sees Go values only; results are
+  turned into VM values in the completion, on the scheduler's turn. Parameters are copied first.
+  A pending operation counts as real I/O (`pendingIO`), so waiting for it is never reported as a
+  deadlock.
+- **Lifetime.** An open connection is a GC root (`Db.hold`) until `close()`. When the program ends,
+  the VM interrupts the running statements, closes every connection and joins every goroutine.
+- **Isolation.** SQL must not reach memory or files the permission gate did not see. The
+  authorizer refuses `ATTACH` (also `VACUUM INTO`, which SQLite checks as an attach) and the
+  functions `load_extension` and `fts3_tokenizer` (its two-argument form takes a raw C pointer);
+  `SQLITE_LIMIT_ATTACHED` is 0, extension loading and the tokenizer registration are off, and
+  `SQLITE_DBCONFIG_DEFENSIVE` is on (no `writable_schema`, no writes to shadow tables). Pragmas are
+  an **allowlist** (`tsv_pragmas` in `vm/sqlite/sqlite_cgo.go`): `temp_store_directory`,
+  `data_store_directory`, `writable_schema`, `trusted_schema` and every pragma not listed are
+  refused with `SQLITE_AUTH`. The allowlist holds the tuning and introspection pragmas
+  (`foreign_keys`, `journal_mode`, `synchronous`, `user_version`, `table_info`...).
+- **File names.** The DSN path is passed to SQLite as the absolute path `Host.resolvePath` made,
+  after the gate checked it. SQLite here is built with URI filenames, so a path that starts with
+  `file:` would be a URI (`vfs=`, `immutable=1`, `file:/abs`); a relative `file:x` is made
+  `<cwd>/file:x` before it gets there, and `Open` refuses any path that still starts with `file:`.
+- **Side files.** SQLite creates `-journal`, `-wal` and `-shm` next to the database, and a
+  temporary file in the system temp directory when it spills. The write grant must therefore
+  cover the database's **directory** (`--allow-write=./data`), not only the file; a grant of one
+  file works for `:memory:` and read-only use only.
+- **Busy.** `busy_timeout` is 5000 ms. Pragmas such as `foreign_keys` or `journal_mode` are the
+  program's to set with `exec`.
+
+## 6. Permissions
+
+Opening `sqlite:./app.db` calls `Host.CheckPath(false, path)` and, unless `mode=ro`,
+`Host.CheckPath(true, path)`: the one gate, on the path after symlinks resolve. `:memory:` needs
+nothing. `vm.NativePermission("Db.open")` is `write`, an upper bound for `tsv permissions check`.
+Manifest: `permissions.read` and `permissions.write` (docs/tooling/permissions.mdx).
+
+## 7. Memory
+
+A result set is fetched whole (`ponytail:` in `tdbc_core.tsv`); `iterate` streams from memory. The
+set is checked against `--max-memory` when it arrives (`RangeError: out of memory`), but not while
+SQLite builds it on the goroutine: bound a large query with `limit`.
+
+## 8. Transactions and concurrency
+
+One connection runs one statement at a time, in the order asked. `transaction()` and
+`transactionOf()` calls on one connection are queued: a call made while another is running waits
+for it, so two concurrent `transaction()` never interleave their `BEGIN` and `ROLLBACK`. A call made
+through the `tx` handle of the running callback is nested (a savepoint). A call rolls back only a
+transaction its own `BEGIN` opened. Plain queries from other fibers are **not** held back: while a
+transaction is open they run inside it, as with PDO. `beginTransaction`/`commit`/`rollBack` are
+not queued; do not mix them with `transaction()` from several fibers. `run` reports the rows the
+statement changed (`total_changes` delta), so DDL and pragmas report 0.
+
+## 9. Known gaps (for network drivers)
+
+Left for later: streaming (cursors instead of whole result sets), cancellation and timeouts
+(an `AbortSignal` on `connect` and `run`), column type information in `RawResult` (a Postgres
+driver knows `int8` from `float8`; today the cell value decides, with `reals` as the one hint),
+the semantics of `lastInsertId` for databases without a rowid (Postgres uses `RETURNING`), and
+options for `begin` (isolation level, read only).

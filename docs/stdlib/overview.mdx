@@ -57,13 +57,14 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`URL`, `URLSearchParams`](/stdlib/url) | parser WHATWG no host; classes em TSX-VM |
 | [`net`](/stdlib/net) | sockets TCP; `--allow-net` |
 | [`fetch`, `serve`, `Headers`, `Request`, `Response`](/stdlib/http) | `net/http` do Go no host; classes em TSX-VM |
+| [`tdbc`](/stdlib/tdbc) | acesso a bancos de dados (estilo PDO/JDBC); driver SQLite via cgo, uma goroutine por conexão |
 | [`logger`](/stdlib/logger) | código TSX-VM sobre `JSON.stringify` |
 | [`dotenv`](/stdlib/dotenv) e `process.env` tipado | código TSX-VM sobre o parser do host |
 | [`di`](/stdlib/di) | código TSX-VM sobre os metadados de classe e o contexto de fiber |
 | `flow` e `iter` ([concorrência](/language/concurrency), [generators](/language/generators)) | código TSX-VM sobre promises, timers e o opcode `GEN_RESUME`; globais linkados ao serem citados |
 
 Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "fs"`, com
-ou sem `node:`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv` e `logger` se importam. Os módulos da
+ou sem `node:`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv`, `logger` e `tdbc` se importam. Os módulos da
 biblioteca vivem em `stdlib/modules/*.tsv` e declaram os próprios nativos com
 `native "Chave" function f(...): T;`.
 

@@ -22,7 +22,7 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
  
 ## Comandos
 ```
-make build                      # compila bin/tsv (compilador + VM)
+make build                      # compila bin/tsv (compilador + VM); precisa de cgo e libsqlite3.so.0 (ou -tags nosqlite)
 make test                       # go test ./...
 make check                      # gofmt + go vet + testes
 make examples                   # roda todos os programas de examples/
@@ -68,7 +68,7 @@ esgota a memória e derruba a sessão.
 - Header com magic number e versão; constant pool; tabela de funções (params, locals, pilha máxima, código, tabela offset→linha); tabela de tipos/classes; tabela de handlers de exceção.
 - Todo programa deve poder ser inspecionado com o `disasm`.
 ## Stdlib
-- Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`.
+- Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`. Fora da API do JS, `tdbc` (acesso a bancos de dados, driver SQLite nativo).
 - Nativos (I/O, fs, rede, math, hashing, operações básicas) ficam no host, registrados por `CALL_NATIVE id`, com assinaturas em `.d.tsv`.
 - O que puder ser escrito **na própria linguagem** (`map`, `filter`, `Set` sobre `Map`, `JSON`...) deve ser, para estressar o compilador.
 ## Convenções de código
@@ -121,6 +121,7 @@ esgota a memória e derruba a sessão.
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
 29. IDs Snowflake no pacote `crypto`. *(concluída: classe `Snowflake` em `stdlib/modules/crypto.tsv`, `examples/snowflake/`, sem mudança de bytecode)*
+30. TDBC (estilo PDO/JDBC) com driver SQLite nativo. *(concluída: `stdlib/modules/tdbc*.tsv`, `vm/db.go`, `vm/sqlite/`, `spec/tdbc.md`, `examples/tdbc/`, sem mudança de bytecode)*
 31. Primitivas nativas para drivers escritos em TSV: leitura e escrita binária no `Buffer` (`readInt32BE`, `writeUInt16BE`, `readBigInt64BE`, `readDoubleBE`...), `pbkdf2` no `crypto`, TLS no `net` (`connect({ tls })`, `socket.startTls()`) e um leitor de mensagens com prefixo de tamanho. Permite a etapa 32 sem cgo.
 32. Driver Postgres para o TDBC escrito em TSV sobre `net` (protocolo estendido, SCRAM-SHA-256, tipos principais, TLS).
 
@@ -136,7 +137,7 @@ Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
 - Não acoplar a VM ao compilador (só via formato de bytecode).
-- Não adicionar dependências grandes sem alinhar antes. A única dependência externa autorizada é `golang.org/x/crypto` (argon2 e blake2b); ela traz `golang.org/x/sys` (só para `cpu`) como dependência indireta.
+- Não adicionar dependências grandes sem alinhar antes. A única dependência externa autorizada é `golang.org/x/crypto` (argon2 e blake2b); ela traz `golang.org/x/sys` (só para `cpu`) como dependência indireta. Por decisão do dono, a `libsqlite3` do sistema é ligada via cgo (`vm/sqlite`, sem módulo Go novo e sem `sqlite3.h`); `-tags nosqlite` ou `CGO_ENABLED=0` compilam sem ela (`spec/tdbc.md`).
 - Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
 
 Apos cada implementação finalizada se necessario atualize a documentação em ./docs

@@ -10,6 +10,8 @@ func NativePermission(name string) string {
 	switch name {
 	case "Process.env", "Process.envKeys", "Process.hasEnv", "Process.setEnv", "Process.deleteEnv", "Dotenv.expand":
 		return "env"
+	case "Db.open":
+		return "write" // read, and write unless the DSN says mode=ro: an upper bound
 	case "Net.connect", "Net.listen", "Http.fetch", "Http.serve":
 		return "net"
 	}

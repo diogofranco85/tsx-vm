@@ -1,0 +1,503 @@
+// tdbc (stage 30): TDBC, Tsv Database Connection, in the style of PHP's PDO
+// and Java's JDBC. This file is the driver-agnostic half, written once in
+// TSX-VM: the Driver interfaces a database implements, the registry that
+// dispatches a DSN to its driver, and the typed Connection, Statement and Row
+// every program uses (spec/tdbc.md). A driver is any class that implements the
+// interfaces below, in TSX-VM (over `net`, say) or over natives like the
+// SQLite one in tdbc_sqlite.tsv; registering it needs nothing from this file.
+//
+// Rows: `query<T>` checks each row against T the way JSON.parse<T> checks a
+// document (vm/db.go, Tdbc.map): by column name and type, then builds the T[].
+// Row is the untyped form, read column by column.
+//
+// ponytail: a result set is fetched whole before the first row is read, so
+// `iterate` streams from memory, not from the database; --max-memory is
+// checked when the set arrives. A cursor in the driver interface would stream,
+// at the cost of a stateful DriverStatement. One connection runs one statement
+// at a time, in the order they were asked for, so a fiber that uses the
+// connection while another has a transaction open runs inside that
+// transaction (as with PDO); give each concurrent unit of work its own
+// connection, or serialize them with transaction().
+
+native "Tdbc.isMap" function tdbcIsMap(v: $any): boolean
+native "Tdbc.map" function tdbcMap(schema: string, columns: string[], rows: Cell[][], reals: number[] | null): $any
+
+// Cell is what a database hands back, one value of a row: INTEGER is a number
+// (a bigint when it does not fit one exactly), REAL a number, TEXT a string,
+// BLOB a Uint8Array and NULL null.
+export type Cell = string | number | bigint | null | Uint8Array
+
+// Param is what a statement binds: a boolean is 0 or 1, a bigint an int64.
+export type Param = string | number | bigint | boolean | null | Uint8Array
+
+// Params binds by position (an array) or by name (a Map keyed by ":name" or
+// "name").
+export type Params = Param[] | Map<string, Param>
+
+export interface ConnectOptions {
+  readOnly?: boolean
+}
+
+// RawResult is what a driver returns for one execution: the column names, the
+// rows as cells, and for a write the rows it changed and the last insert id.
+export interface RawResult {
+  columns: string[]
+  rows: Cell[][]
+  // reals lists the cells (row * columns.length + column) that are a REAL
+  // holding a whole number, which a boolean or bigint column refuses. Optional:
+  // a driver with no float type leaves it out.
+  reals?: number[]
+  changes: number
+  lastInsertId: number | bigint
+}
+
+export interface DriverStatement {
+  // run binds values (by position, or by names[i] when names is not null),
+  // executes and returns every row.
+  run(values: Param[], names: string[] | null): Promise<RawResult>
+  close(): Promise<void>
+}
+
+export interface DriverConnection {
+  prepare(sql: string): Promise<DriverStatement>
+  // exec runs a script and returns how many rows it changed.
+  exec(sql: string): Promise<number>
+  begin(): Promise<void>
+  commit(): Promise<void>
+  rollback(): Promise<void>
+  savepoint(name: string): Promise<void>
+  release(name: string): Promise<void>
+  rollbackTo(name: string): Promise<void>
+  close(): Promise<void>
+}
+
+export interface Driver {
+  readonly name: string
+  connect(dsn: string, options: ConnectOptions): Promise<DriverConnection>
+}
+
+// TdbcError is every error of TDBC. `code` is the database's (the SQLite
+// result name, SQLITE_CONSTRAINT), or TDBC_TYPE for a row that does not fit
+// its type, TDBC_CLOSED, TDBC_PARAM, TDBC_NO_DRIVER and TDBC_ERROR for the
+// layer's own; `sql` is the statement that failed ("" when none).
+export class TdbcError extends Error {
+  code: string
+  sql: string
+  constructor(message?: string, code?: string, sql?: string) {
+    super(message)
+    this.name = "TdbcError"
+    this.code = code ?? "TDBC_ERROR"
+    this.sql = sql ?? ""
+  }
+}
+
+// withSql adds the statement to an error a driver or a native threw.
+function withSql(e: Error, sql: string): Error {
+  if (e instanceof TdbcError && e.sql === "") { e.sql = sql }
+  return e
+}
+
+export interface RunResult {
+  changes: number
+  lastInsertId: number | bigint
+}
+
+// Row is a result row read column by column. The typed readers throw a
+// TdbcError naming the column and what it holds instead of the type asked.
+export final class Row {
+  private names: string[]
+  private cells: Cell[]
+
+  constructor(names: string[], cells: Cell[]) {
+    this.names = names
+    this.cells = cells
+  }
+
+  columns(): string[] { return this.names.slice() }
+
+  has(col: string): boolean { return this.names.includes(col) }
+
+  get(col: string): Cell {
+    const i = this.names.indexOf(col)
+    if (i < 0) { throw new TdbcError("no column " + JSON.stringify(col) + " in the row; it has " + this.names.join(", "), "TDBC_TYPE") }
+    if (this.names.lastIndexOf(col) !== i) {
+      throw new TdbcError("column " + JSON.stringify(col) + " appears more than once in the result; alias the columns (select a as x, b as y)", "TDBC_TYPE")
+    }
+    return this.cells[i]
+  }
+
+  isNull(col: string): boolean { return this.get(col) === null }
+
+  str(col: string): string {
+    const v = this.get(col)
+    if (typeof v === "string") { return v }
+    throw this.mismatch(col, "string", v)
+  }
+
+  num(col: string): number {
+    const v = this.get(col)
+    if (typeof v === "number") { return v }
+    if (typeof v === "bigint") {
+      throw new TdbcError("column " + JSON.stringify(col) + ": the integer " + String(v) + " does not fit a number exactly; read it with bigint()", "TDBC_TYPE")
+    }
+    throw this.mismatch(col, "number", v)
+  }
+
+  bool(col: string): boolean {
+    const v = this.get(col)
+    if (typeof v === "number") {
+      if (v === 0) { return false }
+      if (v === 1) { return true }
+    }
+    throw this.mismatch(col, "boolean (0 or 1)", v)
+  }
+
+  bigint(col: string): bigint {
+    const v = this.get(col)
+    if (typeof v === "bigint") { return v }
+    if (typeof v === "number" && Number.isInteger(v)) { return BigInt(v) }
+    throw this.mismatch(col, "bigint", v)
+  }
+
+  bytes(col: string): Uint8Array {
+    const v = this.get(col)
+    if (v instanceof Uint8Array) { return v }
+    throw this.mismatch(col, "Uint8Array", v)
+  }
+
+  strOrNull(col: string): string | null { return this.isNull(col) ? null : this.str(col) }
+  numOrNull(col: string): number | null { return this.isNull(col) ? null : this.num(col) }
+  boolOrNull(col: string): boolean | null { return this.isNull(col) ? null : this.bool(col) }
+  bigintOrNull(col: string): bigint | null { return this.isNull(col) ? null : this.bigint(col) }
+  bytesOrNull(col: string): Uint8Array | null { return this.isNull(col) ? null : this.bytes(col) }
+
+  private mismatch(col: string, want: string, v: Cell): TdbcError {
+    return new TdbcError("column " + JSON.stringify(col) + ": expected " + want + ", found " + kindOfCell(v), "TDBC_TYPE")
+  }
+}
+
+function kindOfCell(v: Cell): string {
+  if (v === null) { return "null" }
+  if (typeof v === "string") { return "string" }
+  if (typeof v === "number") { return "number" }
+  if (typeof v === "bigint") { return "bigint" }
+  return "Uint8Array"
+}
+
+// toRows builds the Row objects of a result.
+function toRows(res: RawResult): Row[] {
+  const out: Row[] = []
+  for (const cells of res.rows) { out.push(new Row(res.columns, cells)) }
+  return out
+}
+
+// toTyped checks every row against T and builds the T[].
+function toTyped<T>(res: RawResult): T[] {
+  return cast<T[]>(tdbcMap(rowSchema<T>(), res.columns, res.rows, res.reals ?? null))
+}
+
+// split turns Params into the values and, for a Map, the names to bind them by.
+interface Bound {
+  values: Param[]
+  names: string[] | null
+}
+
+function splitParams(params: Params | null): Bound {
+  if (params === null) { return { values: [], names: null } }
+  if (tdbcIsMap(params)) {
+    const map = cast<Map<string, Param>>(params)
+    const names: string[] = []
+    const values: Param[] = []
+    for (const k of map.keys()) {
+      names.push(k)
+      values.push(map.get(k) as Param)
+    }
+    return { values: values, names: names }
+  }
+  return { values: cast<Param[]>(params), names: null }
+}
+
+export final class Statement {
+  readonly sql: string
+  private inner: DriverStatement
+  private owner: Connection
+  private open: boolean = true
+
+  constructor(sql: string, inner: DriverStatement, owner: Connection) {
+    this.sql = sql
+    this.inner = inner
+    this.owner = owner
+  }
+
+  private async exec(params: Params | null): Promise<RawResult> {
+    if (!this.open) { throw new TdbcError("the statement is closed", "TDBC_CLOSED", this.sql) }
+    const bound = splitParams(params)
+    try {
+      const res = await this.inner.run(bound.values, bound.names)
+      this.owner.noteResult(res)
+      return res
+    } catch (e) {
+      throw withSql(e, this.sql)
+    }
+  }
+
+  // run executes the statement; for a write it reports the rows changed and
+  // the last insert id.
+  async run(params?: Params): Promise<RunResult> {
+    const res = await this.exec(params ?? null)
+    return { changes: res.changes, lastInsertId: res.lastInsertId }
+  }
+
+  // all runs it and returns every row as a T, checked against T.
+  async all<T>(params?: Params): Promise<T[]> {
+    const res = await this.exec(params ?? null)
+    try {
+      return toTyped<T>(res)
+    } catch (e) {
+      throw withSql(e, this.sql)
+    }
+  }
+
+  // one returns the first row as a T, or null when there is none.
+  async one<T>(params?: Params): Promise<T | null> {
+    const rows = await this.all<T>(params)
+    return rows.length > 0 ? rows[0] : null
+  }
+
+  async rows(params?: Params): Promise<Row[]> {
+    return toRows(await this.exec(params ?? null))
+  }
+
+  // iterate yields the rows one by one; see the ponytail note on streaming.
+  async *iterate<T>(params?: Params): AsyncGenerator<T> {
+    const rows = await this.all<T>(params)
+    for (const r of rows) { yield r }
+  }
+
+  async close(): Promise<void> {
+    if (!this.open) { return }
+    this.open = false
+    this.owner.forget(this)
+    await this.inner.close()
+  }
+}
+
+// ConnState is what every handle of one connection shares: the root
+// Connection and the handles transaction() gives its callback.
+class ConnState {
+  open: boolean = true
+  statements: Statement[] = []
+  depth: number = 0
+  // txTail is the end of the queue of transaction() calls: each waits for the
+  // one before it, so two never interleave their BEGIN and ROLLBACK.
+  txTail: Promise<void> = Promise.resolve()
+  lastId: number | bigint = 0
+}
+
+export final class Connection {
+  readonly driver: string
+  private inner: DriverConnection
+  private st: ConnState
+  // scoped marks the handle a transaction callback receives: a transaction
+  // started through it is nested (a savepoint), not queued behind its parent.
+  private scoped: boolean
+
+  constructor(driver: string, inner: DriverConnection, shared?: ConnState) {
+    this.driver = driver
+    this.inner = inner
+    this.st = shared ?? new ConnState()
+    this.scoped = shared !== null
+  }
+
+  noteResult(res: RawResult): void {
+    if (res.changes > 0) { this.st.lastId = res.lastInsertId }
+  }
+
+  forget(st: Statement): void {
+    this.st.statements = this.st.statements.filter((s: Statement): boolean => s !== st)
+  }
+
+  private live(): void {
+    if (!this.st.open) { throw new TdbcError("the connection is closed", "TDBC_CLOSED") }
+  }
+
+  // exec runs a script (several statements, no parameters) and returns the
+  // number of rows it changed.
+  async exec(sql: string): Promise<number> {
+    this.live()
+    try {
+      return await this.inner.exec(sql)
+    } catch (e) {
+      throw withSql(e, sql)
+    }
+  }
+
+  async prepare(sql: string): Promise<Statement> {
+    this.live()
+    try {
+      const st = new Statement(sql, await this.inner.prepare(sql), this)
+      this.st.statements.push(st)
+      return st
+    } catch (e) {
+      throw withSql(e, sql)
+    }
+  }
+
+  // run prepares, runs and closes a statement.
+  async run(sql: string, params?: Params): Promise<RunResult> {
+    const st = await this.prepare(sql)
+    try {
+      return await st.run(params)
+    } finally {
+      await st.close()
+    }
+  }
+
+  async query<T>(sql: string, params?: Params): Promise<T[]> {
+    const st = await this.prepare(sql)
+    try {
+      return await st.all<T>(params)
+    } finally {
+      await st.close()
+    }
+  }
+
+  async queryOne<T>(sql: string, params?: Params): Promise<T | null> {
+    const st = await this.prepare(sql)
+    try {
+      return await st.one<T>(params)
+    } finally {
+      await st.close()
+    }
+  }
+
+  async rows(sql: string, params?: Params): Promise<Row[]> {
+    const st = await this.prepare(sql)
+    try {
+      return await st.rows(params)
+    } finally {
+      await st.close()
+    }
+  }
+
+  lastInsertId(): number | bigint { return this.st.lastId }
+
+  inTransaction(): boolean { return this.st.depth > 0 }
+
+  async beginTransaction(): Promise<void> {
+    this.live()
+    if (this.st.depth === 0) {
+      await this.inner.begin()
+    } else {
+      await this.inner.savepoint("tdbc_sp" + String(this.st.depth))
+    }
+    this.st.depth++
+  }
+
+  async commit(): Promise<void> {
+    this.live()
+    if (this.st.depth === 0) { throw new TdbcError("there is no transaction to commit", "TDBC_ERROR") }
+    if (this.st.depth === 1) {
+      await this.inner.commit()
+    } else {
+      await this.inner.release("tdbc_sp" + String(this.st.depth - 1))
+    }
+    this.st.depth--
+  }
+
+  async rollBack(): Promise<void> {
+    this.live()
+    if (this.st.depth === 0) { throw new TdbcError("there is no transaction to roll back", "TDBC_ERROR") }
+    if (this.st.depth === 1) {
+      await this.inner.rollback()
+    } else {
+      const name = "tdbc_sp" + String(this.st.depth - 1)
+      await this.inner.rollbackTo(name)
+      await this.inner.release(name)
+    }
+    this.st.depth--
+  }
+
+  // transaction runs fn and commits, or rolls back when it throws and throws
+  // again. Inside another transaction it is a savepoint.
+  async transaction(fn: (tx: Connection) => Promise<void>): Promise<void> {
+    await this.transactionOf<null>(async (tx: Connection): Promise<null> => {
+      await fn(tx)
+      return null
+    })
+  }
+
+  // transactionOf is transaction for a callback that returns a value. The
+  // checker does not infer R from an async arrow, so it is written out:
+  // `db.transactionOf<number>(async (tx) => { ...; return 1 })`.
+  //
+  // A call made while another transaction() of this connection is running
+  // waits for it to finish, so two concurrent calls run one after the other.
+  // The exception is a call made from inside the running transaction's own
+  // callback (through the `tx` it was given), which cannot wait for itself: it
+  // is a savepoint. Plain queries from other fibers are not held back.
+  async transactionOf<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
+    if (this.scoped) { return await this.runTransaction<R>(fn) }
+    const before = this.st.txTail
+    let release: () => void = noop
+    this.st.txTail = new Promise<void>((resolve, reject) => { release = resolve })
+    await before
+    try {
+      return await this.runTransaction<R>(fn)
+    } finally {
+      release()
+    }
+  }
+
+  private async runTransaction<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
+    await this.beginTransaction()
+    // Only now has this call something to undo: a failed BEGIN rolls nothing
+    // back (it would end somebody else's transaction).
+    try {
+      const out = await fn(new Connection(this.driver, this.inner, this.st))
+      await this.commit()
+      return out
+    } catch (e) {
+      if (this.st.depth > 0 && this.st.open) { await this.rollBack() }
+      throw e
+    }
+  }
+
+  // close finalizes every statement and closes the database; the statements
+  // throw a TdbcError afterwards.
+  async close(): Promise<void> {
+    if (!this.st.open) { return }
+    this.st.open = false
+    for (const st of this.st.statements.slice()) { await st.close() }
+    await this.inner.close()
+  }
+}
+
+function noop(): void {}
+
+const drivers: Map<string, Driver> = new Map<string, Driver>()
+
+export final class TDBC {
+  // registerDriver makes the driver answer to the DSNs that start with its
+  // name: `name:` or `name://`.
+  static registerDriver(driver: Driver): void {
+    drivers.set(driver.name, driver)
+  }
+
+  static drivers(): string[] {
+    const out: string[] = []
+    for (const k of drivers.keys()) { out.push(k) }
+    return out
+  }
+
+  static async connect(dsn: string, options?: ConnectOptions): Promise<Connection> {
+    const colon = dsn.indexOf(":")
+    if (colon <= 0) { throw new TdbcError("the DSN " + JSON.stringify(dsn) + " has no driver; write it as driver:..., like sqlite:./app.db", "TDBC_ERROR") }
+    const name = dsn.substring(0, colon)
+    const driver = drivers.get(name)
+    if (driver === null) {
+      throw new TdbcError("no driver for " + JSON.stringify(name) + "; registered: " + TDBC.drivers().join(", "), "TDBC_NO_DRIVER")
+    }
+    return new Connection(name, await driver.connect(dsn, options ?? {}))
+  }
+}

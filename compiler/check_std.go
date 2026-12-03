@@ -147,11 +147,18 @@ type schemaField struct {
 // schemaOf describes t for the validator. shape maps an object type to its
 // type table index (codegen), or 0 when only the check is wanted.
 func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, error) {
+	return schemaOfMode(t, shape, active, false)
+}
+
+// schemaOfMode is schemaOf; db describes a database row (stdlib/modules/
+// tdbc_core.tsv): a flat object of number, bigint, string, boolean, Uint8Array,
+// literals, null and unions of them.
+func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (*schema, error) {
 	switch nn := t.NonNull(); {
 	case t == TypeNull:
 		return &schema{K: "z"}, nil
 	case t.IsNullable():
-		inner, err := schemaOf(nn, shape, active)
+		inner, err := schemaOfMode(nn, shape, active, db)
 		if err != nil {
 			return nil, err
 		}
@@ -160,6 +167,13 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 		return &schema{K: "n"}, nil
 	case t == TypeString:
 		return &schema{K: "s"}, nil
+	case db && t == TypeBigInt:
+		return &schema{K: "g"}, nil
+	case db && isBytes(t):
+		if k := t.obj().class; k.name != "Uint8Array" || !isStdFile(fileName(k.decl.Pos.File)) {
+			return nil, fmt.Errorf("a column can only be Uint8Array, not %s (a subclass would accept a plain Uint8Array); read it as Uint8Array and wrap it, e.g. Buffer.from(row.data)", t)
+		}
+		return &schema{K: "y"}, nil
 	case t == TypeBool:
 		return &schema{K: "b"}, nil
 	case t.IsLiteral():
@@ -174,15 +188,17 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 	case t.IsUnion():
 		out := &schema{K: "u"}
 		for _, m := range t.Members() {
-			e, err := schemaOf(m, shape, active)
+			e, err := schemaOfMode(m, shape, active, db)
 			if err != nil {
 				return nil, err
 			}
 			out.E = append(out.E, e)
 		}
 		return out, nil
+	case db && (t.IsArray() || t.IsTuple()):
+		return nil, fmt.Errorf("a column cannot be an array or a tuple")
 	case t.IsArray():
-		e, err := schemaOf(t.Elem(), shape, active)
+		e, err := schemaOfMode(t.Elem(), shape, active, db)
 		if err != nil {
 			return nil, err
 		}
@@ -190,7 +206,7 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 	case t.IsTuple():
 		out := &schema{K: "t"}
 		for _, el := range t.TupleElems() {
-			e, err := schemaOf(el, shape, active)
+			e, err := schemaOfMode(el, shape, active, db)
 			if err != nil {
 				return nil, err
 			}
@@ -200,6 +216,9 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 	case t.IsClass():
 		return nil, fmt.Errorf("a class cannot be built from JSON; parse into an interface or a type with the same fields and construct the class from it")
 	case t.IsObject():
+		if db && len(active) > 0 {
+			return nil, fmt.Errorf("a column cannot be an object")
+		}
 		if active[t] {
 			return nil, fmt.Errorf("recursive types are not supported")
 		}
@@ -210,7 +229,7 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 			if mem.Method {
 				return nil, fmt.Errorf("the method %q cannot be read from JSON", mem.Name)
 			}
-			f, err := schemaOf(mem.Type, shape, active)
+			f, err := schemaOfMode(mem.Type, shape, active, db)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %v", mem.Name, err)
 			}
@@ -223,11 +242,45 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 }
 
 // schemaText is the descriptor of t as the VM reads it.
-func (g *gen) schemaText(t Type) (string, error) {
-	s, err := schemaOf(t, g.typeIndex, map[Type]bool{})
+func (g *gen) schemaText(t Type, db bool) (string, error) {
+	s, err := schemaOfMode(t, g.typeIndex, map[Type]bool{}, db)
 	if err != nil {
 		return "", err
 	}
 	b, err := json.Marshal(s)
 	return strings.TrimSpace(string(b)), err
+}
+
+// rowSchemaCall checks `rowSchema<T>()`, which only the library may write: the
+// descriptor of a database row of type T, as a string constant, for Tdbc.map.
+func (c *checker) rowSchemaCall(call *Call) (Type, error) {
+	t, err := c.resolve(call.TypeArgs[0])
+	if err != nil {
+		return TypeInvalid, err
+	}
+	at := c.userSite(call.TypeArgs[0].Pos)
+	if !t.IsObject() || t.IsClass() {
+		return TypeInvalid, c.errAt(at, "a row type must be an interface or an object type, found %s", t)
+	}
+	if _, err := schemaOfMode(t, func(Type) int { return 0 }, map[Type]bool{}, true); err != nil {
+		return TypeInvalid, c.errAt(at, "row type %s: %v", t, err)
+	}
+	c.lower(call, &Lowering{Schema: t, Rows: true})
+	return TypeString, nil
+}
+
+// userSite is the nearest place in the user's own code that led to an
+// instantiation of library code: where `db.query<User>(...)` was written, not
+// the line of the library that forwards the type. p itself when it is already
+// outside the library.
+func (c *checker) userSite(p Pos) Pos {
+	if !isStdFile(fileName(p.File)) {
+		return p
+	}
+	for in := c.cur; in != nil; in = in.parent {
+		if !isStdFile(fileName(in.at.File)) {
+			return in.at
+		}
+	}
+	return p
 }

@@ -1,0 +1,91 @@
+// tdbc_sqlite (stage 30): the SQLite driver of TDBC, a thin TSX-VM class over
+// the Db.* natives (vm/db.go, vm/sqlite). Every connection owns a goroutine,
+// so a slow query suspends only the fiber that asked for it. The file is
+// opened through Host.CheckPath, so --allow-read (and --allow-write unless the
+// DSN says mode=ro) decide what it may open; ATTACH and load_extension are
+// refused by the binding, so SQL cannot reach another file.
+//
+// DSN: sqlite:PATH or sqlite::memory:, then optionally ?mode=ro (read only)
+// or ?mode=rw (the same as the default, which creates a missing file).
+
+import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param, TdbcError } from "tdbc/core"
+
+native "Db.open" function dbOpen(path: string, readOnly: boolean): Promise<number>
+native "Db.hold" function dbHold(id: number, owner: $any): void
+native "Db.exec" function dbExec(id: number, sql: string): Promise<number>
+native "Db.prepare" function dbPrepare(id: number, sql: string): Promise<number>
+native "Db.run" function dbRun(stmt: number, values: Param[], names: string[] | null): Promise<number>
+native "Db.stmtClose" function dbStmtClose(stmt: number): void
+native "Db.close" function dbClose(id: number): Promise<void>
+native "Db.resColumns" function dbResColumns(res: number): string[]
+native "Db.resInfo" function dbResInfo(res: number): number[]
+native "Db.resLastId" function dbResLastId(res: number): number | bigint
+native "Db.resReals" function dbResReals(res: number): number[]
+native "Db.resRows" function dbResRows(res: number): Cell[][]
+native "Db.resFree" function dbResFree(res: number): void
+
+class SqliteStatement implements DriverStatement {
+  private id: number
+
+  constructor(id: number) { this.id = id }
+
+  async run(values: Param[], names: string[] | null): Promise<RawResult> {
+    const res = await dbRun(this.id, values, names)
+    try {
+      const info = dbResInfo(res)
+      return { columns: dbResColumns(res), rows: dbResRows(res), reals: dbResReals(res), changes: info[1], lastInsertId: dbResLastId(res) }
+    } finally {
+      dbResFree(res)
+    }
+  }
+
+  async close(): Promise<void> { dbStmtClose(this.id) }
+}
+
+class SqliteConnection implements DriverConnection {
+  private id: number
+
+  constructor(id: number) {
+    this.id = id
+    dbHold(id, this)
+  }
+
+  async prepare(sql: string): Promise<DriverStatement> {
+    return new SqliteStatement(await dbPrepare(this.id, sql))
+  }
+
+  async exec(sql: string): Promise<number> { return await dbExec(this.id, sql) }
+  async begin(): Promise<void> { await dbExec(this.id, "BEGIN") }
+  async commit(): Promise<void> { await dbExec(this.id, "COMMIT") }
+  async rollback(): Promise<void> { await dbExec(this.id, "ROLLBACK") }
+  async savepoint(name: string): Promise<void> { await dbExec(this.id, "SAVEPOINT " + name) }
+  async release(name: string): Promise<void> { await dbExec(this.id, "RELEASE " + name) }
+  async rollbackTo(name: string): Promise<void> { await dbExec(this.id, "ROLLBACK TO " + name) }
+  async close(): Promise<void> { await dbClose(this.id) }
+}
+
+export final class SqliteDriver implements Driver {
+  readonly name: string = "sqlite"
+
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> {
+    let rest = dsn.substring(7)
+    let readOnly = false
+    const ro = options.readOnly
+    if (ro !== null && ro) { readOnly = true }
+    const q = rest.lastIndexOf("?")
+    if (q >= 0 && rest.substring(q + 1).startsWith("mode=")) {
+      const mode = rest.substring(q + 6)
+      if (mode !== "ro" && mode !== "rw") {
+        throw new TdbcError("sqlite: mode must be ro or rw, found " + JSON.stringify(mode), "TDBC_ERROR")
+      }
+      readOnly = mode === "ro"
+      rest = rest.substring(0, q)
+    }
+    if (rest === "") { throw new TdbcError("sqlite: the DSN has no path; use sqlite:./app.db or sqlite::memory:", "TDBC_ERROR") }
+    try {
+      return new SqliteConnection(await dbOpen(rest, readOnly))
+    } catch (e) {
+      throw e
+    }
+  }
+}

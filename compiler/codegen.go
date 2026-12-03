@@ -1078,7 +1078,7 @@ func (g *gen) lowered(e Expr, l *Lowering) error {
 	}
 	n := len(l.Operands)
 	if l.Schema != TypeInvalid {
-		desc, err := g.schemaText(l.Schema)
+		desc, err := g.schemaText(l.Schema, l.Rows)
 		if err != nil {
 			return err
 		}

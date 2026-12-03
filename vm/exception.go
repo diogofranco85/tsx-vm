@@ -228,6 +228,7 @@ func (m *Machine) materialize(t *Trap) *Object {
 	set("message", t.Detail)
 	set("name", s.Info.Name)
 	set("code", t.Code)
+	set("sql", "") // TdbcError's statement, which the TSX-VM side fills in
 	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))
 	m.origins[o] = t
 	m.heap.register(Ref(o))

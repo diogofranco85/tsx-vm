@@ -1,0 +1,135 @@
+import { test, describe, expect } from "test"
+import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param, TdbcError } from "tdbc"
+
+// A driver written in TSX-VM, with no database behind it: one table of
+// (id, name) rows, to prove TDBC takes any class that implements the interfaces.
+interface Person { id: number; name: string }
+
+class Log {
+  events: string[] = []
+}
+
+class FakeStatement implements DriverStatement {
+  private sql: string
+  private rows: Cell[][]
+  private log: Log
+
+  constructor(sql: string, rows: Cell[][], log: Log) {
+    this.sql = sql
+    this.rows = rows
+    this.log = log
+  }
+
+  async run(values: Param[], names: string[] | null): Promise<RawResult> {
+    this.log.events.push("run " + this.sql)
+    if (this.sql.startsWith("insert")) {
+      const name = values[0]
+      this.rows.push([this.rows.length + 1, typeof name === "string" ? name : null])
+      return { columns: [], rows: [], changes: 1, lastInsertId: this.rows.length }
+    }
+    if (this.sql === "select bad") {
+      return { columns: ["id", "name"], rows: [["x", "y"]], changes: 0, lastInsertId: 0 }
+    }
+    if (this.sql === "fail") { throw new TdbcError("the fake failed", "FAKE_ERROR") }
+    return { columns: ["id", "name"], rows: this.rows.slice(), changes: 0, lastInsertId: 0 }
+  }
+
+  async close(): Promise<void> { this.log.events.push("close stmt") }
+}
+
+class FakeConnection implements DriverConnection {
+  rows: Cell[][] = []
+  log: Log
+
+  constructor(log: Log) { this.log = log }
+
+  async prepare(sql: string): Promise<DriverStatement> { return new FakeStatement(sql, this.rows, this.log) }
+  async exec(sql: string): Promise<number> { this.log.events.push("exec " + sql); return 0 }
+  async begin(): Promise<void> { this.log.events.push("begin") }
+  async commit(): Promise<void> { this.log.events.push("commit") }
+  async rollback(): Promise<void> { this.log.events.push("rollback") }
+  async savepoint(name: string): Promise<void> { this.log.events.push("savepoint " + name) }
+  async release(name: string): Promise<void> { this.log.events.push("release " + name) }
+  async rollbackTo(name: string): Promise<void> { this.log.events.push("rollbackTo " + name) }
+  async close(): Promise<void> { this.log.events.push("close") }
+}
+
+const log = new Log()
+
+class FakeDriver implements Driver {
+  readonly name: string = "fake"
+
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> {
+    log.events.push("connect " + dsn)
+    if (dsn === "fake://down") { throw new TdbcError("the server is down", "FAKE_DOWN") }
+    return new FakeConnection(log)
+  }
+}
+
+TDBC.registerDriver(new FakeDriver())
+
+describe("a third-party driver", () => {
+  test("is registered and found by its scheme", async () => {
+    expect(TDBC.drivers()).toContain("fake")
+    expect(TDBC.drivers()).toContain("sqlite")
+    const db = await TDBC.connect("fake://host/db")
+    expect(db.driver).toBe("fake")
+    expect(log.events).toContain("connect fake://host/db")
+    await db.close()
+  })
+
+  test("query<T> validates the rows the driver returns", async () => {
+    const db = await TDBC.connect("fake://x")
+    const p: Param[] = ["ana"]
+    const r = await db.run("insert into people", p)
+    expect(r.changes).toBe(1)
+    expect(db.lastInsertId()).toBe(1)
+    const people = await db.query<Person>("select * from people")
+    expect(people).toEqual([{ id: 1, name: "ana" }])
+    const rows = await db.rows("select * from people")
+    expect(rows[0].str("name")).toBe("ana")
+    let msg = ""
+    try { await db.query<Person>("select bad") } catch (e) { msg = (e as Error).message }
+    expect(msg).toBe("row 0, column \"id\": expected number, found string")
+    await db.close()
+  })
+
+  test("transactions drive begin, commit, rollback and savepoints", async () => {
+    const db = await TDBC.connect("fake://t")
+    log.events = []
+    await db.transaction(async (tx) => {
+      await tx.transaction(async (inner) => { await inner.exec("one") })
+    })
+    expect(log.events).toEqual(["begin", "savepoint tdbc_sp1", "exec one", "release tdbc_sp1", "commit"])
+    log.events = []
+    try {
+      await db.transaction(async (tx) => {
+        try {
+          await tx.transaction(async (inner) => { throw new Error("inner") })
+        } catch (e) {}
+        throw new Error("outer")
+      })
+    } catch (e) {}
+    expect(log.events).toEqual(["begin", "savepoint tdbc_sp1", "rollbackTo tdbc_sp1", "release tdbc_sp1", "rollback"])
+    await db.close()
+  })
+
+  test("a driver error reaches the program with the sql added", async () => {
+    const db = await TDBC.connect("fake://e")
+    let err: TdbcError | null = null
+    try { await db.rows("fail") } catch (e) { err = e as TdbcError }
+    expect(err !== null && err.code === "FAKE_ERROR" && err.sql === "fail").toBe(true)
+    let down: TdbcError | null = null
+    try { await TDBC.connect("fake://down") } catch (e) { down = e as TdbcError }
+    expect(down !== null && down.code === "FAKE_DOWN").toBe(true)
+    await db.close()
+  })
+
+  test("close finalizes the open statements first", async () => {
+    const db = await TDBC.connect("fake://c")
+    await db.prepare("select 1")
+    log.events = []
+    await db.close()
+    expect(log.events).toEqual(["close stmt", "close"])
+  })
+})
