@@ -393,7 +393,7 @@ func (m *Machine) eventLoop() error {
 			due = m.timers[0].due
 		}
 		var io <-chan func(*Machine)
-		if m.pendingIO > 0 || m.net.listening > 0 || m.awaitsSignal() {
+		if m.pendingIO > 0 || m.net.listening > 0 || m.awaitsSignal() || (m.dev && len(m.timers) > 0) {
 			io = m.completions
 		}
 		if io != nil && len(m.timers) == 0 && m.onlyLocalIO() {

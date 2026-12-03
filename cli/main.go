@@ -27,6 +27,10 @@ usage:
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
       --virtual-clock               timers fire in due order without real waiting
+  tsv dev [flags] <file.tsv> [args...]
+                                   run and reload on every change: a body-only edit applies live
+                                   and keeps state, anything else restarts (see docs/tooling/dev.mdx)
+      --allow-...  --env-file=<file>  same as run
   tsv test [flags] [paths...]      run *.test.tsv files and the doctests of the other .tsv files (default .)
       -t <name>                     only tests whose full name contains <name>
       --only                        run only tests marked .only (a file with none runs nothing)
@@ -70,6 +74,8 @@ func run(args []string) error {
 		return cmdDisasm(args[1:])
 	case "debug":
 		return cmdDebug(args[1:])
+	case "dev":
+		return cmdDev(args[1:])
 	case "test":
 		return cmdTest(args[1:])
 	case "fmt":

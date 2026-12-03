@@ -129,8 +129,15 @@ type Info struct {
 	// SelfRefs binds the name of a named function expression, in the
 	// enclosing frame, so the function can call itself.
 	SelfRefs map[*FuncLit]*symbol
-	// Globals names the module-level variables, by global index.
-	Globals []string
+	// Globals names the module-level variables, by global index; GlobalSyms
+	// holds their symbols, so `tsv dev` can compare their types.
+	Globals    []string
+	GlobalSyms []*symbol
+	// Literals describes each enum and literal alias with its values (dev).
+	Literals []string
+	// Parent is the function a nested declaration or literal sits in, which
+	// gives `tsv dev` a name for it that survives edits elsewhere.
+	Parent map[*FuncDecl]*FuncDecl
 	// UsesAsync: the program has async code, so loops get YIELD.
 	UsesAsync bool
 	// Module is the synthesized entry function. It is always index 0.
@@ -275,6 +282,13 @@ type checker struct {
 }
 
 // register appends a function to the table and returns its index.
+// setParent records the function being checked as the one fn is nested in.
+func (c *checker) setParent(fn *FuncDecl) {
+	if c.fn != nil && c.fn.decl != nil {
+		c.info.Parent[fn] = c.fn.decl
+	}
+}
+
 func (c *checker) register(fn *FuncDecl, sig Signature) int {
 	idx := len(c.info.Funcs)
 	c.info.Funcs = append(c.info.Funcs, fn)
@@ -632,6 +646,7 @@ func (c *checker) declare(node Node, name string, t Type, isConst bool) *symbol 
 		sym.Global = true
 		sym.Slot = len(c.info.Globals)
 		c.info.Globals = append(c.info.Globals, c.globalName(name))
+		c.info.GlobalSyms = append(c.info.GlobalSyms, sym)
 	} else {
 		f := c.fn
 		sym.Slot = f.nextSlot
@@ -795,6 +810,7 @@ func (c *checker) hoist(fn *FuncDecl) error {
 		return err
 	}
 	c.register(fn, sig)
+	c.setParent(fn)
 	sym := c.declare(fn, fn.Name, FuncOf(sig.Params, sig.Result), true)
 	sym.hoisted = fn
 	return nil
@@ -2525,6 +2541,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 		sig.Result = t
 	}
 	idx := c.register(fn, sig)
+	c.setParent(fn)
 	if lit.SelfName {
 		pop := c.pushScope()
 		defer pop()

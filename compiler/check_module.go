@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // The checker's name environment, one per module (stage 13). A module's
@@ -253,6 +254,7 @@ func checkModules(mods []*Module) (*Info, error) {
 			LocalCount: map[*FuncDecl]int{},
 			FuncIndex:  map[string]int{},
 			FuncOf:     map[*FuncDecl]int{},
+			Parent:     map[*FuncDecl]*FuncDecl{},
 			Captures:   map[*FuncDecl][]Capture{},
 			FuncValues: map[Expr]int{},
 			ScopeSyms:  map[Node][]*symbol{},
@@ -317,6 +319,7 @@ func checkModules(mods []*Module) (*Info, error) {
 	c.info.LocalNames[module] = c.modFn.localNames
 	c.info.Captures[module] = c.modFn.captures
 	c.info.Classes = append(c.allClasses, c.instClasses...)
+	c.info.Literals = c.literalSigs(mods)
 	c.info.Insts = c.instOf
 	return c.info, nil
 }
@@ -646,4 +649,56 @@ func hoistProviders(stmts []Stmt) []Stmt {
 		}
 	}
 	return out
+}
+
+// literalSigs lists every enum and every alias of literals as text with its
+// values, so `tsv dev` can tell that values the running program may hold in
+// its heap are no longer the type's members (sorted, without duplicates).
+func (c *checker) literalSigs(mods []*Module) []string {
+	set := map[string]bool{}
+	for _, m := range mods {
+		restore := c.use(m.env)
+		for name, e := range m.env.enums {
+			var vals []string
+			for _, n := range e.names {
+				if l := e.members[n]; l.IsLiteral() {
+					v := l.lit()
+					vals = append(vals, fmt.Sprintf("%s=%q/%v", n, v.str, v.num))
+				} else {
+					vals = append(vals, n)
+				}
+			}
+			set["enum "+name+": "+strings.Join(vals, ",")] = true
+		}
+		for name, a := range m.env.aliases {
+			if len(a.TypeParams) > 0 {
+				continue
+			}
+			if t, err := c.resolveAlias(a); err == nil && allLiterals(t) {
+				set["type "+name+": "+t.String()] = true
+			}
+		}
+		restore()
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func allLiterals(t Type) bool {
+	if t.IsLiteral() {
+		return true
+	}
+	if !t.IsUnion() {
+		return false
+	}
+	for _, m := range t.Members() {
+		if !m.IsLiteral() {
+			return false
+		}
+	}
+	return true
 }

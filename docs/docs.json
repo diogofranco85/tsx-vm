@@ -79,7 +79,8 @@
           {
             "group": "Ferramentas",
             "pages": [
-              "tooling/debug"
+              "tooling/debug",
+              "tooling/dev"
             ]
           }
         ]

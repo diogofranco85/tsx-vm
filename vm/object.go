@@ -52,11 +52,21 @@ type itabMethod struct {
 // shapes x views entries. Cache them per call site, filled on first use,
 // when programs grow large type tables.
 func (m *Machine) buildShapes() {
+	m.shapes = make([]*Shape, len(m.prog.Types))
+	for i := range m.prog.Types {
+		m.shapes[i] = &Shape{Index: i, Info: &m.prog.Types[i], view: -1}
+	}
+	m.resolveShapes()
+}
+
+// resolveShapes fills the vtable, super link and itables of every shape from
+// the type table. Hot reload calls it again after appending shapes: the
+// shapes themselves, which objects point at, are kept.
+func (m *Machine) resolveShapes() {
 	p := m.prog
-	m.shapes = make([]*Shape, len(p.Types))
-	var views []*Shape
-	for i := range p.Types {
-		s := &Shape{Index: i, Info: &p.Types[i], view: -1}
+	m.views = m.views[:0]
+	for _, s := range m.shapes {
+		s.view, s.itabs = -1, nil
 		if t := s.Info; t.Kind == TypeClass {
 			s.VTable = make([]*Function, t.VTableSize)
 			for _, me := range t.Methods {
@@ -66,10 +76,9 @@ func (m *Machine) buildShapes() {
 			}
 		}
 		if s.Info.Kind != TypeClass {
-			s.view = len(views)
-			views = append(views, s)
+			s.view = len(m.views)
+			m.views = append(m.views, s)
 		}
-		m.shapes[i] = s
 	}
 	for i, s := range m.shapes {
 		if i == 0 {
@@ -81,8 +90,8 @@ func (m *Machine) buildShapes() {
 		if s.Info.Kind == TypeInterface {
 			continue
 		}
-		s.itabs = make([]*itable, len(views))
-		for _, v := range views {
+		s.itabs = make([]*itable, len(m.views))
+		for _, v := range m.views {
 			s.itabs[v.view] = resolveItable(s, v.Info)
 		}
 	}

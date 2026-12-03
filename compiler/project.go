@@ -245,3 +245,15 @@ func loadManifest(path, name string) (*Manifest, error) {
 	}
 	return m, nil
 }
+
+// ProjectFiles lists the tsv.config.json and tsv.package.json that govern
+// files in dir, the ones that exist. `tsv dev` watches them.
+func ProjectFiles(dir string) []string {
+	var out []string
+	for _, name := range []string{configFile, manifestFile} {
+		if path := findUp(dir, name); path != "" {
+			out = append(out, path)
+		}
+	}
+	return out
+}

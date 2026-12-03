@@ -39,6 +39,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
 ./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
+./bin/tsv dev [flags] arquivo.tsv   # roda e recarrega a cada mudança (spec/hotreload.md)
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ```
 Rode a suíte com timeout (`go test ./... -timeout 120s`): um laço infinito num teste
@@ -111,7 +112,7 @@ esgota a memória e derruba a sessão.
 22. Test runner embutido (`tsv test`). *(concluída: `cli/test.go`, `stdlib/modules/test.tsv`, `test_http.tsv`, `test_di.tsv`, `vm/testnatives.go`, `spec/testing.md`, sem mudança de bytecode)*
 23. Formatter embutido (`tsv fmt`). *(feito)*
 24. Debug (tabelas de debug, DAP, REPL de debug). *(concluída: `vm/debug.go`, `vm/debug_inspect.go`, `debugger/`, `compiler/eval.go`, `editors/vscode/`, `spec/debug.md`, bytecode v9)*
-25. Hot reload no modo dev (`tsv dev`).
+25. Hot reload no modo dev (`tsv dev`). *(concluída: `dev/`, `vm/hotreload.go`, `compiler/image.go`, `spec/hotreload.md`, sem mudança de bytecode)*
 26. Tooling (LSP, REPL) e permissões estilo Deno.
 27. Marco: API de exemplo real.
 28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.

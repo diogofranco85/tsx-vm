@@ -11,6 +11,11 @@ import (
 
 // Compile turns a checked file into a bytecode program.
 func Compile(f *File, info *Info) (*vm.Program, error) {
+	p, _, err := compile(f, info, nil)
+	return p, err
+}
+
+func compile(f *File, info *Info, prior *vm.Image) (*vm.Program, *gen, error) {
 	g := &gen{
 		file:       f.Name,
 		info:       info,
@@ -20,8 +25,13 @@ func Compile(f *File, info *Info) (*vm.Program, error) {
 		fileIdx:    map[int]uint32{},
 		// Index 0 of the type table is the reserved "no type", so a zero type
 		// index can mean absent.
-		types:   []vm.TypeInfo{{Name: "<none>"}},
-		typeIdx: map[Type]int{},
+		types:    []vm.TypeInfo{{Name: "<none>"}},
+		typeSigs: [][]string{nil},
+		typeIdx:  map[Type]int{},
+	}
+	g.keys = funcKeys(info)
+	if prior != nil {
+		g.seed(prior)
 	}
 	// Classes come first, bases before subclasses, so a disassembly lists
 	// them in declaration order; views and shapes follow as they are used.
@@ -30,19 +40,31 @@ func Compile(f *File, info *Info) (*vm.Program, error) {
 	}
 	// The function table follows the checker's order: the module, the
 	// top-level declarations, then nested functions, literals and helpers.
-	for _, fn := range info.Funcs {
-		out, err := g.function(fn)
-		if err != nil {
-			return nil, err
+	var outs []*vm.Function
+	for {
+		outs = make([]*vm.Function, len(info.Funcs))
+		for i, fn := range info.Funcs {
+			out, err := g.function(fn)
+			if err != nil {
+				return nil, nil, err
+			}
+			outs[i] = out
 		}
-		g.prog.Functions = append(g.prog.Functions, out)
+		if !g.freshen(outs) {
+			break
+		}
 	}
+	g.prog.Functions = g.place(outs)
+	g.prog.Entry = g.fnIdx(info.FuncIndex[ModuleName])
 	g.metadata()
 	g.prog.Constants = g.constants
 	g.prog.Types = g.types
 	g.prog.Natives = g.natives
 	g.prog.Flags = vm.FlagDebugInfo
-	return g.prog, nil
+	if err := g.keepTypes(); err != nil {
+		return nil, nil, err
+	}
+	return g.prog, g, nil
 }
 
 // poolKey deduplicates constants. The kind is part of the key so number 1 and
@@ -63,8 +85,21 @@ type gen struct {
 	natives    []vm.NativeRef
 	nativePool map[string]int
 	types      []vm.TypeInfo
-	typeIdx    map[Type]int
-	fileIdx    map[int]uint32
+	// typeSigs holds, per type, the text of its field and method types: what
+	// `tsv dev` compares to tell a layout change from a body change.
+	typeSigs [][]string
+	// keys, remap, claimed and prior are `tsv dev`'s seed (image.go).
+	keys  []string
+	remap []int
+	// fresh marks the nested functions moved to a new slot; freshNext is the
+	// next free one.
+	fresh, vacated map[int]bool
+	freshNext      int
+	claimed        map[int]bool
+	seedTyp        map[string]int
+	prior          *vm.Image
+	typeIdx        map[Type]int
+	fileIdx        map[int]uint32
 
 	// per-function emit state
 	code     []byte
@@ -192,8 +227,17 @@ func (g *gen) fileIndex(id int) uint32 {
 	if idx, ok := g.fileIdx[id]; ok {
 		return idx
 	}
-	g.prog.Files = append(g.prog.Files, fileName(id))
-	idx := uint32(len(g.prog.Files) - 1)
+	name := fileName(id)
+	idx := uint32(0)
+	for i, f := range g.prog.Files {
+		if i > 0 && f == name {
+			idx = uint32(i)
+		}
+	}
+	if idx == 0 {
+		g.prog.Files = append(g.prog.Files, name)
+		idx = uint32(len(g.prog.Files) - 1)
+	}
 	g.fileIdx[id] = idx
 	return idx
 }
@@ -221,6 +265,9 @@ func (g *gen) emitU16(op vm.Opcode, a int) {
 }
 
 func (g *gen) emitU32(op vm.Opcode, a int) {
+	if op == vm.OpMakeClosure {
+		a = g.fnIdx(a)
+	}
 	g.code = append(g.code, byte(op))
 	g.code = binary.LittleEndian.AppendUint32(g.code, uint32(a))
 }
@@ -228,6 +275,9 @@ func (g *gen) emitU32(op vm.Opcode, a int) {
 // emitCall writes a u32 index plus a u8 argument count, the shape every call
 // opcode shares.
 func (g *gen) emitCall(op vm.Opcode, index, argc int) {
+	if op == vm.OpCall {
+		index = g.fnIdx(index)
+	}
 	g.code = append(g.code, byte(op))
 	g.code = binary.LittleEndian.AppendUint32(g.code, uint32(index))
 	g.code = append(g.code, byte(argc))

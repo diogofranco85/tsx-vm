@@ -20,9 +20,9 @@ func (g *gen) typeIndex(t Type) int {
 	if idx, ok := g.typeIdx[t]; ok {
 		return idx
 	}
-	idx := len(g.types)
+	idx := g.claim(t)
 	g.typeIdx[t] = idx
-	g.types = append(g.types, vm.TypeInfo{})
+	var sigs []string
 	info := vm.TypeInfo{Name: t.String()}
 	if t.IsClass() {
 		k := t.obj().class
@@ -39,10 +39,14 @@ func (g *gen) typeIndex(t Type) int {
 		for _, f := range k.fields {
 			info.Fields = append(info.Fields, vm.Field{Name: f.name, Slot: uint16(f.slot), Repr: vm.Repr(repr(f.typ))})
 		}
+		for _, f := range k.fields {
+			sigs = append(sigs, f.name+": "+f.typ.String())
+		}
 		for _, mi := range k.vtable {
+			sigs = append(sigs, mi.name+": "+mi.typ.String())
 			fn := 0
 			if mi.fn != nil {
-				fn = g.info.FuncOf[mi.fn]
+				fn = g.fnIdx(g.info.FuncOf[mi.fn])
 			}
 			info.Methods = append(info.Methods, vm.Method{Name: mi.name, Slot: uint16(mi.slot), FuncIndex: uint32(fn)})
 		}
@@ -60,6 +64,7 @@ func (g *gen) typeIndex(t Type) int {
 			info.Kind = vm.TypeInterface
 		}
 		for _, m := range t.obj().members {
+			sigs = append(sigs, m.Name+": "+m.Type.String())
 			if m.Method {
 				info.Methods = append(info.Methods, vm.Method{Name: m.Name, Slot: uint16(len(info.Methods))})
 			} else {
@@ -69,6 +74,7 @@ func (g *gen) typeIndex(t Type) int {
 		info.VTableSize = uint16(len(info.Methods))
 	}
 	g.types[idx] = info
+	g.typeSigs[idx] = sigs
 	return idx
 }
 

@@ -149,6 +149,10 @@ type Machine struct {
 	// dbg is the debugger driving this machine, nil in a normal run: the
 	// fast loop never looks at it (see debug.go).
 	dbg *Debugger
+	// dev is set by `tsv dev` (hotreload.go); only the event loop reads it.
+	dev bool
+	// views are the interface and object shapes, in view index order.
+	views []*Shape
 }
 
 // New creates a Machine. Program output goes to out; console.error goes to
@@ -181,7 +185,13 @@ func New(p *Program, out, errOut io.Writer) (*Machine, error) {
 // built in memory by the compiler.
 func (m *Machine) loadConsts() error {
 	m.consts = make([]Value, len(m.prog.Constants))
-	for i, c := range m.prog.Constants {
+	return m.fillConsts(0)
+}
+
+// fillConsts builds the Values of the constants from index from on.
+func (m *Machine) fillConsts(from int) error {
+	for i := from; i < len(m.prog.Constants); i++ {
+		c := m.prog.Constants[i]
 		switch c.Kind {
 		case ConstNumber:
 			m.consts[i] = Num(c.Num)

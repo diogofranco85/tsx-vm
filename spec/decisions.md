@@ -889,3 +889,23 @@ Added by the owner after stage 16. It runs after stage 28.
 | Review: pause and loops | Pause also lands when an awaiting fiber resumes. `threads` while running still reports thread 1 only (documented). After the exit, `threads`/`stackTrace` say the program has exited. |
 | Review: loader checks CALL_NATIVE | The verifier rejects a `CALL_NATIVE` whose argc differs from the native table entry, so an edited image cannot panic `callNative`. |
 | Review: generator return line | A generator's final `PUSH_NULL; RET_VAL` carries the closing brace line, so a breakpoint on the last `yield` fires once. |
+
+## Stage 25: hot reload (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| No cost outside dev | **CALL stays direct** and no opcode or format changed (still version 9). A reload swaps the `*Function` values the tables hold; nothing in `exec` knows about it. The only runtime additions are one `dev` flag read in the event loop's idle path and the shape code split into `resolveShapes`. `BenchmarkFastLoop` before and after is within noise (spec/hotreload.md). |
+| Seeded rebuild | The dev build is seeded with the running image so that function, type, constant, native and file indices stay valid inside live frames and closures; matching is by key (file:name, nested by parent path) and by class name and file. |
+| Closures | A closure made before a reload follows its function when it is a top-level function or method, or a nested one whose parent is unchanged, and the shape and captures match. Otherwise it keeps its old body. |
+| Top-level code | A change to the module's own code restarts: it already ran, so applying it live would silently do nothing. |
+| DI | A change to a provider's **constructor, onInit or onDestroy restarts** (live instances cannot be rebuilt soundly: dependents hold them). Other methods apply live and singletons are kept. Recreating only the affected providers was judged too complex to make sound. |
+| Env files | A change restarts: a program may have copied a value already. |
+| Watcher | Polling of mtime and size, confirmed by content hash (a touch is not a change), debounced 100 ms; only the files of the program are polled, so editor temp files are ignored. A same-size edit inside one mtime tick is missed (`ponytail`). |
+| Signals | The session owns the OS signals; SIGTERM and Ctrl-C go to the program's `process.on` handlers first (3 s grace), then the program is interrupted. |
+| Timers | In dev mode the event loop listens for posted work while timers are pending, so a reload is not held until the next timer. |
+| Review: resuming frames | A nested function whose body or captures changed, under a changed parent, is placed in a fresh appended function slot; the old slot keeps the old body, so a frame suspended before the reload never runs `MAKE_CLOSURE` against a new body. Chosen over a per-frame table because the hot loop is untouched. |
+| Review: enums | Any change to an enum's or literal alias's members or values restarts (`enum X changed its members`). Image gets a `Literals` list. Adding a new enum is live. |
+| Review: dispatch | Comparing `FuncIndex` per vtable slot; a change restarts with a reason instead of rebuilding live. Simpler and safe. |
+| Review: restart reason | The file named for changed top-level code is the one at the first differing instruction, skipping prelude files. A changed decorator argument is top-level code and is reported as such (not `changed its decorators`). |
+| Review: signals | `Session.SetSignal` records the received signal and the program's handlers get that one (SIGINT stays SIGINT); grace period unchanged. |
+
