@@ -10,7 +10,7 @@ description: "argv, cwd, platform, exit, env e sinais, e o modelo de permissões
 | `process.argv` | nenhuma: o programa e seus argumentos |
 | `process.cwd()`, `process.platform`, `process.exit(code)` | nenhuma |
 | `process.env.get("NOME")` | `--allow-env`; devolve `string \| null` |
-| `process.env.set`, `has`, `delete`, `required`, `int`, `bool` | `--allow-env`; veja [dotenv](/stdlib/dotenv#process-env) |
+| `process.env.set`, `has`, `delete`, `required`, `int`, `bool`, `keys`, `toObject` | `--allow-env`; veja [dotenv](/stdlib/dotenv#process-env) |
 | `process.on(sinal, fn)`, `process.off(sinal, fn)` | nenhuma |
 
 A linguagem não tem assinaturas de índice, então o ambiente se lê com `get`, e não com

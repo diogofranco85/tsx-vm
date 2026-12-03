@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,8 +40,10 @@ type Host struct {
 	Manifest string
 	// Args is process.argv: the program and its arguments.
 	Args []string
-	// Env looks a variable up; nil means the process environment.
-	Env func(name string) (string, bool)
+	// Env looks a variable up; nil means the process environment. EnvKeys
+	// lists the names Env knows, for process.env.keys(); nil lists none.
+	Env     func(name string) (string, bool)
+	EnvKeys func() []string
 	// Cwd is the working directory; empty means os.Getwd.
 	Cwd string
 	// Now is the wall clock in milliseconds since the epoch; nil is the
@@ -217,6 +220,41 @@ func (h *Host) lookupEnv(name string) (string, bool) {
 		v, ok = h.EnvDefaults[name]
 	}
 	return v, ok
+}
+
+// envNames lists the variables the program can see, sorted: the process
+// environment, the --env-file defaults and what the program set, minus what it
+// deleted. Only the names the env grant covers are listed, so a scoped grant
+// reveals nothing about other variables.
+func (h *Host) envNames() []string {
+	seen := map[string]bool{}
+	if h.Env != nil {
+		if h.EnvKeys != nil {
+			for _, k := range h.EnvKeys() {
+				seen[k] = true
+			}
+		}
+	} else {
+		for _, kv := range os.Environ() {
+			if k, _, ok := strings.Cut(kv, "="); ok && k != "" {
+				seen[k] = true
+			}
+		}
+	}
+	for k := range h.EnvDefaults {
+		seen[k] = true
+	}
+	for k, v := range h.envSet {
+		seen[k] = v != nil
+	}
+	var names []string
+	for k, ok := range seen {
+		if ok && h.CheckEnv(k) == nil {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // writeEnv sets a variable for the program (nil deletes it).

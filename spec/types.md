@@ -869,7 +869,7 @@ the same name in the file wins. `fs`, `fs/promises` and `path` are imported.
   passes `null`.
 - `crypto`, `URL`, `URLSearchParams`, `dotenv` and `logger` are library
   modules over natives (`Crypto.*`, `Url.*`, `Dotenv.*`, `Logger.kind`); see
-  `docs/stdlib`. `process.env` gained `set`, `has`, `delete`, `required`,
+  `docs/stdlib`. `process.env` gained `set`, `has`, `delete`, `required`, `keys`, `toObject`,
   `int` and `bool`, and `process.on("SIGTERM", fn)` registers a signal handler
   that runs in a fiber on the scheduler's turn.
 - A denied permission throws `PermissionDenied`, naming the flag that grants

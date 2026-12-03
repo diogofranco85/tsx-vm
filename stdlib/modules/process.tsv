@@ -11,6 +11,7 @@ native "Process.platform" function processPlatform(): string
 native "Process.env" function processEnv(name: string): string | null
 native "Process.exit" function processExit(code: number): void
 native "Process.hasEnv" function processHasEnv(name: string): boolean
+native "Process.envKeys" function processEnvKeys(): string[]
 native "Process.setEnv" function processSetEnv(name: string, value: string): void
 native "Process.deleteEnv" function processDeleteEnv(name: string): void
 native "Process.on" function processOn(signal: string, handler: () => void): void
@@ -31,6 +32,21 @@ export final class Env {
   set(name: string, value: string): void { processSetEnv(name, value) }
 
   delete(name: string): void { processDeleteEnv(name) }
+
+  // keys lists, sorted, the variables the program may read: the OS
+  // environment, the --env-file and dotenv values and what it set. A scoped
+  // grant (--allow-env=PORT) lists only the granted names that exist.
+  keys(): string[] { return processEnvKeys() }
+
+  // toObject is the visible variables as a Map, the form of Node's process.env.
+  toObject(): Map<string, string> {
+    const out = new Map<string, string>()
+    for (const k of processEnvKeys()) {
+      const v = processEnv(k)
+      if (v !== null) { out.set(k, v) }
+    }
+    return out
+  }
 
   required(name: string): string {
     const v = processEnv(name)

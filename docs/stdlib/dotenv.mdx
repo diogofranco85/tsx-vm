@@ -79,9 +79,30 @@ não exige `--allow-read`; ler as variáveis dentro do programa continua exigind
 | `required(nome)` | a string ou `Error: Missing required environment variable NOME` |
 | `int(nome, padrão?)` | número inteiro; sem padrão e ausente, lança |
 | `bool(nome, padrão?)` | `true/false`, `1/0`, `yes/no`, `on/off` |
+| `keys()` | `string[]` em ordem alfabética com as variáveis visíveis |
+| `toObject()` | `Map<string, string>` com as variáveis visíveis |
 
 Um valor presente mas inválido lança sempre, nomeando a variável:
 `Environment variable PORT must be an integer, found "x"`.
+
+### Sistema operacional e .env juntos
+
+`process.env` enxerga **as variáveis do sistema operacional**, as do `.env` (por `config()` ou
+`--env-file`) e as que o programa gravou com `set`. Quando a mesma variável existe no SO e no
+`.env`, **o SO vence**, a menos que `config({ override: true })`. `keys()`, `toObject()` e
+`console.log(process.env)` mostram essa visão completa:
+
+```typescript
+import { config } from "dotenv"
+config()                          // .env com PORT=9000
+console.log(process.env.keys())   // [ 'HOME', 'PATH', 'PORT', ... ]
+console.log(process.env)          // Env { HOME: '/home/eu', PATH: '/usr/bin', PORT: '9000', ... }
+```
+
+Listar segue a permissão de ambiente. Com `--allow-env` sem valor (ou `"env": true` no
+`tsv.package.json`), aparecem todas as variáveis. Com uma lista (`--allow-env=PORT` ou
+`"env": ["PORT"]`), aparecem só as liberadas que existem, então o programa não descobre o nome
+das outras. Sem permissão, `keys()` devolve `[]` e `console.log(process.env)` imprime `Env {}`.
 
 ## Permissões
 

@@ -39,6 +39,14 @@ func init() {
 			}
 			return Null, nil
 		},
+		"Process.envKeys": func(m *Machine, _ []Value) (Value, error) {
+			names := m.host.envNames()
+			out := &Array{Elems: make([]Value, len(names))}
+			for i, n := range names {
+				out.Elems[i] = Str(n)
+			}
+			return Ref(out), nil
+		},
 		"Process.hasEnv": func(m *Machine, a []Value) (Value, error) {
 			name := asStr(a[0])
 			if err := m.host.CheckEnv(name); err != nil {

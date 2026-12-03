@@ -8,7 +8,7 @@ import "strings"
 // (stage 26a). TestNativePermissionTable keeps it honest for fs.
 func NativePermission(name string) string {
 	switch name {
-	case "Process.env", "Process.hasEnv", "Process.setEnv", "Process.deleteEnv", "Dotenv.expand":
+	case "Process.env", "Process.envKeys", "Process.hasEnv", "Process.setEnv", "Process.deleteEnv", "Dotenv.expand":
 		return "env"
 	case "Net.connect", "Net.listen", "Http.fetch", "Http.serve":
 		return "net"
