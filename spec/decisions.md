@@ -266,6 +266,22 @@ boolean `||`/`&&` already work; what is missing is checked below (2026-12-03):
 | Mixed branch types (asked 2026-12-03) | **become a union**, as in TS: `cond ? "a" : 2` is `string \| number`, and so are `a \|\| b` and `a ?? b` with different types. A contextual type still wins when present |
 | Narrowing | `if (s)` narrows `string \| null` to `string` in the then-branch; `if (!s)` narrows the else-branch. `x && x.length` narrows `x` on the right |
 
+## Stage 34: the events library (`tsv:events`)
+
+Added by the owner on 2026-12-04, refining the EventEmitter proposal made
+after stage 16. Import name: `tsv:events` (bare `events` too, and `node:events`,
+since Node has the module).
+
+| Topic | Decision |
+|---|---|
+| Typing (asked 2026-12-04) | **a typed event map**: `class EventEmitter<Events>` where `Events` maps each event name to its listener type, e.g. `interface ServerEvents { request: (req: Request) => void; close: () => void }`. `on("request", fn)` checks `fn` against `ServerEvents["request"]`, and `emit("request", x)` checks the arguments; an unknown name or wrong arguments are compile errors |
+| Language support it needs | **`keyof T`** (the union of `T`'s property names as string literals) and **indexed access types `T[K]`**, with `K extends keyof T` as a generic bound. They are added to the language in this stage, sound and general (usable outside events), with monomorphization as usual. Spreading a listener's parameters to `emit(name, ...args)` needs rest parameters, which do not exist: `emit` takes the listener's arguments as a tuple or the stage adds rest parameters for this case; decide at design time and record it |
+| API | Node's names: `on`/`addListener`, `once`, `off`/`removeListener`, `emit` (returns whether there were listeners), `prependListener`, `removeAllListeners(name?)`, `listenerCount`, `eventNames`, `setMaxListeners` (a leak warning on stderr past it, default 10). Listeners run synchronously in registration order, as in Node; a listener that throws propagates out of `emit`. `once(emitter, name)` returning a Promise of the arguments, for `await` |
+| `"error"` event | as Node: emitting `"error"` with no listener throws the error |
+| Implementation | written in TSX-VM (AGENTS.md: what can be written in the language must be), no new native and no bytecode change expected beyond what `keyof`/indexed types need in the checker |
+| VM events in `process.on` (asked 2026-12-04) | **`exit` and `beforeExit`** only. `process.on("exit", (code: number) => ...)` runs when the program ends, synchronous code only (an await or timer inside is not waited for, as in Node). `"beforeExit"` runs when the event loop empties, with the exit code; it may schedule more work, and runs again when the loop empties again. Not in this stage: `uncaughtException`, `unhandledRejection`, `warning` |
+| `process` | `process.on` keeps the signals it has (`SIGINT`, `SIGTERM`, `SIGHUP`) and gains the two events; `process` does not become a full EventEmitter subclass unless that falls out naturally |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.
