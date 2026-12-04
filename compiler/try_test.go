@@ -27,12 +27,13 @@ func TestTupleTypesParse(t *testing.T) {
 
 func TestNotSupportedYetMessages(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"f(...xs)", "a.tsv:1:3: spread syntax '...' is not supported yet"},
 		{"const o = { ...p }", "a.tsv:1:13: spread syntax '...' is not supported yet"},
 		{"const [a, b] = xs", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
 		{"const { x } = o", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
 		{"function f([a]: number[]): void {}", "a.tsv:1:12: destructuring is not supported yet; take the value as one parameter"},
-		{"function f(...xs: number[]): void {}", "a.tsv:1:12: rest parameters are not supported yet"},
+		{"function f(...xs: number[], y: number): void {}", "a.tsv:1:29: a rest parameter must be the last parameter"},
+		{"function f(...xs?: number[]): void {}", "a.tsv:1:15: a rest parameter cannot be optional or have a default value"},
+		{"const g = (...xs: number[]) => 1", "a.tsv:1:12: expected an expression, found '...'"},
 		{"function f(): void { const g = <T>(x: T) => x }", "a.tsv:1:32: a generic arrow function must be a top-level const with a return type, e.g. 'const id = <T>(x: T): T => x'"},
 		{"let p: [...number[]] = x", "a.tsv:1:9: rest elements in tuple types are not supported yet"},
 		{"try { f() }", "a.tsv:1:12: 'try' needs a 'catch' or a 'finally' clause, found end of file"},

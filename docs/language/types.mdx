@@ -258,7 +258,7 @@ console.log(p, v)
 - Tuplas são **invariantes**, como arrays: `[number, string]` não é atribuível a
   `(number | string)[]` nem a `[number, string | null]`.
 - Ainda não há métodos de array numa tupla (`property 'map' does not exist on type [number,
-  string]`), nem elementos opcionais ou rest.
+  string]`), nem elementos opcionais ou rest (um parâmetro rest de tupla, `...args: [A, B]`, é outra coisa: veja Generics).
 
 ## `bigint`
 

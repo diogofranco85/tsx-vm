@@ -286,6 +286,23 @@ since Node has the module).
 | What it needs | decorators today only attach metadata (stage 18) and can read a member's name but cannot call it. This stage adds **a typed bridge**: for each method carrying a decorator that asks for it, the compiler generates a small function `(self, ...args) => self.method(...args)` with the method's exact signature, stored in the metadata and callable by the library through a typed handle. Decorators still never replace or alter the class or the method (stage 18 rule kept); the bridge is read-only access. Record the exact design in the stage, and make sure DI singletons, scoped lifetimes and hot reload (a changed handler body is live) keep working |
 | Container emitter | the DI container gets one emitter per container (child containers see the parent's events, or not: decide and record), resolvable as `EventEmitter<AppEvents>` or through a token, so services publish with `emitter.emit(...)` and handlers receive |
 
+## Stage 34a (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Emit signature | option (a): **rest parameters** plus `Parameters<F>`, so `emit("data", "x")` is the Node API |
+| `keyof T` | interface, object type or class (public fields and methods; no accessors, privates, statics). A union, nullable, tuple or primitive operand is a clear error (TS gives the common keys of a union; not done, there are no intersections). On a type parameter it is resolved per instance after substitution, so the checker has no deferred type. `keyof` of a class named in a signature before its layout exists is read from the declaration; `C["x"]` there is an error that says so |
+| `T[K]` | `K` a string literal, a union of them or `keyof T`; a non-key is `"x" is not a property of E` at the key (inside a union, at that member); a non-literal key is refused. Optional members keep `| null`; a method gives its function type |
+| `K extends keyof T` | inferred from a string-literal argument, keeping the literal (a union when two arguments disagree). A `string` argument is a dedicated error; a literal that is not a key is the ordinary constraint error. A parameter typed `E[K]` that is a function is the context of an unannotated arrow |
+| Instances of `K` | one monomorphized instance per distinct `K`. No sharing for type-only uses: that needs a parameterized instance cache and is not worth it before 34b measures it |
+| Runtime `K` | a plain `string` |
+| Rest parameters | the last parameter, array or tuple typed (after substitution), not optional, no default, no named arguments with it, and not together with optional parameters; only on declared functions and methods (incl. generic). Not on function types, arrows, function expressions, constructors: those keep an error. A rest parameter is a normal array/tuple parameter in the signature and function type |
+| Rest codegen | the call site (checker) packs the trailing arguments into an `ArrayLit`; no new opcode, bytecode version unchanged. A tuple rest is checked as a tuple literal, with arity and argument-numbered errors |
+| Spread in calls | only `f(...xs)` and `f(a, ...xs, b)` into an **array** rest (the existing array-spread lowering); into a tuple rest, fixed parameters or non-rest functions it is an error. Spread in object literals stays unsupported |
+| `Parameters<F>` | the only utility type; `F` a non-null function type; a user type named `Parameters` shadows it |
+| Not done | rest through function-value or interface-method calls (a rest function's type has the array as a plain last parameter, so call it with an array); inference of `T` from a rest `...xs: T[]` works from non-spread elements only |
+| Byte-identical | every example and stdlib module builds identically to HEAD, except `stdlib/modules/path.tsv`, which HEAD refused as user code (it declares rest parameters) |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.

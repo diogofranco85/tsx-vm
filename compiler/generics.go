@@ -48,6 +48,12 @@ type generics struct {
 	// queue holds the body checks of instances, run after everything else.
 	queue     []func() error
 	ifaceDone map[string]bool
+	// restLits are the array literals a call built from the arguments of a
+	// rest parameter (stage 34a), for the wording of an arity or type error.
+	restLits map[*ArrayLit]restInfo
+	// tooEarly is set by a keyof or indexed access on a class whose members
+	// are not laid out yet; the alias pass retries once they are.
+	tooEarly bool
 }
 
 func newGenerics() generics {
@@ -55,7 +61,7 @@ func newGenerics() generics {
 
 		gfuncs: map[string]*gfunc{}, gclasses: map[string]*ClassDecl{}, gifaces: map[string]*InterfaceDecl{},
 		cinst: map[string]*classInfo{}, iinst: map[string]Type{}, finst: map[string]int{},
-		instOf: map[Type]instRec{}, ifaceDone: map[string]bool{},
+		instOf: map[Type]instRec{}, ifaceDone: map[string]bool{}, restLits: map[*ArrayLit]restInfo{},
 	}
 }
 
@@ -182,7 +188,7 @@ func (c *checker) occurs(t, sub Type) bool {
 
 // bindParams completes the type arguments of a generic (defaults fill the
 // missing tail), checks each against its constraint and returns the binding.
-func (c *checker) bindParams(params []TypeParam, given []Type, what string, at Pos) (map[string]Type, []Type, error) {
+func (c *checker) bindParams(params []TypeParam, given []Type, what string, at Pos, base ...map[string]Type) (map[string]Type, []Type, error) {
 	min := 0
 	for _, p := range params {
 		if p.Default == nil {
@@ -197,6 +203,11 @@ func (c *checker) bindParams(params []TypeParam, given []Type, what string, at P
 		return nil, nil, c.errAt(at, "%s expects %s type argument(s), found %d", what, want, len(given))
 	}
 	env := map[string]Type{}
+	for _, b := range base {
+		for k, v := range b {
+			env[k] = v
+		}
+	}
 	full := make([]Type, len(params))
 	for i, p := range params {
 		if i < len(given) {
@@ -228,6 +239,10 @@ func (c *checker) bindParams(params []TypeParam, given []Type, what string, at P
 		restore()
 		if err != nil {
 			return nil, nil, err
+		}
+		if p.Extends.Keyof != nil && !assignable(full[i], bound) && full[i].every(func(t Type) bool { return t == TypeString }) {
+			return nil, nil, c.errAt(at, "type parameter %q of %s must be a string literal that is a key of %s (%s); a value of type string cannot be proved to be one",
+				p.Name, what, p.Extends.Keyof, bound)
 		}
 		if !assignable(full[i], bound) {
 			return nil, nil, c.errAt(at, "type %s does not satisfy the constraint %s of type parameter %q in %s",
@@ -615,7 +630,7 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 // receiver first; a static one does not.
 func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at Pos) (int, Signature, error) {
 	what := fmt.Sprintf("method %q", m.Name)
-	env, full, err := c.bindParams(m.Fn.TypeParams, args, what, at)
+	env, full, err := c.bindParams(m.Fn.TypeParams, args, what, at, owner.tenv)
 	if err != nil {
 		return 0, Signature{}, err
 	}
@@ -710,8 +725,26 @@ func (in *inferer) env() map[string]Type {
 	return env
 }
 
+// keyParam reports a type parameter bounded by `keyof T`, which keeps the
+// literal type of its argument: `f("data")` binds K to "data", not string.
+func (in *inferer) keyParam(name string) bool {
+	for _, p := range in.params {
+		if p.Name == name {
+			return p.Extends != nil && p.Extends.Keyof != nil
+		}
+	}
+	return false
+}
+
 func (in *inferer) bind(name string, t Type) {
 	if t == TypeVoid || t == TypeNever || t == TypeInvalid {
+		return
+	}
+	if in.keyParam(name) {
+		if prev, done := in.bound[name]; done && prev != t {
+			t = UnionOf([]Type{prev, t})
+		}
+		in.bound[name] = t
 		return
 	}
 	if u := inferred(t); u != t {
@@ -742,6 +775,7 @@ func (in *inferer) unresolved(n *TypeNode) string {
 	}
 	kids := append(append(append([]*TypeNode{n.Elem, n.Result}, n.Members...), n.Params...), n.Tuple...)
 	kids = append(kids, n.Args...)
+	kids = append(kids, n.Keyof, n.IndexObj, n.IndexKey)
 	for _, p := range n.Props {
 		kids = append(kids, p.Type)
 	}
@@ -770,6 +804,8 @@ func (in *inferer) unify(n *TypeNode, t Type) {
 	}
 	switch {
 	case n.Known != TypeInvalid || n.Literal != nil:
+	case n.Keyof != nil || n.IndexObj != nil:
+		// Nothing to learn from a type computed from others.
 	case n.IsFunc:
 		if t.IsFunc() {
 			ps := t.Params()
@@ -858,6 +894,18 @@ func (in *inferer) cannotInfer(name string, at Pos, what string) error {
 // against: the parameters of the written function type, resolved with what is
 // bound so far, and its result when that is already known.
 func (in *inferer) contextFor(n *TypeNode, lit *FuncLit, what string) (Type, error) {
+	if n != nil && (n.IndexObj != nil || n.Keyof != nil) && in.unresolved(n) == "" {
+		// `listener: Events[K]`: with K bound it is the function type the
+		// argument is checked against.
+		t, err := in.resolve(n)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if t.IsFunc() && !t.IsNullable() {
+			return t, nil
+		}
+		return TypeInvalid, nil
+	}
 	if n == nil || !n.IsFunc {
 		return TypeInvalid, nil
 	}
@@ -930,9 +978,30 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 			if pass == 1 && in.unresolved(nodes[i]) == "" {
 				continue
 			}
+			if rest, packed := a.(*ArrayLit); packed && c.isRest(rest) {
+				// The trailing arguments of a rest parameter: only a `T[]`
+				// rest teaches anything, one element at a time.
+				if nodes[i].Elem != nil {
+					for _, el := range rest.Elems {
+						if _, sp := el.(*Spread); sp || contextSensitive(el) {
+							continue
+						}
+						t, err := c.expr(el)
+						if err != nil {
+							return nil, nil, err
+						}
+						in.unify(nodes[i].Elem, t)
+					}
+				}
+				continue
+			}
 			t, err := c.expr(a)
 			if err != nil {
 				return nil, nil, err
+			}
+			if lit, ok := a.(*StringLit); ok && nodes[i].Name != "" && in.keyParam(nodes[i].Name) && len(nodes[i].Args) == 0 {
+				t = literalType(litInfo{base: TypeString, str: lit.Value})
+				c.info.Types[a] = t
 			}
 			types[i] = t
 			in.unify(nodes[i], t)
@@ -1024,6 +1093,9 @@ func (c *checker) genericCall(call *Call, g *gfunc) (Type, error) {
 	if call.Optional {
 		return TypeInvalid, c.errAt(call.Pos, "function %q is never null; call it without '?.'", d.Name)
 	}
+	if err := c.packRest(call, d.Params, fmt.Sprintf("function %q", d.Name)); err != nil {
+		return TypeInvalid, err
+	}
 	if err := c.reorder(call, d.Params, d.Name); err != nil {
 		return TypeInvalid, err
 	}
@@ -1060,6 +1132,9 @@ func (c *checker) genericMethodCall(call *Call, m *Member, t Type, owner *classI
 		recv = TypeInvalid
 	}
 	if err := c.checkAccess(m.NamePos, m.Name, gm.Access, owner, recv); err != nil {
+		return TypeInvalid, err
+	}
+	if err := c.packRest(call, fn.Params, fmt.Sprintf("%q", m.Name)); err != nil {
 		return TypeInvalid, err
 	}
 	if err := c.reorder(call, fn.Params, m.Name); err != nil {
@@ -1153,11 +1228,12 @@ func substNode(n *TypeNode, sub map[string]*TypeNode) *TypeNode {
 	if n == nil {
 		return nil
 	}
-	if r, ok := sub[n.Name]; ok && len(n.Args) == 0 && !n.IsFunc && !n.IsObject && !n.IsTuple && n.Elem == nil && n.Members == nil {
+	if r, ok := sub[n.Name]; ok && len(n.Args) == 0 && !n.IsFunc && !n.IsObject && !n.IsTuple && n.Elem == nil && n.Members == nil && n.Keyof == nil && n.IndexObj == nil {
 		return r
 	}
 	cp := *n
 	cp.Elem, cp.Result = substNode(n.Elem, sub), substNode(n.Result, sub)
+	cp.Keyof, cp.IndexObj, cp.IndexKey = substNode(n.Keyof, sub), substNode(n.IndexObj, sub), substNode(n.IndexKey, sub)
 	for _, f := range []struct{ dst, src *[]*TypeNode }{{&cp.Members, &n.Members}, {&cp.Params, &n.Params}, {&cp.Tuple, &n.Tuple}, {&cp.Args, &n.Args}} {
 		if *f.src != nil {
 			*f.dst = make([]*TypeNode, len(*f.src))

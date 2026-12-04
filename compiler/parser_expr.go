@@ -351,10 +351,13 @@ func (p *parser) argList() (args []Expr, names []string, namePos []Pos, err erro
 			p.advance()
 			name, at, named = t.Str, posOf(t), true
 		}
+		var e Expr
+		var err error
 		if p.at(PuncEllipsis) {
-			return nil, nil, nil, p.errorAt(p.peek(), "spread syntax '...' is not supported yet")
+			e, err = p.spread()
+		} else {
+			e, err = p.expression()
 		}
-		e, err := p.expression()
 		if err != nil {
 			return nil, nil, nil, err
 		}

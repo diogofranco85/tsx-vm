@@ -418,6 +418,10 @@ func (c *checker) resolve(n *TypeNode) (Type, error) {
 		return c.resolveObjectNode(n)
 	case n.IsTuple:
 		return c.resolveTuple(n)
+	case n.Keyof != nil:
+		return c.resolveKeyof(n)
+	case n.IndexObj != nil:
+		return c.resolveIndexed(n)
 	case n.Elem != nil:
 		elem, err := c.resolve(n.Elem)
 		if err != nil {
@@ -477,6 +481,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	}
 	if tn.Name == "$any" && c.env != nil && c.env.mod.Std {
 		return typeOpaque, nil
+	}
+	if tn.Name == "Parameters" && len(tn.Args) == 1 && !c.isGenericName("Parameters") && c.aliases["Parameters"] == nil {
+		return c.resolveParameters(tn)
 	}
 	if tn.Name == "Promise" {
 		return c.resolvePromise(tn)
@@ -553,6 +560,9 @@ func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 		}
 		if t == TypeVoid {
 			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", p.Name)
+		}
+		if err := c.restType(p, t); err != nil {
+			return sig, err
 		}
 		if t, err = c.optionalParam(p, t); err != nil {
 			return sig, err
@@ -1442,6 +1452,9 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		if err != nil {
 			return TypeInvalid, err
 		}
+		if _, packed := c.restLits[lit]; packed && !assignable(got, elem) {
+			return TypeInvalid, c.restElem(lit, i, elem, got, el)
+		}
 		if !assignable(got, elem) {
 			return TypeInvalid, c.errAt(el.Position(), "array element %d expects %s, found %s", i+1, elem, got)
 		}
@@ -1567,7 +1580,7 @@ func (c *checker) exprType(e Expr) (Type, error) {
 	case *Checked:
 		return x.Type, nil
 	case *Spread:
-		return TypeInvalid, c.errAt(x.Pos, "spread syntax is only supported in array literals")
+		return TypeInvalid, c.errAt(x.Pos, "spread syntax is only supported in array literals and as the argument of a rest parameter")
 	case *BlockExpr:
 		return c.blockExpr(x, TypeInvalid)
 	case *Pipe:

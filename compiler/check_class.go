@@ -1354,6 +1354,9 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 	}
 	params := fnType.Params()
 	if mi := c.methodOf(t, m.Name); mi != nil {
+		if err := c.packRest(call, mi.params, fmt.Sprintf("%q", m.Name)); err != nil {
+			return TypeInvalid, err
+		}
 		if err := c.reorder(call, mi.params, m.Name); err != nil {
 			return TypeInvalid, err
 		}
@@ -1411,6 +1414,9 @@ func (c *checker) staticCall(call *Call, m *Member, k *classInfo) (Type, error) 
 	}
 	idx := c.info.FuncOf[fn]
 	sig := c.info.Sigs[idx]
+	if err := c.packRest(call, fn.Params, fmt.Sprintf("%q", fn.Name)); err != nil {
+		return TypeInvalid, err
+	}
 	if err := c.reorder(call, fn.Params, fn.Name); err != nil {
 		return TypeInvalid, err
 	}

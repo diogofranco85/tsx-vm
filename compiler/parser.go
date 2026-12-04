@@ -57,6 +57,9 @@ type parser struct {
 	// noDefaults is set while the members of an object type are parsed,
 	// where a parameter has no default.
 	noDefaults bool
+	// restOK is set just before the parameters of a function declaration or
+	// a method are parsed, the only places a rest parameter may be written.
+	restOK bool
 }
 
 // angle consumes a '<' or '>' of a type list and records it.
@@ -453,6 +456,7 @@ func (p *parser) genericArrowDecl() (*FuncDecl, error) {
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
+	p.restOK = true
 	if fn.Params, err = p.params(true); err != nil {
 		return nil, err
 	}
@@ -501,6 +505,7 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
+	p.restOK = isDecl
 	params, err := p.params(isDecl)
 	if err != nil {
 		return nil, err
@@ -545,6 +550,8 @@ func (p *parser) params(typed bool) ([]Param, error) { return p.paramList(typed,
 // paramList is params; ctor also accepts the modifiers that make a
 // constructor parameter a property (`private x: number`).
 func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
+	restOK := p.restOK || p.std
+	p.restOK = false
 	var params []Param
 	if !p.at(PuncRParen) {
 		for {
@@ -569,8 +576,8 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				}
 			}
 			if p.at(PuncEllipsis) {
-				if !p.std {
-					return nil, p.errorAt(p.peek(), "rest parameters are not supported yet")
+				if !restOK {
+					return nil, p.errorAt(p.peek(), "a rest parameter can only be declared on a function or a method, not on a function type, an arrow or a constructor")
 				}
 				p.advance()
 				param.Rest = true
@@ -601,6 +608,9 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 					return nil, p.errorAt(pname, "parameter %s cannot have type 'void'", strQuote(pname.Str))
 				}
 			}
+			if param.Rest && (param.Optional || p.at(PuncAssign)) {
+				return nil, p.errorAt(pname, "a rest parameter cannot be optional or have a default value")
+			}
 			if p.at(PuncAssign) {
 				eq := p.advance()
 				if p.noDefaults {
@@ -617,9 +627,15 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 			if !param.Optional && !param.Rest && len(params) > 0 && params[len(params)-1].Optional {
 				return nil, p.errorAt(pname, "a required parameter cannot follow an optional parameter or one with a default value")
 			}
+			if param.Rest && len(params) > 0 && params[len(params)-1].Optional && !p.std {
+				return nil, p.errorAt(pname, "a function with a rest parameter cannot have optional parameters or parameters with a default value")
+			}
 			params = append(params, param)
 			if !p.accept(PuncComma) {
 				break
+			}
+			if param.Rest {
+				return nil, p.errorAt(p.peek(), "a rest parameter must be the last parameter")
 			}
 		}
 	}
@@ -755,15 +771,47 @@ func (p *parser) postfixType() (*TypeNode, error) {
 		inner.Readonly = true
 		return inner, nil
 	}
+	if t := p.peek(); t.Kind == TokIdent && t.Str == "keyof" && p.startsType(p.ahead(1)) {
+		p.advance()
+		operand, err := p.postfixType()
+		if err != nil {
+			return nil, err
+		}
+		return &TypeNode{Pos: posOf(t), Keyof: operand}, nil
+	}
 	t, err := p.primaryType()
 	if err != nil {
 		return nil, err
 	}
-	for p.at(PuncLBracket) && p.ahead(1).Kind == PuncRBracket {
-		p.i += 2
-		t = &TypeNode{Pos: t.Pos, Elem: t}
+	for p.at(PuncLBracket) {
+		if p.ahead(1).Kind == PuncRBracket {
+			p.i += 2
+			t = &TypeNode{Pos: t.Pos, Elem: t}
+			continue
+		}
+		if p.peek().NewlineBefore {
+			break
+		}
+		p.advance()
+		key, err := p.typeAnnotation()
+		if err != nil {
+			return nil, err
+		}
+		if _, err := p.expect(PuncRBracket); err != nil {
+			return nil, err
+		}
+		t = &TypeNode{Pos: t.Pos, IndexObj: t, IndexKey: key}
 	}
 	return t, nil
+}
+
+// startsType tells the operator `keyof T` from a type named keyof.
+func (p *parser) startsType(t Token) bool {
+	switch t.Kind {
+	case TokIdent, TokString, PuncLParen, PuncLBrace, PuncLBracket:
+		return true
+	}
+	return typeKeywords[t.Kind]
 }
 
 // primaryType parses a name, `Array<T>` or a parenthesized type.

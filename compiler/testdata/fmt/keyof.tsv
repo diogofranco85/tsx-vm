@@ -1,0 +1,8 @@
+interface E { data:(s:string)=>void; n:number }
+type  K=keyof   E
+type V   =  E [ "data" ]
+type W = E[keyof E]|null
+type P=Parameters<E["data"]>
+function f<K extends keyof E>(name: K, ...args: Parameters<E[K]>): void {}
+function g(  a:number , ...r : number[] ):void{}
+f("data",...xs)

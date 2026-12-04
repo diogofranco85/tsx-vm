@@ -246,7 +246,7 @@ func (w *walker) typ(t *TypeNode) {
 	if t.Name != "" && t.Pos.Line > 0 {
 		w.ix.types = append(w.ix.types, t)
 	}
-	for _, c := range [](*TypeNode){t.Elem, t.Result} {
+	for _, c := range [](*TypeNode){t.Elem, t.Result, t.Keyof, t.IndexObj, t.IndexKey} {
 		w.typ(c)
 	}
 	for _, l := range [][]*TypeNode{t.Members, t.Params, t.Tuple, t.Args} {
@@ -897,6 +897,9 @@ func (a *Analysis) funcSig(prefix string, fn *FuncDecl) string {
 			opt = "?"
 		}
 		s := p.Name + opt
+		if p.Rest {
+			s = "..." + s
+		}
 		if ty != "" {
 			s += ": " + ty
 		}

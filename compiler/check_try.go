@@ -163,8 +163,15 @@ func (c *checker) tupleLit(lit *ArrayLit, want Type) (Type, error) {
 	elems := want.TupleElems()
 	for _, el := range lit.Elems {
 		if sp, ok := el.(*Spread); ok {
+			if _, packed := c.restLits[lit]; packed {
+				return TypeInvalid, c.errAt(sp.Pos, "cannot spread into the rest parameter of tuple type %s; its arguments are written one by one", want)
+			}
 			return TypeInvalid, c.errAt(sp.Pos, "cannot spread into the tuple %s; spread into an array instead", want)
 		}
+	}
+	_, packed := c.restLits[lit]
+	if len(lit.Elems) != len(elems) && packed {
+		return TypeInvalid, c.restArity(lit, want)
 	}
 	if len(lit.Elems) != len(elems) {
 		return TypeInvalid, c.errAt(lit.Pos, "the tuple %s needs %d element(s), found %d", want, len(elems), len(lit.Elems))
@@ -173,6 +180,9 @@ func (c *checker) tupleLit(lit *ArrayLit, want Type) (Type, error) {
 		got, err := c.expect(el, elems[i])
 		if err != nil {
 			return TypeInvalid, err
+		}
+		if !assignable(got, elems[i]) && packed {
+			return TypeInvalid, c.restElem(lit, i, elems[i], got, el)
 		}
 		if !assignable(got, elems[i]) {
 			return TypeInvalid, c.errAt(el.Position(), "tuple element %d expects %s, found %s", i+1, elems[i], got)

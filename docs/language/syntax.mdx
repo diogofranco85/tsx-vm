@@ -106,7 +106,7 @@ membro ou chamada (`` sql`...` ``, `` db.sql`...` ``). A tag é uma função cuj
 `string[]` (os trechos, `n + 1` deles) e cujo segundo é um array `T[]`: todo `${}` precisa ser
 atribuível a `T`, e o array é o contexto de tipo de cada um. Sem substituições, os valores são `[]`.
 
-- **Os valores chegam como um array só**, porque a linguagem não tem rest parameters (`...values`).
+- **Os valores chegam como um array só**, porque a tag recebe os trechos e os valores como dois arrays (a tag é anterior aos parâmetros rest).
 - Não existe `strings.raw`: os trechos são sempre os cozidos (escapes resolvidos).
 - O array `strings` é novo a cada chamada (o TS reaproveita um por ponto de chamada).
 - A ordem de avaliação é a de uma chamada: a tag primeiro, depois as substituições da esquerda para
@@ -153,7 +153,7 @@ reclamar de uma "variável indefinida":
 | `eval` | `'eval' is not available; there is no runtime compiler` |
 | `==` | `use '===' instead of '=='; TSX-VM has no loose equality` |
 | `import()` dinâmico | `dynamic import is not supported; use a static 'import' at the top of the file` |
-| spread em chamadas e objetos (`f(...xs)`, `{ ...o }`), rest (`...xs`) | `spread syntax '...' is not supported yet`, `rest parameters are not supported yet` |
+| spread em objetos (`{ ...o }`) | `spread syntax '...' is not supported yet` |
 | desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` |
 
 `class`, `new`, `this`, `enum`, `interface`, `switch`, `case`, `default`, `typeof`,

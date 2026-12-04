@@ -147,7 +147,7 @@ signatures. Optional parameters are omitted arguments, never `undefined`.
 
 - `[number, string]` is a tuple: a fixed length and a type per position.
   Labels document the positions and are ignored: `[x: number, y: string]`.
-  Optional and rest elements are not supported yet.
+  Optional and rest elements are not supported yet (a tuple *rest parameter*, §19, is a different thing).
 - At runtime a tuple is an array (`ARRAY_LIT`), so `===` is identity.
 - `t[0]` with a constant index has that position's type; an index out of
   range is a compile error (`index 2 is out of range for the tuple [number,
@@ -701,7 +701,7 @@ Checked statically:
 | prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
-| rest, destructuring; spread in calls and object literals | deferred: not supported yet, with a dedicated diagnostic (spread in array literals exists, §3) | index and loop explicitly |
+| destructuring; spread in object literals | deferred: not supported yet, with a dedicated diagnostic (spread in array literals exists, §3; rest parameters and spread into an array rest, §19) | index and loop explicitly |
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |
@@ -1299,7 +1299,67 @@ be assignable to; it is also the context type of each substitution. Without subs
 second argument is `[]`, so a tag may not omit it (a tag taking only the strings is a type error).
 Evaluation order is the call's: the tag expression, then the substitutions left to right.
 
-Decision: tagged templates pass the substitutions as one array, since rest parameters are not
-supported. There is no `strings.raw` (no raw strings), and the `strings` array is allocated anew on
+Decision: tagged templates pass the substitutions as one array (they predate rest parameters, §19). There is no `strings.raw` (no raw strings), and the `strings` array is allocated anew on
 every evaluation (ECMAScript caches one per call site). Untagged templates are unchanged. ``tag?.`x` ``
 is not supported.
+
+## 19. `keyof`, indexed access types and rest parameters (stage 34a)
+
+*Implemented in stage 34a; the base of the typed `EventEmitter<Events>` (stage 34b).*
+
+### `keyof T`
+
+`keyof T` is the union of the names of `T`'s members as string-literal types, for an interface, an
+object type or a class (public fields and methods only; accessors, `private` and `protected` members
+and statics are not keys). `keyof { a: number; m(): void }` is `"a" | "m"`. `T` must be one of
+those: `keyof number`, `keyof (A | B)`, `keyof` of a nullable type or of a tuple is a compile error
+(`'keyof' needs an interface, an object type or a class, found ...`). TS gives the common keys of a
+union and the keys of an intersection; here a union is refused, and there are no intersections.
+An empty interface has `keyof` equal to `never`.
+
+On a type parameter, `keyof T` is resolved per instance, after monomorphization substitutes `T`
+(§6), so no deferred type exists in the checker.
+
+### `T[K]`
+
+`T[K]` is the type of the member `K` names; `K` is a string literal, a union of them, or
+`keyof T`. A union gives the union of the member types, and an optional member keeps its
+`| null`. A key that is not a member is an error at the key: `"x" is not a property of E`. A key
+that is not a string literal (`E[string]`, `E[number]`) is refused: there are no index signatures.
+Methods are members: `E["m"]` is the method's function type. Like `keyof`, an indexed access
+on a class is resolved once the class is laid out; in a signature written before that, `keyof C`
+is still available (read from the declaration) and `C["x"]` is an error that says so.
+
+### `K extends keyof T`
+
+A type parameter bounded by `keyof T` is inferred from a string-literal argument and keeps the
+literal: `on<K extends keyof E>(name: K, listener: E[K])` called as `on("data", fn)` binds
+`K = "data"`. The other arguments are then checked against `E["data"]`, and an unannotated arrow
+passed as `listener` gets its parameter types from it (`on("data", (s) => ...)`, `s: string`).
+Two arguments bound to the same `K` make a union. A non-literal `string` argument is an error
+(`type parameter "K" of ... must be a string literal that is a key of E (...); a value of type string
+cannot be proved to be one`), and a literal that is not a key is the usual constraint error.
+An explicit `on<"data">(...)` works too.
+
+Each distinct `K` is a separate monomorphized instance (`on<"data">`, `on<"close">`), as for any
+type argument (§6); there is no sharing for parameters used only in types. At runtime `name: K` is a
+plain `string`, usable as a `Map` key.
+
+### Rest parameters and `Parameters<F>`
+
+- `function f(a: A, ...rest: T[])` collects the trailing arguments into an array `T[]`; it may get
+  none. `...rest: [A, B]` takes exactly those arguments, checked for count and type (`function
+  "f" expects 3 argument(s), found 2`; `argument 2 of "f" expects string, found number`).
+- The rest parameter is the last one, is neither optional nor has a default, has an array or tuple
+  type (after substitution: `...args: Parameters<E[K]>` works in a generic) and cannot be combined
+  with optional parameters or named arguments. It is allowed on declared functions and methods
+  (including generic ones), not on function types, arrows, function expressions or constructors.
+  A function with a rest parameter has a function type with the array or tuple as its last
+  parameter, so a rest function cannot be called with spread through a function value.
+- Spread in calls: `f(...xs)` and `f(a, ...xs, b)` into an **array** rest are accepted when `xs`
+  can be spread in an array literal (§3); spread into a tuple rest, into fixed parameters or into
+  a function with no rest is an error. The call site builds the rest as an array literal, which is
+  what the existing array-spread lowering handles: no new opcode, the bytecode version is unchanged.
+- `Parameters<F>` is the tuple of the parameter types of a function type `F` (`Parameters<(a:
+  string, b: number) => void>` is `[string, number]`), the only utility type. `F` must be a function
+  type, not nullable. A user type called `Parameters` shadows it.

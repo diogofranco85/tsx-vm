@@ -1,0 +1,53 @@
+// A mini typed event map, written in user code: the pattern of tsv:events.
+interface AppEvents {
+  greet: (name: string) => void
+  add: (a: number, b: number) => void
+  close: () => void
+}
+
+class Bus<E> {
+  private names: string[] = []
+  private calls: Map<string, number> = new Map<string, number>()
+
+  on<K extends keyof E>(name: K, listener: E[K]): Bus<E> {
+    this.names.push(name)
+    this.calls.set(name, 0)
+    return this
+  }
+
+  emit<K extends keyof E>(name: K, ...args: Parameters<E[K]>): void {
+    this.calls.set(name, (this.calls.get(name) ?? 0) + args.length)
+    console.log("emit", name, args.length)
+  }
+
+  listening(): string[] {
+    return this.names
+  }
+}
+
+type EventName = keyof AppEvents
+type GreetListener = AppEvents["greet"]
+
+const bus = new Bus<AppEvents>()
+bus.on("greet", (name) => console.log("hello " + name.toUpperCase()))
+  .on("add", (a, b) => console.log(a + b))
+  .on("close", () => console.log("bye"))
+
+bus.emit("greet", "ana")
+bus.emit("add", 1, 2)
+bus.emit("close")
+
+const first: EventName = "close"
+const l: GreetListener = (n) => console.log(n)
+l(first)
+console.log(bus.listening())
+
+function total(label: string, ...xs: number[]): string {
+  let t = 0
+  for (const x of xs) {
+    t += x
+  }
+  return `${label}${t}`
+}
+const nums = [4, 5]
+console.log(total("a"), total("b", 1, 2), total("c", ...nums, 6))

@@ -436,7 +436,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 	if _, err := p.expect(PuncLParen); err != nil {
 		return err
 	}
-	p.methodParams = true
+	p.methodParams, p.restOK = true, true
 	params, err := p.params(true)
 	p.methodParams = false
 	if err != nil {

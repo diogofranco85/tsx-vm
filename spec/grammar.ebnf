@@ -60,12 +60,15 @@ functionDecl       = [ "async" ] "function" [ "*" ] identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
+(* A rest parameter is allowed on declared functions and methods only
+   (stage 34a): not on function types, arrows, function expressions or
+   constructors. spec/types.md section 19. *)
 param              = { decorator } [ paramModifier ] identifier [ "?" ] ":" type [ "=" literal ] ;
 (* A default is a number, string, boolean, bigint or null literal, and a
    parameter cannot have both "?" and a default. A required parameter cannot
    follow an optional one or one with a default. Function types and object
    types take neither (stage 20). *)
-restParam          = "..." identifier ":" type ;
+restParam          = "..." identifier ":" type ;   (* an array or tuple type *)
 paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* constructor only *)
 
 typeParams         = "<" typeParam { "," typeParam } ">" ;
@@ -283,7 +286,7 @@ postfixOp          = "." identifier
    chain is null. "?." needs a nullable left side. *)
 
 arguments          = argument { "," argument } ;
-argument           = expression | "..." expression ;           (* spread: not supported yet *)
+argument           = expression | "..." expression ;           (* spread: only into an array rest parameter *)
 typeArgs           = "<" type { "," type } ">" ;
 
 primaryExpr        = literal
@@ -317,8 +320,8 @@ literal            = numberLiteral | bigintLiteral | stringLiteral
 propertyName       = identifier | stringLiteral | numberLiteral ;
 
 (* Not supported yet, each refused with a dedicated diagnostic rather than a
-   generic parse error: spread ("..." in arguments and object literals; array literals
-   accept it), rest parameters, destructuring patterns in declarations,
+   generic parse error: spread ("..." in object literals; array literals and
+   the arguments of a rest parameter accept it), destructuring patterns in declarations,
    parameters and catch. Optional parameters ("x?: T") are accepted in
    constructors only, where an omitted argument is null.
 
@@ -329,7 +332,8 @@ propertyName       = identifier | stringLiteral | numberLiteral ;
 type               = unionType ;
 unionType          = intersectionType { "|" intersectionType } ;
 intersectionType   = postfixType { "&" postfixType } ;          (* not supported yet *)
-postfixType        = primaryType { "[" "]" } ;                  (* T[] *)
+postfixType        = "keyof" postfixType                        (* spec/types.md section 19 *)
+                   | primaryType { "[" "]" | "[" type "]" } ;   (* T[], and T[K] indexed access *)
 primaryType        = "Array" "<" type ">"                       (* same as T[] *)
                    | typeRef
                    | literalType

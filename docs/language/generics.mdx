@@ -72,6 +72,47 @@ Quando um parâmetro fica sem tipo:
 cannot infer type argument "T" of "f" from the arguments; write the type arguments explicitly
 ```
 
+## `keyof`, tipos indexados e parâmetros rest
+
+`keyof T` é a união dos nomes dos membros de `T` (interface, tipo de objeto ou classe, só os
+públicos) como literais de string, e `T[K]` é o tipo do membro `K`:
+
+```ts
+interface Eventos {
+  dado: (texto: string) => void
+  fim: () => void
+}
+type Nome = keyof Eventos          // "dado" | "fim"
+type Ouvinte = Eventos["dado"]     // (texto: string) => void
+type Todos = Eventos[keyof Eventos]
+```
+
+Uma chave que não é membro é erro: `"x" is not a property of Eventos`. Não há assinaturas de índice,
+então `Eventos[string]` também é recusado.
+
+Com `K extends keyof T`, `K` é inferido de um literal de string e o resto dos argumentos é
+conferido contra `T[K]`. Um arrow sem anotação recebe os tipos do ouvinte:
+
+```ts
+class Barramento<E> {
+  on<K extends keyof E>(nome: K, ouvinte: E[K]): void { /* ... */ }
+  emit<K extends keyof E>(nome: K, ...args: Parameters<E[K]>): void { /* ... */ }
+}
+const b = new Barramento<Eventos>()
+b.on("dado", (texto) => console.log(texto.length))   // texto: string
+b.emit("dado", "oi")
+b.emit("fim")
+```
+
+Um `string` comum no lugar de `K` é erro (não dá para provar que é uma chave). Cada `K` distinto é
+uma instância monomorfizada própria, e em tempo de execução `nome` é uma `string`.
+
+Parâmetros rest: `function f(a: number, ...xs: number[])` junta os argumentos finais num array;
+`...args: [string, number]` exige exatamente esses argumentos. `f(1, ...ys)` aceita um array
+espalhado em um rest de array (não em um rest de tupla). Rest só vale em funções e métodos
+declarados, não em arrows, tipos de função nem construtores. `Parameters<F>` é a tupla dos
+parâmetros de um tipo de função. Detalhes em `spec/types.md`, seção 19.
+
 ## Limites e diferenças do TypeScript
 
 - O corpo genérico é conferido **a cada instância**, não uma vez no abstrato: um erro dentro

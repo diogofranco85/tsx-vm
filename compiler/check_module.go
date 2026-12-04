@@ -441,7 +441,8 @@ func (c *checker) checkModule(m *Module) error {
 		if len(a.TypeParams) > 0 {
 			continue
 		}
-		if _, err := c.resolveAlias(a); err != nil {
+		c.tooEarly = false
+		if _, err := c.resolveAlias(a); err != nil && !c.tooEarly {
 			return err
 		}
 	}
@@ -496,6 +497,14 @@ func (c *checker) checkModule(m *Module) error {
 	}
 	if err := c.drainPending(); err != nil {
 		return err
+	}
+	for _, a := range f.Aliases {
+		// The aliases that named a class's keys before it was laid out.
+		if len(a.TypeParams) == 0 {
+			if _, err := c.resolveAlias(a); err != nil {
+				return err
+			}
+		}
 	}
 	for _, k := range ordered {
 		if err := c.checkImplements(k); err != nil {
@@ -635,13 +644,7 @@ func (c *checker) nativeCall(call *Call, name string, fn *FuncDecl) (Type, error
 // standard library declares optional parameters on functions.
 func (c *checker) fillOptional(call *Call, name string, fn *FuncDecl) error {
 	if n := len(fn.Params); n > 0 && fn.Params[n-1].Rest {
-		// The trailing arguments become the array the rest parameter takes.
-		if len(call.Args) < n-1 {
-			return c.errAt(call.Pos, "function %q expects at least %d argument(s), found %d", name, n-1, len(call.Args))
-		}
-		rest := &ArrayLit{Pos: call.Pos, Elems: append([]Expr{}, call.Args[n-1:]...)}
-		call.Args = append(call.Args[:n-1:n-1], rest)
-		return nil
+		return c.packRest(call, fn.Params, fmt.Sprintf("function %q", name))
 	}
 	required := len(fn.Params)
 	for required > 0 && fn.Params[required-1].Optional {

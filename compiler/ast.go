@@ -906,6 +906,11 @@ type TypeNode struct {
 	Known Type
 	// Readonly marks `readonly T[]`, whose Elem is the element type.
 	Readonly bool
+	// Keyof is the operand of `keyof T`; IndexObj and IndexKey are the two
+	// sides of an indexed access type `T[K]` (stage 34a).
+	Keyof    *TypeNode
+	IndexObj *TypeNode
+	IndexKey *TypeNode
 }
 
 // TypeParam is one parameter of a generic declaration: `T extends Bound =
@@ -938,6 +943,10 @@ func (n *TypeNode) String() string {
 	case n.Literal != nil:
 		lt, _ := literalNode(n.Literal)
 		return lt.String()
+	case n.Keyof != nil:
+		return "keyof " + n.Keyof.String()
+	case n.IndexObj != nil:
+		return n.IndexObj.String() + "[" + n.IndexKey.String() + "]"
 	case n.IsTuple:
 		parts := make([]string, len(n.Tuple))
 		for i, e := range n.Tuple {
@@ -1534,8 +1543,9 @@ type Param struct {
 	// argument gets it. A parameter with a default is Optional too, but its
 	// type stays T.
 	Default Expr
-	// Rest is `...name: T[]`, in the standard library only: the call site
-	// packs the trailing arguments into an array.
+	// Rest is `...name: T[]` or `...name: [A, B]`, the last parameter of a
+	// declared function or method: the call site packs the trailing
+	// arguments into one array (or tuple) value.
 	Rest bool
 	// Decorators are the `@d` written before a parameter of a method or
 	// constructor, in source order.
