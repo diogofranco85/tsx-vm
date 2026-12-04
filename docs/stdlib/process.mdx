@@ -11,7 +11,7 @@ description: "argv, cwd, platform, exit, env e sinais, e o modelo de permissões
 | `process.cwd()`, `process.platform`, `process.exit(code)` | nenhuma |
 | `process.env.get("NOME")` | `--allow-env`; devolve `string \| null` |
 | `process.env.set`, `has`, `delete`, `required`, `int`, `bool`, `keys`, `toObject` | `--allow-env`; veja [dotenv](/stdlib/dotenv#process-env) |
-| `process.on(sinal, fn)`, `process.off(sinal, fn)` | nenhuma |
+| `process.on(nome, fn)`, `process.off(nome, fn)` | nenhuma |
 
 A linguagem não tem assinaturas de índice, então o ambiente se lê com `get`, e não com
 `process.env.NOME`: uma leitura de propriedade não poderia ser conferida pelo checker nem
@@ -105,4 +105,28 @@ process.on("SIGTERM", () => { console.log("shutting down") })
 const keep = setInterval(() => { }, 1000)
 ```
 
-Outro nome de sinal lança `TypeError: unknown signal "X"; supported: SIGINT, SIGTERM, SIGHUP`.
+`process.on` é tipado pelo mapa de eventos `ProcessEvents`: um nome desconhecido
+(`process.on("SIGUSR9", ...)`) é erro de compilação, e o tratador é conferido contra o tipo do evento.
+
+## Eventos `beforeExit` e `exit`
+
+```typescript
+process.on("beforeExit", (code) => { console.log("loop vazio", code) })
+process.on("exit", (code) => { console.log("saindo com", code) })
+```
+
+| Evento | Quando | Código |
+|---|---|---|
+| `beforeExit` | o laço de eventos esvaziou, antes de um fim normal | `0` |
+| `exit` | o programa termina: fim normal, `process.exit(n)` ou erro não tratado | o código de saída (`1` após erro) |
+
+- `beforeExit` pode agendar mais trabalho (um `setTimeout`, por exemplo): o programa continua e o
+  evento dispara de novo quando o laço esvaziar outra vez. **Não** dispara em `process.exit()` nem
+  após um erro não tratado.
+- `exit` roda uma vez, só código síncrono: timers e microtarefas deixados por ele não rodam.
+  `process.exit(m)` dentro de um tratador de `exit` termina na hora com `m`, sem rodar os demais
+  nem repetir o evento. Após um erro não tratado o `exit` roda com `1` e o erro continua sendo
+  reportado. Uma interrupção (Ctrl+C sem tratador) termina sem `exit`.
+- Os sinais entregues antes do esvaziamento rodam antes de `beforeExit`.
+- O tratador pode declarar zero ou um parâmetro (o código).
+- `process.exitCode` não existe ainda: use `process.exit(n)`.

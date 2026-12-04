@@ -1,0 +1,114 @@
+import { test, describe, expect } from "tsv:test"
+import { EventEmitter, once } from "tsv:events"
+
+interface Ev {
+  add: (a: number, b: number) => void
+  tick: () => void
+  error: (e: Error) => void
+}
+
+describe("EventEmitter", () => {
+  test("listeners run in registration order and emit reports them", () => {
+    const e = new EventEmitter<Ev>()
+    const log: string[] = []
+    e.on("tick", () => { log.push("a") }).on("tick", () => { log.push("b") })
+    expect(e.emit("tick")).toBe(true)
+    expect(log).toEqual(["a", "b"])
+    expect(new EventEmitter<Ev>().emit("tick")).toBe(false)
+  })
+
+  test("arguments reach the listener", () => {
+    const e = new EventEmitter<Ev>()
+    let sum = 0
+    e.on("add", (a, b) => { sum = a + b })
+    e.emit("add", 2, 3)
+    expect(sum).toBe(5)
+  })
+
+  test("once removes the listener before calling it", () => {
+    const e = new EventEmitter<Ev>()
+    let n = 0
+    e.once("tick", () => { n++; expect(e.listenerCount("tick")).toBe(0) })
+    e.emit("tick")
+    e.emit("tick")
+    expect(n).toBe(1)
+  })
+
+  test("emit works on a snapshot", () => {
+    const e = new EventEmitter<Ev>()
+    const log: string[] = []
+    const second = (): void => { log.push("second") }
+    e.on("tick", () => { log.push("first"); e.off("tick", second); e.on("tick", () => { log.push("late") }) })
+    e.on("tick", second)
+    e.emit("tick")
+    expect(log).toEqual(["first", "second"])
+    const before = log.length
+    e.emit("tick")
+    expect(log.slice(before)).toEqual(["first", "late"])
+  })
+
+  test("off removes the last added instance, by identity", () => {
+    const e = new EventEmitter<Ev>()
+    const log: string[] = []
+    const f = (): void => { log.push("f") }
+    e.on("tick", f).on("tick", () => { log.push("g") }).on("tick", f)
+    e.off("tick", f)
+    expect(e.listenerCount("tick")).toBe(2)
+    e.emit("tick")
+    expect(log).toEqual(["f", "g"])
+    e.removeListener("tick", () => { })
+    expect(e.listenerCount("tick")).toBe(2)
+  })
+
+  test("prepend, counts, names and removeAll", () => {
+    const e = new EventEmitter<Ev>()
+    const log: string[] = []
+    e.on("tick", () => { log.push("b") })
+    e.prependListener("tick", () => { log.push("a") })
+    e.prependOnceListener("tick", () => { log.push("0") })
+    e.on("add", (a, b) => { })
+    expect(e.eventNames()).toEqual(["tick", "add"])
+    e.emit("tick")
+    e.emit("tick")
+    expect(log).toEqual(["0", "a", "b", "a", "b"])
+    expect(e.listeners("tick").length).toBe(2)
+    e.removeAllListeners("tick")
+    expect(e.listenerCount("tick")).toBe(0)
+    e.removeAllListeners()
+    expect(e.eventNames()).toEqual([])
+  })
+
+  test("the error rule", () => {
+    const e = new EventEmitter<Ev>()
+    expect(() => { e.emit("error", new RangeError("bad")) }).toThrowError<RangeError>()
+    e.on("error", (x) => { })
+    expect(e.emit("error", new Error("handled"))).toBe(true)
+  })
+
+  test("a throwing listener propagates out of emit", () => {
+    const e = new EventEmitter<Ev>()
+    e.on("tick", () => { throw new Error("oops") })
+    expect(() => { e.emit("tick") }).toThrow("oops")
+  })
+
+  test("max listeners", () => {
+    const e = new EventEmitter<Ev>()
+    expect(e.getMaxListeners()).toBe(10)
+    expect(e.setMaxListeners(3).getMaxListeners()).toBe(3)
+  })
+
+  test("once() resolves with the arguments", async () => {
+    const e = new EventEmitter<Ev>()
+    setTimeout(() => { e.emit("add", 4, 5) }, 1)
+    const args = await once(e, "add")
+    expect(args[0] + args[1]).toBe(9)
+    expect(e.listenerCount("error")).toBe(0)
+  })
+
+  test("once() rejects when error fires first", async () => {
+    const e = new EventEmitter<Ev>()
+    setTimeout(() => { e.emit("error", new Error("nope")) }, 1)
+    await expect(once(e, "tick")).rejects.toThrow("nope")
+    expect(e.listenerCount("tick")).toBe(0)
+  })
+})

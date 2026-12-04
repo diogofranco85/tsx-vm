@@ -142,8 +142,14 @@ type Machine struct {
 	// are handlers a delivered signal has queued to run (signal.go).
 	handlers       map[string][]*Closure
 	pendingSignals []*Closure
-	sigs           chan os.Signal
-	sigDone        chan struct{}
+	// exitHandlers and beforeExit are the process.on("exit") and
+	// process.on("beforeExit") registrations; exiting is set once the exit
+	// handlers started, so process.exit inside one cannot run them again
+	// (exit.go).
+	exitHandlers, beforeExit []*Closure
+	exiting                  bool
+	sigs                     chan os.Signal
+	sigDone                  chan struct{}
 	// interrupt and onFault are the Options of the same names.
 	interrupt *atomic.Bool
 	onFault   func(error, int) bool
@@ -313,7 +319,11 @@ func (m *Machine) SetStepBudget(n int) { m.budget = n }
 
 // Run executes the entry function in the entry fiber, then runs the event
 // loop until no fiber, timer or host operation is left.
-func (m *Machine) Run() error {
+func (m *Machine) Run() error { return m.runExit(m.runMain()) }
+
+// runMain is Run without the exit events: the entry function, then the event
+// loop, with "beforeExit" each time the loop empties (exit.go).
+func (m *Machine) runMain() error {
 	entry := m.prog.Functions[m.prog.Entry]
 	if entry.ParamCount != 0 {
 		return m.trap("entry function %q must take no parameters", entry.Name)
@@ -326,7 +336,7 @@ func (m *Machine) Run() error {
 	if err := m.run(f); err != nil {
 		return err
 	}
-	return m.eventLoop()
+	return m.loopBeforeExit()
 }
 
 // Flush writes buffered program output; a test that drives Run itself calls it.

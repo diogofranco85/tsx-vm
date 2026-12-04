@@ -53,7 +53,7 @@ func (m *Machine) ReplRun() error {
 	clear(m.fibers[len(kept):])
 	m.fibers = kept
 	m.unhandled = nil
-	err := m.Run()
+	err := m.runMain()
 	if ferr := m.Flush(); err == nil {
 		err = ferr
 	}

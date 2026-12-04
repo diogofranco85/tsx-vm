@@ -2211,6 +2211,12 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	if name == "cast" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
 		return c.castCall(call)
 	}
+	if name == "applyArgs" && c.env != nil && c.env.mod.Std && len(call.Args) == 2 {
+		return c.applyArgs(call)
+	}
+	if name == "collectArgs" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
+		return c.collectArgs(call)
+	}
 	if genHelpers[name] && c.env != nil && c.env.mod.Std {
 		return c.genHelper(call, name)
 	}

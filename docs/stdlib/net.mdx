@@ -8,9 +8,9 @@ import { connect, listen, Socket } from "tsv:net"
 ```
 
 Também se importa com `net` (ou `node:`, por compatibilidade). A API é **mínima e baseada em promessas**, e não nos
-emissores de eventos do Node: a linguagem não tem objetos de evento onde pendurar
-`on("data")`, e um laço `await socket.read()` num fiber faz o mesmo mantendo um único dono para
-cada byte.
+emissores de eventos do Node: os sockets não são `EventEmitter` (que existe em
+[`tsv:events`](/stdlib/events), mas não é usado aqui), e um laço `await socket.read()` num fiber faz o
+mesmo que `on("data")` mantendo um único dono para cada byte.
 
 ```typescript
 import { connect, listen, Socket } from "tsv:net"

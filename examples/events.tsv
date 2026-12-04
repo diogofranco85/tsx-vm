@@ -1,0 +1,54 @@
+// tsv:events: a typed EventEmitter, once(), the "error" rule and the process
+// exit events.
+import { EventEmitter, once } from "tsv:events"
+
+interface ChatEvents {
+  message: (from: string, text: string) => void
+  join: (name: string) => void
+  error: (e: Error) => void
+}
+
+const chat = new EventEmitter<ChatEvents>()
+const greet = (name: string): void => { console.log("welcome " + name) }
+
+chat.on("join", greet)
+  .once("join", (name) => { console.log("first join: " + name) })
+  .on("message", (from, text) => { console.log(from + ": " + text) })
+
+console.log(chat.emit("join", "ana"), chat.emit("join", "bo"))
+chat.off("join", greet)
+console.log(chat.emit("join", "cy"), chat.listenerCount("join"))
+console.log(chat.eventNames())
+
+chat.on("error", (e) => { console.log("handled " + e.message) })
+chat.emit("error", new Error("one"))
+chat.removeAllListeners("error")
+try {
+  chat.emit("error", new Error("two"))
+} catch (e) {
+  console.log("thrown " + e.message)
+}
+
+async function main(): Promise<void> {
+  setTimeout(() => { chat.emit("message", "dee", "hello") }, 1)
+  const args = await once(chat, "message")
+  console.log("once() got", args[0], args[1])
+  setTimeout(() => { chat.emit("error", new Error("boom")) }, 1)
+  try {
+    await once(chat, "join")
+  } catch (e) {
+    console.log("once() rejected: " + e.message)
+  }
+}
+
+let rounds = 0
+process.on("beforeExit", (code) => {
+  console.log("beforeExit", code, rounds)
+  if (rounds < 2) {
+    rounds++
+    setTimeout(() => { console.log("more work") }, 1)
+  }
+})
+process.on("exit", (code) => { console.log("exit", code) })
+
+main()

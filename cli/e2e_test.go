@@ -627,7 +627,7 @@ func TestEveryExampleRuns(t *testing.T) {
 	}
 	found := 0
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" { // error.tsv is a deliberately invalid sample
+		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" || strings.HasSuffix(e.Name(), ".test.tsv") { // error.tsv is a deliberately invalid sample; *.test.tsv belong to `tsv test`
 			continue
 		}
 		found++
@@ -1094,5 +1094,29 @@ func TestAccessorsExample(t *testing.T) {
 	}, "\n") + "\n"
 	if got := runOK(t, "run", "examples/accessors.tsv"); got != want {
 		t.Errorf("accessors output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunEvents(t *testing.T) {
+	want := `welcome ana
+first join: ana
+welcome bo
+true true
+false 0
+[ 'message' ]
+handled one
+thrown two
+dee: hello
+once() got dee hello
+once() rejected: boom
+beforeExit 0 0
+more work
+beforeExit 0 1
+more work
+beforeExit 0 2
+exit 0
+`
+	if got := runOK(t, "run", "examples/events.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }

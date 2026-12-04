@@ -238,3 +238,70 @@ func (c *checker) castCall(call *Call) (Type, error) {
 	c.lower(call, &Lowering{Operands: call.Args})
 	return t, nil
 }
+
+// applyArgs checks `applyArgs(f, args)`, which only the library may write: the
+// call `f(args[0], ..., args[n-1])` of a function value with a tuple that holds
+// exactly its parameters. Both operands are plain names, so each is evaluated
+// once. The arity comes from the types, so tsv:events can call a stored
+// listener with the arguments of `emit(name, ...args)` without a runtime check.
+func (c *checker) applyArgs(call *Call) (Type, error) {
+	f, fok := call.Args[0].(*Ident)
+	a, aok := call.Args[1].(*Ident)
+	if !fok || !aok {
+		return TypeInvalid, c.errAt(call.Pos, "applyArgs takes two variables")
+	}
+	ft, err := c.expr(f)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	at, err := c.expr(a)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	if !ft.IsFunc() || ft.IsNullable() || !at.IsTuple() || at.IsNullable() || !assignable(at, TupleOf(ft.Params())) {
+		return TypeInvalid, c.errAt(call.Pos, "applyArgs needs a function and the tuple of its parameters, found %s and %s", ft, at)
+	}
+	args := make([]Expr, len(ft.Params()))
+	for i := range args {
+		args[i] = &Index{Pos: call.Pos, Object: a, Index: &NumberLit{Pos: call.Pos, Value: float64(i)}}
+	}
+	inner := &Call{Pos: call.Pos, Callee: f, Args: args}
+	t, err := c.callValue(inner, ft)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	c.info.Desugar[call] = inner
+	return t, nil
+}
+
+// collectArgs checks `collectArgs<F>(fn)`, which only the library may write:
+// a function of type F (any parameters, returning void) that packs its
+// arguments into a tuple and calls fn with it. It is the converse of
+// applyArgs, and gives `once(emitter, name)` a listener of the right shape.
+func (c *checker) collectArgs(call *Call) (Type, error) {
+	ft, err := c.resolve(call.TypeArgs[0])
+	if err != nil {
+		return TypeInvalid, err
+	}
+	fn, ok := call.Args[0].(*Ident)
+	if !ok || !ft.IsFunc() || ft.IsNullable() || ft.Result() != TypeVoid {
+		return TypeInvalid, c.errAt(call.Pos, "collectArgs needs a variable and a function type returning void, found %s", ft)
+	}
+	var params []Param
+	var elems []Expr
+	for i, p := range ft.Params() {
+		name := "%c" + string(rune('a'+i))
+		params = append(params, Param{Pos: call.Pos, Name: name, Type: &TypeNode{Pos: call.Pos, Known: p}})
+		elems = append(elems, &Ident{Pos: call.Pos, Name: name})
+	}
+	decl := &FuncDecl{Pos: call.Pos, Name: "%collect", NamePos: call.Pos, Arrow: true, Params: params,
+		Result:   &TypeNode{Pos: call.Pos, Known: TypeVoid},
+		ExprBody: &Call{Pos: call.Pos, Callee: fn, Args: []Expr{&ArrayLit{Pos: call.Pos, Elems: elems}}}}
+	lit := &FuncLit{Pos: call.Pos, Fn: decl}
+	t, err := c.expr(lit)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	c.info.Desugar[call] = lit
+	return t, nil
+}

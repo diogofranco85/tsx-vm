@@ -96,12 +96,15 @@ process.off("SIGINT", a)
 	}
 }
 
+// An unknown signal is now a compile error: process.on is typed by ProcessEvents.
 func TestSignalErrors(t *testing.T) {
-	got, err := runSignals(t, `
-try { process.on("SIGUSR9", () => { }) } catch (e) { console.log(e.name, e.message) }
-`, nil, nil)
-	if err != nil || got != "TypeError unknown signal \"SIGUSR9\"; supported: SIGINT, SIGTERM, SIGHUP\n" {
-		t.Errorf("err %v got %q", err, got)
+	file := filepath.Join(t.TempDir(), "t.tsv")
+	if err := os.WriteFile(file, []byte(`process.on("SIGUSR9", () => { })`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := compiler.BuildFile(file)
+	if err == nil || !strings.Contains(err.Error(), `t.tsv:1:11: type "SIGUSR9" does not satisfy the constraint`) {
+		t.Errorf("err %v", err)
 	}
 }
 

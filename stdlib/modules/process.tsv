@@ -14,8 +14,18 @@ native "Process.hasEnv" function processHasEnv(name: string): boolean
 native "Process.envKeys" function processEnvKeys(): string[]
 native "Process.setEnv" function processSetEnv(name: string, value: string): void
 native "Process.deleteEnv" function processDeleteEnv(name: string): void
-native "Process.on" function processOn(signal: string, handler: () => void): void
-native "Process.off" function processOff(signal: string, handler: () => void): void
+native "Process.on" function processOn(name: string, handler: $any): void
+native "Process.off" function processOff(name: string, handler: $any): void
+
+// ProcessEvents maps each event of process.on to its handler type. The signals
+// take no argument; "exit" and "beforeExit" take the exit code.
+export interface ProcessEvents {
+  SIGINT: () => void
+  SIGTERM: () => void
+  SIGHUP: () => void
+  exit: (code: number) => void
+  beforeExit: (code: number) => void
+}
 
 // Env is the variables of the process. Writes (set, delete) are visible to the
 // program only: the real environment of the OS process is not changed, so a
@@ -91,9 +101,13 @@ export final class Process {
 
   // on registers a handler for SIGINT, SIGTERM or SIGHUP; it runs in a fiber of
   // its own. While one is registered the signal does not end the process.
-  on(signal: string, handler: () => void): void { processOn(signal, handler) }
+  // "beforeExit" runs when the event loop empties (more work it schedules
+  // keeps the program alive); "exit" runs when the program ends, with the exit
+  // code, and only its synchronous part counts. The name and the handler are
+  // checked against ProcessEvents.
+  on<K extends keyof ProcessEvents>(name: K, handler: ProcessEvents[K]): void { processOn(name, handler) }
 
-  off(signal: string, handler: () => void): void { processOff(signal, handler) }
+  off<K extends keyof ProcessEvents>(name: K, handler: ProcessEvents[K]): void { processOff(name, handler) }
 }
 
 export const process: Process = new Process()

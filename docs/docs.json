@@ -69,6 +69,7 @@
               "stdlib/logger",
               "stdlib/dotenv",
               "stdlib/di",
+              "stdlib/events",
               "stdlib/test"
             ]
           }

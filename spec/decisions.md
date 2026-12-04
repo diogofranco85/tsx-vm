@@ -303,6 +303,26 @@ since Node has the module).
 | Not done | rest through function-value or interface-method calls (a rest function's type has the array as a plain last parameter, so call it with an array); inference of `T` from a rest `...xs: T[]` works from non-spread elements only |
 | Byte-identical | every example and stdlib module builds identically to HEAD, except `stdlib/modules/path.tsv`, which HEAD refused as user code (it declares rest parameters) |
 
+## Stage 34b (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Storage of listeners | one `Map<string, Listener[]>` in `stdlib/modules/events.tsv`, where `Listener` is an abstract class and each entry a `Typed<F>` holding the function. A lookup by event name `K` reads it back as `Typed<Events[K]>` with the library-only `cast<T>` (no runtime work), the same argument as the DI container: the name is the only way in, so the entry was stored with that type. No `any`, no runtime check of user values |
+| Calling a stored listener | a new library-only form `applyArgs(fn, args)` (`compiler/check_trait.go`): `fn` and `args` are variables, `args` a tuple assignable to `fn`'s parameters; it is desugared to `fn(args[0], ..., args[n-1])` from the types, so the arity is proved by the checker. No new opcode |
+| `once()` listener | the converse form `collectArgs<F>(fn)`: an arrow of type `F` that packs its arguments into a tuple and calls `fn(tuple)`. Library-only, desugared, no opcode. The rejection on `"error"` is a second kind of entry (`Waiter`) in the same table |
+| One native | `Events.firstError(args)` returns the first element of the emit tuple when it is an `Error`, else null (the `"error"` rule). It is an `isError` test of a library value, not of user types; it is `$any`-typed so only the library can call it |
+| `off` | removes the last-added registration whose function is `===` the one given (Node 18 semantics); `once` entries match too, as in Node |
+| `emit` | works on a snapshot (`list.slice()`); a `once` entry is removed before it is called; returns whether there was a listener. Throws from a listener propagate, later listeners do not run (as Node) |
+| Max listeners | default 10; one warning per event name on stderr (`MaxListenersExceededWarning: ...`); `0` disables. The text is Node's without the stack |
+| Not done | `captureRejections`, `rawListeners`, `newListener`/`removeListener` events, `EventEmitter.on` async iterator, symbols as names. `node:events` exports only `EventEmitter` and `once` |
+| `process.on` typing | `process.on<K extends keyof ProcessEvents>(name: K, h: ProcessEvents[K])`; an unknown signal is now a compile error (the old runtime `TypeError "unknown signal"` stays for hand-written bytecode). The handler of `exit`/`beforeExit` may declare 0 or 1 parameters (the VM checks `ParamCount <= 1`) |
+| `beforeExit` | runs when the loop empties, with code 0, in registration order, each in a fiber with microtasks drained after it. If it left a timer, host operation, listener or microtask pending, the loop runs again and the event fires when it empties again. Not on `process.exit`, not after an error |
+| `exit` | runs once on normal end (code 0), `process.exit(n)` (n) and an uncaught error (1; the error is then still reported, as in Node, which also runs `exit` after an uncaught error). Not on interrupt (Ctrl+C). Only synchronous work: the handler fiber runs to its first await, and timers/microtasks it leaves never run. `process.exit(m)` inside a handler ends the program with `m` at once (`m.exiting` blocks re-entry), skipping the remaining handlers. An error thrown by an `exit` handler is the program error |
+| `process.exitCode` | does not exist in this VM; not added |
+| Recursion | none: `exit` and `beforeExit` handlers are started with `startFiber`/`run` from the end of `Machine.Run`, outside the interpreter loop |
+| REPL | `ReplRun` uses `runMain`, so `exit` handlers do not run on each REPL line |
+| For 34c | `EventEmitter` has `rawWait(name, l)`/`rawDrop(name, l)` to register and remove a `Listener` object; a decorator-bound listener can be a `Typed<F>` kept by the subscriber and removed with `rawDrop`. `Typed<F>` and the table are module-private; `subscribe(obj)` should live in the same module |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.

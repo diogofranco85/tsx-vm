@@ -1363,3 +1363,15 @@ plain `string`, usable as a `Map` key.
 - `Parameters<F>` is the tuple of the parameter types of a function type `F` (`Parameters<(a:
   string, b: number) => void>` is `[string, number]`), the only utility type. `F` must be a function
   type, not nullable. A user type called `Parameters` shadows it.
+
+## 20. `tsv:events` and the process exit events (stage 34b)
+
+`tsv:events` (also `node:events`) is `stdlib/modules/events.tsv`: `EventEmitter<Events>` with the
+Node methods, typed by the event map through `keyof`, `Events[K]`, a rest `emit` and
+`Parameters<Events[K]>`; and `once(emitter, name): Promise<Parameters<Events[K]>>`. Listeners are
+stored as `Typed<F>` entries and read back by event name with the library-only `cast<T>`; a stored
+listener is called with the library-only `applyArgs(fn, args)` (expands to `fn(args[0], ...)` by the
+tuple's arity) and `collectArgs<F>(fn)` builds the listener of `once`. See `spec/decisions.md`,
+"Stage 34b". `process.on` is typed by `ProcessEvents` and accepts `exit` and `beforeExit` besides the
+three signals (`spec/concurrency.md`: the handlers run outside the interpreter loop, from the end of
+`Machine.Run`). No bytecode change.

@@ -267,6 +267,12 @@ func (m *Machine) collect() {
 	for _, c := range m.pendingSignals {
 		visit(Ref(c))
 	}
+	for _, c := range m.exitHandlers {
+		visit(Ref(c))
+	}
+	for _, c := range m.beforeExit {
+		visit(Ref(c))
+	}
 	m.net.roots(visit)
 	m.db.roots(visit)
 	for _, v := range m.globals {

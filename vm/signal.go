@@ -50,8 +50,15 @@ func (m *Machine) runSignals() error {
 
 // onSignal adds a handler; watch is told when the signal gains its first.
 func (m *Machine) onSignal(name string, c *Closure) error {
+	if list := m.exitList(name); list != nil {
+		if c.Fn.ParamCount > 1 {
+			return plainError(KindTypeError, "a %q handler takes at most one argument, the exit code", name)
+		}
+		*list = append(*list, c)
+		return nil
+	}
 	if _, ok := signals[name]; !ok {
-		return plainError(KindTypeError, "unknown signal %q; supported: SIGINT, SIGTERM, SIGHUP", name)
+		return plainError(KindTypeError, "unknown signal %q; supported: SIGINT, SIGTERM, SIGHUP, exit, beforeExit", name)
 	}
 	if c.Fn.ParamCount != 0 {
 		return plainError(KindTypeError, "a signal handler takes no arguments")
@@ -66,6 +73,15 @@ func (m *Machine) onSignal(name string, c *Closure) error {
 // offSignal removes the first registration of c, and unsubscribes when the
 // signal has no handler left.
 func (m *Machine) offSignal(name string, c *Closure) {
+	if list := m.exitList(name); list != nil {
+		for i, h := range *list {
+			if h == c {
+				*list = append((*list)[:i:i], (*list)[i+1:]...)
+				return
+			}
+		}
+		return
+	}
 	hs := m.handlers[name]
 	for i, h := range hs {
 		if h == c {
