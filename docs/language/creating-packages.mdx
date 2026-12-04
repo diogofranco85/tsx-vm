@@ -1,0 +1,143 @@
+---
+title: "Criar um pacote"
+description: "Como publicar uma biblioteca em TSX-VM para que outros a instalem com tsv get."
+---
+
+Um pacote é um **repositório git** com um `tsv.package.json` na raiz. Não há registro central nem
+passo de publicação: publicar é criar uma **tag semver** e enviá-la. Quem consome instala com
+[`tsv get`](/language/modules#pacotes-remotos).
+
+## 1. Nome do módulo
+
+O nome do módulo é o endereço do repositório, `host/dono/repo`:
+
+```text
+github.com/ana/strings-extra
+```
+
+Em `github.com`, `gitlab.com` e `codeberg.org` são exatamente esses três segmentos. Outro host com
+ponto também funciona, clonado de `https://<módulo>.git`. O nome **não** é escrito no manifesto: quem
+define o módulo é o lugar onde o repositório está.
+
+## 2. Estrutura
+
+```text
+strings-extra/
+├── tsv.package.json
+├── index.tsv          # o que `import "github.com/ana/strings-extra"` carrega
+├── pad.tsv            # import "github.com/ana/strings-extra/pad.tsv"
+├── internal/
+│   └── util.tsv
+└── pad.test.tsv
+```
+
+```json
+{
+  "name": "strings-extra",
+  "version": "1.0.0",
+  "tsv": {
+    "dependencies": { "github.com/u/outro": "v1.2.3" }
+  }
+}
+```
+
+Só `tsv.dependencies` importa para quem consome. O `version` do manifesto é informativo: **a versão
+que vale é a tag git**.
+
+## 3. O que exportar
+
+Importar o módulo (ou um diretório dele) carrega o `index.tsv`. Exporte a API pública dele, direto ou
+reexportando:
+
+```typescript
+// index.tsv
+export { padLeft, padRight } from "./pad.tsv"
+```
+
+```typescript
+// pad.tsv
+export function padLeft(s: string, width: number, fill: string = " "): string {
+  return s.length >= width ? s : fill.repeat(width - s.length) + s
+}
+export function padRight(s: string, width: number, fill: string = " "): string {
+  return s.length >= width ? s : s + fill.repeat(width - s.length)
+}
+```
+
+Use `export internal` no que é só da biblioteca: ele vale para os arquivos abaixo da raiz do pacote e
+não fica visível a quem importa de fora.
+
+```typescript
+export internal function normalize(s: string): string { return s.trim() }
+```
+
+## 4. Regras que o compilador impõe
+
+- Um pacote **só importa os próprios arquivos e as próprias dependências**. Um `../` que sai da raiz
+  é erro.
+- Os imports relativos levam a extensão `.tsv`.
+- As **permissões** (`tsv.permissions`) de uma dependência são ignoradas: só valem as do projeto
+  que roda. Se a biblioteca precisa de `fs`, `net` ou `env`, **documente no README** quais flags o
+  consumidor deve liberar.
+- Os aliases de `tsv.config.json` valem só dentro do próprio pacote.
+- O código é compilado **do fonte** em cada projeto; nunca se distribui bytecode.
+- Ciclos de import são erro.
+
+## 5. Teste antes de publicar
+
+Os testes ficam em `*.test.tsv`, junto do código ([test](/stdlib/test)):
+
+```bash
+tsv test .
+tsv fmt --check .
+```
+
+Para testar como um consumidor, crie um projeto à parte e aponte para a versão publicada (passo 7).
+
+## 6. Publicar
+
+```bash
+git add -A && git commit -m "Primeira versão"
+git tag v1.0.0
+git push origin main --tags
+```
+
+A tag precisa ser **semver exata**, com o `v` na frente: `v1.2.3`, `v1.0.0-rc.1`. Faixas (`^1.2`) e
+branches não existem. Um **hash de commit** também é aceito por quem consome, mas o recomendado é
+sempre uma tag.
+
+<Warning>
+Não mova nem apague uma tag já publicada. O `tsv.sum` de quem consome guarda o hash de cada versão e
+a compilação **recusa** um conteúdo diferente (`checksum mismatch`). Para corrigir, publique uma
+tag nova (`v1.0.1`).
+</Warning>
+
+## 7. Instalar num projeto
+
+No projeto que vai usar a biblioteca:
+
+```bash
+tsv get github.com/ana/strings-extra@v1.0.0   # sem @versão, usa a última tag
+```
+
+```typescript
+import { padLeft } from "github.com/ana/strings-extra"
+console.log(padLeft("7", 3, "0"))   // 007
+```
+
+`tsv get` grava a dependência em `tsv.package.json` e o hash em `tsv.sum`. Versione os dois no git.
+Os outros comandos (`tidy`, `vendor`, `mod why`, `mod graph`) estão em
+[Pacotes remotos](/language/modules#pacotes-remotos).
+
+Repositório **privado**: o download usa o `git` do sistema, então as credenciais dele (SSH ou
+credential helper) valem. O compilador só busca hosts permitidos por `--allow-import` ou pela chave
+`import` do manifesto ([Permissões](/tooling/permissions)).
+
+## Checklist
+
+- [ ] repositório em `host/dono/repo`, com `tsv.package.json` e `index.tsv` na raiz
+- [ ] API pública exportada no `index.tsv`; o resto com `export internal`
+- [ ] nenhum import que saia da raiz do pacote
+- [ ] `tsv test .` e `tsv fmt --check .` passando
+- [ ] permissões que a biblioteca exige descritas no README
+- [ ] tag semver `vX.Y.Z` criada e enviada, e nunca reescrita

@@ -38,6 +38,7 @@
               "language/generators",
               "language/concurrency",
               "language/modules",
+              "language/creating-packages",
               "language/decorators",
               "language/result-match",
               "language/expressions",
