@@ -1,5 +1,5 @@
 import { test, describe, expect } from "test"
-import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param, TdbcError } from "tdbc"
+import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, Param, TdbcError } from "tdbc"
 
 // A driver written in TSX-VM, with no database behind it: one table of
 // (id, name) rows, to prove TDBC takes any class that implements the interfaces.
@@ -20,7 +20,7 @@ class FakeStatement implements DriverStatement {
     this.log = log
   }
 
-  async run(values: Param[], names: string[] | null): Promise<RawResult> {
+  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
     this.log.events.push("run " + this.sql)
     if (this.sql.startsWith("insert")) {
       const name = values[0]

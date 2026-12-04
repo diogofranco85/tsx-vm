@@ -62,3 +62,13 @@ func TestConsoleLogProcessShowsTheEnvironment(t *testing.T) {
 		t.Errorf("err %v\n got %q\nwant it to contain env: %s", err, got, want)
 	}
 }
+
+// A Date prints as Node prints it: its ISO form, or Invalid Date.
+func TestConsoleLogPrintsADateAsISO(t *testing.T) {
+	got, err := runHost(t, `console.log(new Date(0), [new Date(86400000)], new Date("x"), { at: new Date(0) })
+`, &vm.Host{})
+	want := "1970-01-01T00:00:00.000Z [ 1970-01-02T00:00:00.000Z ] Invalid Date { at: 1970-01-01T00:00:00.000Z }\n"
+	if err != nil || got != want {
+		t.Errorf("err %v\n got %q\nwant %q", err, got, want)
+	}
+}

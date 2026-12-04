@@ -2,8 +2,10 @@ package vm
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Object is a class instance or an object literal. Its shape is fixed at
@@ -221,7 +223,7 @@ func inspectObject(o *Object, path []Value) string {
 	return prefix + "{ " + strings.Join(parts, ", ") + " }"
 }
 
-// inspectWeb prints the Fetch API classes like Node: Headers as its pairs,
+// inspectWeb prints a Date as Node does, and the Fetch API classes like Node: Headers as its pairs,
 // Request and Response with their public fields and no internals. The classes
 // are recognized by name and private layout (stdlib/modules/http.tsv), so a
 // user's own `class Response` still prints its fields.
@@ -234,6 +236,13 @@ func inspectWeb(o *Object, path []Value) (string, bool) {
 	get := func(n string) Value { v, _, _ := o.field(n); return v }
 	show := func(n string) string { return n + ": " + inspectNested(get(n), path) }
 	switch {
+	case o.Shape.Info.Name == "Date" && layout == "t":
+		// As Node prints a Date: its ISO form, or Invalid Date.
+		ms := asNum(get("t"))
+		if math.IsNaN(ms) {
+			return "Invalid Date", true
+		}
+		return time.UnixMilli(int64(ms)).UTC().Format("2006-01-02T15:04:05.000Z"), true
 	case o.Shape.Info.Name == "Headers" && layout == "ks,vs":
 		ks, vs := asArr(get("ks")), asArr(get("vs"))
 		merged := map[string]string{}

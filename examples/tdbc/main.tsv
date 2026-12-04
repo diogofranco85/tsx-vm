@@ -1,28 +1,32 @@
 // TDBC: a typed, async database layer; here over an in-memory SQLite.
 import { TDBC, Param, TdbcError } from "tdbc"
+import { Snowflake } from "crypto"
 
-interface User { id: number; name: string; age: number | null }
+interface User { id: number; name: string; age: number | null, createdAt: Date }
 
 async function main(): Promise<void> {
-  const db = await TDBC.connect("sqlite::memory:")
+  const db = await TDBC.connect("sqlite::memory:", {debug: false})
+  // const db = await TDBC.connect("postgres://localhost:5432?test")
+  console.log("snowflake", (new Snowflake(7)).nextString())
+  console.log("date", new Date());
   console.log("driver:", db.driver)
-  await db.exec("create table users (id integer primary key, name text not null unique, age integer)")
+  await db.exec("create table users (id integer primary key, name text not null unique, age integer, createdAt text)")
 
-  const insert = await db.prepare("insert into users (name, age) values (?, ?)")
-  const ana: Param[] = ["ana", 30]
-  const bob: Param[] = ["bob", null]
+  const insert = await db.prepare("insert into users (name, age, createdAt) values (?, ?, ?)")
+  const ana: Param[] = ["ana", 30, new Date("2026-12-03T14:00:00.000Z")]
+  const bob: Param[] = ["bob", null, new Date("2026-12-04T09:30:00.000Z")]
   console.log("inserted", (await insert.run(ana)).lastInsertId)
   console.log("inserted", (await insert.run(bob)).lastInsertId)
   await insert.close()
 
   const min: Param[] = [18]
   for (const u of await db.query<User>("select * from users where age > ? or age is null order by id", min)) {
-    console.log(u.id, u.name, u.age)
+    console.log(u.id, u.name, u.age, u.createdAt instanceof Date, u.createdAt.toISOString())
   }
 
   try {
     await db.transaction(async (tx) => {
-      await tx.exec("insert into users (name) values ('carol')")
+      await tx.exec("insert into users (name, createdAt) values ('carol', '2026-01-01')")
       throw new Error("rolled back on purpose")
     })
   } catch (e) {
@@ -31,14 +35,14 @@ async function main(): Promise<void> {
   console.log("users:", (await db.rows("select count(*) as n from users"))[0].num("n"))
 
   try {
-    await db.exec("insert into users (name) values ('ana')")
+    await db.exec("insert into users (name, createdAt) values ('ana', ?)", [new Date()])
   } catch (e) {
     const err = e as TdbcError
     console.log(err.code, "-", err.message)
   }
 
   try {
-    await db.query<User>("select id, 'x' as name, 1 as age from users")
+    await db.query<User>("select id, 'x' as name, 1 as age, createdAt from users")
     await db.query<User>("select name from users")
   } catch (e) {
     console.log((e as TdbcError).code, "-", (e as Error).message)

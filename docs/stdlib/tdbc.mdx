@@ -44,7 +44,7 @@ main()
 
 ### Parâmetros
 
-`type Param = string | number | bigint | boolean | null | Uint8Array`. Passe um array (por posição)
+`type Param = string | number | bigint | boolean | null | Uint8Array | Date`. Passe um array (por posição)
 ou um `Map<string, Param>` (por nome, com ou sem `:`):
 
 ```typescript
@@ -55,7 +55,15 @@ await db.run("insert into users (name, age) values (:name, :age)", p)
 ```
 
 Um `boolean` vira 0 ou 1; um `bigint` vira inteiro de 64 bits (fora disso dá erro); um `number` é
-inteiro quando é integral e `double` quando não é; `Uint8Array` é BLOB.
+inteiro quando é integral e `double` quando não é; `Uint8Array` é BLOB. Um `Date` é gravado como **texto ISO 8601** (`toISOString()`, ex.: `2026-12-03T14:00:00.000Z`); um `Date` inválido dá `TdbcError` com código `TDBC_TYPE` e o índice do parâmetro. Vale também para parâmetros nomeados, para a tag `sql` e para o log (que mostra o texto ISO).
+
+```typescript
+interface Event { id: number; at: Date; doneAt: Date | null }
+await db.exec("create table events (id integer primary key, at text not null, doneAt text)")
+await db.run("insert into events (at) values (?)", [new Date()])
+const events = await db.query<Event>("select * from events")
+console.log(events[0].at.getTime(), events[0].at instanceof Date)
+```
 
 ### Tipos das colunas
 
@@ -65,11 +73,12 @@ inteiro quando é integral e `double` quando não é; `Uint8Array` é BLOB.
 | REAL | `number` |
 | TEXT | `string` |
 | BLOB | `Uint8Array` |
+| TEXT, INTEGER ou REAL em um campo `Date` | `Date`: TEXT é lido como `Date.parse` (texto que não é data dá `TDBC_TYPE`); INTEGER e REAL são milissegundos desde a época; `NULL` só em `Date \| null`. `row.date("col")` e `row.dateOrNull("col")` seguem as mesmas regras |
 | NULL | `null` |
 
 `query<T>` **valida cada linha contra `T`**, como `JSON.parse<T>`: por nome e tipo de coluna. `T` é
-uma interface de colunas (`number`, `bigint`, `string`, `boolean`, `Uint8Array`, `null`, uniões e
-campos opcionais). Um `boolean` aceita só os inteiros 0 e 1 e `bigint` só inteiros (um REAL, mesmo `1.0`, é recusado); uma coluna a mais é ignorada; o tipo `Uint8Array` não aceita subclasses (`Buffer`): leia `Uint8Array` e use `Buffer.from(row.data)`. Colunas com o mesmo nome no resultado são um erro: dê apelidos (`select a as x`).
+uma interface de colunas (`number`, `bigint`, `string`, `boolean`, `Uint8Array`, `Date`, `null`, uniões e
+campos opcionais). Um `boolean` aceita só os inteiros 0 e 1 e `bigint` só inteiros (um REAL, mesmo `1.0`, é recusado); uma coluna a mais é ignorada; os tipos `Uint8Array` e `Date` não aceitam subclasses (`Buffer`): leia `Uint8Array` e use `Buffer.from(row.data)`. Colunas com o mesmo nome no resultado são um erro: dê apelidos (`select a as x`).
 
 ```text
 row 1, column "age": expected number | null, found string
@@ -331,7 +340,7 @@ de `"tdbc"`). O contrato de segurança: `prepare` deve recusar SQL com mais de u
 comando só), e `execScript(sql)` roda um script fixo sem parâmetros. O exemplo abaixo é completo: um banco falso em memória com uma tabela `(id, name)`.
 
 ```typescript
-import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param } from "tdbc"
+import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam } from "tdbc"
 
 class MemStatement implements DriverStatement {
   private sql: string
@@ -343,7 +352,7 @@ class MemStatement implements DriverStatement {
   }
 
   // run recebe os valores (e os nomes, se o programa passou um Map) e devolve o resultado cru.
-  async run(values: Param[], names: string[] | null): Promise<RawResult> {
+  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
     if (this.sql.startsWith("insert")) {
       const name = values[0]
       this.rows.push([this.rows.length + 1, typeof name === "string" ? name : null])
@@ -397,6 +406,7 @@ main()
 Regras do contrato:
 
 - `name` é o esquema do DSN (`sqlite:`, `postgres://`...). `connect` recebe o DSN inteiro.
+- `run` recebe `DriverParam[]`: o núcleo já converteu cada `Date` em texto ISO, o driver nunca vê um `Date`.
 - `run` devolve `columns`, `rows` (células `string | number | bigint | null | Uint8Array`), `changes` e
   `lastInsertId`. O TDBC valida as linhas contra `T`, então o driver não precisa conhecer o tipo.
 - Os erros são `TdbcError` (importe de `"tdbc"`); o TDBC acrescenta o `sql`.

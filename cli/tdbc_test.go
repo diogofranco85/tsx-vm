@@ -21,17 +21,22 @@ func needSqlite(t *testing.T) {
 
 func TestTdbcExample(t *testing.T) {
 	needSqlite(t)
-	want := `driver: sqlite
+	want := `snowflake <id>
+date <now>
+driver: sqlite
 inserted 1
 inserted 2
-1 ana 30
-2 bob null
+1 ana 30 true 2026-12-03T14:00:00.000Z
+2 bob null true 2026-12-04T09:30:00.000Z
 transaction: rolled back on purpose
 users: 2
 SQLITE_CONSTRAINT - UNIQUE constraint failed: users.name
 TDBC_TYPE - row 0: missing column "id"
 `
-	if got := runOK(t, "run", "examples/tdbc/main.tsv"); got != want {
+	got := runOK(t, "run", "examples/tdbc/main.tsv")
+	got = regexp.MustCompile(`(?m)^snowflake \d+$`).ReplaceAllString(got, "snowflake <id>") // time-based
+	got = regexp.MustCompile(`(?m)^date \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`).ReplaceAllString(got, "date <now>")
+	if got != want {
 		t.Errorf("output:\n got %q\nwant %q", got, want)
 	}
 }
@@ -154,6 +159,7 @@ func TestTdbcRowTypeErrorsPointAtTheCallSite(t *testing.T) {
 	cases := []struct{ decl, want string }{
 		{"interface Bad { a: number[] }", "row type Bad: a: a column cannot be an array or a tuple"},
 		{"class Tagged extends Uint8Array { }\ninterface Bad { a: Tagged }", "a column can only be Uint8Array, not Tagged"},
+		{"class Day extends Date { }\ninterface Bad { a: Day }", "cannot extend the final class \"Date\""},
 		{"interface Bad { a: Buffer }", "a column can only be Uint8Array, not Buffer"},
 	}
 	for _, c := range cases {

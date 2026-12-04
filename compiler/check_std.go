@@ -169,6 +169,8 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 		return &schema{K: "s"}, nil
 	case db && t == TypeBigInt:
 		return &schema{K: "g"}, nil
+	case db && t.IsClass() && t.obj().class.name == "Date" && isStdFile(fileName(t.obj().class.decl.Pos.File)):
+		return &schema{K: "d"}, nil
 	case db && isBytes(t):
 		if k := t.obj().class; k.name != "Uint8Array" || !isStdFile(fileName(k.decl.Pos.File)) {
 			return nil, fmt.Errorf("a column can only be Uint8Array, not %s (a subclass would accept a plain Uint8Array); read it as Uint8Array and wrap it, e.g. Buffer.from(row.data)", t)

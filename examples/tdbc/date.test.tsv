@@ -1,0 +1,103 @@
+import { test, describe, expect, beforeEach, afterEach } from "test"
+import { TDBC, Connection, Param, sql, Row, TdbcError, QueryLogger, QueryLogEntry } from "tdbc"
+
+interface Ev { id: number; at: Date; done: Date | null }
+interface Strict { at: Date }
+
+class Capture implements QueryLogger {
+  entries: QueryLogEntry[] = []
+  log(entry: QueryLogEntry): void { this.entries.push(entry) }
+}
+
+let db: Connection = await TDBC.connect("sqlite::memory:")
+const when = new Date("2026-12-03T14:00:00.123Z")
+
+async function failure<T>(fn: () => Promise<T>): Promise<TdbcError> {
+  try { await fn() } catch (e) { return e as TdbcError }
+  throw new Error("expected a TdbcError")
+}
+
+describe("Date", () => {
+  beforeEach(async () => {
+    db = await TDBC.connect("sqlite::memory:")
+    await db.exec("create table ev (id integer primary key, at, done)")
+  })
+  afterEach(async () => { await db.close() })
+
+  test("round trip into Date and Date | null", async () => {
+    const p: Param[] = [when, null]
+    await db.run("insert into ev (at, done) values (?, ?)", p)
+    const q: Param[] = [when, new Date(0)]
+    await db.run("insert into ev (at, done) values (?, ?)", q)
+    const rows = await db.query<Ev>("select * from ev order by id")
+    expect(rows[0].at instanceof Date).toBe(true)
+    expect(rows[0].at.getTime()).toBe(when.getTime())
+    expect(rows[0].done).toBeNull()
+    expect((rows[1].done ?? new Date(-1)).getTime()).toBe(0)
+  })
+
+  test("a Date is stored as ISO text", async () => {
+    const p: Param[] = [when, null]
+    await db.run("insert into ev (at, done) values (?, ?)", p)
+    const rows = await db.rows("select at from ev")
+    expect(rows[0].str("at")).toBe("2026-12-03T14:00:00.123Z")
+  })
+
+  test("INTEGER and REAL cells are epoch milliseconds", async () => {
+    await db.exec("insert into ev (at, done) values (1000, 1500.5)")
+    const rows = await db.query<Ev>("select * from ev")
+    expect(rows[0].at.getTime()).toBe(1000)
+    expect((rows[0].done ?? new Date(-1)).getTime()).toBe(1500)
+  })
+
+  test("an invalid Date parameter names its index", async () => {
+    const bad: Param[] = [when, new Date("nope")]
+    const e = await failure(() => db.run("insert into ev (at, done) values (?, ?)", bad))
+    expect(e.code).toBe("TDBC_TYPE")
+    expect(e.message).toContain("parameter 1")
+  })
+
+  test("an unparseable text cell is a TDBC_TYPE error", async () => {
+    await db.exec("insert into ev (at, done) values ('yesterday', null)")
+    const e = await failure(() => db.query<Ev>("select * from ev"))
+    expect(e.code).toBe("TDBC_TYPE")
+    expect(e.message).toContain("row 0, column \"at\": expected a date (ISO text or epoch milliseconds), found text 'yesterday'")
+  })
+
+  test("NULL into a non-null Date is refused", async () => {
+    await db.exec("insert into ev (at, done) values (null, null)")
+    const e = await failure(() => db.query<Strict>("select at from ev"))
+    expect(e.code).toBe("TDBC_TYPE")
+    expect(e.message).toContain("column \"at\"")
+  })
+
+  test("row.date and row.dateOrNull", async () => {
+    await db.exec("insert into ev (at, done) values ('2026-01-02T03:04:05.000Z', null)")
+    await db.exec("insert into ev (at, done) values ('bad', 5)")
+    const rows = await db.rows("select * from ev order by id")
+    expect(rows[0].date("at").toISOString()).toBe("2026-01-02T03:04:05.000Z")
+    expect(rows[0].dateOrNull("done")).toBeNull()
+    expect(rows[1].date("done").getTime()).toBe(5)
+    expect(() => { rows[1].date("at") }).toThrow("found text 'bad'")
+    expect(() => { rows[0].date("done") }).toThrow("expected a date")
+  })
+
+  test("the sql tag and named params take a Date", async () => {
+    await db.run(sql`insert into ev (at, done) values (${when}, ${null})`)
+    await db.run("insert into ev (at, done) values (:a, :d)", new Map<string, Param>([[":a", when], [":d", when]]))
+    const rows = await db.query<Ev>("select * from ev order by id")
+    expect(rows[0].at.getTime()).toBe(when.getTime())
+    expect((rows[1].done ?? new Date(-1)).getTime()).toBe(when.getTime())
+  })
+
+  test("the logger shows the ISO text", async () => {
+    const cap = new Capture()
+    const lg = await TDBC.connect("sqlite::memory:", { logger: cap })
+    await lg.execScript("create table t (a)")
+    const p: Param[] = [when]
+    await lg.run("insert into t (a) values (?)", p)
+    await lg.close()
+    const e = cap.entries.filter((x: QueryLogEntry): boolean => x.kind === "run")[0]
+    expect(e.params).toEqual(["2026-12-03T14:00:00.123Z"])
+  })
+})

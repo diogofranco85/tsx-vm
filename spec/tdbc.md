@@ -32,7 +32,10 @@ Modules: `tdbc` (what a program imports: the core plus the SQLite driver, regist
 | `st.run / all<T> / one<T> / rows / iterate<T> / close` | the same on a prepared statement |
 
 `params` is `Param[]` (by position) or `Map<string, Param>` (by name, `":name"` or `"name"`).
-`type Param = string | number | bigint | boolean | null | Uint8Array`.
+`type Param = DriverParam | Date` with `type DriverParam = string | number | bigint | boolean | null | Uint8Array`.
+A `Date` binds as its ISO 8601 text (`toISOString()`); the core converts it before the driver, which
+only sees `DriverParam`. An invalid Date (NaN time) is a `TDBC_TYPE` error naming the parameter index.
+`Param` also covers named params and the `sql` tag; the query logger shows the ISO string.
 
 Two limits of the checker shape the API: it does not infer a type argument from an async arrow, so
 `transaction` returns `void` and `transactionOf<R>` takes `R` explicitly; and an array literal of
@@ -43,7 +46,7 @@ mixed values needs a context, which `Params` gives (`["ana", 30]` works as the a
 ```ts
 interface Driver { readonly name: string; connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> }
 interface DriverConnection { prepare, execScript, begin, commit, rollback, savepoint, release, rollbackTo, close }
-interface DriverStatement { run(values: Param[], names: string[] | null): Promise<RawResult>; close(): Promise<void> }
+interface DriverStatement { run(values: DriverParam[], names: string[] | null): Promise<RawResult>; close(): Promise<void> }
 interface RawResult { columns: string[]; rows: Cell[][]; changes: number; lastInsertId: number }
 type Cell = string | number | bigint | null | Uint8Array
 ```
@@ -60,17 +63,17 @@ implemented once, above this interface. A driver throws `TdbcError`; the layer a
 ## 3. Types
 
 Binding: boolean is 0 or 1; bigint is int64 (a `RangeError` outside it); a number is
-an integer when it is integral and below 2^63, else a double; `Uint8Array` is a BLOB; null is NULL.
+an integer when it is integral and below 2^63, else a double; `Uint8Array` is a BLOB; null is NULL; a `Date` is its ISO text.
 
 Reading (`Cell`): INTEGER is a `number`, or a `bigint` when beyond 2^53 (a lossless rule, so a
 program never sees a rounded id); REAL is a `number`; TEXT a `string`; BLOB a `Uint8Array`; NULL null.
 
 `query<T>` checks each row against `T` with the `JSON.parse<T>` validator (`vm/json.go`, schema
 from `rowSchema<T>()`, library-only). `T` is an interface or object type of columns: `number`,
-`bigint`, `string`, `boolean`, `Uint8Array`, literals, `null` and unions of them, optional fields.
+`bigint`, `string`, `boolean`, `Uint8Array`, `Date`, literals, `null` and unions of them, optional fields.
 Arrays, tuples, nested objects and classes are compile errors, and so is a `Uint8Array` subclass
 (`Buffer`, a user class): the check would accept a plain `Uint8Array`. Read a `Uint8Array` and wrap it
-(`Buffer.from(row.data)`). Such errors are reported at the `query<T>` call in the user's file.
+(`Buffer.from(row.data)`). `Date` is exact too: a subclass is a compile error (`Date` is final). Such errors are reported at the `query<T>` call in the user's file.
 A result with the same column name twice is a `TDBC_TYPE` error when `T` asks for that column, and
 `Row` throws on that column (the other columns still read); alias the columns.
 
@@ -80,6 +83,7 @@ A result with the same column name twice is a `TDBC_TYPE` error when `T` asks fo
 | `bigint` | any INTEGER (a REAL is refused, even 3.0) |
 | `boolean` | the integers 0 and 1 (a REAL is refused, even 1.0) |
 | `string`, `Uint8Array` | TEXT, BLOB |
+| `Date` | TEXT parsed like `Date.parse` (unparseable: `TDBC_TYPE`, "expected a date (ISO text or epoch milliseconds), found text '...'"); INTEGER or REAL as epoch milliseconds |
 | `T \| null`, optional `?` | NULL; an optional column may also be missing |
 
 A missing column, a type mismatch and a surprise NULL throw `TdbcError` with code `TDBC_TYPE`:
@@ -90,7 +94,7 @@ An extra column is ignored.
 INTEGER cell. `Row.num` throws on such an integer; `Row.bigint` reads it.
 
 `Row`: `get`, `str`, `num`, `bool`, `bigint`, `bytes`, `isNull`, `columns`, `has` and the nullable
-`strOrNull`, `numOrNull`, `boolOrNull`, `bigintOrNull`, `bytesOrNull`. A wrong type throws the same
+`strOrNull`, `numOrNull`, `boolOrNull`, `bigintOrNull`, `bytesOrNull`, and `date` / `dateOrNull` (the `Date` rules above). A wrong type throws the same
 `TDBC_TYPE` error naming the column.
 
 ## 4. Errors
@@ -170,7 +174,7 @@ Left for later: streaming (cursors instead of whole result sets), cancellation a
 (an `AbortSignal` on `connect` and `run`), column type information in `RawResult` (a Postgres
 driver knows `int8` from `float8`; today the cell value decides, with `reals` as the one hint),
 the semantics of `lastInsertId` for databases without a rowid (Postgres uses `RETURNING`), and
-options for `begin` (isolation level, read only).
+options for `begin` (isolation level, read only), and native timestamp binding (a Postgres driver may bind `timestamptz` instead of the ISO text; `Date` is converted in the core today, so drivers never see it).
 
 ## 10. SQL injection
 

@@ -25,11 +25,27 @@ native "Tdbc.map" function tdbcMap(schema: string, columns: string[], rows: Cell
 
 // Cell is what a database hands back, one value of a row: INTEGER is a number
 // (a bigint when it does not fit one exactly), REAL a number, TEXT a string,
-// BLOB a Uint8Array and NULL null.
+// BLOB a Uint8Array and NULL null. A Date column is read from TEXT or INTEGER/REAL.
 export type Cell = string | number | bigint | null | Uint8Array
 
-// Param is what a statement binds: a boolean is 0 or 1, a bigint an int64.
-export type Param = string | number | bigint | boolean | null | Uint8Array
+// DriverParam is what a driver binds: a boolean is 0 or 1, a bigint an int64.
+export type DriverParam = string | number | bigint | boolean | null | Uint8Array
+
+// Param is what a program passes: a DriverParam or a Date. The core turns a
+// Date into its ISO 8601 text (toISOString) before the driver sees it; an
+// invalid Date is a TdbcError coded TDBC_TYPE.
+export type Param = DriverParam | Date
+
+// bindValue is the DriverParam of a Param; i is its index, name its ":name".
+function bindValue(p: Param, i: number, name: string | null): DriverParam {
+  if (p instanceof Date) {
+    if (Number.isNaN(p.getTime())) {
+      throw new TdbcError("parameter " + String(i) + (name !== null ? " (" + name + ")" : "") + ": invalid Date", "TDBC_TYPE")
+    }
+    return p.toISOString()
+  }
+  return cast<DriverParam>(p)
+}
 
 // Params binds by position (an array) or by name (a Map keyed by ":name" or
 // "name").
@@ -75,11 +91,14 @@ export interface QueryLogger {
   log(entry: QueryLogEntry): void
 }
 
+function fmtDate(d: Date): string { return Number.isNaN(d.getTime()) ? "Invalid Date" : d.toISOString() }
+
 function fmtParam(p: Param): string {
   if (p === null) { return "null" }
   if (typeof p === "string") { return JSON.stringify(p) }
   if (typeof p === "bigint") { return String(p) + "n" }
   if (p instanceof Uint8Array) { return "<" + String(p.length) + " bytes>" }
+  if (p instanceof Date) { return JSON.stringify(fmtDate(p)) }
   return String(p)
 }
 
@@ -117,7 +136,7 @@ export interface RawResult {
 export interface DriverStatement {
   // run binds values (by position, or by names[i] when names is not null),
   // executes and returns every row.
-  run(values: Param[], names: string[] | null): Promise<RawResult>
+  run(values: DriverParam[], names: string[] | null): Promise<RawResult>
   close(): Promise<void>
 }
 
@@ -260,7 +279,25 @@ export final class Row {
   numOrNull(col: string): number | null { return this.isNull(col) ? null : this.num(col) }
   boolOrNull(col: string): boolean | null { return this.isNull(col) ? null : this.bool(col) }
   bigintOrNull(col: string): bigint | null { return this.isNull(col) ? null : this.bigint(col) }
+  // date reads TEXT as Date.parse does, INTEGER and REAL as epoch milliseconds.
+  date(col: string): Date {
+    const v = this.get(col)
+    const want = "a date (ISO text or epoch milliseconds)"
+    if (typeof v === "string") {
+      const d = new Date(v)
+      if (!Number.isNaN(d.getTime())) { return d }
+      throw new TdbcError("column " + JSON.stringify(col) + ": expected " + want + ", found text '" + v + "'", "TDBC_TYPE")
+    }
+    if (typeof v === "number") {
+      const d = new Date(v)
+      if (!Number.isNaN(d.getTime())) { return d }
+    }
+    throw this.mismatch(col, want, v)
+  }
+
   bytesOrNull(col: string): Uint8Array | null { return this.isNull(col) ? null : this.bytes(col) }
+
+  dateOrNull(col: string): Date | null { return this.isNull(col) ? null : this.date(col) }
 
   private mismatch(col: string, want: string, v: Cell): TdbcError {
     return new TdbcError("column " + JSON.stringify(col) + ": expected " + want + ", found " + kindOfCell(v), "TDBC_TYPE")
@@ -340,7 +377,12 @@ export final class Statement {
     return await this.owner.timed<RawResult>(kind, this.sql, given, async (): Promise<RawResult> => {
       const bound = splitParams(given)
       try {
-        const res = await this.inner.run(bound.values, bound.names)
+        const values: DriverParam[] = []
+        for (let i = 0; i < bound.values.length; i++) {
+          const names = bound.names
+          values.push(bindValue(bound.values[i], i, names !== null ? names[i] : null))
+        }
+        const res = await this.inner.run(values, bound.names)
         this.owner.noteResult(res)
         return res
       } catch (e) {
@@ -465,7 +507,8 @@ export final class Connection {
       if (params !== null) {
         const b = splitParams(params)
         for (let i = 0; i < b.values.length; i++) {
-          const v: Param = this.st.logParams ? b.values[i] : "?"
+          const raw = b.values[i]
+          const v: Param = this.st.logParams ? (raw instanceof Date ? fmtDate(raw) : raw) : "?"
           const names = b.names
           shown.push(names !== null ? names[i] + "=" + (this.st.logParams ? fmtParam(v) : "?") : v)
         }

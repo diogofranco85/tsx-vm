@@ -8,13 +8,13 @@
 // DSN: sqlite:PATH or sqlite::memory:, then optionally ?mode=ro (read only)
 // or ?mode=rw (the same as the default, which creates a missing file).
 
-import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param, TdbcError } from "tdbc/core"
+import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, TdbcError } from "tdbc/core"
 
 native "Db.open" function dbOpen(path: string, readOnly: boolean): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void
 native "Db.exec" function dbExec(id: number, text: string): Promise<number>
 native "Db.prepare" function dbPrepare(id: number, text: string): Promise<number>
-native "Db.run" function dbRun(stmt: number, values: Param[], names: string[] | null): Promise<number>
+native "Db.run" function dbRun(stmt: number, values: DriverParam[], names: string[] | null): Promise<number>
 native "Db.stmtClose" function dbStmtClose(stmt: number): void
 native "Db.close" function dbClose(id: number): Promise<void>
 native "Db.resColumns" function dbResColumns(res: number): string[]
@@ -29,7 +29,7 @@ class SqliteStatement implements DriverStatement {
 
   constructor(id: number) { this.id = id }
 
-  async run(values: Param[], names: string[] | null): Promise<RawResult> {
+  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
     const res = await dbRun(this.id, values, names)
     try {
       const info = dbResInfo(res)

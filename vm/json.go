@@ -27,7 +27,7 @@ type jsonSchema struct {
 	Lit    any           `json:"l,omitempty"`
 	lit    string
 	// db marks a database row schema (TDBC): it adds the kinds g (bigint) and
-	// y (Uint8Array), and lets a boolean be read from the integer 0 or 1.
+	// y (Uint8Array), d (Date), and lets a boolean be read from the integer 0 or 1.
 	db bool
 }
 
@@ -404,6 +404,16 @@ func (t *jsonSchema) validate(n *jsonNode, path string) string {
 			return ""
 		}
 		return bad("bigint")
+	case "d":
+		switch {
+		case n.kind == 's' && !math.IsNaN(parseDate(n.str)):
+			return ""
+		case n.kind == 'n' && math.Abs(n.num) <= 8.64e15:
+			return ""
+		case n.kind == 's':
+			return fmt.Sprintf("%s: expected a date (ISO text or epoch milliseconds), found text '%s'", path, n.str)
+		}
+		return bad("a date (ISO text or epoch milliseconds)")
 	case "y":
 		if n.kind == 'y' {
 			return ""
@@ -499,6 +509,8 @@ func (t *jsonSchema) word() string {
 		return "bigint"
 	case "y":
 		return "Uint8Array"
+	case "d":
+		return "Date"
 	case "l":
 		return t.lit
 	case "u":
@@ -576,6 +588,22 @@ func (m *Machine) shapeNamed(name string) *Shape {
 	return nil
 }
 
+// dateValue is a Date instance (stdlib/modules/date.tsv, field t) for a text
+// or number node the "d" schema validated.
+func (m *Machine) dateValue(n *jsonNode) Value {
+	cls := m.shapeNamed("Date")
+	if cls == nil {
+		return Null
+	}
+	ms := math.Trunc(n.num)
+	if n.kind == 's' {
+		ms = parseDate(n.str)
+	}
+	o := m.newObj(cls)
+	o.Fields[fieldSlot(cls, "t")] = Num(ms)
+	return Ref(o)
+}
+
 func (m *Machine) newObj(s *Shape) *Object {
 	o := &Object{Shape: s, Fields: make([]Value, len(s.Info.Fields))}
 	m.heap.register(Ref(o))
@@ -603,6 +631,8 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 		return b
 	case "y":
 		return n.val
+	case "d":
+		return m.dateValue(n)
 	case "s":
 		return Str(n.str)
 	case "b":

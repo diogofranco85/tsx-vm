@@ -1048,6 +1048,7 @@ Owner decisions (binding), then what was taken without consultation. Spec: `spec
 2. **API style.** PDO-like, typed, async (Promise-based). One goroutine per connection serializes its operations and answers through the completion queue; the VM heap is only touched on the scheduler's thread.
 3. **Rows.** `query<T>` validates every row against `T`, reusing the `JSON.parse<T>` validator. A generic `Row` (`str`, `num`, `bool`, `bigint`, `bytes`, `isNull`, `columns`, nullable readers) serves dynamic queries. No `any`.
 4. **Driver interface.** `Driver`, `DriverConnection`, `DriverStatement`; the high-level `Connection`, `Statement` and `Row` are written once in TSX-VM over it; drivers register with `TDBC.registerDriver`; `connect` dispatches on the DSN scheme. A fake driver in the tests proves it.
+6. **Date.** A `Date` is stored as ISO 8601 text (`toISOString()`, e.g. `2026-12-03T14:00:00.000Z`). `Param` accepts `Date` (converted in the core before the driver, which sees only `DriverParam`; an invalid Date is `TDBC_TYPE` naming the parameter). A `Date` or `Date | null` row field reads TEXT with `Date.parse` rules and INTEGER/REAL as epoch milliseconds; `Row.date` and `Row.dateOrNull` do the same. A `Date` subclass is a compile error.
 5. **Permissions.** A sqlite file goes through `Host.CheckPath` (read, plus write unless `mode=ro`); `:memory:` needs nothing; ATTACH and `load_extension` are refused by the authorizer.
 
 ### TDBC (taken without consultation)
