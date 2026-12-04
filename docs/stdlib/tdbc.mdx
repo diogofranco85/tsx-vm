@@ -148,18 +148,112 @@ os trechos de texto e os valores como um array só.
 
 ## Modo debug e logger
 
+O TDBC pode registrar **cada comando e query** que passa por uma conexão: o SQL, os parâmetros, a
+duração, as linhas e o erro. Há três formas de ligar, da mais simples à mais flexível.
+
+### 1. Modo debug no terminal
+
+Passe `debug: true` ao conectar. Cada operação vira uma linha em **stderr**:
+
 ```typescript
-// uma linha por operação em stderr
+import { TDBC } from "tdbc"
+
 const db = await TDBC.connect("sqlite:./app.db", { debug: true })
-// [tdbc] 0.42ms query select * from users where name = ? ["ana"] -> 1 row
-// [tdbc] 0.10ms exec insert ... ERROR SQLITE_CONSTRAINT: UNIQUE constraint failed: users.name
+await db.exec("create table t (x integer)")
+try { await db.exec("insert into nope values (1)") } catch (e) {}
 ```
 
-Para mandar as operações a outro lugar, passe um `logger`: uma classe que implementa `QueryLogger`.
-Este exemplo escreve no módulo `logger` da stdlib:
+```text
+[tdbc] 0.20ms prepare create table t (x integer)
+[tdbc] 0.18ms exec create table t (x integer) -> 0 rows
+[tdbc] 0.06ms prepare insert into nope values (1) ERROR SQLITE_ERROR: no such table: nope
+```
+
+Útil para desenvolvimento. Como vai para stderr, não se mistura com a saída do programa.
+
+### 2. Um logger próprio
+
+Para mandar as entradas a outro lugar (arquivo, logger estruturado, métricas), crie uma classe que
+implementa a interface `QueryLogger`. Ela tem um método só, `log`, que recebe uma `QueryLogEntry`:
 
 ```typescript
 import { TDBC, QueryLogger, QueryLogEntry } from "tdbc"
+
+class ConsoleLog implements QueryLogger {
+  log(e: QueryLogEntry): void {
+    const err = e.error
+    console.log(`${e.kind} ${e.sql} ${JSON.stringify(e.params)} rows=${e.rows}` +
+      (err !== null ? ` ERR ${err}` : ""))
+  }
+}
+
+const db = await TDBC.connect("sqlite::memory:", { logger: new ConsoleLog() })
+```
+
+Com esse logger, cada operação produz:
+
+```typescript
+await db.query<User>(sql`select * from users where name = ${"ana"}`)
+await db.transaction(async (tx) => { await tx.exec("insert into users (name) values (?)", ["bia"]) })
+try { await db.exec("insert into users (name) values (?)", ["ana"]) } catch (e) {}
+```
+
+```text
+prepare select * from users where name = ? [] rows=-1
+query select * from users where name = ? ["ana"] rows=1
+begin BEGIN [] rows=-1
+prepare insert into users (name) values (?) [] rows=-1
+exec insert into users (name) values (?) ["bia"] rows=1
+commit COMMIT [] rows=-1
+prepare insert into users (name) values (?) [] rows=-1
+exec insert into users (name) values (?) ["ana"] rows=-1 ERR SQLITE_CONSTRAINT: UNIQUE constraint failed: users.name
+```
+
+Uma chamada pode gerar mais de uma entrada: `query`, `exec` e `rows` registram o `prepare` e depois a
+execução, e `transaction()` registra o `BEGIN` e o `COMMIT` ou `ROLLBACK`.
+
+### 3. Ligar, trocar ou desligar depois de conectar
+
+`db.setLogger(logger, logParams?)` troca o logger de uma conexão já aberta, e `null` desliga:
+
+```typescript
+const db = await TDBC.connect("sqlite:./app.db")
+db.setLogger(new ConsoleLog())          // a partir daqui tudo é registrado
+await db.rows("select 1")
+db.setLogger(new ConsoleLog(), false)   // mesmo logger, sem os valores dos parâmetros
+db.setLogger(null)                      // desliga
+```
+
+Útil para registrar só um trecho, por exemplo uma rota que está lenta.
+
+### A entrada (`QueryLogEntry`)
+
+| Campo | Tipo | Conteúdo |
+|---|---|---|
+| `kind` | `string` | `exec`, `execScript`, `query`, `run`, `prepare`, `begin`, `commit`, `rollback`, `savepoint`, `release`, `close` |
+| `sql` | `string` | o SQL enviado, com os `?` (os valores **não** são interpolados) |
+| `params` | `Param[]` | os valores; `[]` sem parâmetros; um parâmetro nomeado vira `"nome=valor"` |
+| `durationMs` | `number` | a duração da operação em milissegundos |
+| `rows` | `number` | linhas devolvidas ou alteradas; `-1` quando não se aplica (`prepare`, `begin`, erro) |
+| `error` | `string \| null` | `"CODE: mensagem"` quando falhou, `null` quando deu certo |
+
+### Exemplos de loggers
+
+Só as queries lentas:
+
+```typescript
+class SlowQueries implements QueryLogger {
+  constructor(private limiteMs: number) {}
+  log(e: QueryLogEntry): void {
+    if (e.durationMs >= this.limiteMs) { console.error(`lenta (${e.durationMs}ms): ${e.sql}`) }
+  }
+}
+const db = await TDBC.connect("sqlite:./app.db", { logger: new SlowQueries(100) })
+```
+
+No módulo `logger` da stdlib, em JSON, com os erros em nível `error`:
+
+```typescript
 import { createLogger } from "logger"
 
 const out = createLogger({ level: "debug" })
@@ -171,25 +265,37 @@ class DbLog implements QueryLogger {
     else { out.debug({ kind: e.kind, sql: e.sql, rows: e.rows, ms: e.durationMs }, "db") }
   }
 }
-
-const db = await TDBC.connect("sqlite::memory:", { logger: new DbLog(), logParams: false })
 ```
 
-Cada `QueryLogEntry` tem `kind` (`exec`, `execScript`, `query`, `run`, `prepare`, `begin`, `commit`,
-`rollback`, `savepoint`, `release`, `close`), `sql`, `params` (`[]` sem parâmetros; um parâmetro
-nomeado vira `"nome=valor"`), `durationMs`, `rows` (linhas devolvidas ou alteradas, `-1` quando não
-se aplica) e `error` (`"CODE: mensagem"` ou `null`).
+Guardando em memória (por exemplo, para conferir as queries de um teste):
 
-- `logParams: false` troca todo valor por `"?"`: senhas e tokens nunca chegam ao log. O padrão é `true`.
-- Com `debug: true` e `logger` juntos, **só o logger** roda.
-- O logger roda de forma síncrona. Se ele lançar, a operação **não** falha: o erro do logger é
-  avisado uma vez em stderr.
-- A operação que falhou é registrada com `error` e relançada.
-- O log fica na camada do núcleo, então vale para qualquer driver, inclusive os de terceiros, e
-  cobre transações (`BEGIN`, `COMMIT`, `ROLLBACK`, savepoints) e `close`.
-- Sem `debug` nem `logger`, nenhuma entrada é construída.
-- `db.setLogger(logger | null)` liga ou desliga depois de conectar. `clock` (opcional) troca o relógio
-  em milissegundos, para testes.
+```typescript
+class Captura implements QueryLogger {
+  readonly sqls: string[] = []
+  log(e: QueryLogEntry): void { if (e.kind !== "prepare") { this.sqls.push(e.sql) } }
+}
+const cap = new Captura()
+const db = await TDBC.connect("sqlite::memory:", { logger: cap })
+// ... depois: expect(cap.sqls).toContain("select * from users where id = ?")
+```
+
+### Opções
+
+| Opção | Padrão | Efeito |
+|---|---|---|
+| `debug` | `false` | uma linha por operação em stderr |
+| `logger` | `null` | um `QueryLogger`; com `debug: true` junto, **só o logger** roda |
+| `logParams` | `true` | `false` troca cada valor por `"?"`, para senhas e tokens nunca chegarem ao log |
+| `clock` | relógio da VM | uma função `() => number` em milissegundos, para testes |
+
+<Warning>Com `logParams: true` (o padrão), os valores dos parâmetros vão para o log, inclusive senhas
+e tokens. Em produção, use `logParams: false` ou um logger que filtre os campos sensíveis.</Warning>
+
+- O logger roda de forma **síncrona**, dentro da operação: mantenha-o rápido. Se ele lançar, a
+  operação **não** falha; o erro do logger é avisado uma vez em stderr.
+- Uma operação que falhou é registrada com `error` e o erro continua sendo lançado para o seu código.
+- O log fica no núcleo do TDBC, então vale para qualquer driver, inclusive os de terceiros.
+- Sem `debug` nem `logger`, nenhuma entrada é construída: não há custo.
 
 ## Permissões
 
