@@ -14,8 +14,8 @@ class FakeStatement implements DriverStatement {
   private rows: Cell[][]
   private log: Log
 
-  constructor(sql: string, rows: Cell[][], log: Log) {
-    this.sql = sql
+  constructor(text: string, rows: Cell[][], log: Log) {
+    this.sql = text
     this.rows = rows
     this.log = log
   }
@@ -43,8 +43,8 @@ class FakeConnection implements DriverConnection {
 
   constructor(log: Log) { this.log = log }
 
-  async prepare(sql: string): Promise<DriverStatement> { return new FakeStatement(sql, this.rows, this.log) }
-  async execScript(sql: string): Promise<number> { this.log.events.push("exec " + sql); return 0 }
+  async prepare(text: string): Promise<DriverStatement> { return new FakeStatement(text, this.rows, this.log) }
+  async execScript(text: string): Promise<number> { this.log.events.push("exec " + text); return 0 }
   async begin(): Promise<void> { this.log.events.push("begin") }
   async commit(): Promise<void> { this.log.events.push("commit") }
   async rollback(): Promise<void> { this.log.events.push("rollback") }

@@ -161,3 +161,10 @@ func TestAccessors(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestTaggedTemplate(t *testing.T) {
+	got := run(t, nil, "function t(s: string[], v: number[]): string { return s.join(\"|\") + String(v.length) }\nt`a${1}b`\n")
+	if got != "'a|b1'\n" {
+		t.Errorf("got %q", got)
+	}
+}

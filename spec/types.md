@@ -1284,3 +1284,18 @@ describe how they behave. Differences from the Web: `reason` is an `Error`
 and a signal is aborted only by its own controller (a `TimeoutError` for
 `timeout`).
 
+
+## 18. Tagged templates
+
+`` tag`a${x}b${y}c` `` is the ordinary call `tag(["a", "b", "c"], [x, y])`: the parser
+lowers it, so there is no new node after parsing and no new opcode. `tag` is any member or call
+expression (`` sql`..` ``, `` db.sql`..` ``). Typing is that of the call: the first parameter is
+`string[]` (the cooked strings, `n + 1` of them) and the second an array `T[]` that every `${}` must
+be assignable to; it is also the context type of each substitution. Without substitutions the
+second argument is `[]`, so a tag may not omit it (a tag taking only the strings is a type error).
+Evaluation order is the call's: the tag expression, then the substitutions left to right.
+
+Decision: tagged templates pass the substitutions as one array, since rest parameters are not
+supported. There is no `strings.raw` (no raw strings), and the `strings` array is allocated anew on
+every evaluation (ECMAScript caches one per call site). Untagged templates are unchanged. ``tag?.`x` ``
+is not supported.

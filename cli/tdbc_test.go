@@ -3,6 +3,7 @@ package main_test
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -214,6 +215,39 @@ func TestTdbcFileURIsDoNotEscapeTheGrant(t *testing.T) {
 		}
 		if _, err := os.Stat(target); err == nil {
 			t.Fatalf("%s: wrote %s outside the grant (%s)", dsn, target, stderr)
+		}
+	}
+}
+
+// debug: true writes one line per operation to stderr, and nothing to stdout.
+func TestTdbcDebugOutput(t *testing.T) {
+	needSqlite(t)
+	src := `import { TDBC } from "tdbc"
+const db = await TDBC.connect("sqlite::memory:", { debug: true })
+await db.execScript("create table u (name text unique)")
+await db.exec("insert into u values (?)", ["ana"])
+try { await db.exec("insert into u values (?)", ["ana"]) } catch (e) {}
+console.log((await db.query<{ name: string }>("select * from u where name = ?", ["ana"])).length)
+await db.close()
+`
+	p := filepath.Join(t.TempDir(), "main.tsv")
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := tsv(t, "run", p)
+	if code != 0 || strings.TrimSpace(stdout) != "1" {
+		t.Fatalf("code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	norm := regexp.MustCompile(`\[tdbc\] [0-9.]+ms`).ReplaceAllString(stderr, "[tdbc] Xms")
+	for _, want := range []string{
+		"[tdbc] Xms execScript create table u (name text unique) -> 0 rows\n",
+		`[tdbc] Xms exec insert into u values (?) ["ana"] -> 1 row` + "\n",
+		`[tdbc] Xms exec insert into u values (?) ["ana"] ERROR SQLITE_CONSTRAINT: `,
+		`[tdbc] Xms query select * from u where name = ? ["ana"] -> 1 row` + "\n",
+		"[tdbc] Xms close\n",
+	} {
+		if !strings.Contains(norm, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, norm)
 		}
 	}
 }

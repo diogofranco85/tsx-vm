@@ -23,7 +23,7 @@ interface User { id: number; name: string; age: number | null }
 
 async function main(): Promise<void> {
   const db = await TDBC.connect("sqlite:./app.db")      // ou "sqlite::memory:"
-  await db.exec("create table if not exists users (id integer primary key, name text not null unique, age integer)")
+  await db.exec("create table if not exists users (id integer primary key, name text not null unique, age integer)")   // um comando só
 
   const insert = await db.prepare("insert into users (name, age) values (?, ?)")
   const ana: Param[] = ["ana", 30]
@@ -101,6 +101,96 @@ Há também `beginTransaction()`, `commit()` e `rollBack()`.
 (`SQLITE_CONSTRAINT`, `SQLITE_BUSY`...) ou do TDBC: `TDBC_TYPE` (linha que não bate com o tipo),
 `TDBC_CLOSED`, `TDBC_NO_DRIVER`, `TDBC_PARAM`, `TDBC_ERROR`.
 
+## SQL injection
+
+Os valores vão **separados** do texto SQL. O banco primeiro compila o SQL (`prepare`) e só depois
+recebe os valores (`bind`), então um valor nunca vira SQL.
+
+```typescript
+import { TDBC, Param, sql } from "tdbc"
+
+const name = "x' or '1'='1"                       // entrada do usuário
+
+// Seguro: parâmetro posicional, nomeado ou a tag sql
+await db.query<User>("select * from users where name = ?", [name])
+await db.query<User>("select * from users where name = :n", new Map<string, Param>([[":n", name]]))
+await db.query<User>(sql`select * from users where name = ${name}`)   // vira "... = ?" + [name]
+
+// INSEGURO: concatenar a entrada no texto SQL
+await db.query<User>("select * from users where name = '" + name + "'")
+// o SQL fica  select * from users where name = 'x' or '1'='1'  e devolve TODAS as linhas
+```
+
+- `db.exec(sql, params?)` roda **um** comando e devolve as linhas alteradas. SQL com mais de um
+  comando é um `TdbcError` com código `TDBC_MULTIPLE_STATEMENTS`, então `"...'; drop table users; --"`
+  não executa. Espaço, `;` e comentários no fim são aceitos.
+- `db.execScript(sql)` roda um script de vários comandos, sem parâmetros. É só para scripts
+  **fixos** (migrations); **nunca** o monte a partir de entrada.
+- `query`, `queryOne`, `rows`, `run`, `exec` e `prepare` aceitam `(sql, params?)` ou o resultado de
+  `` sql`...` `` (um `SqlQuery`).
+- Cada `${}` da tag `sql` é sempre um **valor**, vira um `?`, e nunca deve ficar dentro de aspas no
+  SQL: `` sql`... where name = '${n}'` `` vira `'?'`, um ponto de interrogação literal, e está errado.
+  Escreva `${n}` sem aspas.
+- **Identificadores** (nomes de tabela e coluna) não podem ser parâmetros. Valide-os contra uma
+  lista fixa no código:
+
+```typescript
+const columns = ["name", "age"]
+function orderBy(col: string): string {
+  if (!columns.includes(col)) { throw new Error("coluna inválida: " + col) }
+  return col
+}
+await db.query<User>("select * from users order by " + orderBy(input))
+```
+
+A tag `sql` é uma [template tagueada](/language/syntax#templates-tagueadas): a função recebe
+os trechos de texto e os valores como um array só.
+
+## Modo debug e logger
+
+```typescript
+// uma linha por operação em stderr
+const db = await TDBC.connect("sqlite:./app.db", { debug: true })
+// [tdbc] 0.42ms query select * from users where name = ? ["ana"] -> 1 row
+// [tdbc] 0.10ms exec insert ... ERROR SQLITE_CONSTRAINT: UNIQUE constraint failed: users.name
+```
+
+Para mandar as operações a outro lugar, passe um `logger`: uma classe que implementa `QueryLogger`.
+Este exemplo escreve no módulo `logger` da stdlib:
+
+```typescript
+import { TDBC, QueryLogger, QueryLogEntry } from "tdbc"
+import { createLogger } from "logger"
+
+const out = createLogger({ level: "debug" })
+
+class DbLog implements QueryLogger {
+  log(e: QueryLogEntry): void {
+    const err = e.error
+    if (err !== null) { out.error({ kind: e.kind, sql: e.sql, ms: e.durationMs, err: err }, "db") }
+    else { out.debug({ kind: e.kind, sql: e.sql, rows: e.rows, ms: e.durationMs }, "db") }
+  }
+}
+
+const db = await TDBC.connect("sqlite::memory:", { logger: new DbLog(), logParams: false })
+```
+
+Cada `QueryLogEntry` tem `kind` (`exec`, `execScript`, `query`, `run`, `prepare`, `begin`, `commit`,
+`rollback`, `savepoint`, `release`, `close`), `sql`, `params` (`[]` sem parâmetros; um parâmetro
+nomeado vira `"nome=valor"`), `durationMs`, `rows` (linhas devolvidas ou alteradas, `-1` quando não
+se aplica) e `error` (`"CODE: mensagem"` ou `null`).
+
+- `logParams: false` troca todo valor por `"?"`: senhas e tokens nunca chegam ao log. O padrão é `true`.
+- Com `debug: true` e `logger` juntos, **só o logger** roda.
+- O logger roda de forma síncrona. Se ele lançar, a operação **não** falha: o erro do logger é
+  avisado uma vez em stderr.
+- A operação que falhou é registrada com `error` e relançada.
+- O log fica na camada do núcleo, então vale para qualquer driver, inclusive os de terceiros, e
+  cobre transações (`BEGIN`, `COMMIT`, `ROLLBACK`, savepoints) e `close`.
+- Sem `debug` nem `logger`, nenhuma entrada é construída.
+- `db.setLogger(logger | null)` liga ou desliga depois de conectar. `clock` (opcional) troca o relógio
+  em milissegundos, para testes.
+
 ## Permissões
 
 Abrir `sqlite:./app.db` é acesso a arquivo e passa por `Host.CheckPath`, o mesmo portão do `fs`:
@@ -130,7 +220,9 @@ tsv run --allow-read=./data --allow-write=./data app.tsv
 ## Escrevendo um driver
 
 Um driver é uma classe que implementa `Driver`, `DriverConnection` e `DriverStatement` (importe-as
-de `"tdbc"`). O exemplo abaixo é completo: um banco falso em memória com uma tabela `(id, name)`.
+de `"tdbc"`). O contrato de segurança: `prepare` deve recusar SQL com mais de um comando com um
+`TdbcError` de código `TDBC_MULTIPLE_STATEMENTS` (é o que faz `exec`, `run` e `query` serem de um
+comando só), e `execScript(sql)` roda um script fixo sem parâmetros. O exemplo abaixo é completo: um banco falso em memória com uma tabela `(id, name)`.
 
 ```typescript
 import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, Param } from "tdbc"
@@ -139,8 +231,8 @@ class MemStatement implements DriverStatement {
   private sql: string
   private rows: Cell[][]
 
-  constructor(sql: string, rows: Cell[][]) {
-    this.sql = sql
+  constructor(text: string, rows: Cell[][]) {
+    this.sql = text
     this.rows = rows
   }
 
@@ -160,8 +252,8 @@ class MemStatement implements DriverStatement {
 class MemConnection implements DriverConnection {
   private rows: Cell[][] = []
 
-  async prepare(sql: string): Promise<DriverStatement> { return new MemStatement(sql, this.rows) }
-  async exec(sql: string): Promise<number> { return 0 }
+  async prepare(text: string): Promise<DriverStatement> { return new MemStatement(text, this.rows) }
+  async execScript(text: string): Promise<number> { return 0 }
   async begin(): Promise<void> { }
   async commit(): Promise<void> { }
   async rollback(): Promise<void> { }

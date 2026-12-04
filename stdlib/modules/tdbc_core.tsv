@@ -19,6 +19,7 @@
 // transaction (as with PDO); give each concurrent unit of work its own
 // connection, or serialize them with transaction().
 
+native "Tdbc.now" function tdbcNow(): number
 native "Tdbc.isMap" function tdbcIsMap(v: $any): boolean
 native "Tdbc.map" function tdbcMap(schema: string, columns: string[], rows: Cell[][], reals: number[] | null): $any
 
@@ -34,8 +35,70 @@ export type Param = string | number | bigint | boolean | null | Uint8Array
 // "name").
 export type Params = Param[] | Map<string, Param>
 
+// ConnectOptions: readOnly is for the driver; debug, logger, logParams and
+// clock configure query logging in the core, whatever the driver (see
+// QueryLogger). If both debug and logger are set, the logger wins and debug is
+// ignored.
 export interface ConnectOptions {
   readOnly?: boolean
+  // debug logs every operation to stderr, one line each.
+  debug?: boolean
+  // logger receives every operation instead.
+  logger?: QueryLogger
+  // logParams (default true) false replaces every parameter value with "?",
+  // so passwords and tokens never reach the log.
+  logParams?: boolean
+  // clock is the timer in milliseconds (default: the host clock); tests pass one.
+  clock?: () => number
+}
+
+// QueryLogEntry describes one operation. kind is "exec", "execScript",
+// "query", "run", "prepare", "begin", "commit", "rollback", "savepoint",
+// "release" or "close" ("rollback" also covers ROLLBACK TO). params is [] when
+// there are none; a named parameter is the string "name=value"; with
+// logParams false every entry is "?". rows is the rows returned (query) or
+// changed (run, exec, execScript), -1 when not applicable. error is
+// "CODE: message" or null.
+export interface QueryLogEntry {
+  readonly kind: string
+  readonly sql: string
+  readonly params: Param[]
+  readonly durationMs: number
+  readonly rows: number
+  readonly error: string | null
+}
+
+// QueryLogger is called synchronously after each operation, successful or not.
+// If log throws, the operation is not affected: the failure is reported once
+// on stderr and logging goes on.
+export interface QueryLogger {
+  log(entry: QueryLogEntry): void
+}
+
+function fmtParam(p: Param): string {
+  if (p === null) { return "null" }
+  if (typeof p === "string") { return JSON.stringify(p) }
+  if (typeof p === "bigint") { return String(p) + "n" }
+  if (p instanceof Uint8Array) { return "<" + String(p.length) + " bytes>" }
+  return String(p)
+}
+
+// DebugLogger is what debug: true installs: one line per operation on stderr,
+//   [tdbc] 0.42ms query select * from users where name = ? ["ana"] -> 1 row
+//   [tdbc] 0.10ms exec insert ... ERROR SQLITE_CONSTRAINT: UNIQUE constraint failed
+class DebugLogger implements QueryLogger {
+  log(e: QueryLogEntry): void {
+    let line = "[tdbc] " + e.durationMs.toFixed(2) + "ms " + e.kind
+    if (e.sql !== "") { line += " " + e.sql }
+    if (e.params.length > 0) { line += " [" + e.params.map((p: Param): string => fmtParam(p)).join(", ") + "]" }
+    const err = e.error
+    if (err !== null) {
+      line += " ERROR " + err
+    } else if (e.rows >= 0) {
+      line += " -> " + String(e.rows) + (e.rows === 1 ? " row" : " rows")
+    }
+    console.error(line)
+  }
 }
 
 // RawResult is what a driver returns for one execution: the column names, the
@@ -59,13 +122,13 @@ export interface DriverStatement {
 }
 
 export interface DriverConnection {
-  prepare(sql: string): Promise<DriverStatement>
+  prepare(text: string): Promise<DriverStatement>
   // execScript runs a script of several statements, no parameters, and
   // returns how many rows it changed. Connection.execScript is its only
   // caller. prepare must refuse SQL with more than one statement, with a
   // TdbcError coded TDBC_MULTIPLE_STATEMENTS: that is what keeps exec, run and
   // query single-statement (an injected "; drop table ..." is refused).
-  execScript(sql: string): Promise<number>
+  execScript(text: string): Promise<number>
   begin(): Promise<void>
   commit(): Promise<void>
   rollback(): Promise<void>
@@ -88,17 +151,17 @@ export interface Driver {
 export class TdbcError extends Error {
   code: string
   sql: string
-  constructor(message?: string, code?: string, sql?: string) {
+  constructor(message?: string, code?: string, query?: string) {
     super(message)
     this.name = "TdbcError"
     this.code = code ?? "TDBC_ERROR"
-    this.sql = sql ?? ""
+    this.sql = query ?? ""
   }
 }
 
 // withSql adds the statement to an error a driver or a native threw.
-function withSql(e: Error, sql: string): Error {
-  if (e instanceof TdbcError && e.sql === "") { e.sql = sql }
+function withSql(e: Error, text: string): Error {
+  if (e instanceof TdbcError && e.sql === "") { e.sql = text }
   return e
 }
 
@@ -261,35 +324,41 @@ export final class Statement {
   // bound holds the parameters a SqlQuery brought; a call without params uses them.
   private bound: Param[] | null
 
-  constructor(sql: string, inner: DriverStatement, owner: Connection, bound: Param[] | null) {
-    this.sql = sql
+  constructor(text: string, inner: DriverStatement, owner: Connection, bound: Param[] | null) {
+    this.sql = text
     this.inner = inner
     this.owner = owner
     this.bound = bound ?? null
   }
 
-  private async exec(params: Params | null): Promise<RawResult> {
+  // execAs runs the statement and logs it as `kind` ("run", "query", or
+  // "exec" for Connection.exec). Internal: use run, all, one and rows.
+  async execAs(kind: string, params: Params | null): Promise<RawResult> {
     if (!this.open) { throw new TdbcError("the statement is closed", "TDBC_CLOSED", this.sql) }
-    const bound = splitParams(params ?? this.bound)
-    try {
-      const res = await this.inner.run(bound.values, bound.names)
-      this.owner.noteResult(res)
-      return res
-    } catch (e) {
-      throw withSql(e, this.sql)
-    }
+    const given = params ?? this.bound
+    const writes = kind !== "query"
+    return await this.owner.timed<RawResult>(kind, this.sql, given, async (): Promise<RawResult> => {
+      const bound = splitParams(given)
+      try {
+        const res = await this.inner.run(bound.values, bound.names)
+        this.owner.noteResult(res)
+        return res
+      } catch (e) {
+        throw withSql(e, this.sql)
+      }
+    }, (r: RawResult): number => writes ? r.changes : r.rows.length)
   }
 
   // run executes the statement; for a write it reports the rows changed and
   // the last insert id.
   async run(params?: Params): Promise<RunResult> {
-    const res = await this.exec(params ?? null)
+    const res = await this.execAs("run", params ?? null)
     return { changes: res.changes, lastInsertId: res.lastInsertId }
   }
 
   // all runs it and returns every row as a T, checked against T.
   async all<T>(params?: Params): Promise<T[]> {
-    const res = await this.exec(params ?? null)
+    const res = await this.execAs("query", params ?? null)
     try {
       return toTyped<T>(res)
     } catch (e) {
@@ -304,7 +373,7 @@ export final class Statement {
   }
 
   async rows(params?: Params): Promise<Row[]> {
-    return toRows(await this.exec(params ?? null))
+    return toRows(await this.execAs("query", params ?? null))
   }
 
   // iterate yields the rows one by one; see the ponytail note on streaming.
@@ -331,6 +400,11 @@ class ConnState {
   // one before it, so two never interleave their BEGIN and ROLLBACK.
   txTail: Promise<void> = Promise.resolve()
   lastId: number | bigint = 0
+  logger: QueryLogger | null = null
+  logParams: boolean = true
+  clock: () => number = (): number => tdbcNow()
+  // loggerFailed: a throwing logger is reported once.
+  loggerFailed: boolean = false
 }
 
 export final class Connection {
@@ -360,40 +434,101 @@ export final class Connection {
     if (!this.st.open) { throw new TdbcError("the connection is closed", "TDBC_CLOSED") }
   }
 
+  setClock(clock: () => number): void { this.st.clock = clock }
+
+  // setLogger attaches (or, with null, removes) a QueryLogger on this
+  // connection and its transaction handles; logParams false hides the values.
+  setLogger(logger: QueryLogger | null, logParams?: boolean): void {
+    this.st.logger = logger
+    this.st.logParams = logParams ?? true
+  }
+
+  // timed runs fn and, when a logger is set, reports it. With no logger it
+  // builds no entry. Internal: used by Statement.
+  async timed<R>(kind: string, text: string, params: Params | null, fn: () => Promise<R>, count: (r: R) => number): Promise<R> {
+    const lg = this.st.logger
+    if (lg === null) { return await fn() }
+    const t0 = this.st.clock()
+    try {
+      const out = await fn()
+      this.report(lg, kind, text, params, this.st.clock() - t0, count(out), null)
+      return out
+    } catch (e) {
+      this.report(lg, kind, text, params, this.st.clock() - t0, -1, errorText(e))
+      throw e
+    }
+  }
+
+  private report(lg: QueryLogger, kind: string, text: string, params: Params | null, ms: number, rows: number, error: string | null): void {
+    try {
+      let shown: Param[] = []
+      if (params !== null) {
+        const b = splitParams(params)
+        for (let i = 0; i < b.values.length; i++) {
+          const v: Param = this.st.logParams ? b.values[i] : "?"
+          const names = b.names
+          shown.push(names !== null ? names[i] + "=" + (this.st.logParams ? fmtParam(v) : "?") : v)
+        }
+      }
+      lg.log({ kind: kind, sql: text, params: shown, durationMs: ms, rows: rows, error: error })
+    } catch (e) {
+      if (!this.st.loggerFailed) {
+        this.st.loggerFailed = true
+        console.error("[tdbc] the query logger threw (" + errorText(e) + "); queries are not affected")
+      }
+    }
+  }
+
+  private async step(kind: string, text: string, fn: () => Promise<void>): Promise<void> {
+    await this.timed<null>(kind, text, null, async (): Promise<null> => {
+      await fn()
+      return null
+    }, (n: null): number => -1)
+  }
+
   // exec runs exactly one statement, with optional parameters, and returns the
   // rows it changed. SQL with more than one statement is a TdbcError
   // (TDBC_MULTIPLE_STATEMENTS), so an injected "; drop table ..." never runs.
-  async exec(sql: string | SqlQuery, params?: Params): Promise<number> {
-    return (await this.run(sql, params)).changes
+  async exec(query: string | SqlQuery, params?: Params): Promise<number> {
+    const st = await this.prepare(query)
+    try {
+      return (await st.execAs("exec", params ?? null)).changes
+    } finally {
+      await st.close()
+    }
   }
 
   // execScript runs a script of several statements and returns the rows it
   // changed. It takes no parameters: use it only for fixed scripts such as
   // migrations, NEVER with SQL built from input (spec/tdbc.md, SQL injection).
-  async execScript(sql: string): Promise<number> {
+  async execScript(text: string): Promise<number> {
     this.live()
-    try {
-      return await this.inner.execScript(sql)
-    } catch (e) {
-      throw withSql(e, sql)
-    }
+    return await this.timed<number>("execScript", text, null, async (): Promise<number> => {
+      try {
+        return await this.inner.execScript(text)
+      } catch (e) {
+        throw withSql(e, text)
+      }
+    }, (n: number): number => n)
   }
 
   async prepare(q: string | SqlQuery): Promise<Statement> {
     this.live()
     const text = textOf(q)
-    try {
-      const st = new Statement(text, await this.inner.prepare(text), this, paramsOf(q))
-      this.st.statements.push(st)
-      return st
-    } catch (e) {
-      throw withSql(e, text)
-    }
+    return await this.timed<Statement>("prepare", text, null, async (): Promise<Statement> => {
+      try {
+        const st = new Statement(text, await this.inner.prepare(text), this, paramsOf(q))
+        this.st.statements.push(st)
+        return st
+      } catch (e) {
+        throw withSql(e, text)
+      }
+    }, (st: Statement): number => -1)
   }
 
   // run prepares, runs and closes a statement.
-  async run(sql: string | SqlQuery, params?: Params): Promise<RunResult> {
-    const st = await this.prepare(sql)
+  async run(query: string | SqlQuery, params?: Params): Promise<RunResult> {
+    const st = await this.prepare(query)
     try {
       return await st.run(params)
     } finally {
@@ -401,8 +536,8 @@ export final class Connection {
     }
   }
 
-  async query<T>(sql: string | SqlQuery, params?: Params): Promise<T[]> {
-    const st = await this.prepare(sql)
+  async query<T>(query: string | SqlQuery, params?: Params): Promise<T[]> {
+    const st = await this.prepare(query)
     try {
       return await st.all<T>(params)
     } finally {
@@ -410,8 +545,8 @@ export final class Connection {
     }
   }
 
-  async queryOne<T>(sql: string | SqlQuery, params?: Params): Promise<T | null> {
-    const st = await this.prepare(sql)
+  async queryOne<T>(query: string | SqlQuery, params?: Params): Promise<T | null> {
+    const st = await this.prepare(query)
     try {
       return await st.one<T>(params)
     } finally {
@@ -419,8 +554,8 @@ export final class Connection {
     }
   }
 
-  async rows(sql: string | SqlQuery, params?: Params): Promise<Row[]> {
-    const st = await this.prepare(sql)
+  async rows(query: string | SqlQuery, params?: Params): Promise<Row[]> {
+    const st = await this.prepare(query)
     try {
       return await st.rows(params)
     } finally {
@@ -435,9 +570,10 @@ export final class Connection {
   async beginTransaction(): Promise<void> {
     this.live()
     if (this.st.depth === 0) {
-      await this.inner.begin()
+      await this.step("begin", "BEGIN", async (): Promise<void> => { await this.inner.begin() })
     } else {
-      await this.inner.savepoint("tdbc_sp" + String(this.st.depth))
+      const name = "tdbc_sp" + String(this.st.depth)
+      await this.step("savepoint", "SAVEPOINT " + name, async (): Promise<void> => { await this.inner.savepoint(name) })
     }
     this.st.depth++
   }
@@ -446,9 +582,10 @@ export final class Connection {
     this.live()
     if (this.st.depth === 0) { throw new TdbcError("there is no transaction to commit", "TDBC_ERROR") }
     if (this.st.depth === 1) {
-      await this.inner.commit()
+      await this.step("commit", "COMMIT", async (): Promise<void> => { await this.inner.commit() })
     } else {
-      await this.inner.release("tdbc_sp" + String(this.st.depth - 1))
+      const name = "tdbc_sp" + String(this.st.depth - 1)
+      await this.step("release", "RELEASE " + name, async (): Promise<void> => { await this.inner.release(name) })
     }
     this.st.depth--
   }
@@ -457,11 +594,11 @@ export final class Connection {
     this.live()
     if (this.st.depth === 0) { throw new TdbcError("there is no transaction to roll back", "TDBC_ERROR") }
     if (this.st.depth === 1) {
-      await this.inner.rollback()
+      await this.step("rollback", "ROLLBACK", async (): Promise<void> => { await this.inner.rollback() })
     } else {
       const name = "tdbc_sp" + String(this.st.depth - 1)
-      await this.inner.rollbackTo(name)
-      await this.inner.release(name)
+      await this.step("rollback", "ROLLBACK TO " + name, async (): Promise<void> => { await this.inner.rollbackTo(name) })
+      await this.step("release", "RELEASE " + name, async (): Promise<void> => { await this.inner.release(name) })
     }
     this.st.depth--
   }
@@ -517,11 +654,15 @@ export final class Connection {
     if (!this.st.open) { return }
     this.st.open = false
     for (const st of this.st.statements.slice()) { await st.close() }
-    await this.inner.close()
+    await this.step("close", "", async (): Promise<void> => { await this.inner.close() })
   }
 }
 
 function noop(): void {}
+
+function errorText(e: Error): string {
+  return e instanceof TdbcError ? e.code + ": " + e.message : e.message
+}
 
 const drivers: Map<string, Driver> = new Map<string, Driver>()
 
@@ -546,6 +687,16 @@ export final class TDBC {
     if (driver === null) {
       throw new TdbcError("no driver for " + JSON.stringify(name) + "; registered: " + TDBC.drivers().join(", "), "TDBC_NO_DRIVER")
     }
-    return new Connection(name, await driver.connect(dsn, options ?? {}))
+    const opts: ConnectOptions = options ?? {}
+    const conn = new Connection(name, await driver.connect(dsn, opts))
+    const clock = opts.clock
+    if (clock !== null) { conn.setClock(clock) }
+    const logger = opts.logger
+    if (logger !== null) {
+      conn.setLogger(logger, opts.logParams)
+    } else if (opts.debug ?? false) {
+      conn.setLogger(new DebugLogger(), opts.logParams)
+    }
+    return conn
   }
 }

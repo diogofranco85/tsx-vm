@@ -103,7 +103,7 @@ passes `Host.CheckEnv`.
 | `tdbc.tsv`, `tdbc_core.tsv`, `tdbc_sqlite.tsv` | TDBC (spec/tdbc.md): the driver-agnostic API in TSX-VM (`Tdbc.*`), and the SQLite driver over `Db.*` (cgo, one goroutine per connection) |
 | `url.tsv` (`URL`, `URLSearchParams`) | TSX-VM over `Url.parse` |
 | `di.tsv` (container, tokens, scopes, `@injectable` and friends) | TSX-VM over `Meta.providerNums`, `Meta.providerStrs`, `Meta.typeName`, `Fiber.getContext` and `Fiber.setContext` |
-| `test.tsv`, `test_http.tsv`, `test_di.tsv` (the test API, `testClient`, DI isolation; see `spec/testing.md`) | TSX-VM over `Tdbc.isMap`, `Tdbc.map`, `Test.args`, `Test.close`, `Test.compare`, `Test.contains`, `Test.equal`, `Test.event`, `Test.exit`, `Test.faults`, `Test.inspect`, `Test.isA`, `Test.length`, `Test.same`, `Test.show`, `Test.spawn`, `Test.tag`, `Test.typeName` and `Test.wall` |
+| `test.tsv`, `test_http.tsv`, `test_di.tsv` (the test API, `testClient`, DI isolation; see `spec/testing.md`) | TSX-VM over `Tdbc.isMap`, `Tdbc.map`, `Tdbc.now`, `Test.args`, `Test.close`, `Test.compare`, `Test.contains`, `Test.equal`, `Test.event`, `Test.exit`, `Test.faults`, `Test.inspect`, `Test.isA`, `Test.length`, `Test.same`, `Test.show`, `Test.spawn`, `Test.tag`, `Test.typeName` and `Test.wall` |
 | `decorators.tsv` (decorator contexts, `MetadataKey`, `metadataOf`, `TypeRef`) | TSX-VM over `Meta.className`, `Meta.superOf`, `Meta.refNames` and `Meta.refShape` |
 | `dotenv.tsv` | TSX-VM over `Dotenv.*`; `--env-file` uses the same parser |
 | `logger.tsv` | TSX-VM over `JSON.stringify` and `Logger.kind` |

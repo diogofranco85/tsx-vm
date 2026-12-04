@@ -92,6 +92,26 @@ Uma substituição `${x}` aceita qualquer primitivo (`string`, `number`, `i32`, 
 e `-0` sai como `0`. É a **única** conversão implícita da linguagem. `void` e arrays são
 recusados (`an array cannot be used in a template; convert it with '.join(",")'`). Veja [Tipos](/language/types#sem-coercao-implicita).
 
+## Templates tagueadas
+
+```typescript
+function tag(strings: string[], values: number[]): string {
+  return strings.join("|") + ":" + values.join(",")
+}
+console.log(tag`a${1}b${2}c`)   // a|b|c:1,2
+```
+
+`` expr`texto ${a} mais ${b}` `` chama `expr(strings, [a, b])`, onde `expr` é qualquer expressão de
+membro ou chamada (`` sql`...` ``, `` db.sql`...` ``). A tag é uma função cujo primeiro parâmetro é
+`string[]` (os trechos, `n + 1` deles) e cujo segundo é um array `T[]`: todo `${}` precisa ser
+atribuível a `T`, e o array é o contexto de tipo de cada um. Sem substituições, os valores são `[]`.
+
+- **Os valores chegam como um array só**, porque a linguagem não tem rest parameters (`...values`).
+- Não existe `strings.raw`: os trechos são sempre os cozidos (escapes resolvidos).
+- O array `strings` é novo a cada chamada (o TS reaproveita um por ponto de chamada).
+- A ordem de avaliação é a de uma chamada: a tag primeiro, depois as substituições da esquerda para
+  a direita. Não há opcode novo: é uma chamada comum.
+
 ## Ponto e vírgula
 
 O `;` é opcional, com uma regra mais restrita e previsível que o ASI do JavaScript. Um

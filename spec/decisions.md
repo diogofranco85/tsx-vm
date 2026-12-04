@@ -1078,3 +1078,24 @@ Owner decisions (binding), then what was taken without consultation. Spec: `spec
 | `lastInsertId` | `number \| bigint`, a bigint past 2^53; `Row.num` throws on such an integer |
 | `arrayOfUnion` | applies only to a union of exactly one array and one `Map`; every other union (tuples included) types as before |
 | Shutdown | queued jobs are dropped before the running statement is interrupted |
+
+### SQL injection hardening and tagged templates (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| `exec` | runs exactly one statement, takes optional params, returns rows changed (it is `run(...).changes`). More than one statement is `TdbcError` `TDBC_MULTIPLE_STATEMENTS`, raised by the driver's `prepare` (SQLite reuses the trailing-tail check, so blanks, `;` and comments are fine) |
+| `execScript` | new, multi-statement, no params; `DriverConnection.exec` was renamed `execScript` (a breaking contract change for third-party drivers, the fake driver and docs were updated). Its doc says never to build it from input. BEGIN/COMMIT/SAVEPOINT stay on it internally |
+| Tagged templates | `` expr`..${a}..${b}` `` lowers in the parser to `expr(["..", "..", ".."], [a, b])`: tagged templates pass the substitutions as one array, since rest parameters are not supported. The tag is any member or call expression; no new node after parsing, no new opcode, untagged templates are byte-identical. `strings.raw` is out of scope; the strings array is fresh on each call; ``tag?.`x` `` is not supported; a tag must take both parameters |
+| `sql` | `sql(strings: string[], values: Param[]): SqlQuery` in `tdbc/core`; `SqlQuery` is a class `{ text, params }`. `prepare`, `run`, `query`, `queryOne`, `rows` and `exec` take `string \| SqlQuery` (a union, the simplest sound option); params given beside a `SqlQuery` replace its own. `${}` is always a value, never inside quotes: documented, not detected |
+| Formatter | a template right after an identifier (other than `of`, `as`, `implements`), `)`, `]` or a template tail has no space before it |
+
+#### TDBC query logging (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Where | in `tdbc_core.tsv` (`Connection.timed`, `Statement.execAs`), so every driver is logged. Options `debug`, `logger`, `logParams`, `clock` on `ConnectOptions`; `setLogger(logger \| null, logParams?)` after connecting. The native `Tdbc.now` is the default clock (virtual under `tsv test`) |
+| debug and logger | both set: the logger wins, debug is ignored |
+| Throwing logger | caught; the operation is unaffected; reported once per connection on stderr |
+| Entry | `kind` is a `string` (no literal-union field). Named params are the strings `"name=value"`; `logParams: false` gives `"?"`. `prepare` is logged separately from the statement run, so `db.query` logs `prepare` then `query` |
+| Cost | with no logger nothing is built; only a null check per operation |
+| Locals named `sql` | parameters and locals called `sql` were renamed (`text`, `query`) in the core, the SQLite driver, the fake driver and the docs, so none can shadow the exported `sql` tag |

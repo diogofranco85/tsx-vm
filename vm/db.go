@@ -535,6 +535,9 @@ func init() {
 	register(map[string]NativeFunc{
 		// isMap(v) tells a Map from an array: Params is a union of the two,
 		// and `instanceof` takes no generic class.
+		// Tdbc.now() is the host clock in fractional milliseconds (the virtual
+		// clock under `tsv test`): the default timer of query logging.
+		"Tdbc.now": func(m *Machine, _ []Value) (Value, error) { return Num(m.host.now()), nil },
 		"Tdbc.isMap": func(m *Machine, a []Value) (Value, error) {
 			o, ok := tryObj(a[0])
 			return Bool(ok && isCollection(o.Shape.Info)), nil

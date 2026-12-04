@@ -12,8 +12,8 @@ import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, C
 
 native "Db.open" function dbOpen(path: string, readOnly: boolean): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void
-native "Db.exec" function dbExec(id: number, sql: string): Promise<number>
-native "Db.prepare" function dbPrepare(id: number, sql: string): Promise<number>
+native "Db.exec" function dbExec(id: number, text: string): Promise<number>
+native "Db.prepare" function dbPrepare(id: number, text: string): Promise<number>
 native "Db.run" function dbRun(stmt: number, values: Param[], names: string[] | null): Promise<number>
 native "Db.stmtClose" function dbStmtClose(stmt: number): void
 native "Db.close" function dbClose(id: number): Promise<void>
@@ -50,11 +50,11 @@ class SqliteConnection implements DriverConnection {
     dbHold(id, this)
   }
 
-  async prepare(sql: string): Promise<DriverStatement> {
-    return new SqliteStatement(await dbPrepare(this.id, sql))
+  async prepare(text: string): Promise<DriverStatement> {
+    return new SqliteStatement(await dbPrepare(this.id, text))
   }
 
-  async execScript(sql: string): Promise<number> { return await dbExec(this.id, sql) }
+  async execScript(text: string): Promise<number> { return await dbExec(this.id, text) }
   async begin(): Promise<void> { await dbExec(this.id, "BEGIN") }
   async commit(): Promise<void> { await dbExec(this.id, "COMMIT") }
   async rollback(): Promise<void> { await dbExec(this.id, "ROLLBACK") }

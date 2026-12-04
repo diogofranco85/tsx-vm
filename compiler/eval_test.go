@@ -66,3 +66,10 @@ func TestEvalProgramSpread(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEvalProgramTaggedTemplate(t *testing.T) {
+	src := "function tag(s: string[], v: number[]): number { return v.length }\nfunction main(): void { const xs: number[] = [1]; console.log(xs.length) }\n"
+	if _, err := EvalProgram("e.tsv", src, "tag`a${xs[0]}b`", []EvalParam{{"xs", "number[]"}}); err != nil {
+		t.Fatal(err)
+	}
+}

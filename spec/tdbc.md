@@ -18,7 +18,8 @@ Modules: `tdbc` (what a program imports: the core plus the SQLite driver, regist
 |---|---|
 | `TDBC.connect(dsn, options?)` | `Promise<Connection>`, dispatching on the scheme before the first `:` |
 | `TDBC.registerDriver(driver)` / `TDBC.drivers()` | register by `driver.name`; list the names |
-| `db.exec(sql)` | `Promise<number>`: runs a script (several statements, no parameters), rows changed |
+| `db.exec(sql, params?)` | `Promise<number>`: exactly one statement, rows changed; more than one is `TDBC_MULTIPLE_STATEMENTS` |
+| `db.execScript(sql)` | `Promise<number>`: a multi-statement script, no parameters; fixed scripts only, never built from input |
 | `db.prepare(sql)` | `Promise<Statement>`: exactly one statement |
 | `db.run(sql, params?)` | `Promise<{ changes, lastInsertId }>` (prepare, run, close) |
 | `db.query<T>(sql, params?)` | `Promise<T[]>`, every row checked against `T` |
@@ -41,11 +42,15 @@ mixed values needs a context, which `Params` gives (`["ana", 30]` works as the a
 
 ```ts
 interface Driver { readonly name: string; connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> }
-interface DriverConnection { prepare, exec, begin, commit, rollback, savepoint, release, rollbackTo, close }
+interface DriverConnection { prepare, execScript, begin, commit, rollback, savepoint, release, rollbackTo, close }
 interface DriverStatement { run(values: Param[], names: string[] | null): Promise<RawResult>; close(): Promise<void> }
 interface RawResult { columns: string[]; rows: Cell[][]; changes: number; lastInsertId: number }
 type Cell = string | number | bigint | null | Uint8Array
 ```
+
+`prepare` must refuse SQL with more than one statement (trailing blanks, `;` and comments are fine)
+with a `TdbcError` coded `TDBC_MULTIPLE_STATEMENTS`; that is what makes `exec`, `run` and `query`
+single-statement. `execScript` is the only entry for a script.
 
 A driver is any class that implements these, in TSX-VM or over natives, registered with
 `TDBC.registerDriver`. `Connection`, `Statement`, `Row`, `query<T>` and the transactions are
@@ -94,7 +99,7 @@ INTEGER cell. `Row.num` throws on such an integer; `Row.bigint` reads it.
 name (`SQLITE_CONSTRAINT`, `SQLITE_ERROR`, `SQLITE_BUSY`, `SQLITE_RANGE` for a wrong parameter
 count or name, `SQLITE_AUTH`...), or the layer's: `TDBC_TYPE`, `TDBC_CLOSED` (a closed connection
 or statement), `TDBC_NO_DRIVER` (no driver for the scheme, or this build has no SQLite), `TDBC_PARAM`,
-`TDBC_ERROR`. `message` is SQLite's text; `sql` the failing statement. Opening a file without the
+`TDBC_MULTIPLE_STATEMENTS` (more than one statement where one is expected), `TDBC_ERROR`. `message` is SQLite's text; `sql` the failing statement. Opening a file without the
 grant throws `PermissionDenied`, as `fs` does.
 
 ## 5. SQLite driver
@@ -166,3 +171,42 @@ Left for later: streaming (cursors instead of whole result sets), cancellation a
 driver knows `int8` from `float8`; today the cell value decides, with `reals` as the one hint),
 the semantics of `lastInsertId` for databases without a rowid (Postgres uses `RETURNING`), and
 options for `begin` (isolation level, read only).
+
+## 10. SQL injection
+
+Parameters (`?`, `:name`) and the `sql` tag are safe: the driver prepares the SQL text, then binds
+the values, so a value never becomes SQL. Concatenating input into the text is the unsafe way:
+`"... where name = '" + "x' or '1'='1" + "'"` returns every row.
+
+- `exec(sql, params?)` runs exactly one statement; more is `TDBC_MULTIPLE_STATEMENTS` (the message
+  points to `execScript`). `execScript(sql)` takes no params and is for fixed scripts (migrations),
+  never for SQL built from input.
+- `` sql`select * from users where name = ${name}` `` is a tagged template (spec/types.md, tagged
+  templates) giving `SqlQuery { text: "... where name = ?", params: [name] }`, built by
+  `export function sql(strings: string[], values: Param[]): SqlQuery` in `tdbc/core` (with `SqlQuery`
+  and `Param` exported from `tdbc`). `query`, `queryOne`, `rows`, `run`, `exec` and `prepare` take
+  `string | SqlQuery`; params passed next to a `SqlQuery` win over its own.
+- Every `${}` is a value and becomes `?`; it must never sit inside a quoted SQL literal (`'${x}'`
+  would become `'?'`).
+- Identifiers (table and column names) cannot be parameters: validate them against an allowlist in
+  code.
+
+## 11. Query logging
+
+`ConnectOptions` takes `debug`, `logger: QueryLogger`, `logParams` (default true) and `clock`
+(ms, default the host clock, `Tdbc.now`). Logging lives in `tdbc/core`, so every driver has it.
+
+- `interface QueryLogger { log(entry: QueryLogEntry): void }`; `QueryLogEntry { kind, sql, params,
+  durationMs, rows, error }`. `kind` is `exec`, `execScript`, `query`, `run`, `prepare`, `begin`,
+  `commit`, `rollback` (also `ROLLBACK TO`), `savepoint`, `release` or `close` (a `string`: the
+  language has no literal-union field worth the cost here). `params` is `[]` when none, a named
+  parameter is `"name=value"`, and with `logParams: false` every entry is `"?"`. `rows` is rows
+  returned (`query`) or changed (`run`, `exec`, `execScript`), `-1` otherwise. `error` is
+  `"CODE: message"` or null.
+- One entry per operation, including the `prepare` and the statement run that `exec`/`query` do
+  inside, and the BEGIN/COMMIT/ROLLBACK/savepoints `transaction()` issues. A failure is logged and
+  rethrown.
+- `debug: true` installs a logger writing `[tdbc] 0.42ms query <sql> ["ana"] -> 1 row`, or
+  `... ERROR CODE: message`, with `console.error`. `logger` wins over `debug`.
+- The logger is synchronous. A throwing logger never fails the operation; the failure is printed once.
+- No logger, no entry objects. `db.setLogger(logger | null, logParams?)` changes it later.
