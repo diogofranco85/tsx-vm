@@ -34,13 +34,18 @@ For each constructor parameter of an injectable class, in this order:
    contextual binding: `@inject(FileLogger) logger: Logger`.
 2. `@injectAll(Interface)` on a `Interface[]`: every implementation, in
    declaration order.
-3. A class type: that class, which must be injectable.
-4. An interface type: its implementation. An interface is implemented by a
+3. `EventEmitter<E>` (from `tsv:events`): the container's own emitter of `E`,
+   `container.events<E>()`, the one its `@OnEvent<E>` handlers are subscribed
+   to. Nothing registers it; a child container gives its parent's unless
+   `useEvents` replaced it. In the providers table it is a dependency by name,
+   `$events` (no bytecode change).
+4. A class type: that class, which must be injectable.
+5. An interface type: its implementation. An interface is implemented by a
    class that names it in `implements`, or in the `implements` option of its
    decorator (`@injectable({ implements: Logger })`). **Exactly one**
    implementation resolves without `@inject`; none is an error; several are an
    error asking for `@inject(Class)` or `@inject("name")`.
-5. Anything else (`number`, `string`...) needs `@inject("name")`.
+6. Anything else (`number`, `string`...) needs `@inject("name")`.
 
 A parameter typed `T | null` is optional: it is null when nothing provides
 `T`.

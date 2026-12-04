@@ -24,7 +24,7 @@ var stdNames = map[string]string{
 	"AbortController": "flow", "AbortSignal": "flow", "AbortError": "flow", "TimeoutError": "flow", "abortable": "flow",
 	"sleep": "flow", "Channel": "flow", "select": "flow", "after": "flow", "Selected": "flow", "Case": "flow",
 	"TaskGroup": "flow", "taskGroup": "flow",
-	"fetch": "http", "serve": "http", "Server": "http", "Request": "http", "Response": "http", "Headers": "http",
+	"fetch": "http_core", "serve": "http_core", "Server": "http_core", "Request": "http_core", "Response": "http_core", "Headers": "http_core",
 }
 
 // usesStd reports the implicit standard-library modules a token stream

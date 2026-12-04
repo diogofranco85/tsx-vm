@@ -5,7 +5,7 @@
 // streaming upload is not simulated), and the handler runs in the caller's
 // fiber, not a fiber of its own as under `serve`.
 
-import { Request, RequestInit, Response } from "tsv:http"
+import { Request, RequestInit, Response } from "tsv:http/core"
 
 export final class TestClient {
   private handler: (req: Request) => Promise<Response>

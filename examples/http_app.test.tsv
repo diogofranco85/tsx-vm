@@ -1,0 +1,264 @@
+import { test, describe, expect } from "tsv:test"
+import { http, App, HttpError, Key, serializeCookie, encodeCookieValue, decodeCookieValue, Cookies } from "tsv:http"
+import { Regex } from "tsv:regex"
+
+// Every request goes through app.handle: the whole lifecycle without a socket.
+async function call(app: App, method: string, path: string): Promise<[number, string]> {
+  const res = await app.handle(new Request("http://t" + path, { method: method }))
+  return [res.status, await res.text()]
+}
+
+function boom(msg: string): Response { throw new Error(msg) }
+
+describe("methods", () => {
+  test("every method, QUERY included", async () => {
+    const app = http.create()
+    app.get("/m", (c) => c.text("get"))
+    app.post("/m", (c) => c.text("post"))
+    app.put("/m", (c) => c.text("put"))
+    app.patch("/m", (c) => c.text("patch"))
+    app.delete("/m", (c) => c.text("delete"))
+    app.query("/m", (c) => c.text("query"))
+    for (const m of ["GET", "POST", "PUT", "PATCH", "DELETE", "QUERY"]) {
+      const body = m === "GET" || m === "DELETE" ? null : "x"
+      const res = await app.handle(new Request("http://t/m", { method: m, body: body }))
+      expect(await res.text()).toBe(m.toLowerCase())
+    }
+  })
+
+  test("404, 405 with Allow, HEAD falls back to GET, OPTIONS lists the methods", async () => {
+    const app = http.create()
+    app.get("/a", (c) => c.text("a"))
+    app.post("/a", (c) => c.text("a"))
+    expect((await call(app, "GET", "/zzz"))[0]).toBe(404)
+    const r = await app.handle(new Request("http://t/a", { method: "DELETE" }))
+    expect(r.status).toBe(405)
+    expect(r.headers.get("allow")).toBe("GET, HEAD, POST, OPTIONS")
+    const h = await app.handle(new Request("http://t/a", { method: "HEAD" }))
+    expect(h.status).toBe(200)
+    expect(await h.text()).toBe("")
+    const o = await app.handle(new Request("http://t/a", { method: "OPTIONS" }))
+    expect(o.status).toBe(204)
+    expect(o.headers.get("allow")).toBe("GET, HEAD, POST, OPTIONS")
+  })
+})
+
+describe("params and priority", () => {
+  test("static, then constrained, then plain, then catch-all", async () => {
+    const app = http.create()
+    app.get("/x/new", (c) => c.text("static"))
+    app.get("/x/:id(\\d+)", (c) => c.text("num " + c.params.id))
+    app.get("/x/:slug", (c) => c.text("slug " + c.params.slug))
+    app.get("/y/*rest", (c) => c.text("rest " + c.params.rest))
+    expect((await call(app, "GET", "/x/new"))[1]).toBe("static")
+    expect((await call(app, "GET", "/x/12"))[1]).toBe("num 12")
+    expect((await call(app, "GET", "/x/12a"))[1]).toBe("slug 12a")
+    expect((await call(app, "GET", "/y/a/b"))[1]).toBe("rest a/b")
+  })
+
+  test("optional, percent decoding, malformed percent", async () => {
+    const app = http.create()
+    app.get("/p/:n?", (c) => c.text(String(c.params.n)))
+    expect((await call(app, "GET", "/p"))[1]).toBe("null")
+    expect((await call(app, "GET", "/p/a%2Fb"))[1]).toBe("a/b")
+    expect((await app.handle(new Request("http://t/p/%zz"))).status).toBe(400)
+  })
+
+  test("a failed constraint ends in 404", async () => {
+    const app = http.create()
+    app.get("/n/:id(\\d+)", (c) => c.text("n"))
+    expect((await call(app, "GET", "/n/abc"))[0]).toBe(404)
+  })
+
+  test("registration errors", () => {
+    const app = http.create()
+    app.get("/d", (c) => c.text("1"))
+    expect(() => { app.get("/d", (c) => c.text("2")) }).toThrow("duplicate route")
+    app.get("/e/:a", (c) => c.text("1"))
+    expect(() => { app.get("/e/:a", (c) => c.text("2")) }).toThrow("duplicate route")
+  })
+})
+
+describe("groups, middleware, errors, lifecycle", () => {
+  test("lifecycle order is onRequest, middleware outside in, handler, onResponse", async () => {
+    const app = http.create()
+    const log: string[] = []
+    app.onRequest((c) => { log.push("req"); return null })
+    app.onResponse((c, r) => { log.push("res"); return null })
+    app.use(async (c, next) => { log.push("g1"); const r = await next(); log.push("g1 out"); return r })
+    app.group("/g", (g) => {
+      g.use(async (c, next) => { log.push("g2"); const r = await next(); log.push("g2 out"); return r })
+      g.get("/h", (c) => { log.push("handler"); return c.text("ok") })
+    })
+    await call(app, "GET", "/g/h")
+    expect(log).toEqual(["req", "g1", "g2", "handler", "g2 out", "g1 out", "res"])
+  })
+
+  test("onRequest can short-circuit, onResponse can replace", async () => {
+    const app = http.create()
+    app.onRequest((c) => c.url.pathname === "/stop" ? c.text("stopped", { status: 418 }) : null)
+    app.onResponse((c, r) => r.status === 418 ? c.text("replaced") : null)
+    app.get("/stop", (c) => c.text("never"))
+    expect(await call(app, "GET", "/stop")).toEqual([200, "replaced"])
+  })
+
+  test("a group's use stays in the group; onError falls back to the parent", async () => {
+    const app = http.create()
+    app.onError((e, c) => c.text("root: " + e.message, { status: 500 }))
+    app.get("/out", (c): Response => { throw new Error("a") })
+    app.group("/in", (g) => {
+      g.use(async (c, next) => { const r = await next(); r.headers.set("x-in", "1"); return r })
+      g.get("/x", (c): Response => { throw new Error("b") })
+      g.group("/deep", (d) => {
+        d.onError((e, c) => c.text("deep: " + e.message, { status: 503 }))
+        d.get("/x", (c): Response => { throw new Error("c") })
+      })
+    })
+    expect(await call(app, "GET", "/out")).toEqual([500, "root: a"])
+    expect(await call(app, "GET", "/in/x")).toEqual([500, "root: b"])
+    expect(await call(app, "GET", "/in/deep/x")).toEqual([503, "deep: c"])
+    expect((await app.handle(new Request("http://t/out"))).headers.has("x-in")).toBe(false)
+    expect((await app.handle(new Request("http://t/in/x"))).headers.get("x-in")).toBe("1")
+  })
+
+  test("an error in middleware and a throwing onError", async () => {
+    const app = http.create()
+    app.use(async (c, next) => { if (c.url.pathname === "/mw") { throw new Error("mw") } return await next() })
+    app.get("/ok", (c) => c.text("ok"))
+    expect(await call(app, "GET", "/mw")).toEqual([500, "Internal Server Error"])
+    app.onError((e, c) => boom("handler of errors failed"))
+    expect(await call(app, "GET", "/mw")).toEqual([500, "Internal Server Error"])
+    expect(await call(app, "GET", "/ok")).toEqual([200, "ok"])
+  })
+
+  test("HttpError, onNotFound, the typed store", async () => {
+    const app = http.create({ prefix: "/api" })
+    const who = new Key<string>("who")
+    app.onNotFound((c) => c.text("nf " + c.url.pathname, { status: 404 }))
+    app.use(async (c, next) => { c.set(who, "ana"); return await next() })
+    app.get("/me", (c) => c.text(String(c.get(who))))
+    app.get("/teapot", (c): Response => { throw new HttpError(418, "short and stout") })
+    expect(await call(app, "GET", "/api/me")).toEqual([200, "ana"])
+    expect(await call(app, "GET", "/me")).toEqual([404, "nf /me"])
+    expect(await call(app, "GET", "/api/teapot")).toEqual([418, "short and stout"])
+  })
+})
+
+describe("cookies", () => {
+  test("parse", () => {
+    const c = new Cookies("a=1; b=\"two\"; bad name=3; a=4; c")
+    expect(c.get("a")).toBe("1")
+    expect(c.get("b")).toBe("two")
+    expect(c.get("c")).toBeNull()
+    expect(c.getAll().length).toBe(3)
+  })
+
+  test("serialize and validate", () => {
+    expect(serializeCookie("s", "v", { path: "/", maxAge: 5, httpOnly: true, secure: true, sameSite: "None", domain: "a.b" })).toBe("s=v; Path=/; Domain=a.b; Max-Age=5; HttpOnly; Secure; SameSite=None")
+    expect(serializeCookie("s", "v", { expires: new Date(0) })).toBe("s=v; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+    expect(() => { serializeCookie("s", "v", { sameSite: "None" }) }).toThrowError<TypeError>("needs secure")
+    expect(() => { serializeCookie("s p", "v") }).toThrowError<TypeError>()
+    expect(() => { serializeCookie("s", "a;b") }).toThrowError<TypeError>()
+    expect(() => { serializeCookie("s", "a\r\nSet-Cookie: x=1") }).toThrowError<TypeError>()
+    expect(() => { serializeCookie("s", "a b") }).toThrowError<TypeError>()
+    expect(() => { serializeCookie("s", "v", { path: "/;x" }) }).toThrowError<TypeError>()
+    expect(() => { serializeCookie("s", "v", { domain: "a;b" }) }).toThrowError<TypeError>()
+    expect(() => { serializeCookie("__Host-s", "v", { secure: true }) }).toThrowError<TypeError>()
+  })
+
+  test("percent encoding round trip", () => {
+    const raw = "ola; mundo 100% é😀"
+    const enc = encodeCookieValue(raw)
+    expect(enc).toBe("ola%3B%20mundo%20100%25%20%C3%A9%F0%9F%98%80")
+    expect(decodeCookieValue(enc)).toBe(raw)
+    expect(decodeCookieValue("%zz")).toBeNull()
+    expect(serializeCookie("k", enc)).toBe("k=" + enc)
+  })
+
+  test("one Set-Cookie per cookie, replace on same name, delete, signed", async () => {
+    const app = http.create()
+    app.get("/c", (c) => {
+      c.setCookie("a", "1")
+      c.setCookie("b", "2", { path: "/x" })
+      c.setCookie("a", "3")
+      c.deleteCookie("old")
+      c.setSignedCookie("s", "val", "k")
+      return c.text("ok")
+    })
+    const res = await app.handle(new Request("http://t/c"))
+    const lines = res.headers.getSetCookie()
+    expect(lines.length).toBe(4)
+    expect(lines[0]).toBe("a=3")
+    expect(lines[1]).toBe("b=2; Path=/x")
+    expect(lines[2]).toBe("old=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+    const signed = lines[3].slice(2)
+    const jar = new Cookies("s=" + signed)
+    expect(jar.getSigned("s", "k")).toBe("val")
+    expect(jar.getSigned("s", "other")).toBeNull()
+    expect(new Cookies("s=" + signed + "x").getSigned("s", "k")).toBeNull()
+    expect(new Cookies("t=" + signed).getSigned("t", "k")).toBeNull()
+  })
+})
+
+describe("create isolates instances, prefix, static", () => {
+  test("two apps do not share routes or hooks", async () => {
+    const a = http.create()
+    const b = http.create({ prefix: "/b" })
+    a.get("/x", (c) => c.text("a"))
+    b.get("/x", (c) => c.text("b"))
+    expect(await call(a, "GET", "/x")).toEqual([200, "a"])
+    expect(await call(b, "GET", "/x")).toEqual([404, "Not Found"])
+    expect(await call(b, "GET", "/b/x")).toEqual([200, "b"])
+  })
+
+  test("the prefix is validated and set before routes", () => {
+    expect(() => { http.create({ prefix: "api" }) }).toThrow("invalid prefix")
+    expect(() => { http.create({ prefix: "/:x" }) }).toThrow("invalid prefix")
+    const app = http.create()
+    app.get("/a", (c) => c.text("a"))
+    expect(() => { app.prefix("/late") }).toThrow("before any route")
+  })
+})
+
+describe("regex subset", () => {
+  test("matching table", () => {
+    const rows: [string, string, boolean][] = [
+      ["\\d+", "123", true], ["\\d+", "", false], ["\\d+", "12a", false],
+      ["[a-z0-9-]+", "ab-9", true], ["[a-z0-9-]+", "aB", false], ["[^/]+", "a/b", false],
+      ["a|bc", "bc", true], ["a|bc", "abc", false], ["(a|b)+c", "abac", true],
+      ["x{2}", "xx", true], ["x{2}", "x", false], ["x{2,3}", "xxxx", false], ["x{2,}", "xxxxx", true],
+      ["\\w+", "a_9", true], ["\\W", "-", true], ["\\s", " ", true], ["\\S+", "a b", false],
+      [".", "é", true], ["..", "😀", false], [".", "😀", true], ["é+", "ééé", true],
+      ["a?b", "b", true], ["(?:ab)*", "abab", true], ["[\\d\\-]+", "1-2", true], ["\\.", ".", true]
+    ]
+    for (const r of rows) { expect(new Regex(r[0]).test(r[1])).toBe(r[2]) }
+  })
+
+  test("unsupported features are errors that name them", () => {
+    const bad: [string, string][] = [
+      ["^a", "not needed"], ["a$", "not needed"], ["\\bx", "word boundaries"], ["(?=a)", "lookahead"],
+      ["(?<=a)b", "lookbehind"], ["(?<n>a)", "named groups"], ["a+?", "lazy"], ["a*+", "possessive"],
+      ["\\1", "back references"], ["(a", "missing ')'"], ["a)", "unmatched"], ["[a", "missing ']'"],
+      ["a{2,1}", "out of order"], ["+", "nothing to repeat"], ["\\p{L}", "not supported"], ["a{1001}", "repeat count"]
+    ]
+    for (const b of bad) { expect(() => { new Regex(b[0]) }).toThrowError<SyntaxError>(b[1]) }
+  })
+
+  test("a compiled pattern can be used again and again", () => {
+    const r = new Regex("[a-z]+\\d")
+    for (let i = 0; i < 5; i++) {
+      expect(r.test("abc1")).toBe(true)
+      expect(r.test("abc")).toBe(false)
+    }
+  })
+
+  test("pathological patterns stay linear", () => {
+    let s = ""
+    for (let i = 0; i < 20000; i++) { s += "a" }
+    expect(new Regex("(a+)+b").test(s)).toBe(false)
+    expect(new Regex("(a*)*c").test(s)).toBe(false)
+    expect(new Regex("(a|aa)+").test(s)).toBe(true)
+    expect(new Regex("(a|a)*b").test(s + "a")).toBe(false)
+    expect(new Regex("a{1000}").test(s)).toBe(false)
+  })
+})

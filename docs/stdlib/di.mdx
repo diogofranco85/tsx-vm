@@ -280,3 +280,14 @@ class Mailer {
 container.resolve(Mailer)
 container.events<AppEvents>().emit("user.created", "ana")
 ```
+
+Um parâmetro `EventEmitter<AppEvents>` no construtor recebe esse mesmo emitter, sem registro: o
+container o fornece sozinho, como `container.events<AppEvents>()`.
+
+```typescript
+@injectable()
+class UserService {
+  constructor(private events: EventEmitter<AppEvents>) {}
+  create(name: string): void { this.events.emit("user.created", name) }
+}
+```

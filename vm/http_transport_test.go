@@ -292,3 +292,39 @@ func splitAddr(a string) (string, string, error) {
 func tlsClient(p testPair) *http.Client {
 	return &http.Client{Timeout: netDeadline, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: p.pool}, ForceAttemptHTTP2: true}}
 }
+
+const routerProgram = `import { http } from "tsv:http"
+http.get("/u/:id", (c) => c.text(c.req.httpVersion + " " + c.params.id))
+http.query("/q", async (c) => c.text("query " + await c.req.text()))
+const s = http.listen({ port: 0, tls: { cert: { path: CERT }, key: { path: KEY } } })
+console.log("PORT", s.port)
+await s.finished
+`
+
+func TestRouterOverTLSHTTP2AndQuery(t *testing.T) {
+	dir := t.TempDir()
+	pair := makePair(t, dir, time.Now().Add(time.Hour))
+	src := strings.NewReplacer("CERT", fmt.Sprintf("%q", pair.certPath), "KEY", fmt.Sprintf("%q", pair.keyPath)).Replace(routerProgram)
+	port, _, _, _ := startServeWith(t, src, vm.Options{}, permsFor(dir))
+	base := fmt.Sprintf("https://127.0.0.1:%d", port)
+	h2 := &http.Client{Timeout: netDeadline, Transport: &http2.Transport{TLSClientConfig: &tls.Config{RootCAs: pair.pool}}}
+	if code, body := httpGet(h2, base+"/u/7"); code != 200 || body != "2 7" {
+		t.Errorf("h2 route: %d %q", code, body)
+	}
+	h1 := &http.Client{Timeout: netDeadline, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pair.pool, NextProtos: []string{"http/1.1"}}}}
+	if code, body := httpGet(h1, base+"/u/8"); code != 200 || body != "1.1 8" {
+		t.Errorf("h1 route: %d %q", code, body)
+	}
+	for name, c := range map[string]*http.Client{"h2": h2, "h1": h1} {
+		req, _ := http.NewRequest("QUERY", base+"/q", strings.NewReader("find"))
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("%s QUERY: %v", name, err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(b) != "query find" {
+			t.Errorf("%s QUERY: %d %q", name, resp.StatusCode, b)
+		}
+	}
+}

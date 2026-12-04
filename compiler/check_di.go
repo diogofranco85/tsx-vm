@@ -53,6 +53,9 @@ type diDep struct {
 	name     string
 	optional bool
 	pos      Pos
+	// events is the E of an `EventEmitter<E>` parameter, given by the
+	// container itself (kind DepName, name "$events"); TypeInvalid otherwise.
+	events Type
 }
 
 // diProvider is the compiler's form of vm.ProviderInfo, kept until codegen
@@ -502,6 +505,8 @@ func (c *checker) diDeps(cl *diClass) error {
 			default:
 				return c.errAt(call.Args[0].Position(), "@inject takes a class, an interface or a string literal, so the container can be checked at compile time")
 			}
+		case c.eventMapOf(base) != TypeInvalid:
+			dep.kind, dep.name, dep.events = vm.DepName, "$events", c.eventMapOf(base)
 		case base.IsClass():
 			dep.kind, dep.typ = vm.DepClass, base
 		case namedInterface(base):
@@ -547,7 +552,11 @@ func (c *checker) diRegistration(cl *diClass) ([]Expr, error) {
 			args = append(args, access("iface"+opt, dt, idx(dt)))
 		case vm.DepAll:
 			args = append(args, access("allOf", dt, idx(dt)))
-		default:
+		case vm.DepName:
+			if d.events != TypeInvalid {
+				args = append(args, access("events", d.events))
+				break
+			}
 			var want Type
 			for i, p := range k.ctor.Params[1:] {
 				if p.Pos == d.pos {
@@ -790,6 +799,18 @@ func (w *diWalk) noScoped(root, cl *diClass, seen map[*diClass]bool) error {
 		}
 	}
 	return nil
+}
+
+// eventMapOf is the E of the library's EventEmitter<E>, which the container
+// provides itself (container.events<E>()); TypeInvalid for any other type.
+func (c *checker) eventMapOf(t Type) Type {
+	if !t.IsClass() || t.obj().class.decl.Pos.File != fileID(eventsModule) {
+		return TypeInvalid
+	}
+	if rec, ok := c.instOf[t]; ok && rec.generic == "EventEmitter" {
+		return rec.args[0]
+	}
+	return TypeInvalid
 }
 
 // eventMapsOf lists the event maps whose @OnEvent handlers k declares or

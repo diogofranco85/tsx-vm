@@ -235,7 +235,10 @@ func (c *checker) bindParams(params []TypeParam, given []Type, what string, at P
 			continue
 		}
 		restore := c.withEnv(env, nil)
+		// The bound means what the declaring module's names say, not the caller's.
+		back := c.inDecl(p.Extends.Pos)
 		bound, err := c.resolve(p.Extends)
+		back()
 		restore()
 		if err != nil {
 			return nil, nil, err
@@ -730,7 +733,18 @@ func (in *inferer) env() map[string]Type {
 func (in *inferer) keyParam(name string) bool {
 	for _, p := range in.params {
 		if p.Name == name {
-			return p.Extends != nil && p.Extends.Keyof != nil
+			return p.Extends != nil && (p.Extends.Keyof != nil || p.Extends.Name == "$route")
+		}
+	}
+	return false
+}
+
+// routeParam reports a type parameter bounded by `$route`: its argument must
+// be a string literal (the router types ctx.params from it).
+func (in *inferer) routeParam(name string) bool {
+	for _, p := range in.params {
+		if p.Name == name {
+			return p.Extends != nil && p.Extends.Name == "$route"
 		}
 	}
 	return false
@@ -998,6 +1012,9 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 			t, err := c.expr(a)
 			if err != nil {
 				return nil, nil, err
+			}
+			if _, isLit := a.(*StringLit); !isLit && nodes[i].Name != "" && in.routeParam(nodes[i].Name) && len(nodes[i].Args) == 0 {
+				return nil, nil, in.c.errAt(a.Position(), "a route must be a string literal so that its parameters can be typed, found %s", t)
 			}
 			if lit, ok := a.(*StringLit); ok && nodes[i].Name != "" && in.keyParam(nodes[i].Name) && len(nodes[i].Args) == 0 {
 				t = literalType(litInfo{base: TypeString, str: lit.Value})
@@ -1331,7 +1348,7 @@ func (c *checker) stdFunc(name string) (*gfunc, error) {
 // no type of the language says them: any function, a string or an array, any
 // promise. The "test" module uses them so a matcher exists only for the
 // values it makes sense for (`expect(1).toThrow()` is a compile error).
-var pseudoBounds = map[string]string{"$fn": "a function of no parameters", "$len": "a string or an array", "$prom": "a Promise"}
+var pseudoBounds = map[string]string{"$fn": "a function of no parameters", "$len": "a string or an array", "$prom": "a Promise", "$route": "a string literal"}
 
 // pseudoBound reports whether t meets the pseudo-bound name, and whether name
 // is one at all (in a standard-library file).
@@ -1347,6 +1364,8 @@ func pseudoBound(name string, t Type, std bool) (ok, pseudo bool) {
 		return t.IsFunc() && len(t.Params()) == 0, true
 	case "$len":
 		return t == TypeString || t.IsArray(), true
+	case "$route":
+		return t.IsLiteral() && t.litBase() == TypeString && t.lit().enum == nil, true
 	}
 	return t.IsPromise(), true
 }

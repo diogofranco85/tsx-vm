@@ -1238,3 +1238,35 @@ Stage 36, part A. The owner asked: "implemente no http compatibilidade com http1
 | Streaming | the file is an `*os.File` in the host stream table, read in 64 KiB chunks by the response loop; a range narrows it with `io.LimitReader` |
 | Bytecode | unchanged; the interpreter loop is untouched |
 | Limits | no `Upgrade: h2c`, no WebSocket, no h3 in `fetch`, no 0-RTT policy, no multi-range responses, no compression, no URL prefix in `serveStatic` |
+
+## Built-in DI providers (taken without consultation, asked 2026-12-04)
+
+| Topic | Decision |
+|---|---|
+| What is built in | `EventEmitter<E>` only: the container already owns one emitter per map (`container.events<E>()`), so injecting it needs no registration. Other core classes (`Logger`, `Connection`...) need configuration and stay explicit (`container.register`) |
+| Encoding | a dependency by name `$events` in the providers table; the factory calls `r.events<E>()`. No bytecode change; `$` cannot start a user's `@inject` name in practice |
+
+## HTTP router (taken without consultation)
+
+Stage 37. The owner fixed the API (module-level `http`, `create()`, methods incl. QUERY, groups, `use`, `onError`, lifecycle, cookies, `prefix`, typed params, regex subset, `static`, `listen`). What follows is what the brief left open.
+
+| Topic | Decision |
+|---|---|
+| Modules | `tsv:http/core` is the old `tsv:http` (transport, untouched, plus `Headers.getSetCookie()`); `tsv:http` re-exports all of it and adds the router. The globals `fetch`, `serve`, `Request`, `Response`, `Headers`, `Server` now load `http_core`, so a program that only uses them does not pull the router and `tsv:regex` |
+| QUERY transport | nothing to change: Go's `net/http` accepts any token method on server and client, and the VM passes `method` through as is. Verified end to end: `fetch` with `method: "QUERY"` and a body, over HTTP/1.1, and Go clients over TLS h1 and h2 (`vm/http_transport_test.go`) |
+| Methods | `get post put patch delete query head options all`; `all` is GET, POST, PUT, PATCH, DELETE and QUERY (not HEAD/OPTIONS). `route(method...)` not added |
+| Typed params | three pseudo types only the library may write, like `$awaited`: `$route` (a bound that makes a type parameter keep the string literal of its argument, like `keyof` does; a non-literal argument is the error `a route must be a string literal so that its parameters can be typed`), `$cat<A, B>` (concatenation of two literals: group prefix then route) and `$params<R>` (the object type `{ name: string; opt: string \| null }`), plus `routeParams<R>(map)` that builds that object from a `Map<string, string>` by desugaring to an object literal. `compiler/check_route.go`; the route grammar is parsed by the checker and by the runtime separately and a test pins them to the same errors. No bytecode change. A non-literal route is refused: the language has no sound `Record<string, string>`-like type |
+| Bound resolution fix | a bound of a type parameter (`H extends Response \| Promise<Response>`) is now resolved in the module that declares it, not the caller's: a bound naming a library type used to fail in user code (`unknown type "Response"`) |
+| Handler return | only `Response` or `Promise<Response>` (`H extends Response \| Promise<Response>`): `null`, a string, a missing `return` are compile errors. A handler that only throws declares `(ctx): Response` |
+| Order | `onRequest` hooks, match (404/405/OPTIONS decided here, no middleware), middleware outermost first, handler, nearest `onError`, `onResponse` hooks (always), `Set-Cookie` lines appended. Hooks take `Ctx<NoParams>`: they run before or across routes |
+| Middleware order | all `use` of a scope apply to all its routes regardless of call order (the chain is built per request from the scope's list), outermost scope first |
+| Error scope | an error in a middleware goes to the `onError` of the scope that registered that middleware (then its parents); an error in the handler to the route's scope. The default handler: 500 `Internal Server Error` for status >= 500 (stack to stderr), else status and message for `HttpError`. A throwing `onError` is logged and the default answers; a throwing `onResponse` hook is logged and ignored |
+| 405, OPTIONS, HEAD | 405 with `Allow` (sorted `GET, HEAD, POST...`, `OPTIONS` always, `HEAD` when GET exists); `OPTIONS` without a route answers 204 with the same `Allow`; HEAD without a route runs the GET route and drops the body. 404 and 405 do not run route middleware (404 runs the global ones through `onNotFound`) |
+| Matching | segment trie with backtracking; per segment: static, constrained (in registration order), plain, then catch-all; a trailing slash is ignored; params are percent-decoded as UTF-8, a malformed `%` or invalid UTF-8 is 400; an empty segment never matches a param. Duplicate = same method and same pattern text node (constraints compare by source); `/a/:x` and `/a/:y` are one node, so a duplicate. Optional param `:n?` registers the route also at the node before it. Routes may be added after `listen` and apply to the next request |
+| Prefix | `create({ prefix })` or `prefix()` before the first route; no params; a trailing `/` is dropped |
+| Regex | `tsv:regex` exports `Regex` (also usable by programs). NFA simulation, per code point, anchored. `\d \w \s` ASCII. `.` excludes line terminators. Counts up to 1000 and 20000 instructions. Groups group, never capture. Unsupported features are `SyntaxError`s naming them. `(a+)+b` over 20000 `a` runs in the tests. Not a general-purpose RegExp: no search, captures, flags |
+| Cookies | values must be RFC 6265 cookie-octets; the library never encodes, `encodeCookieValue`/`decodeCookieValue` do (UTF-8 percent-encoding, `%` included, null on malformed). Names are tokens. `SameSite=None` needs `secure`; `__Secure-` and `__Host-` rules enforced; `domain` and `path` restricted; a cookie of the same name, path and domain replaces the earlier one; one `Set-Cookie` line each. Signed cookies **are included**: `name=value.signature` with HMAC-SHA256 over `name=value` (base64url), constant-time compare through `crypto.timingSafeEqual` |
+| Store | `Key<T>` objects, `ctx.set(key, value)` / `ctx.get(key): T \| null`; entries are `Box<T>` read back with the library-only `cast<T>`, sound because only the key's own `T` ever wrote that id |
+| Static | `static(prefix, root, options)` strips the prefix and calls `serveStatic`; routes win over mounts; missing file continues to 404 (`onNotFound`); other methods under a mount that no route claims: 405 `Allow: GET, HEAD`; the directory redirect keeps the prefix |
+| `listen` | one per router (a second throws); `close()` also resets it; no signal handling |
+| Limits | no body size limit, compression, timeouts, WebSocket; no `route(method)`; hooks cannot see typed params |

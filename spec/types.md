@@ -1406,3 +1406,34 @@ a `Hook` per class and event map (identified by `typeIndex<E>()`, now valid for 
 `EventEmitter.subscribe(obj)` attaches the hooks of the class chain. A class that declares
 `@OnEvent` methods gets `diWire` in its provider registration (`diRegisterClass` gains a `wire`
 argument). No bytecode change.
+
+## 22. The `tsv:http` router and typed route parameters (stage 37)
+
+`tsv:http` exports `http`, the default `App`; `http.create(options?)` makes another. `Router<P>` has
+`get post put patch delete query head options all`, `use`, `onError`, `group` and `static`; `App` adds
+`onRequest`, `onResponse`, `onNotFound`, `prefix`, `handle`, `listen` and `close`. The decisions and the
+order of the lifecycle are in `spec/decisions.md` ("HTTP router"); the user guide is `docs/stdlib/http.mdx`.
+
+**Typed params.** `P` is the literal of the group prefixes so far (`""` at the top). A route method is
+`get<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H)`.
+Three names exist only inside the standard library:
+
+- `$route` as a bound: the argument must be a string literal, and the type parameter keeps it (as a
+  `keyof` bound does). A non-literal is `a route must be a string literal so that its parameters can be typed`.
+- `$cat<A, B>`: the literal `A` followed by `B`.
+- `$params<R>`: the object type with one member per parameter of the pattern `R`, `string`, or
+  `string | null` for `:name?`; `*name` is a `string`. A malformed pattern is `invalid route "...": ...`
+  at the route argument (duplicate names, an optional parameter or a catch-all that is not last, an
+  unclosed constraint).
+
+`routeParams<R>(map)` (library only) is an object literal `{ name: paramReq(map, "name"), ... }` built
+by the checker (`compiler/check_route.go`), so the values are never read through a type-unsafe path.
+No bytecode change.
+
+A bound of a type parameter is resolved in the module that declares it.
+
+## 23. `tsv:regex`
+
+`new Regex(source).test(text)`: an NFA simulation (Pike), anchored, per code point, linear in the text
+times the size of the compiled program. The syntax is the subset documented in `docs/stdlib/http.mdx`;
+anything else is a `SyntaxError` naming the feature.

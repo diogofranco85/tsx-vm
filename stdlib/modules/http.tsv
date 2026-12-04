@@ -1,835 +1,1084 @@
-// The Web Fetch API (stage 16b): Headers, Request, Response, fetch and the
-// HTTP server serve(options, handler). The wire (sockets, parsing, chunked
-// encoding, redirects) is Go's net/http behind the Http.* natives
-// (vm/http.go); everything else is TSX-VM. A native moves strings and bytes
-// only, so a handler always runs in a fiber of its own on the VM.
+// tsv:http (stage 36 and 37). The transport (Headers, Request, Response, fetch,
+// serve, serveStatic) lives in tsv:http/core and is re-exported here untouched;
+// this file is the router on top of it: the module-level `http` object.
 //
-// Bodies: a Body is read once. text(), json<T>() and bytes() take the whole
-// body and a second call throws TypeError; read() hands out one chunk at a
-// time (null at the end) for streaming. A Response or Request without a body
-// still has an empty Body, where the Web has null.
+//   import { http } from "tsv:http"
+//   http.get("/users/:id", (ctx) => ctx.json({ id: ctx.params.id }))
+//   http.listen({ port: 3000 })
 //
-// Transports (stage 36): serve speaks HTTP/1.1, HTTP/2 (TLS through ALPN, or
-// cleartext h2c on request) and HTTP/3 (QUIC, on UDP, same port number as the
-// TLS listener, advertised with Alt-Svc). A handler sees the same Request on
-// all of them; only request.httpVersion tells them apart. fetch speaks
-// HTTP/1.1 and, over TLS, HTTP/2.
+// ctx.params is typed from the route string literal at compile time: `$route`
+// (a pseudo-bound only the library may write, like `$fn`) makes a type
+// parameter keep the literal of its argument, `$cat<A, B>` joins two literals
+// (a group prefix and a route) and `$params<R>` is the object type
+// { name: string; opt: string | null } of a route (compiler/check_route.go).
+// `routeParams<R>(map)` builds that object from the map the router captured.
+// An unknown key is an ordinary "no property" error, and a route that is not a
+// literal is a compile error. No bytecode change.
 //
-// ponytail: only http and https URLs, no FormData, Blob or ReadableStream (the Body above is the
-// stream), no cookies, no cache, no keep-alive between fetches, no HTTP/3 or
-// h2c in fetch, no client certificates, no request body size limit besides
-// --max-memory. A body that is never read or cancelled keeps its connection
-// open until the program ends.
+// Matching is a segment trie: static, then constrained (tsv:regex NFA, built
+// once at registration, linear time), then plain, then catch-all, with
+// backtracking, so a failed constraint just continues the search.
+//
+// ponytail: one process, one thread: no per-route timeouts, body limits,
+// compression, WebSocket or graceful shutdown on signals (call http.close()
+// from process.on("SIGTERM")). A `use` applies to every route of its scope,
+// whatever the order of the calls. Params are typed only for routes written in
+// a group or on the router as literals; the global prefix cannot hold params.
 
-import { AbortSignal, AbortError, cancelToken, abortable } from "tsv:flow"
+// ponytail: standard modules share one set of assigned names (compiler/check.go,
+// assignKey): a `let x` here turns a `const x` of tsv:di into a "reassigned"
+// name and loses its narrowing. Keep `let` names in this file unlike di's (v, f, a...).
+// Class names are global too, hence RouteScope, RouteEntry, TrieNode and so on.
 
-native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string, token: number, caPem: string, caPath: string): Promise<string[]>
-native "Http.gone" function httpGone(id: number): Promise<boolean>
-native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>
-native "Http.bodyClose" function httpBodyClose(id: number): void
-native "Http.serve" function httpServe(host: string, port: number, tls: boolean, certPem: string, certPath: string, keyPem: string, keyPath: string, minVersion: string, protocols: string[], h2c: boolean): string[]
-native "Http.next" function httpNext(id: number): Promise<string[]>
-native "Http.respond" function httpRespond(id: number, status: number, headers: string[], body: Uint8Array | null): Promise<void>
-native "Http.head" function httpHead(id: number, status: number, headers: string[]): Promise<void>
-native "Http.write" function httpWrite(id: number, chunk: Uint8Array): Promise<void>
-native "Http.end" function httpEnd(id: number): Promise<void>
-native "Http.abort" function httpAbort(id: number): Promise<void>
-native "Http.shutdown" function httpShutdown(id: number): Promise<void>
-native "Http.staticRoot" function httpStaticRoot(root: string): void
-native "Http.staticOpen" function httpStaticOpen(root: string, path: string, index: boolean, dotfiles: boolean): string[]
-native "Http.staticRange" function httpStaticRange(id: number, start: number, length: number): void
-native "Http.httpDate" function httpDate(text: string): number
-native "Http.hold" function httpHold(id: number, owner: $any): void
+import { Request, Response, ResponseInit, Headers, StaticOptions, ServeOptions, Server, serve, serveStatic, isToken } from "tsv:http/core"
+import { Regex } from "tsv:regex"
+import { createHmac, timingSafeEqual } from "tsv:crypto"
 
-const TOKEN_PUNCT: string = "!#$%&'*+-.^_`|~"
+export { Headers, Body, Request, Response, RequestInit, ResponseInit, PemSource, FetchTls, fetch, HttpProtocol, ServeTls, ServeOptions, Server, serve, StaticOptions, serveStatic } from "tsv:http/core"
 
-function isToken(name: string): boolean {
-  if (name.length === 0) { return false }
-  for (let i = 0; i < name.length; i++) {
-    const c = name.charCodeAt(i)
-    const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-    if (!alnum && !TOKEN_PUNCT.includes(name.charAt(i))) { return false }
+// ---- errors ----
+
+// HttpError is what a handler throws to answer with a given status: the
+// default error handler sends `status` and the message.
+export class HttpError extends Error {
+  status: number
+  constructor(status: number, message?: string) {
+    super(message ?? statusText(status))
+    this.name = "HttpError"
+    this.status = status
   }
-  return true
 }
 
-function cleanValue(value: string): string {
-  const v = value.trim()
+function statusText(status: number): string {
+  if (status === 400) { return "Bad Request" }
+  if (status === 401) { return "Unauthorized" }
+  if (status === 403) { return "Forbidden" }
+  if (status === 404) { return "Not Found" }
+  if (status === 405) { return "Method Not Allowed" }
+  if (status === 409) { return "Conflict" }
+  if (status === 422) { return "Unprocessable Entity" }
+  if (status === 429) { return "Too Many Requests" }
+  if (status >= 500) { return "Internal Server Error" }
+  return "Error"
+}
+
+// ---- cookies ----
+
+export type SameSite = "Strict" | "Lax" | "None"
+
+export interface CookieOptions {
+  path?: string
+  domain?: string
+  // maxAge is in seconds; an integer.
+  maxAge?: number
+  expires?: Date
+  httpOnly?: boolean
+  secure?: boolean
+  sameSite?: SameSite
+}
+
+// Cookie values: RFC 6265 cookie-octets only (no space, comma, semicolon,
+// backslash, double quote, controls, non-ASCII). The library never encodes for
+// you; encodeCookieValue/decodeCookieValue percent-encode arbitrary text.
+function isCookieOctet(c: number): boolean {
+  return c === 33 || (c >= 35 && c <= 43) || (c >= 45 && c <= 58) || (c >= 60 && c <= 91) || (c >= 93 && c <= 126)
+}
+
+function checkCookieValue(value: string): void {
+  for (let i = 0; i < value.length; i++) {
+    if (!isCookieOctet(value.charCodeAt(i))) {
+      throw new TypeError("cookie value has an invalid character at " + String(i) + "; use encodeCookieValue() for arbitrary text")
+    }
+  }
+}
+
+function checkAttr(what: string, v: string): void {
   for (let i = 0; i < v.length; i++) {
     const c = v.charCodeAt(i)
-    if (c === 0 || c === 10 || c === 13) { throw new TypeError("Headers.append: \"" + JSON.stringify(v) + "\" is an invalid header value.") }
-  }
-  return v
-}
-
-// Headers: names are case-insensitive and kept lowercase; several values of
-// one name are joined with ", " by get(), as on the Web.
-export final class Headers {
-  private ks: string[] = []
-  private vs: string[] = []
-
-  constructor(init?: [string, string][] | Headers) {
-    if (init instanceof Headers) {
-      for (const e of init.entries()) { this.append(e[0], e[1]) }
-    } else if (init !== null) {
-      for (const e of init) { this.append(e[0], e[1]) }
-    }
-  }
-
-  private key(name: string): string {
-    if (!isToken(name)) { throw new TypeError("Headers: \"" + name + "\" is an invalid header name.") }
-    return name.toLowerCase()
-  }
-
-  append(name: string, value: string): void {
-    const k = this.key(name)
-    this.ks.push(k)
-    this.vs.push(cleanValue(value))
-  }
-
-  set(name: string, value: string): void {
-    const k = this.key(name)
-    const v = cleanValue(value)
-    const ns: string[] = []
-    const vs: string[] = []
-    let found = false
-    for (let i = 0; i < this.ks.length; i++) {
-      if (this.ks[i] !== k) {
-        ns.push(this.ks[i])
-        vs.push(this.vs[i])
-      } else if (!found) {
-        found = true
-        ns.push(k)
-        vs.push(v)
-      }
-    }
-    if (!found) { ns.push(k); vs.push(v) }
-    this.ks = ns
-    this.vs = vs
-  }
-
-  delete(name: string): void {
-    const k = this.key(name)
-    const ns: string[] = []
-    const vs: string[] = []
-    for (let i = 0; i < this.ks.length; i++) {
-      if (this.ks[i] !== k) { ns.push(this.ks[i]); vs.push(this.vs[i]) }
-    }
-    this.ks = ns
-    this.vs = vs
-  }
-
-  get(name: string): string | null {
-    const k = this.key(name)
-    let out: string | null = null
-    for (let i = 0; i < this.ks.length; i++) {
-      if (this.ks[i] === k) { out = out === null ? this.vs[i] : out + ", " + this.vs[i] }
-    }
-    return out
-  }
-
-  has(name: string): boolean {
-    const k = this.key(name)
-    return this.ks.includes(k)
-  }
-
-  // entries lists every pair, sorted by name as the Web does, with the values
-  // of one name in the order they were added.
-  entries(): [string, string][] {
-    const names: string[] = []
-    for (const k of this.ks) { if (!names.includes(k)) { names.push(k) } }
-    names.sort((a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0)
-    const out: [string, string][] = []
-    for (const n of names) {
-      for (let i = 0; i < this.ks.length; i++) {
-        if (this.ks[i] === n) { out.push([n, this.vs[i]]) }
-      }
-    }
-    return out
-  }
-
-  keys(): string[] {
-    const out: string[] = []
-    for (const e of this.entries()) { out.push(e[0]) }
-    return out
-  }
-
-  values(): string[] {
-    const out: string[] = []
-    for (const e of this.entries()) { out.push(e[1]) }
-    return out
-  }
-
-  forEach(f: (value: string, name: string) => void): void {
-    for (const e of this.entries()) { f(e[1], e[0]) }
+    if (c < 32 || c === 127 || c === 59) { throw new TypeError("cookie " + what + " has an invalid character at " + String(i)) }
   }
 }
 
-function flat(h: Headers): string[] {
-  const out: string[] = []
-  for (const e of h.entries()) { out.push(e[0]); out.push(e[1]) }
+const HEX: string = "0123456789ABCDEF"
+const PRINT: string = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+// encodeCookieValue percent-encodes the UTF-8 bytes of text that a cookie
+// value cannot hold ("%" itself too, so decodeCookieValue is exact).
+export function encodeCookieValue(text: string): string {
+  let out = ""
+  const bytes = new TextEncoder().encode(text).values()
+  for (const b of bytes) {
+    if (b !== 37 && isCookieOctet(b)) { out += PRINT.charAt(b - 33) } else { out += "%" + HEX.charAt(Math.floor(b / 16)) + HEX.charAt(b % 16) }
+  }
   return out
 }
 
-function headersOf(pairs: string[], from: number): Headers {
-  const h = new Headers()
-  for (let i = from; i + 1 < pairs.length; i += 2) { h.append(pairs[i], pairs[i + 1]) }
-  return h
+function hexVal(c: number): number {
+  if (c >= 48 && c <= 57) { return c - 48 }
+  if (c >= 65 && c <= 70) { return c - 55 }
+  if (c >= 97 && c <= 102) { return c - 87 }
+  return -1
 }
 
-// Body is what a Request or Response carries. It is a stream of chunks that
-// can be read once: whole (text, json, bytes) or chunk by chunk (read).
-export final class Body {
-  private data: Uint8Array | null = null
-  private producer: (() => Promise<Uint8Array | null>) | null = null
-  private stream: number = 0
-  private whole: boolean = false
-  bodyUsed: boolean = false
-
-  // Only the library builds a non-empty Body: from bytes, from a producer or
-  // from a host stream (a fetch response, a server request).
-  constructor(data: Uint8Array | null, producer: (() => Promise<Uint8Array | null>) | null, stream: number) {
-    this.data = data
-    this.producer = producer
-    this.stream = stream
+// pctDecode decodes %XX sequences as UTF-8; null for a malformed sequence
+// (a "%" not followed by two hex digits, or bytes that are not UTF-8).
+function pctDecode(s: string): string | null {
+  if (!s.includes("%")) { return s }
+  const parts = s.split("%")
+  const bytes: number[] = new TextEncoder().encode(parts[0]).values()
+  for (let i = 1; i < parts.length; i++) {
+    const p = parts[i]
+    if (p.length < 2) { return null }
+    const hi = hexVal(p.charCodeAt(0))
+    const lo = hexVal(p.charCodeAt(1))
+    if (hi < 0 || lo < 0) { return null }
+    bytes.push(hi * 16 + lo)
+    for (const b of new TextEncoder().encode(p.slice(2)).values()) { bytes.push(b) }
   }
-
-  // buffered is true when the whole body is already in memory.
-  buffered(): boolean { return this.producer === null && this.stream === 0 }
-
-  // take hands over a buffered body's bytes and marks it used.
-  take(): Uint8Array | null {
-    const d = this.data
-    this.data = null
-    this.bodyUsed = true
-    return d
-  }
-
-  private async next(): Promise<Uint8Array | null> {
-    const d = this.data
-    if (d !== null) {
-      this.data = null
-      return d.length === 0 ? null : d
-    }
-    const p = this.producer
-    if (p !== null) {
-      const c = await p()
-      if (c === null) { this.producer = null }
-      return c
-    }
-    if (this.stream !== 0) {
-      const id = this.stream
-      try {
-        const c = Buffer.wrap(await httpBodyRead(id))
-        if (c.length > 0) { return c }
-      } catch (e) {
-        this.stream = 0
-        throw e
-      }
-      this.stream = 0
-    }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes))
+  } catch (e) {
     return null
   }
+}
 
-  // read resolves to the next chunk of the body, or null once it ended.
-  async read(): Promise<Uint8Array | null> {
-    if (this.whole) { throw new TypeError("Body is unusable: Body has already been read") }
-    this.bodyUsed = true
-    return await this.next()
-  }
+// decodeCookieValue is the inverse of encodeCookieValue; null when malformed.
+export function decodeCookieValue(value: string): string | null { return pctDecode(value) }
 
-  // asyncIterator makes `for await (const chunk of res.body)` read the chunks.
-  async *asyncIterator(): AsyncIterableIterator<Uint8Array> {
-    while (true) {
-      const c = await this.read()
-      if (c === null) { return }
-      yield c
+// Cookies is the parsed Cookie header of a request. get returns the first
+// cookie of that name, raw (not percent-decoded); a surrounding pair of double
+// quotes is removed. Names that are not tokens are skipped.
+export final class Cookies {
+  private ns: string[] = []
+  private vs: string[] = []
+
+  constructor(header: string | null) {
+    if (header === null) { return }
+    for (const part of header.split(";")) {
+      const kv = part.trim()
+      const eq = kv.indexOf("=")
+      if (eq <= 0) { continue }
+      const name = kv.slice(0, eq).trim()
+      if (!isToken(name)) { continue }
+      let cookieValue = kv.slice(eq + 1).trim()
+      if (cookieValue.length >= 2 && cookieValue.startsWith("\"") && cookieValue.endsWith("\"")) { cookieValue = cookieValue.slice(1, cookieValue.length - 1) }
+      this.ns.push(name)
+      this.vs.push(cookieValue)
     }
   }
 
-  async bytes(): Promise<Uint8Array> {
-    if (this.bodyUsed) { throw new TypeError("Body is unusable: Body has already been read") }
-    this.bodyUsed = true
-    this.whole = true
-    const chunks: Uint8Array[] = []
-    while (true) {
-      const c = await this.next()
-      if (c === null) { break }
-      chunks.push(c)
+  get(name: string): string | null {
+    const i = this.ns.indexOf(name)
+    return i < 0 ? null : this.vs[i]
+  }
+
+  has(name: string): boolean { return this.ns.includes(name) }
+
+  getAll(): [string, string][] {
+    const out: [string, string][] = []
+    for (let i = 0; i < this.ns.length; i++) { out.push([this.ns[i], this.vs[i]]) }
+    return out
+  }
+
+  // getSigned returns the value of a cookie written with setSignedCookie when
+  // its signature checks out under secret, else null.
+  getSigned(name: string, secret: string): string | null {
+    const raw = this.get(name)
+    if (raw === null) { return null }
+    const dot = raw.lastIndexOf(".")
+    if (dot < 0) { return null }
+    const value = raw.slice(0, dot)
+    const want = sign(name, value, secret)
+    const got = raw.slice(dot + 1)
+    if (got.length !== want.length) { return null }
+    const enc = new TextEncoder()
+    return timingSafeEqual(enc.encode(got), enc.encode(want)) ? value : null
+  }
+}
+
+// The signature covers the name too, so a signed value cannot be moved to
+// another cookie.
+function sign(name: string, value: string, secret: string): string {
+  return createHmac("sha256", secret).update(name + "=" + value).digest("base64url")
+}
+
+const DAYS: string[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS: string[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+function two(n: number): string { return n < 10 ? "0" + String(n) : String(n) }
+
+function httpDateOf(d: Date): string {
+  if (Number.isNaN(d.getTime())) { throw new TypeError("cookie expires is an invalid Date") }
+  return DAYS[d.getUTCDay()] + ", " + two(d.getUTCDate()) + " " + MONTHS[d.getUTCMonth()] + " " + String(d.getUTCFullYear()) + " " + two(d.getUTCHours()) + ":" + two(d.getUTCMinutes()) + ":" + two(d.getUTCSeconds()) + " GMT"
+}
+
+// serializeCookie builds one Set-Cookie value, validating everything.
+export function serializeCookie(name: string, value: string, opts?: CookieOptions): string {
+  if (!isToken(name)) { throw new TypeError("cookie name \"" + name + "\" is not a valid token") }
+  checkCookieValue(value)
+  let out = name + "=" + value
+  const secure = opts === null ? false : (opts.secure ?? false)
+  const path = opts === null ? null : opts.path
+  const domain = opts === null ? null : opts.domain
+  if (name.startsWith("__Secure-") && !secure) { throw new TypeError("a __Secure- cookie needs secure: true") }
+  if (name.startsWith("__Host-")) {
+    if (!secure || (path ?? "") !== "/" || domain !== null) { throw new TypeError("a __Host- cookie needs secure: true, path \"/\" and no domain") }
+  }
+  if (path !== null) {
+    if (!path.startsWith("/")) { throw new TypeError("cookie path must start with \"/\"") }
+    checkAttr("path", path)
+    out += "; Path=" + path
+  }
+  if (domain !== null) {
+    if (domain.length === 0) { throw new TypeError("cookie domain is empty") }
+    for (let i = 0; i < domain.length; i++) {
+      const c = domain.charCodeAt(i)
+      const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 46
+      if (!ok) { throw new TypeError("cookie domain has an invalid character at " + String(i)) }
     }
-    return Buffer.concat(chunks)
+    out += "; Domain=" + domain
   }
-
-  async text(): Promise<string> {
-    return new TextDecoder().decode(await this.bytes())
-  }
-
-  async json<T>(): Promise<T> {
-    return JSON.parse<T>(await this.text())
-  }
-
-  // cancel gives up on the rest of the body and closes its connection.
-  cancel(): void {
-    if (this.stream !== 0) { httpBodyClose(this.stream) }
-    this.stream = 0
-    this.data = null
-    this.producer = null
-    this.bodyUsed = true
-  }
-}
-
-function bodyOf(init: string | Uint8Array | null): Body {
-  if (init === null) { return new Body(null, null, 0) }
-  if (typeof init === "string") { return new Body(Buffer.from(init), null, 0) }
-  return new Body(init, null, 0)
-}
-
-export interface RequestInit {
-  method?: string
-  headers?: [string, string][] | Headers
-  body?: string | Uint8Array
-  redirect?: string
-  signal?: AbortSignal
-  // tls.ca: extra trusted roots (PEM) for an https URL, instead of the system's.
-  tls?: FetchTls
-}
-
-// PemSource is a PEM given as its contents (a string holding "-----BEGIN ..."
-// or a Uint8Array) or as a file: { path }. A string that is not PEM is an
-// error, never a path in disguise.
-export type PemSource = string | Uint8Array | { path: string }
-
-export interface FetchTls {
-  ca?: PemSource
-}
-
-export interface ResponseInit {
-  status?: number
-  statusText?: string
-  headers?: [string, string][] | Headers
-}
-
-function pemText(what: string, src: PemSource | null): string {
-  if (src === null) { return "" }
-  if (typeof src === "string") {
-    if (!src.includes("-----BEGIN")) {
-      throw new TypeError(what + " is a string that is not PEM (-----BEGIN ...); to read a file give { path: \"...\" }")
+  if (opts !== null) {
+    const age = opts.maxAge
+    if (age !== null) {
+      if (!Number.isInteger(age)) { throw new TypeError("cookie maxAge must be an integer number of seconds") }
+      out += "; Max-Age=" + String(age)
     }
-    return src
-  }
-  if (src instanceof Uint8Array) { return new TextDecoder().decode(src) }
-  return ""
-}
-
-function pemPath(src: PemSource | null): string {
-  if (src === null) { return "" }
-  if (typeof src === "string") { return "" }
-  if (src instanceof Uint8Array) { return "" }
-  return src.path
-}
-
-const TEXT_TYPE: string = "text/plain;charset=UTF-8"
-
-function withType(h: Headers, body: string | Uint8Array | null): void {
-  if (typeof body === "string" && !h.has("content-type")) { h.set("content-type", TEXT_TYPE) }
-}
-
-export final class Request {
-  readonly method: string
-  readonly url: string
-  readonly headers: Headers
-  readonly body: Body
-  readonly redirect: string
-  // signal aborts when the request is cancelled: for a server request, when
-  // the client disconnects (a half-close counts); for fetch, what init gave.
-  readonly signal: AbortSignal
-  // httpVersion is the protocol that carried the request: "1.1", "2" or "3".
-  // A request a program builds says "1.1".
-  readonly httpVersion: "1.1" | "2" | "3"
-
-  // The third and fourth parameters are the library's: a server request's body
-  // is a host stream and it knows its protocol. A program passes none.
-  constructor(url: string | URL, init?: RequestInit, source?: Body, httpVersion?: string) {
-    const hv = httpVersion ?? "1.1"
-    this.httpVersion = hv === "3" ? "3" : hv === "2" ? "2" : "1.1"
-    const m = (init === null ? null : init.method) ?? "GET"
-    this.method = m.toUpperCase()
-    this.url = typeof url === "string" ? new URL(url).href : url.href
-    this.headers = new Headers(init === null ? null : init.headers)
-    this.redirect = (init === null ? null : init.redirect) ?? "follow"
-    if (this.redirect !== "follow" && this.redirect !== "manual" && this.redirect !== "error") {
-      throw new TypeError("Request: redirect must be \"follow\", \"manual\" or \"error\", found \"" + this.redirect + "\"")
+    const exp = opts.expires
+    if (exp !== null) { out += "; Expires=" + httpDateOf(exp) }
+    if (opts.httpOnly ?? false) { out += "; HttpOnly" }
+    if (secure) { out += "; Secure" }
+    const ss = opts.sameSite
+    if (ss !== null) {
+      if (ss === "None" && !secure) { throw new TypeError("sameSite \"None\" needs secure: true") }
+      out += "; SameSite=" + ss
     }
-    const b = init === null ? null : init.body
-    if (b !== null && (this.method === "GET" || this.method === "HEAD")) {
-      throw new TypeError("Request with GET/HEAD method cannot have body.")
-    }
-    withType(this.headers, b)
-    this.body = source ?? bodyOf(b)
-    this.signal = (init === null ? null : init.signal) ?? new AbortSignal()
   }
-
-  text(): Promise<string> { return this.body.text() }
-
-  bytes(): Promise<Uint8Array> { return this.body.bytes() }
-
-  json<T>(): Promise<T> { return this.body.json<T>() }
+  return out
 }
 
-function checkStatus(status: number): void {
-  if (!Number.isInteger(status) || status < 200 || status > 599) {
-    throw new RangeError("init[\"status\"] must be in the range of 200 to 599, inclusive.")
+// ---- context ----
+
+// Key names a typed slot of the per-request store: ctx.set(key, value) and
+// ctx.get(key) agree on T, and two keys are never the same slot, whatever
+// their names.
+let keyCount = 0
+
+export final class Key<T> {
+  readonly id: number
+  readonly name: string
+  constructor(name: string) {
+    keyCount++
+    this.id = keyCount
+    this.name = name
   }
 }
 
-function noBodyStatus(status: number): boolean { return status === 204 || status === 205 || status === 304 }
+abstract class SlotBase {}
 
-export final class Response {
-  readonly status: number
-  readonly statusText: string
-  readonly ok: boolean
-  readonly headers: Headers
-  readonly body: Body
-  readonly url: string
-  readonly redirected: boolean
+class SlotBox<T> extends SlotBase {
+  value: T
+  constructor(value: T) {
+    super()
+    this.value = value
+  }
+}
 
-  // source and the last two parameters are the library's (fetch builds a
-  // response over a host stream); a program passes only body and init.
-  constructor(body?: string | Uint8Array, init?: ResponseInit, source?: Body, url?: string, redirected?: boolean) {
-    const status = (init === null ? null : init.status) ?? 200
-    checkStatus(status)
-    if (body !== null && noBodyStatus(status)) {
-      throw new TypeError("Response constructor: Invalid response status code " + String(status))
+// NoParams is the params of a context that no route typed (middleware, hooks).
+export interface NoParams {}
+
+// ReqState is what the handlers of one request share; every Ctx is a view of it.
+class ReqState {
+  req: Request
+  url: URL
+  caps: Map<string, string> = new Map<string, string>()
+  store: Map<number, SlotBase> = new Map<number, SlotBase>()
+  setCookies: string[] = []
+  cookieKeys: string[] = []
+  jar: Cookies | null = null
+  constructor(req: Request) {
+    this.req = req
+    this.url = new URL(req.url)
+  }
+}
+
+function paramReq(m: Map<string, string>, name: string): string { return m.get(name) ?? "" }
+
+function paramOpt(m: Map<string, string>, name: string): string | null { return m.get(name) }
+
+function respond(body: string | null, init: ResponseInit | null, type: string): Response {
+  const res = new Response(body, init)
+  if (init === null) { res.headers.set("content-type", type); return res }
+  const hs = init.headers
+  if (hs === null || !headerGiven(hs, "content-type")) { res.headers.set("content-type", type) }
+  return res
+}
+
+function headerGiven(h: [string, string][] | Headers, name: string): boolean {
+  if (h instanceof Headers) { return h.has(name) }
+  for (const p of h) { if (p[0].toLowerCase() === name) { return true } }
+  return false
+}
+
+export final class Ctx<P> {
+  readonly req: Request
+  readonly params: P
+  private s: ReqState
+
+  constructor(s: ReqState, params: P) {
+    this.s = s
+    this.req = s.req
+    this.params = params
+  }
+
+  // url is the parsed request URL; query its search parameters.
+  get url(): URL { return this.s.url }
+
+  get query(): URLSearchParams { return this.s.url.searchParams }
+
+  // param reads a path parameter by name, untyped: null when the route has no
+  // such parameter (or an optional one was left out).
+  param(name: string): string | null { return this.s.caps.get(name) }
+
+  get cookies(): Cookies {
+    const j = this.s.jar ?? new Cookies(this.s.req.headers.get("cookie"))
+    this.s.jar = j
+    return j
+  }
+
+  // set and get are the typed per-request store: a Key<T> carries the type.
+  set<T>(key: Key<T>, value: T): void { this.s.store.set(key.id, new SlotBox<T>(value)) }
+
+  get<T>(key: Key<T>): T | null {
+    const e = this.s.store.get(key.id)
+    if (e === null) { return null }
+    return cast<SlotBox<T>>(e).value
+  }
+
+  // setCookie queues a Set-Cookie header (one per cookie, never combined);
+  // setting the same name, path and domain again replaces the earlier one.
+  setCookie(name: string, value: string, opts?: CookieOptions): void {
+    this.queue(name, serializeCookie(name, value, opts), opts)
+  }
+
+  // setSignedCookie stores value.signature (HMAC-SHA256 under secret); read it
+  // back with ctx.cookies.getSigned(name, secret).
+  setSignedCookie(name: string, value: string, secret: string, opts?: CookieOptions): void {
+    checkCookieValue(value)
+    this.setCookie(name, value + "." + sign(name, value, secret), opts)
+  }
+
+  // deleteCookie expires a cookie; path and domain must match the ones it was set with.
+  deleteCookie(name: string, opts?: CookieOptions): void {
+    const o: CookieOptions = {
+      path: opts === null ? null : opts.path, domain: opts === null ? null : opts.domain,
+      secure: opts === null ? null : opts.secure, httpOnly: opts === null ? null : opts.httpOnly,
+      sameSite: opts === null ? null : opts.sameSite, maxAge: 0, expires: new Date(0)
     }
-    this.status = status
-    this.statusText = (init === null ? null : init.statusText) ?? ""
-    this.ok = status >= 200 && status <= 299
-    this.headers = new Headers(init === null ? null : init.headers)
-    this.url = url ?? ""
-    this.redirected = redirected ?? false
-    withType(this.headers, body)
-    this.body = source ?? bodyOf(body)
+    this.queue(name, serializeCookie(name, "", o), opts)
   }
 
-  text(): Promise<string> { return this.body.text() }
-
-  bytes(): Promise<Uint8Array> { return this.body.bytes() }
-
-  json<T>(): Promise<T> { return this.body.json<T>() }
-
-  // json builds a response whose body is value serialized as JSON.
-  static json<T>(value: T, init?: ResponseInit): Response {
-    const res = new Response(JSON.stringify(value), init)
-    res.headers.set("content-type", "application/json")
-    return res
+  private queue(name: string, line: string, opts: CookieOptions | null): void {
+    const key = name + "\n" + (opts === null ? "" : (opts.path ?? "")) + "\n" + (opts === null ? "" : (opts.domain ?? ""))
+    const at = this.s.cookieKeys.indexOf(key)
+    if (at >= 0) { this.s.setCookies[at] = line } else { this.s.cookieKeys.push(key); this.s.setCookies.push(line) }
   }
 
-  // stream builds a response whose body is produced chunk by chunk: next is
-  // called until it resolves to null, and each chunk is sent as it arrives
-  // (chunked transfer encoding). If next throws, the connection is cut.
-  static stream(next: () => Promise<Uint8Array | null>, init?: ResponseInit): Response {
-    const res = new Response(null, init, new Body(null, next, 0))
-    return res
-  }
+  json<T>(data: T, init?: ResponseInit): Response { return respond(JSON.stringify(data), init, "application/json") }
 
-  static redirect(url: string, status?: number): Response {
+  text(body: string, init?: ResponseInit): Response { return respond(body, init, "text/plain;charset=UTF-8") }
+
+  html(body: string, init?: ResponseInit): Response { return respond(body, init, "text/html;charset=UTF-8") }
+
+  // redirect answers with a Location header (a path or an absolute URL);
+  // status is 302 unless it is 301, 303, 307 or 308.
+  redirect(url: string, status?: number): Response {
     const code = status ?? 302
     if (code !== 301 && code !== 302 && code !== 303 && code !== 307 && code !== 308) {
-      throw new RangeError("Response.redirect: invalid status code " + String(code))
+      throw new RangeError("ctx.redirect: invalid status code " + String(code))
     }
     const res = new Response(null, { status: code })
-    res.headers.set("location", new URL(url).href)
+    res.headers.set("location", url)
     return res
   }
 }
 
-// fetch performs an HTTP request. A network failure rejects with a
-// FetchError (a TypeError whose message is "fetch failed" and whose `cause`
-// says why); a denied permission rejects with PermissionDenied.
-export async function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-  let method = "GET"
-  let url = ""
-  let headers = new Headers()
-  let body: Uint8Array | null = null
-  let redirect = "follow"
-  let signal: AbortSignal | null = null
-  if (input instanceof Request) {
-    signal = input.signal
-    method = input.method
-    url = input.url
-    headers = new Headers(input.headers)
-    redirect = input.redirect
-    if (input.method !== "GET" && input.method !== "HEAD") { body = await input.bytes() }
-  } else {
-    url = typeof input === "string" ? input : input.href
-  }
-  if (init !== null) {
-    signal = init.signal ?? signal
-    const req = new Request(url, init)
-    method = req.method
-    url = req.url
-    for (const e of req.headers.entries()) { headers.set(e[0], e[1]) }
-    redirect = req.redirect
-    if (init.body !== null) { body = await req.bytes() }
-  }
-  const target = new URL(url)
-  if (target.protocol !== "http:" && target.protocol !== "https:") {
-    throw new FetchError("fetch failed", "unknown scheme " + JSON.stringify(target.protocol))
-  }
-  let info: string[] = []
-  if (signal !== null) { signal.throwIfAborted() }
-  try {
-    let ca: PemSource | null = null
-    if (init !== null) {
-      const t = init.tls
-      if (t !== null) { ca = t.ca }
-    }
-    info = await httpFetch(method, target.href, flat(headers), body, redirect, signal === null ? 0 : cancelToken(signal), pemText("fetch tls.ca", ca), pemPath(ca))
-  } catch (e) {
-    if (signal !== null && signal.aborted) { throw signal.cause() }
-    if (e instanceof NetError) { throw new FetchError("fetch failed", e.message) }
-    throw e
-  }
-  const status = Number(info[0])
-  let stream = Number(info[3])
-  if (method === "HEAD" || noBodyStatus(status)) {
-    httpBodyClose(stream)
-    stream = 0
-  }
-  return new Response(null, { status: status, statusText: info[1], headers: headersOf(info, 5) }, new Body(null, null, stream), info[2], info[4] === "1")
+export type Context = Ctx<NoParams>
+
+export type Middleware = (ctx: Ctx<NoParams>, next: () => Promise<Response>) => Promise<Response>
+export type ErrorHandler = (err: Error, ctx: Ctx<NoParams>) => Response | Promise<Response>
+export type RequestHook = (ctx: Ctx<NoParams>) => Response | null | Promise<Response | null>
+export type ResponseHook = (ctx: Ctx<NoParams>, res: Response) => Response | null | Promise<Response | null>
+export type NotFoundHandler = (ctx: Ctx<NoParams>) => Response | Promise<Response>
+
+async function settle<H extends Response | Promise<Response>>(r: H): Promise<Response> {
+  const x: Response | Promise<Response> = r
+  if (x instanceof Response) { return x }
+  return await x
 }
 
-export type HttpProtocol = "http/1.1" | "h2" | "h3"
-
-// ServeTls is the certificate of a TLS server: PEM contents or { path } (read
-// with --allow-read). minVersion defaults to "1.2".
-export interface ServeTls {
-  cert: PemSource
-  key: PemSource
-  minVersion?: "1.2" | "1.3"
-}
-
-export interface ServeOptions {
-  port?: number
-  hostname?: string
-  tls?: ServeTls
-  // protocols the server speaks. Default: ["http/1.1", "h2"] with tls,
-  // ["http/1.1"] without. "h3" needs tls and also opens UDP on the same port.
-  protocols?: HttpProtocol[]
-  // h2c: cleartext HTTP/2 with prior knowledge (no tls), next to http/1.1.
-  h2c?: boolean
-}
-
-export final class Server {
-  readonly port: number = 0
-  readonly hostname: string = ""
-  // scheme is "https" when the server has tls, else "http".
-  readonly scheme: string = "http"
-  // finished resolves once the server was closed and every request in flight
-  // has been answered.
-  readonly finished: Promise<void> = new Promise<void>((resolve, reject) => { resolve() })
-  private id: number = 0
-  private handler: (req: Request) => Promise<Response>
-  private inflight: number = 0
-  private accepting: boolean = true
-  private closed: boolean = false
-  private settle: () => void = noop
-
-  constructor(info: string[], handler: (req: Request) => Promise<Response>) {
-    this.id = Number(info[0])
-    this.port = Number(info[1])
-    this.hostname = info[2]
-    this.scheme = info[3]
-    this.handler = handler
-    this.finished = new Promise<void>((resolve, reject) => { this.settle = resolve })
-    httpHold(this.id, this)
-    this.loop()
-  }
-
-  // close stops accepting connections and resolves once the requests in
-  // flight are answered. Calling it again waits for the same shutdown.
-  async close(): Promise<void> {
-    if (!this.closed) {
-      this.closed = true
-      await httpShutdown(this.id)
-    }
-    await this.finished
-  }
-
-  private check(): void {
-    if (!this.accepting && this.inflight === 0) { this.settle() }
-  }
-
-  private async loop(): Promise<void> {
-    while (true) {
-      const info = await httpNext(this.id)
-      if (info.length === 0) { break }
-      this.inflight++
-      this.dispatch(info)
-    }
-    this.accepting = false
-    this.check()
-  }
-
-  // dispatch answers one request. It never throws: whatever goes wrong stays
-  // with this request, as the handler of one fiber must not end the others.
-  private async dispatch(info: string[]): Promise<void> {
-    const id = Number(info[0])
-    try {
-      if (!validTarget(info[3])) {
-        await httpRespond(id, 400, ["content-length", "0", "connection", "close"], null)
-        this.inflight--
-        this.check()
-        return
-      }
-      const req = new Request(info[3], { method: info[2] }, new Body(null, null, Number(info[1])), info[4])
-      for (let i = 5; i + 1 < info.length; i += 2) { req.headers.append(info[i], info[i + 1]) }
-      watchGone(id, req)
-      let res: Response = new Response("Internal Server Error", { status: 500 })
-      try {
-        const h = this.handler
-        res = await h(req)
-      } catch (e) {
-        console.error("serve: the handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
-      }
-      await send(id, res)
-    } catch (e) {
-      if (!(e instanceof NetError)) {
-        console.error("serve: could not answer a request: " + (e instanceof Error ? e.stack : "unknown error"))
-      }
-    }
-    this.inflight--
-    this.check()
-  }
-}
-
-function noop(): void {}
-
-// watchGone aborts req.signal when the client goes away before the response.
-async function watchGone(id: number, req: Request): Promise<void> {
-  if (await httpGone(id)) { req.signal.trigger(new AbortError("The client disconnected")) }
-}
-
-function validTarget(url: string): boolean {
-  try {
-    new URL(url)
-    return true
-  } catch (e) {
-    return false
-  }
-}
-
-async function send(id: number, res: Response): Promise<void> {
-  const h = flat(res.headers)
-  if (res.body.buffered()) {
-    await httpRespond(id, res.status, h, res.body.take())
-    return
-  }
-  await httpHead(id, res.status, h)
-  try {
-    while (true) {
-      const chunk = await res.body.read()
-      if (chunk === null) { break }
-      await httpWrite(id, chunk)
-    }
-  } catch (e) {
-    res.body.cancel()
-    await httpAbort(id)
-    if (!(e instanceof NetError)) {
-      console.error("serve: the response body failed, connection cut: " + (e instanceof Error ? e.stack : "unknown error"))
-    }
-    return
-  }
-  await httpEnd(id)
-}
-
-async function answer<R extends Response | Promise<Response>>(handler: (req: Request) => R, req: Request): Promise<Response> {
-  const r: Response | Promise<Response> = handler(req)
+async function settleU(r: Response | Promise<Response>): Promise<Response> {
   if (r instanceof Response) { return r }
   return await r
 }
 
-// serve listens on options.hostname (default 127.0.0.1) and options.port
-// (default 0: the system picks one; Server.port tells which) and runs handler
-// for every request, each in a fiber of its own. A handler that throws gives a
-// 500 and is logged to stderr; the server and the other requests go on.
-export function serve<R extends Response | Promise<Response>>(options: ServeOptions | null, handler: (req: Request) => R): Server {
-  let port = 0
-  let hostname = "127.0.0.1"
-  let useTls = false
-  let min = ""
-  let protocols: string[] = []
-  let h2c = false
-  let cert: PemSource | null = null
-  let key: PemSource | null = null
-  if (options !== null) {
-    port = options.port ?? 0
-    hostname = options.hostname ?? "127.0.0.1"
-    h2c = options.h2c ?? false
-    const t = options.tls
-    if (t !== null) {
-      useTls = true
-      cert = t.cert
-      key = t.key
-      const mv = t.minVersion
-      if (mv !== null) { min = mv }
+async function settleOpt(r: Response | null | Promise<Response | null>): Promise<Response | null> {
+  if (r === null) { return null }
+  if (r instanceof Response) { return r }
+  return await r
+}
+
+// ---- route patterns ----
+
+// splitPattern splits on "/" except inside a constraint ("(...)", with its
+// bracket classes and escapes), as compiler/check_route.go does.
+function splitPattern(route: string): string[] {
+  const segs: string[] = []
+  let from = 0
+  let i = 0
+  while (i < route.length) {
+    const c = route.charAt(i)
+    if (c === "/") { segs.push(route.slice(from, i)); from = i + 1 }
+    else if (c === "\\") { i++ }
+    else if (c === "(") {
+      const end = closeParen(route, i)
+      if (end > 0) { i = end - 1 }
     }
-    const ps = options.protocols
-    if (ps !== null) { for (const p of ps) { protocols.push(p) } }
+    i++
   }
-  const info = httpServe(hostname, port, useTls, pemText("serve tls.cert", cert), pemPath(cert), pemText("serve tls.key", key), pemPath(key), min, protocols, h2c)
-  return new Server(info, (req: Request): Promise<Response> => answer<R>(handler, req))
+  segs.push(route.slice(from))
+  return segs
 }
 
-export interface StaticOptions {
-  // index serves index.html for a directory (default true; a directory
-  // asked without the trailing slash is redirected to it). Without it, a
-  // directory is not found.
-  index?: boolean
-  // dotfiles serves names that start with "." (default false: not found).
-  dotfiles?: boolean
-  // cacheControl is sent as the Cache-Control header (default: none).
-  cacheControl?: string
-}
-
-const MIME: string[] = [
-  "html", "text/html", "css", "text/css", "js", "text/javascript", "mjs", "text/javascript",
-  "json", "application/json", "txt", "text/plain", "svg", "image/svg+xml", "xml", "application/xml",
-  "png", "image/png", "jpg", "image/jpeg", "jpeg", "image/jpeg", "gif", "image/gif", "webp", "image/webp",
-  "ico", "image/x-icon", "woff2", "font/woff2", "wasm", "application/wasm", "pdf", "application/pdf"
-]
-
-const TEXT_TYPES: string[] = ["text/html", "text/css", "text/javascript", "application/json", "text/plain", "image/svg+xml", "application/xml"]
-
-function mimeOf(ext: string): string {
-  for (let i = 0; i + 1 < MIME.length; i += 2) {
-    if (MIME[i] === ext) {
-      return TEXT_TYPES.includes(MIME[i + 1]) ? MIME[i + 1] + "; charset=utf-8" : MIME[i + 1]
+// closeParen returns the index after the ")" matching the "(" at i, or -1.
+function closeParen(s: string, start: number): number {
+  let depth = 0
+  let inClass = false
+  let i = start
+  while (i < s.length) {
+    const c = s.charAt(i)
+    if (c === "\\") { i++ }
+    else if (inClass) { inClass = c !== "]" }
+    else if (c === "[") { inClass = true }
+    else if (c === "(") { depth++ }
+    else if (c === ")") {
+      depth--
+      if (depth === 0) { return i + 1 }
     }
+    i++
   }
-  return "application/octet-stream"
+  return -1
 }
 
-// etagMatches is the weak comparison of If-None-Match with etag.
-function etagMatches(header: string, etag: string): boolean {
-  for (const part of header.split(",")) {
-    const t = part.trim()
-    if (t === "*" || t === etag || "W/" + t === etag || t === "W/" + etag) { return true }
-  }
-  return false
-}
-
-function digits(s: string): boolean {
+function isName(s: string): boolean {
+  if (s.length === 0) { return false }
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i)
-    if (c < 48 || c > 57) { return false }
+    const ok = c === 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (i > 0 && c >= 48 && c <= 57)
+    if (!ok) { return false }
   }
   return true
 }
 
-// parseRange reads a single "bytes=a-b" range over size bytes: [start, end]
-// inclusive, [-1, -1] when unsatisfiable, null when it is absent, malformed or
-// has several ranges (then the whole file is served, as the RFC allows).
-function parseRange(header: string, size: number): number[] | null {
-  if (!header.startsWith("bytes=") || header.includes(",")) { return null }
-  const spec = header.slice(6).trim()
-  const dash = spec.indexOf("-")
-  if (dash < 0) { return null }
-  const a = spec.slice(0, dash)
-  const b = spec.slice(dash + 1)
-  if (!digits(a) || !digits(b) || (a === "" && b === "")) { return null }
-  if (a === "") {
-    const n = Number(b)
-    if (n === 0) { return [-1, -1] }
-    return size === 0 ? [-1, -1] : [Math.max(0, size - n), size - 1]
+const KIND_STATIC = 0
+const KIND_PARAM = 1
+const KIND_CON = 2
+const KIND_REST = 3
+
+class RouteSeg {
+  kind: number
+  text: string
+  name: string
+  optional: boolean
+  re: Regex | null
+  constructor(kind: number, text: string, name: string, optional: boolean, re: Regex | null) {
+    this.kind = kind
+    this.text = text
+    this.name = name
+    this.optional = optional
+    this.re = re
   }
-  const start = Number(a)
-  if (start >= size) { return [-1, -1] }
-  const end = b === "" ? size - 1 : Math.min(Number(b), size - 1)
-  if (end < start) { return null }
-  return [start, end]
 }
 
-// serveStatic returns a handler that serves the files under root. It answers
-// only GET and HEAD, and returns null for anything else or when no file
-// matches, so a caller can fall through to its own routes:
-//
-//   serve({ port: 8080 }, async (req) => (await files(req)) ?? new Response("not found", { status: 404 }))
-//
-// The URL path never leaves root: ".." (also percent-encoded), backslashes,
-// NUL, a ":" in a segment and symlinks that point outside are not found.
-// Files are streamed from disk in chunks. Reading needs --allow-read for root;
-// a denied read throws PermissionDenied (a 500), it is not a 404. The root is
-// checked when serveStatic is called.
-//
-// ponytail: one range per request (several give the whole file), no
-// precompressed files, no directory listing, no URL prefix (strip it before).
-export function serveStatic(root: string, options?: StaticOptions): (req: Request) => Promise<Response | null> {
-  httpStaticRoot(root)
-  const index = options === null ? true : (options.index ?? true)
-  const dotfiles = options === null ? false : (options.dotfiles ?? false)
-  const cache = options === null ? null : options.cacheControl
-  return async (req: Request): Promise<Response | null> => {
-    if (req.method !== "GET" && req.method !== "HEAD") { return null }
-    const info = httpStaticOpen(root, new URL(req.url).pathname, index, dotfiles)
-    if (info.length === 0) { return null }
-    if (info[0] === "redirect") {
-      const u = new URL(req.url)
-      const res = new Response(null, { status: 301 })
-      res.headers.set("location", u.pathname + "/" + u.search)
-      return res
-    }
-    const stream = Number(info[1])
-    const size = Number(info[2])
-    const mtime = Number(info[3])
-    const etag = "W/\"" + info[2] + "-" + info[3] + "\""
-    const headers = new Headers()
-    headers.set("etag", etag)
-    headers.set("last-modified", info[5])
-    headers.set("accept-ranges", "bytes")
-    headers.set("content-type", mimeOf(info[4]))
-    if (cache !== null) { headers.set("cache-control", cache) }
-    const inm = req.headers.get("if-none-match")
-    let fresh = false
-    if (inm !== null) {
-      fresh = etagMatches(inm, etag)
+function fail(route: string, msg: string): never {
+  throw new Error("invalid route \"" + route + "\": " + msg)
+}
+
+function parsePattern(route: string): RouteSeg[] {
+  if (!route.startsWith("/")) { fail(route, "a route must start with \"/\"") }
+  const raw = splitPattern(route).slice(1)
+  const segs: RouteSeg[] = []
+  if (raw.length === 1 && raw[0] === "") { return segs }
+  const names: string[] = []
+  for (let i = 0; i < raw.length; i++) {
+    const seg = raw[i]
+    const last = i === raw.length - 1
+    if (seg.startsWith(":")) {
+      let name = seg.slice(1)
+      let rest = ""
+      const cut = firstOf(name, "(?")
+      if (cut >= 0) { rest = name.slice(cut); name = name.slice(0, cut) }
+      if (!isName(name)) { fail(route, "invalid parameter name in segment \"" + seg + "\"") }
+      let re: Regex | null = null
+      if (rest.startsWith("(")) {
+        const end = closeParen(rest, 0)
+        if (end < 0) { fail(route, "unclosed constraint in segment \"" + seg + "\"") }
+        const src = rest.slice(1, end - 1)
+        try { re = new Regex(src) } catch (e) { fail(route, e instanceof Error ? e.message : "bad constraint") }
+        rest = rest.slice(end)
+      }
+      let optional = false
+      if (rest === "?") {
+        if (!last) { fail(route, "optional parameter \":" + name + "?\" is only allowed as the last segment") }
+        optional = true
+      } else if (rest !== "") {
+        fail(route, "unexpected text after the parameter in segment \"" + seg + "\"")
+      }
+      if (names.includes(name)) { fail(route, "duplicate parameter name \"" + name + "\"") }
+      names.push(name)
+      segs.push(new RouteSeg(re === null ? KIND_PARAM : KIND_CON, re === null ? "" : seg.slice(1 + name.length), name, optional, re))
+    } else if (seg.startsWith("*")) {
+      const name = seg.slice(1)
+      if (!isName(name)) { fail(route, "a catch-all needs a name, as in \"*rest\"") }
+      if (!last) { fail(route, "the catch-all \"" + seg + "\" is only allowed as the last segment") }
+      if (names.includes(name)) { fail(route, "duplicate parameter name \"" + name + "\"") }
+      names.push(name)
+      segs.push(new RouteSeg(KIND_REST, "", name, false, null))
     } else {
-      const ims = req.headers.get("if-modified-since")
-      if (ims !== null) {
-        const t = httpDate(ims)
-        fresh = !Number.isNaN(t) && Math.floor(mtime / 1000) * 1000 <= t
-      }
+      if (seg.includes(":") || seg.includes("*")) { fail(route, "a parameter must be a whole segment, found \"" + seg + "\"") }
+      if (seg === "" && !last) { fail(route, "empty segment") }
+      const text = pctDecode(seg)
+      if (text === null) { fail(route, "malformed percent-encoding in segment \"" + seg + "\"") }
+      segs.push(new RouteSeg(KIND_STATIC, text, "", false, null))
     }
-    if (fresh) {
-      httpBodyClose(stream)
-      return new Response(null, { status: 304, headers: headers })
-    }
-    let status = 200
-    let start = 0
-    let length = size
-    const rh = req.headers.get("range")
-    const ifRange = req.headers.get("if-range")
-    if (rh !== null && (ifRange === null || ifRange === etag || ifRange === info[5])) {
-      const r = parseRange(rh, size)
-      if (r !== null && r[0] < 0) {
-        httpBodyClose(stream)
-        headers.set("content-range", "bytes */" + info[2])
-        headers.set("content-length", "0")
-        return new Response(null, { status: 416, headers: headers })
-      }
-      if (r !== null) {
-        status = 206
-        start = r[0]
-        length = r[1] - r[0] + 1
-        headers.set("content-range", "bytes " + String(r[0]) + "-" + String(r[1]) + "/" + info[2])
-      }
-    }
-    headers.set("content-length", String(length))
-    if (req.method === "HEAD") {
-      httpBodyClose(stream)
-      return new Response(null, { status: status, headers: headers })
-    }
-    if (status === 206) { httpStaticRange(stream, start, length) }
-    return new Response(null, { status: status, headers: headers }, new Body(null, null, stream))
+  }
+  return segs
+}
+
+function firstOf(s: string, chars: string): number {
+  for (let i = 0; i < s.length; i++) { if (chars.includes(s.charAt(i))) { return i } }
+  return -1
+}
+
+// ---- the trie ----
+
+class RouteEntry {
+  method: string
+  pattern: string
+  names: string[]
+  run: (s: ReqState) => Promise<Response>
+  scope: RouteScope
+  constructor(method: string, pattern: string, names: string[], run: (s: ReqState) => Promise<Response>, scope: RouteScope) {
+    this.method = method
+    this.pattern = pattern
+    this.names = names
+    this.run = run
+    this.scope = scope
   }
 }
+
+class ConEdge {
+  source: string
+  re: Regex
+  node: TrieNode
+  constructor(source: string, re: Regex, node: TrieNode) {
+    this.source = source
+    this.re = re
+    this.node = node
+  }
+}
+
+class TrieNode {
+  statics: Map<string, TrieNode> = new Map<string, TrieNode>()
+  cons: ConEdge[] = []
+  param: TrieNode | null = null
+  rest: TrieNode | null = null
+  leaf: Map<string, RouteEntry> = new Map<string, RouteEntry>()
+}
+
+class RouteHit {
+  route: RouteEntry | null = null
+  caps: string[] = []
+  allow: string[] = []
+}
+
+export class RouteScope {
+  parent: RouteScope | null
+  mws: Middleware[] = []
+  onErr: ErrorHandler | null = null
+  constructor(parent: RouteScope | null) { this.parent = parent }
+}
+
+class StaticMount {
+  prefix: string
+  serve: (req: Request) => Promise<Response | null>
+  scope: RouteScope
+  constructor(prefix: string, serve: (req: Request) => Promise<Response | null>, scope: RouteScope) {
+    this.prefix = prefix
+    this.serve = serve
+    this.scope = scope
+  }
+}
+
+const METHODS: string[] = ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "QUERY", "OPTIONS"]
+
+function insert(root: TrieNode, segs: RouteSeg[], route: RouteEntry): void {
+  let node = root
+  for (let i = 0; i < segs.length; i++) {
+    const sg = segs[i]
+    if (sg.optional) { put(node, route) }
+    if (sg.kind === KIND_STATIC) {
+      const n = node.statics.get(sg.text) ?? new TrieNode()
+      node.statics.set(sg.text, n)
+      node = n
+    } else if (sg.kind === KIND_PARAM) {
+      const n = node.param ?? new TrieNode()
+      node.param = n
+      node = n
+    } else if (sg.kind === KIND_CON) {
+      let found = new TrieNode()
+      let have = false
+      for (const e of node.cons) { if (e.source === sg.text) { found = e.node; have = true } }
+      if (!have) { node.cons.push(new ConEdge(sg.text, sg.re ?? new Regex("."), found)) }
+      node = found
+    } else {
+      const n = node.rest ?? new TrieNode()
+      node.rest = n
+      node = n
+    }
+  }
+  put(node, route)
+}
+
+function put(node: TrieNode, route: RouteEntry): void {
+  const prev = node.leaf.get(route.method)
+  if (prev !== null) {
+    throw new Error("duplicate route: " + route.method + " " + route.pattern + " conflicts with " + prev.method + " " + prev.pattern)
+  }
+  node.leaf.set(route.method, route)
+}
+
+function pick(node: TrieNode, method: string, hit: RouteHit): boolean {
+  let r = node.leaf.get(method)
+  if (r === null && method === "HEAD") { r = node.leaf.get("GET") }
+  if (r !== null) { hit.route = r; return true }
+  for (const k of node.leaf.keys()) { if (!hit.allow.includes(k)) { hit.allow.push(k) } }
+  return false
+}
+
+function search(node: TrieNode, segs: string[], i: number, method: string, hit: RouteHit): boolean {
+  if (i === segs.length) { return pick(node, method, hit) }
+  const seg = segs[i]
+  const st = node.statics.get(seg)
+  if (st !== null) {
+    if (search(st, segs, i + 1, method, hit)) { return true }
+  }
+  if (seg.length > 0) {
+    for (const e of node.cons) {
+      if (e.re.test(seg)) {
+        hit.caps.push(seg)
+        if (search(e.node, segs, i + 1, method, hit)) { return true }
+        hit.caps.pop()
+      }
+    }
+    const p = node.param
+    if (p !== null) {
+      hit.caps.push(seg)
+      if (search(p, segs, i + 1, method, hit)) { return true }
+      hit.caps.pop()
+    }
+    const rest = node.rest
+    if (rest !== null) {
+      hit.caps.push(segs.slice(i).join("/"))
+      if (pick(rest, method, hit)) { return true }
+      hit.caps.pop()
+    }
+  }
+  return false
+}
+
+// ---- the router ----
+
+class RouterCore {
+  root: TrieNode = new TrieNode()
+  scope: RouteScope = new RouteScope(null)
+  prefix: string = ""
+  routes: number = 0
+  statics: StaticMount[] = []
+  onRequest: RequestHook[] = []
+  onResponse: ResponseHook[] = []
+  notFound: NotFoundHandler | null = null
+  server: Server | null = null
+}
+
+function defaultError(err: Error): Response {
+  let status = 500
+  if (err instanceof HttpError) { status = err.status }
+  if (status >= 500) { console.error("http: " + (err.stack === "" ? err.toString() : err.stack)) }
+  const res = new Response(status >= 500 ? "Internal Server Error" : err.message, { status: status })
+  return res
+}
+
+function errorOf(e: Error | null): Error { return e ?? new Error("a non-Error value was thrown") }
+
+function newCore(options: HttpOptions | null): RouterCore {
+  const core = new RouterCore()
+  if (options !== null && options.prefix !== null) { core.prefix = checkPrefix(options.prefix ?? "") }
+  return core
+}
+
+export interface HttpOptions {
+  // prefix is put before every route, group and static mount ("/api"). It
+  // cannot hold parameters.
+  prefix?: string
+}
+
+function checkPrefix(p: string): string {
+  if (p === "") { return "" }
+  if (!p.startsWith("/") || p.includes(":") || p.includes("*") || p.includes("(")) {
+    throw new Error("invalid prefix \"" + p + "\": it must start with \"/\" and cannot hold parameters")
+  }
+  return p.endsWith("/") ? p.slice(0, p.length - 1) : p
+}
+
+export class Router<P> {
+  protected core: RouterCore
+  private scope: RouteScope
+  private base: string
+
+  constructor(core: RouterCore, scope: RouteScope | null, base: string) {
+    this.core = core
+    this.scope = scope ?? core.scope
+    this.base = base
+  }
+
+  private add<R extends $route, H extends Response | Promise<Response>>(method: string, route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): void {
+    const full = this.join(route)
+    const segs = parsePattern(full)
+    const names: string[] = []
+    for (const sg of segs) { if (sg.kind !== KIND_STATIC) { names.push(sg.name) } }
+    const run = (s: ReqState): Promise<Response> => {
+      const ctx = new Ctx<$params<$cat<P, R>>>(s, routeParams<$cat<P, R>>(s.caps))
+      return settle<H>(handler(ctx))
+    }
+    insert(this.core.root, segs, new RouteEntry(method, full, names, run, this.scope))
+    this.core.routes++
+  }
+
+  private join(route: string): string {
+    const tail = route === "/" && this.base !== "" ? "" : route
+    const full = this.core.prefix + this.base + tail
+    return full === "" ? "/" : full
+  }
+
+  get<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("GET", route, handler)
+    return this
+  }
+
+  post<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("POST", route, handler)
+    return this
+  }
+
+  put<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("PUT", route, handler)
+    return this
+  }
+
+  delete<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("DELETE", route, handler)
+    return this
+  }
+
+  patch<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("PATCH", route, handler)
+    return this
+  }
+
+  // query is the HTTP QUERY method: a safe request that carries a body.
+  query<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("QUERY", route, handler)
+    return this
+  }
+
+  head<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("HEAD", route, handler)
+    return this
+  }
+
+  options<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("OPTIONS", route, handler)
+    return this
+  }
+
+  // all registers the handler for GET, POST, PUT, DELETE, PATCH and QUERY
+  // (not HEAD, which falls back to GET, nor OPTIONS, which answers Allow).
+  all<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("GET", route, handler)
+    this.add<R, H>("POST", route, handler)
+    this.add<R, H>("PUT", route, handler)
+    this.add<R, H>("DELETE", route, handler)
+    this.add<R, H>("PATCH", route, handler)
+    this.add<R, H>("QUERY", route, handler)
+    return this
+  }
+
+  // use adds a middleware to this scope: every route of the router or group
+  // and of its child groups goes through it, outermost scope first.
+  use(mw: Middleware): Router<P> {
+    this.scope.mws.push(mw)
+    return this
+  }
+
+  // onError sets the error handler of this scope, which child groups inherit.
+  onError(handler: ErrorHandler): Router<P> {
+    this.scope.onErr = handler
+    return this
+  }
+
+  // group runs f with a router whose routes share prefix. The prefix may hold
+  // parameters (/orgs/:org), which the routes inside see in ctx.params.
+  group<Q extends $route>(prefix: Q, f: (g: Router<$cat<P, Q>>) => void): Router<P> {
+    const p: string = prefix
+    if (!p.startsWith("/")) { fail(p, "a group prefix must start with \"/\"") }
+    const child = new RouteScope(this.scope)
+    f(new Router<$cat<P, Q>>(this.core, child, this.base + (p === "/" ? "" : p)))
+    return this
+  }
+
+  // static serves the files of root under the URL prefix (GET and HEAD). A
+  // path no mount finds is a 404 (after the routes); other methods under the
+  // prefix are 405 with Allow: GET, HEAD.
+  static(prefix: string, root: string, options?: StaticOptions): Router<P> {
+    if (!prefix.startsWith("/") || prefix.includes(":") || prefix.includes("*")) {
+      throw new Error("invalid static prefix \"" + prefix + "\": it must start with \"/\" and cannot hold parameters")
+    }
+    let p = this.core.prefix + this.base + prefix
+    if (p.endsWith("/")) { p = p.slice(0, p.length - 1) }
+    this.core.statics.push(new StaticMount(p, serveStatic(root, options), this.scope))
+    return this
+  }
+}
+
+function methodsAllowed(allow: string[]): string {
+  const out: string[] = []
+  for (const m of METHODS) {
+    if (allow.includes(m) || (m === "HEAD" && allow.includes("GET")) || m === "OPTIONS") { out.push(m) }
+  }
+  for (const m of allow) { if (!out.includes(m)) { out.push(m) } }
+  return out.join(", ")
+}
+
+const NONE: NoParams = {}
+
+export final class App extends Router<""> {
+  constructor(options?: HttpOptions) {
+    super(newCore(options), null, "")
+  }
+
+  // create returns an independent router: its own routes, hooks and server.
+  create(options?: HttpOptions): App { return new App(options) }
+
+  // prefix sets the global prefix; only before the first route.
+  prefix(p: string): App {
+    if (this.core.routes > 0 || this.core.statics.length > 0) { throw new Error("http.prefix must be called before any route is registered") }
+    this.core.prefix = checkPrefix(p)
+    return this
+  }
+
+  // onRequest runs before routing, in registration order; a Response ends the
+  // request there (onResponse hooks still run).
+  onRequest(hook: RequestHook): App {
+    this.core.onRequest.push(hook)
+    return this
+  }
+
+  // onResponse runs on every response, whatever made it; a Response replaces it.
+  onResponse(hook: ResponseHook): App {
+    this.core.onResponse.push(hook)
+    return this
+  }
+
+  onNotFound(handler: NotFoundHandler): App {
+    this.core.notFound = handler
+    return this
+  }
+
+  // handle runs one request through the whole lifecycle without a socket; it
+  // is what listen serves, and what tests call.
+  async handle(req: Request): Promise<Response> {
+    const s = new ReqState(req)
+    let res: Response = new Response(null, { status: 500 })
+    try {
+      res = await this.pipeline(s)
+    } catch (e) {
+      res = await this.recover(errorOf(e instanceof Error ? e : null), this.core.scope, s)
+    }
+    for (const hook of this.core.onResponse) {
+      try {
+        const r = await settleOpt(hook(new Ctx<NoParams>(s, NONE), res))
+        if (r !== null) { res = r }
+      } catch (e) {
+        console.error("http: an onResponse hook threw, ignored: " + (e instanceof Error ? e.stack : "unknown error"))
+      }
+    }
+    for (const line of s.setCookies) { res.headers.append("set-cookie", line) }
+    return res
+  }
+
+  private async pipeline(s: ReqState): Promise<Response> {
+    for (const hook of this.core.onRequest) {
+      const r = await settleOpt(hook(new Ctx<NoParams>(s, NONE)))
+      if (r !== null) { return r }
+    }
+    const raw = s.url.pathname.split("/").slice(1)
+    const segs: string[] = raw.length === 1 && raw[0] === "" ? [] : raw
+    // A trailing slash is ignored: /users/ is /users (a lone "/" is the root).
+    if (segs.length > 0 && segs[segs.length - 1] === "") { segs.pop() }
+    for (let i = 0; i < segs.length; i++) {
+      const d = pctDecode(segs[i])
+      if (d === null) { return new Response("Bad Request", { status: 400 }) }
+      segs[i] = d
+    }
+    const method = s.req.method
+    const hit = new RouteHit()
+    const found = search(this.core.root, segs, 0, method, hit)
+    const route = hit.route
+    if (found && route !== null) {
+      for (let i = 0; i < route.names.length && i < hit.caps.length; i++) { s.caps.set(route.names[i], hit.caps[i]) }
+      let res = await this.chain(s, route.scope, route.run)
+      if (method === "HEAD" && route.method === "GET") { res = stripBody(res) }
+      return res
+    }
+    const mount = this.mounted(s.url.pathname)
+    if (mount !== null) {
+      if (method === "GET" || method === "HEAD") {
+        return await this.chain(s, mount.scope, (st: ReqState): Promise<Response> => this.serveMounts(st))
+      }
+      if (hit.allow.length === 0) {
+        return this.methodNotAllowed("GET, HEAD")
+      }
+    }
+    if (hit.allow.length > 0) {
+      const allow = methodsAllowed(hit.allow)
+      if (method === "OPTIONS") {
+        const r = new Response(null, { status: 204 })
+        r.headers.set("allow", allow)
+        return r
+      }
+      return this.methodNotAllowed(allow)
+    }
+    return await this.chain(s, this.core.scope, (st: ReqState): Promise<Response> => this.missing(st))
+  }
+
+  private methodNotAllowed(allow: string): Response {
+    const r = new Response("Method Not Allowed", { status: 405 })
+    r.headers.set("allow", allow)
+    return r
+  }
+
+  private async missing(s: ReqState): Promise<Response> {
+    const h = this.core.notFound
+    if (h === null) { return new Response("Not Found", { status: 404 }) }
+    return await settleU(h(new Ctx<NoParams>(s, NONE)))
+  }
+
+  private mounted(path: string): StaticMount | null {
+    for (const m of this.core.statics) {
+      if (path === m.prefix || path.startsWith(m.prefix + "/") || m.prefix === "") { return m }
+    }
+    return null
+  }
+
+  private async serveMounts(s: ReqState): Promise<Response> {
+    const path = s.url.pathname
+    for (const m of this.core.statics) {
+      if (!(path === m.prefix || path.startsWith(m.prefix + "/") || m.prefix === "")) { continue }
+      let rest = path.slice(m.prefix.length)
+      if (rest === "") { rest = "/" }
+      const inner = new Request("http://localhost" + rest + s.url.search, { method: s.req.method, headers: s.req.headers })
+      const r = await m.serve(inner)
+      if (r !== null) {
+        const loc = r.headers.get("location")
+        if (r.status === 301 && loc !== null && loc.startsWith("/")) { r.headers.set("location", m.prefix + loc) }
+        return r
+      }
+    }
+    return await this.missing(s)
+  }
+
+  // chain runs the middleware of scope (outermost first) around terminal. An
+  // error in a step goes to the nearest onError and the steps outside see the
+  // Response it made.
+  private async chain(s: ReqState, scope: RouteScope, terminal: (s: ReqState) => Promise<Response>): Promise<Response> {
+    const chain: RouteScope[] = []
+    let sc: RouteScope | null = scope
+    while (sc !== null) { chain.unshift(sc); sc = sc.parent }
+    const steps: Middleware[] = []
+    const owners: RouteScope[] = []
+    for (const c of chain) { for (const m of c.mws) { steps.push(m); owners.push(c) } }
+    return await this.step(s, steps, owners, 0, terminal, scope)
+  }
+
+  private async step(s: ReqState, steps: Middleware[], owners: RouteScope[], i: number, terminal: (s: ReqState) => Promise<Response>, scope: RouteScope): Promise<Response> {
+    if (i === steps.length) {
+      try {
+        return await terminal(s)
+      } catch (e) {
+        return await this.recover(errorOf(e instanceof Error ? e : null), scope, s)
+      }
+    }
+    const mw = steps[i]
+    try {
+      return await mw(new Ctx<NoParams>(s, NONE), (): Promise<Response> => this.step(s, steps, owners, i + 1, terminal, scope))
+    } catch (e) {
+      return await this.recover(errorOf(e instanceof Error ? e : null), owners[i], s)
+    }
+  }
+
+  private async recover(err: Error, scope: RouteScope, s: ReqState): Promise<Response> {
+    let sc: RouteScope | null = scope
+    while (sc !== null) {
+      const h = sc.onErr
+      if (h !== null) {
+        try {
+          return await settleU(h(err, new Ctx<NoParams>(s, NONE)))
+        } catch (e) {
+          console.error("http: the error handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
+          return defaultError(err)
+        }
+      }
+      sc = sc.parent
+    }
+    return defaultError(err)
+  }
+
+  // listen serves the router with serve(): everything ServeOptions takes
+  // (port, hostname, tls, protocols, h2c). Routes added later apply to the
+  // next request.
+  listen(options?: ServeOptions): Server {
+    if (this.core.server !== null) { throw new Error("http.listen: this router is already listening") }
+    const server = serve<Promise<Response>>(options, (req: Request): Promise<Response> => this.handle(req))
+    this.core.server = server
+    return server
+  }
+
+  // close stops the server started by listen and waits for the requests in flight.
+  async close(): Promise<void> {
+    const s = this.core.server
+    if (s === null) { return }
+    this.core.server = null
+    await s.close()
+  }
+}
+
+// stripBody answers a HEAD request from a GET route: same status and headers,
+// no body.
+function stripBody(res: Response): Response {
+  res.body.cancel()
+  return new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers })
+}
+
+// http is the default router; http.create() makes another one.
+export const http: App = new App()

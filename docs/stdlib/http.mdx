@@ -1,6 +1,6 @@
 ---
 title: "fetch e serve"
-description: "A API Fetch da Web: Headers, Request, Response, fetch e um servidor HTTP com serve."
+description: "O roteador http (get, post, grupos, middleware, cookies) e a API Fetch da Web: Headers, Request, Response, fetch e serve."
 ---
 
 `fetch`, `Headers`, `Request`, `Response`, `serve` e `Server` são **globais**. `fetch` e as classes da
@@ -38,6 +38,480 @@ closed
 ```
 
 Rode com `tsv run --allow-net=127.0.0.1 programa.tsv`.
+
+## Roteador: `http`
+
+`import { http } from "tsv:http"` dá um **roteador** em cima de `serve`: rotas por método, grupos com
+prefixo, middlewares, parâmetros tipados, cookies e ciclo de vida da requisição. `fetch`, `serve`,
+`Headers`, `Request`, `Response` e `serveStatic` continuam como descritos adiante, sem mudança.
+
+`http` é a instância padrão. `http.create()` devolve outra, independente (rotas, hooks e servidor
+próprios): serve para testes e para dois servidores no mesmo programa.
+
+### Início rápido
+
+Cada exemplo abaixo é um programa completo: registra a rota, sobe o servidor numa porta que o
+sistema escolhe (`port: 0`), chama com `fetch` e fecha. Rode com
+`tsv run --allow-net=127.0.0.1 programa.tsv`. Num servidor de verdade, troque `port: 0` por uma porta
+fixa e chame com `curl`, como nos comentários.
+
+**GET: ler um recurso.** `:nome` é um parâmetro de caminho; `ctx.params.nome` é uma `string`.
+
+```typescript
+import { http } from "tsv:http"
+
+http.get("/ola/:nome", (ctx) => ctx.text("Olá, " + ctx.params.nome + "!"))
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const res = await fetch("http://127.0.0.1:" + String(server.port) + "/ola/Ana")
+  console.log(res.status, await res.text())
+  await http.close()
+}
+main()
+```
+
+```text
+200 Olá, Ana!
+```
+
+Com `curl`: `curl http://127.0.0.1:3000/ola/Ana`.
+
+**POST: receber um corpo JSON.** `ctx.req.json<T>()` lê o corpo como `T`; `ctx.json(valor, { status })`
+responde JSON.
+
+```typescript
+import { http } from "tsv:http"
+
+interface NovaTarefa { titulo: string }
+
+http.post("/tarefas", async (ctx) => {
+  const corpo = await ctx.req.json<NovaTarefa>()
+  return ctx.json({ id: 1, titulo: corpo.titulo }, { status: 201 })
+})
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const res = await fetch("http://127.0.0.1:" + String(server.port) + "/tarefas", {
+    method: "POST",
+    body: JSON.stringify({ titulo: "estudar" })
+  })
+  console.log(res.status, await res.text())
+  await http.close()
+}
+main()
+```
+
+```text
+201 {"id":1,"titulo":"estudar"}
+```
+
+Com `curl`: `curl -X POST -d '{"titulo":"estudar"}' http://127.0.0.1:3000/tarefas`.
+
+**PUT: substituir.**
+
+```typescript
+import { http } from "tsv:http"
+
+http.put("/tarefas/:id", async (ctx) => {
+  const novo = await ctx.req.text()
+  return ctx.text("tarefa " + ctx.params.id + " agora é " + novo)
+})
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const res = await fetch("http://127.0.0.1:" + String(server.port) + "/tarefas/7", { method: "PUT", body: "lavar louça" })
+  console.log(res.status, await res.text())
+  await http.close()
+}
+main()
+```
+
+```text
+200 tarefa 7 agora é lavar louça
+```
+
+**PATCH: alterar em parte.**
+
+```typescript
+import { http } from "tsv:http"
+
+http.patch("/tarefas/:id", async (ctx) => {
+  const mudanca = await ctx.req.json<{ feita: boolean }>()
+  return ctx.json({ id: ctx.params.id, feita: mudanca.feita })
+})
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const res = await fetch("http://127.0.0.1:" + String(server.port) + "/tarefas/7", { method: "PATCH", body: JSON.stringify({ feita: true }) })
+  console.log(res.status, await res.text())
+  await http.close()
+}
+main()
+```
+
+```text
+200 {"id":"7","feita":true}
+```
+
+**DELETE: remover.** Um `Response` sem corpo com status 204.
+
+```typescript
+import { http } from "tsv:http"
+
+http.delete("/tarefas/:id", (ctx) => new Response(null, { status: 204 }))
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const res = await fetch("http://127.0.0.1:" + String(server.port) + "/tarefas/7", { method: "DELETE" })
+  console.log(res.status, JSON.stringify(await res.text()))
+  await http.close()
+}
+main()
+```
+
+```text
+204 ""
+```
+
+**QUERY: consulta segura com corpo.** O método HTTP `QUERY` é como um GET que carrega um corpo (um
+filtro grande demais para a URL). Passa pelo `serve` e pelo `fetch` (`method: "QUERY"`) em HTTP/1.1 e
+HTTP/2.
+
+```typescript
+import { http } from "tsv:http"
+
+http.query("/busca", async (ctx) => {
+  const filtro = await ctx.req.json<{ texto: string }>()
+  return ctx.json({ procurou: filtro.texto, achou: 2 })
+})
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const res = await fetch("http://127.0.0.1:" + String(server.port) + "/busca", { method: "QUERY", body: JSON.stringify({ texto: "tsv" }) })
+  console.log(res.status, await res.text())
+  await http.close()
+}
+main()
+```
+
+```text
+200 {"procurou":"tsv","achou":2}
+```
+
+Com `curl`: `curl -X QUERY -d '{"texto":"tsv"}' http://127.0.0.1:3000/busca`.
+
+**Tudo junto: grupo, parâmetros, `use` e `listen`.** Um middleware global que exige um token, um grupo
+`/api/projetos/:projeto` (o parâmetro do prefixo aparece em `ctx.params` das rotas de dentro) e uma
+restrição `:id(\d+)`.
+
+```typescript
+import { http, HttpError } from "tsv:http"
+
+http.use(async (ctx, next) => {
+  if ((ctx.req.headers.get("authorization") ?? "") !== "Bearer segredo") { throw new HttpError(401) }
+  return await next()
+})
+
+http.group("/api/projetos/:projeto", (g) => {
+  g.get("/", (ctx) => ctx.json({ projeto: ctx.params.projeto }))
+  g.get("/tarefas/:id(\\d+)", (ctx) => ctx.text(ctx.params.projeto + " #" + ctx.params.id))
+})
+
+async function main(): Promise<void> {
+  const server = http.listen({ port: 0 })
+  const base = "http://127.0.0.1:" + String(server.port)
+  const ok: [string, string][] = [["authorization", "Bearer segredo"]]
+  console.log((await fetch(base + "/api/projetos/tsv/tarefas/3", { headers: ok })).status)
+  console.log(await (await fetch(base + "/api/projetos/tsv/tarefas/3", { headers: ok })).text())
+  console.log((await fetch(base + "/api/projetos/tsv")).status)
+  await http.close()
+}
+main()
+```
+
+```text
+200
+tsv #3
+401
+```
+
+### Rotas e métodos
+
+| Chamada | Método HTTP | Observação |
+|---|---|---|
+| `http.get` | GET | `HEAD` cai aqui (sem corpo) se não houver rota `HEAD` |
+| `http.post`, `put`, `patch`, `delete` | POST, PUT, PATCH, DELETE | |
+| `http.query` | QUERY | o corpo chega em `ctx.req` como em POST |
+| `http.head`, `http.options` | HEAD, OPTIONS | `OPTIONS` sem rota responde 204 com `Allow` |
+| `http.all` | GET, POST, PUT, DELETE, PATCH e QUERY | não registra HEAD nem OPTIONS |
+
+Cada uma devolve o próprio roteador, então dá para encadear. O handler é `(ctx) => Response` ou
+`(ctx) => Promise<Response>`: **só um `Response`**. Devolver `null`, uma `string` ou esquecer um
+`return` é erro de compilação (use `ctx.text`, `ctx.json`, `ctx.html` ou `ctx.redirect`). Um handler que
+só lança precisa declarar o retorno: `(ctx): Response => { throw ... }`.
+
+Rotas registradas depois de `listen` valem para as próximas requisições. Uma rota repetida (mesmo
+método e mesmo caminho, mesmo com nomes de parâmetro diferentes ou restrição igual) é erro **no
+registro**: `duplicate route: GET /x/:a conflicts with GET /x/:b`.
+
+### Parâmetros de caminho
+
+| Forma | Casa com | Tipo em `ctx.params` |
+|---|---|---|
+| `/u/:id` | um segmento qualquer (não vazio) | `string` |
+| `/u/:id(\d+)` | um segmento que a restrição aceita inteiro | `string` |
+| `/p/:n?` | opcional, **só no último segmento** | `string \| null` |
+| `/f/*resto` | o resto do caminho, com `/`, só no último segmento | `string` |
+
+- Os valores vêm **decodificados** (`%20` vira espaço, UTF-8). Um `%` malformado responde **400**.
+- Um parâmetro casa **um segmento** (nunca `/`), exceto o `*resto`.
+- A barra final é ignorada: `/users/` é `/users`.
+- **Prioridade** a cada segmento: texto fixo, depois parâmetro com restrição, depois parâmetro simples,
+  depois `*resto`; se um ramo não leva a uma rota, a busca volta e tenta o próximo. Uma restrição que
+  não casa só descarta aquela rota: o resultado final pode ser 404.
+- Nome de parâmetro repetido (incluindo os do prefixo de grupos), `:id?` fora do fim, `*resto` fora do
+  fim e restrição malformada são erros no registro, com a mensagem `invalid route "...": ...`.
+- Sem rota que case o caminho: **404**. Caminho que casa com outro método: **405** com `Allow`.
+
+#### `ctx.params` tipado
+
+O tipo de `ctx.params` sai **do literal da rota, em tempo de compilação**:
+
+```typescript
+http.get("/orgs/:org/users/:id/:aba?", (ctx) => {
+  const org: string = ctx.params.org
+  const aba: string | null = ctx.params.aba
+  return ctx.text(org + String(aba) + ctx.params.nope)   // erro: property 'nope' does not exist on type { org: string; id: string; aba: string | null }
+})
+```
+
+Nos grupos o prefixo entra na conta (`http.group("/orgs/:org", ...)` e `g.get("/u/:id", ...)` dão
+`{ org; id }`). A rota **precisa ser um literal**: uma variável `string` é erro de compilação
+(`a route must be a string literal so that its parameters can be typed`), porque a linguagem não tem
+mapa de chaves desconhecidas que seja sólido. `ctx.param("nome")` lê pelo nome, sem tipo, e devolve
+`string | null`. O mecanismo é um gancho do compilador (`$route`, `$cat`, `$params`, só da stdlib),
+sem mudança de bytecode.
+
+### Restrições: o subconjunto de regex
+
+A linguagem não tem `RegExp`. As restrições `:id(...)` usam um **subconjunto escrito em TSX-VM**
+(`tsv:regex`, também exportado: `new Regex("[a-z]+").test("abc")`). É uma simulação de NFA (Thompson/Pike):
+**tempo linear** na entrada, sem retrocesso, então `(a+)+b` contra um milhão de `a` custa o mesmo que
+`a+b`. O padrão é compilado uma vez, no registro.
+
+| Aceito | Significado |
+|---|---|
+| texto, `\.`, `\n \t \r \f \v \0` | literais e escapes |
+| `.` | qualquer caractere menos `\n`, `\r`, U+2028, U+2029 |
+| `\d \w \s` e `\D \W \S` | classes ASCII (`\w` = `[A-Za-z0-9_]`) |
+| `[a-z0-9-]`, `[^/]`, `[\d.]` | classes, negação, intervalos, escapes dentro |
+| `+ * ? {n} {n,} {n,m}` | quantificadores gulosos; `n`, `m` até 1000; programa até 20000 instruções |
+| `a\|b`, `(a\|b)`, `(?:a\|b)` | alternância e agrupamento (um grupo pode ser repetido) |
+
+A âncora é **implícita**: o segmento inteiro precisa casar. A entrada é lida **por ponto de código
+Unicode** (`.` casa um `😀`; `\w` e `\d` são só ASCII).
+
+Tudo o mais é um erro no registro (`SyntaxError`) que **diz o que não é suportado**: `^` e `$`,
+`\b`/`\B`, referências (`\1`), quantificador preguiçoso (`+?`) ou possessivo (`*+`), lookahead,
+lookbehind, grupo nomeado, `\x \u \p \k`, flags. Grupos **não capturam** (agrupam).
+
+### Grupos, middleware e erros
+
+```typescript
+http.group("/orgs/:org", (g) => {
+  g.use(async (ctx, next) => { /* só as rotas deste grupo e dos filhos */ return await next() })
+  g.onError((err, ctx) => ctx.text(err.message, { status: 502 }))
+  g.get("/", (ctx) => ctx.text(ctx.params.org))
+  g.group("/teams/:team", (t) => { /* /orgs/:org/teams/:team/... */ })
+})
+```
+
+- Os prefixos dos grupos aninhados se concatenam; podem ter parâmetros (`/orgs/:org`).
+- `use` vale para **todas** as rotas do escopo, na ordem em que os `use` foram chamados, do escopo
+  mais externo para o mais interno, qualquer que seja a ordem das chamadas de rota. Um `use` dentro de
+  um grupo vale só para ele e seus filhos.
+- Um middleware é `(ctx, next) => Promise<Response>`, em cebola: o que vem antes de `await next()`
+  roda na ida e o que vem depois, na volta, e ele pode trocar a resposta.
+- `onError((err, ctx) => Response)` vale para o escopo e seus filhos; o grupo sem `onError` usa o do pai.
+  Sem nenhum, o padrão responde **500** com `Internal Server Error` (sem pilha no corpo; a pilha vai para
+  o `stderr`). `throw new HttpError(status, mensagem?)` responde com aquele status (e a mensagem
+  só no corpo quando o status é menor que 500). Se o `onError` **também lança**, o servidor loga e
+  responde 500: nunca cai.
+- O erro de um middleware vai para o `onError` do escopo **daquele** middleware.
+
+### Ciclo de vida da requisição
+
+```text
+requisição
+  1. onRequest(ctx)            na ordem do registro; devolver Response encerra aqui
+  2. casamento da rota         404, 405 e OPTIONS são resolvidos aqui (middlewares NÃO rodam no 405/OPTIONS)
+  3. middlewares               globais, depois do grupo (mais externo primeiro)
+  4. handler                   (ou o onNotFound, no 404 / o arquivo estático)
+  5. onError                   se algo acima lançou, o mais próximo; o Response dele segue
+  6. onResponse(ctx, res)      sempre roda, inclusive depois de erro; devolver Response troca a resposta
+  7. Set-Cookie                os cookies do ctx são acrescentados à resposta final
+resposta
+```
+
+`onRequest(ctx)` e `onResponse(ctx, res)` devolvem `Response | null` (`null` = segue). `onNotFound(ctx)`
+dá o corpo do 404 (e passa pelos middlewares globais). Um `onResponse` que lança é logado e ignorado.
+No `onRequest` e no `onResponse`, `ctx.params` é um objeto vazio (a rota ainda não foi casada, ou o
+hook vale para todas); use `ctx.param("nome")` se precisar.
+
+### Contexto (`ctx`)
+
+| Membro | O que é |
+|---|---|
+| `ctx.req` | o `Request` |
+| `ctx.params` | parâmetros tipados (acima) |
+| `ctx.url`, `ctx.query` | a `URL` e seus `URLSearchParams` |
+| `ctx.cookies` | `get(nome)`, `has`, `getAll()`, `getSigned(nome, segredo)` |
+| `ctx.setCookie`, `deleteCookie`, `setSignedCookie` | cookies da resposta |
+| `ctx.set(chave, valor)`, `ctx.get(chave)` | armazém tipado por requisição: `const user = new Key<string>("user")` |
+| `ctx.json(dado, init?)`, `text`, `html` | respostas com o `Content-Type` certo (o seu `headers` vence) |
+| `ctx.redirect(url, status?)` | 302 por padrão; 301, 302, 303, 307, 308 |
+
+O armazém é sólido sem `any`: a `Key<T>` carrega o tipo, e duas chaves nunca são o mesmo espaço,
+mesmo com o mesmo nome.
+
+### Cookies
+
+`ctx.cookies.get("sid")` lê o cabeçalho `Cookie` (o primeiro de cada nome; aspas em volta são
+tiradas; nomes inválidos são ignorados). `setCookie(nome, valor, opções)` acrescenta **uma linha
+`Set-Cookie` por cookie**, nunca combinadas (`headers.getSetCookie()` as lista); repetir nome, `path` e
+`domain` substitui a anterior.
+
+| Opção | Atributo |
+|---|---|
+| `path`, `domain` | `Path`, `Domain` (só caracteres seguros; `path` começa com `/`) |
+| `maxAge` | `Max-Age` (segundos, inteiro) |
+| `expires` | `Expires` (`Date`, em GMT) |
+| `httpOnly`, `secure` | `HttpOnly`, `Secure` |
+| `sameSite` | `"Strict"`, `"Lax"` ou `"None"`; **`"None"` exige `secure: true`** |
+
+A validação é estrita e lança `TypeError`: o nome é um *token* RFC 6265; o valor só aceita os
+*cookie-octets* (sem espaço, `;`, `,`, `"`, `\`, controles, CR/LF ou não ASCII), o que impede injeção
+de atributos ou de cabeçalhos; `__Secure-` exige `secure` e `__Host-` exige `secure`, `path: "/"` e
+nenhum `domain`. **Codificação:** a biblioteca não codifica sozinha; para texto qualquer use
+`encodeCookieValue(texto)` (percent-encoding do UTF-8, `%` incluído) e `decodeCookieValue(valor)`
+(`null` se malformado). `setSignedCookie(nome, valor, segredo)` grava `valor.assinatura` (HMAC-SHA256 do
+nome e do valor, base64url) e `ctx.cookies.getSigned(nome, segredo)` devolve o valor só se a assinatura
+confere (comparação em tempo constante), senão `null`. O segredo e a política de expiração são seus.
+
+### Prefixo global e arquivos estáticos
+
+`http.create({ prefix: "/api" })` (ou `app.prefix("/api")`, antes da primeira rota) põe o prefixo em
+**toda** rota, grupo e montagem estática, além dos grupos. Ele não pode ter parâmetros.
+
+`app.static("/assets", "./public", opções?)` monta o `serveStatic` sob um prefixo de URL: o prefixo é
+tirado antes de procurar o arquivo, só `GET` e `HEAD` entram, e quando o arquivo não existe a busca
+**segue para o 404** (as rotas do roteador têm prioridade sobre a montagem). Outro método sob o
+prefixo responde **405** com `Allow: GET, HEAD`. A raiz precisa de `--allow-read`. As opções são as do
+`serveStatic`; o redirecionamento de diretório sem barra mantém o prefixo.
+
+### `listen` e `close`
+
+`http.listen(opções)` aceita **tudo o que `serve` aceita** (`port`, `hostname`, `tls`, `protocols`,
+`h2c`) e devolve o `Server`; um erro de certificado propaga. Só um `listen` por roteador:
+um segundo lança. `await http.close()` fecha e espera as requisições em andamento. `http.handle(req)`
+roda a requisição pelo ciclo inteiro **sem socket** (é o que `listen` serve), e serve para testes:
+
+```typescript
+const res = await http.handle(new Request("http://t/ola/Ana"))
+```
+
+Não há desligamento automático em `SIGTERM`: chame `process.on("SIGTERM", () => { http.close() })`.
+
+### Exemplo: CRUD com login, cookie e erros
+
+```typescript
+import { http, HttpError, Key } from "tsv:http"
+
+interface Tarefa { id: number; titulo: string; feita: boolean }
+interface NovaTarefa { titulo: string }
+
+let tarefas: Tarefa[] = []
+let proximo = 1
+const usuario = new Key<string>("usuario")
+
+const app = http.create({ prefix: "/api" })
+
+app.onError((err, ctx) => {
+  const status = err instanceof HttpError ? err.status : 500
+  return ctx.json({ erro: err.message }, { status: status })
+})
+
+app.group("/tarefas", (g) => {
+  g.use(async (ctx, next) => {
+    const token = ctx.cookies.get("sessao") ?? ctx.req.headers.get("authorization") ?? ""
+    if (token !== "segredo") { throw new HttpError(401, "faça login") }
+    ctx.set(usuario, "ana")
+    return await next()
+  })
+  g.get("/", (ctx) => ctx.json(tarefas))
+  g.post("/", async (ctx) => {
+    const corpo = await ctx.req.json<NovaTarefa>()
+    const t: Tarefa = { id: proximo, titulo: corpo.titulo, feita: false }
+    proximo++
+    tarefas.push(t)
+    return ctx.json(t, { status: 201 })
+  })
+  g.get("/:id(\\d+)", (ctx) => {
+    for (const t of tarefas) { if (String(t.id) === ctx.params.id) { return ctx.json(t) } }
+    throw new HttpError(404, "tarefa não existe")
+  })
+  g.delete("/:id(\\d+)", (ctx) => {
+    const antes = tarefas.length
+    const resto = tarefas.filter((t) => String(t.id) !== ctx.params.id)
+    if (resto.length === antes) { throw new HttpError(404, "tarefa não existe") }
+    tarefas = resto
+    return new Response(null, { status: 204 })
+  })
+})
+
+app.post("/login", (ctx) => {
+  ctx.setCookie("sessao", "segredo", { httpOnly: true, sameSite: "Lax", maxAge: 3600, path: "/" })
+  return ctx.json({ ok: true })
+})
+
+async function main(): Promise<void> {
+  const server = app.listen({ port: 0 })
+  const base = "http://127.0.0.1:" + String(server.port) + "/api"
+  const auth: [string, string][] = [["authorization", "segredo"]]
+  console.log((await fetch(base + "/tarefas")).status)
+  const login = await fetch(base + "/login", { method: "POST" })
+  console.log(login.status, login.headers.getSetCookie())
+  const nova = await fetch(base + "/tarefas", { method: "POST", headers: auth, body: JSON.stringify({ titulo: "estudar tsv" }) })
+  console.log(nova.status, await nova.text())
+  console.log(await (await fetch(base + "/tarefas/1", { headers: auth })).text())
+  const falta = await fetch(base + "/tarefas/99", { headers: auth })
+  console.log(falta.status, await falta.text())
+  console.log((await fetch(base + "/tarefas/1", { method: "DELETE", headers: auth })).status)
+  console.log(await (await fetch(base + "/tarefas", { headers: auth })).text())
+  await app.close()
+}
+main()
+```
+
+```text
+401
+200 [ 'sessao=segredo; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax' ]
+201 {"id":1,"titulo":"estudar tsv","feita":false}
+{"id":1,"titulo":"estudar tsv","feita":false}
+404 {"erro":"tarefa não existe"}
+204
+[]
+```
+
+Com TLS e HTTP/2: `app.listen({ port: 8443, tls: { cert: { path: "cert.pem" }, key: { path: "key.pem" } } })`
+(`req.httpVersion` diz `"2"` ao handler; ver [Protocolos e TLS](#protocolos-e-tls)).
+
+### Limites do roteador
+
+Sem compressão, sem limite de tamanho do corpo além de `--max-memory`, sem WebSocket, sem timeouts por
+rota, sem captura nos grupos das restrições, sem `ctx.params` tipado para rotas que não são literais
+e sem retorno de `string` ou de objeto direto no handler (só `Response`).
 
 ## Headers
 

@@ -387,3 +387,28 @@ func TestDICallNeedsNoResolverImport(t *testing.T) {
 		t.Fatalf("exit %d, %q, %q", code, out, errOut)
 	}
 }
+
+// An EventEmitter<E> parameter needs no registration: the container gives its
+// own emitter of E, the one @OnEvent<E> handlers are subscribed to; a child
+// container shares it, and useEvents replaces it.
+func TestDIInjectsTheContainerEmitter(t *testing.T) {
+	got := diRun(t, `import { EventEmitter, OnEvent } from "tsv:events"
+interface Ev { ping: (n: number) => void }
+interface Other { pong: () => void }
+@singleton() class Handler { @OnEvent<Ev>("ping") got(n: number): void { console.log("got", n) } }
+@injectable() class Svc {
+  constructor(public bus: EventEmitter<Ev>, public h: Handler, public other: EventEmitter<Other> | null) {}
+}
+const s = container.resolve(Svc)
+s.bus.emit("ping", 1)
+console.log(s.bus === container.events<Ev>(), s.other === container.events<Other>())
+console.log(container.createChildContainer().resolve(Svc).bus === s.bus)
+const mine = new EventEmitter<Ev>()
+const child = container.createChildContainer()
+child.useEvents<Ev>(mine)
+console.log(child.resolve(Svc).bus === mine)
+`)
+	if want := "got 1\ntrue true\ntrue\ntrue\n"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}

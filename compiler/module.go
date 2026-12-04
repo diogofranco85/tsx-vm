@@ -81,9 +81,9 @@ type exportEntry struct {
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
 	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
-	"net": "net", "http": "http", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter",
+	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter",
 	"events": "events", "test": "test", "test/di": "test_di", "test/http": "test_http",
-	"tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
+	"regex": "regex", "tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
 }
 
 // nodeModules are the standard modules that also exist in Node, the only ones
@@ -118,7 +118,7 @@ func stdSpec(spec string) (name string, ok bool, err error) {
 	return name, ok, nil
 }
 
-var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
+var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
 
 // stdModuleKey is the key of an embedded standard-library module.
 func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }

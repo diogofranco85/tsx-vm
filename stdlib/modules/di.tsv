@@ -198,6 +198,9 @@ export final class Resolver {
   byNameOpt<T>(name: string): T | null { return this.getOrNull<T>(nameToken<T>(name)) }
 
   allOf<T>(id: number): T[] { return this.box.fetchAll<T>(ifaceToken<T>(id), this.trail) }
+
+  // events gives an `EventEmitter<E>` parameter the container's emitter of E.
+  events<E>(): EventEmitter<E> { return this.box.events<E>() }
 }
 
 export interface Provider<T> {

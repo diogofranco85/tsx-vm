@@ -491,6 +491,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if (tn.Name == "$awaited" || tn.Name == "$elem") && len(tn.Args) == 1 && c.env != nil && c.env.mod.Std {
 		return c.resolvePseudo(tn)
 	}
+	if (tn.Name == "$params" && len(tn.Args) == 1 || tn.Name == "$cat" && len(tn.Args) == 2) && c.env != nil && c.env.mod.Std {
+		return c.resolveRoute(tn)
+	}
 	if (tn.Name == "ReadonlyArray" || tn.Name == "Readonly") && len(tn.Args) == 1 {
 		return c.resolveReadonly(tn)
 	}
@@ -2207,6 +2210,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	}
 	if name == "rowSchema" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 0 {
 		return c.rowSchemaCall(call)
+	}
+	if name == "routeParams" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
+		return c.routeParamsCall(call)
 	}
 	if name == "cast" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
 		return c.castCall(call)

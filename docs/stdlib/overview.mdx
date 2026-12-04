@@ -64,7 +64,8 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`crypto`](/stdlib/crypto): hashes, HMAC, aleatórios, Argon2id | nativo; o Argon2 roda numa goroutine |
 | [`URL`, `URLSearchParams`](/stdlib/url) | parser WHATWG no host; classes em TSX-VM |
 | [`net`](/stdlib/net) | sockets TCP; `--allow-net` |
-| [`fetch`, `serve`, `Headers`, `Request`, `Response`](/stdlib/http) | `net/http` do Go no host; classes em TSX-VM |
+| [`http` (roteador), `fetch`, `serve`, `Headers`, `Request`, `Response`](/stdlib/http) | `net/http` do Go no host; classes e roteador em TSX-VM |
+| [`tsv:regex`](/stdlib/http#restrições-o-subconjunto-de-regex): `Regex` | subconjunto de regex em TSX-VM (NFA, tempo linear) |
 | [`tdbc`](/stdlib/tdbc) | acesso a bancos de dados (estilo PDO/JDBC); driver SQLite via cgo, uma goroutine por conexão |
 | [`logger`](/stdlib/logger) | código TSX-VM sobre `JSON.stringify` |
 | [`dotenv`](/stdlib/dotenv) e `process.env` tipado | código TSX-VM sobre o parser do host |

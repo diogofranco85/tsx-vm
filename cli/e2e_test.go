@@ -645,6 +645,44 @@ func TestRunKeyof(t *testing.T) {
 	}
 }
 
+func TestRunHTTPApp(t *testing.T) {
+	want := `hello 200 "hello ana maria"
+bad percent 400 "Bad Request"
+catch-all 200 "file a/b/c.txt"
+static wins 200 "new item"
+constraint 200 "item#42"
+falls to param 200 "slug abc"
+optional absent 200 "page first"
+optional given 200 "page 7"
+not found 404 "{\"error\":\"no route\",\"path\":\"/api/nothing\"}"
+error 500 "{\"error\":\"kaput\"}"
+http error 403 "{\"error\":\"Forbidden\"}"
+group 200 "org acme"
+group error 502 "org error: org kaput"
+nested 200 "{\"org\":\"acme\",\"team\":\"core\",\"user\":\"ana\"}"
+get 200 "list"
+post 201 "{\"created\":\"x\"}"
+put 200 "put 1"
+patch 200 "patch 2"
+delete 204 ""
+query 200 "{\"q\":\"find me\"}"
+405 405 PUT, DELETE, PATCH, OPTIONS
+head 200 text/plain;charset=UTF-8 ""
+options 204 GET, HEAD, POST, OPTIONS
+cookies 200 seen abc ["a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax","b=2; Secure; SameSite=None","old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]
+cookie injection 500 "{\"error\":\"cookie value has an invalid character at 1; use encodeCookieValue() for arbitrary text\"}"
+redirect 301 /api/hello/redirected
+static 200 "static hello"
+static missing 404 "{\"error\":\"no route\",\"path\":\"/api/assets/nope.txt\"}"
+static post 405 GET, HEAD
+onRequest GET /api/orgs/acme/boom | global in | org in | global out | onResponse 502
+`
+	got := runOK(t, "run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", "examples/http_app.tsv")
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEveryExampleRuns(t *testing.T) {
 	// A new example in examples/ is covered automatically.
 	entries, err := os.ReadDir("../examples")
@@ -661,6 +699,9 @@ func TestEveryExampleRuns(t *testing.T) {
 		args := []string{"run", name}
 		if e.Name() == "http.tsv" {
 			args = []string{"run", "--allow-net=127.0.0.1", name} // its server listens on the loopback
+		}
+		if e.Name() == "http_app.tsv" {
+			args = []string{"run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", name}
 		}
 		stdout, stderr, code := tsv(t, args...)
 		if code != 0 {
