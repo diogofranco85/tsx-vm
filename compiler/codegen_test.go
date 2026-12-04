@@ -369,7 +369,12 @@ func TestRoundTripThroughBytecode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if original.Disassemble() != reloaded.Disassemble() {
+	if reloaded.Checksum == "" || !strings.Contains(reloaded.Disassemble(), reloaded.Checksum) {
+		t.Error("loaded program does not expose its checksum")
+	}
+	reloaded2 := *reloaded
+	reloaded2.Checksum = ""
+	if original.Disassemble() != reloaded2.Disassemble() {
 		t.Error("round trip changed the program")
 	}
 	again, err := reloaded.Marshal()

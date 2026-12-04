@@ -1,7 +1,7 @@
 # Hot reload (stage 25)
 
 `tsv dev [run flags] entry.tsv` runs the program in-process and watches it.
-The bytecode is unchanged (version 9).
+The bytecode is unchanged (version 10).
 
 ## Flow
 

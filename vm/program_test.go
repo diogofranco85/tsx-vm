@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"math"
 	"strings"
@@ -17,7 +19,7 @@ func TestDisassembleShape(t *testing.T) {
 	out := p.Disassemble()
 
 	for _, want := range []string{
-		"TSX-VM bytecode v9  entry=<module>  globals=0",
+		"TSX-VM bytecode v10  entry=<module>  globals=0",
 		"constants:",
 		`#0   number 10`,
 		`#1   string "fib("`,
@@ -70,6 +72,53 @@ func TestDisassembleEmptyPool(t *testing.T) {
 	}
 }
 
+func TestChecksumDetectsAnyChange(t *testing.T) {
+	img := validImage(t)
+	p, err := Unmarshal(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := Checksum(img)
+	if p.Checksum != want || !strings.Contains(p.Disassemble(), "checksum sha256:"+want) {
+		t.Errorf("checksum not exposed: %q vs %q", p.Checksum, want)
+	}
+	for i := range img { // a flipped byte anywhere, trailer included
+		bad := append([]byte(nil), img...)
+		bad[i] ^= 1
+		if _, err := Unmarshal(bad); err == nil {
+			t.Fatalf("flipping byte %d was accepted", i)
+		}
+	}
+	for n := 0; n < len(img); n++ { // every truncation
+		if _, err := Unmarshal(img[:n]); err == nil {
+			t.Fatalf("truncation to %d bytes was accepted", n)
+		}
+	}
+	bad := append([]byte(nil), img...)
+	bad[len(bad)/2] ^= 1
+	if _, err := Unmarshal(bad); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Errorf("want checksum mismatch, got %v", err)
+	}
+}
+
+func TestChecksumIsContentDerived(t *testing.T) {
+	a, b := validImage(t), validImage(t)
+	if !bytes.Equal(a, b) {
+		t.Fatal("same program gave different bytes")
+	}
+	p := &Program{Constants: []Constant{num(2)}, Functions: []*Function{{Name: "<module>", LocalCount: 1, MaxStack: 1,
+		Code: asm(OpPushConst, u32b(0), OpStoreLocal, u16b(0), OpRet)}}}
+	c, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := Checksum(a)
+	cc, _ := Checksum(c)
+	if ca == cc {
+		t.Error("different programs share a checksum")
+	}
+}
+
 func TestMarshalRejectsBadEntry(t *testing.T) {
 	p := &Program{Entry: 5, Functions: []*Function{{Name: "<module>", Code: asm(OpRet)}}}
 	if _, err := p.Marshal(); err == nil {
@@ -88,6 +137,17 @@ func validImage(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// reseal recomputes the checksum trailer after a test edited the body, so the
+// structural checks behind the checksum stay reachable.
+func reseal(b []byte) []byte {
+	if len(b) < ChecksumSize {
+		return b
+	}
+	body := b[:len(b)-ChecksumSize]
+	sum := sha256.Sum256(body)
+	return append(append([]byte(nil), body...), sum[:]...)
 }
 
 func TestUnmarshalRejectsBadImages(t *testing.T) {
@@ -138,7 +198,7 @@ func TestUnmarshalRejectsBadImages(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		_, err := Unmarshal(c.mutate(validImage(t)))
+		_, err := Unmarshal(reseal(c.mutate(validImage(t))))
 		if err == nil {
 			t.Errorf("%s: Unmarshal accepted an invalid image", c.name)
 			continue

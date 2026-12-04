@@ -379,7 +379,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v9  entry=<module>  globals=0",
+		"TSX-VM bytecode v10  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",
@@ -397,8 +397,34 @@ func TestDisasmIsReadable(t *testing.T) {
 func TestDisasmWorksOnBytecode(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "fib.tsvc")
 	runOK(t, "build", "examples/fib.tsv", "-o", out)
-	if runOK(t, "disasm", "examples/fib.tsv") != runOK(t, "disasm", out) {
+	fromBytecode := runOK(t, "disasm", out)
+	// Only a loaded image has a checksum; the rest must match.
+	head, rest, _ := strings.Cut(fromBytecode, "\n")
+	sum, rest, _ := strings.Cut(rest, "\n")
+	if !strings.HasPrefix(sum, "checksum sha256:") || len(sum) != len("checksum sha256:")+64 {
+		t.Errorf("disasm of a .tsvc lacks the checksum line: %q", sum)
+	}
+	if runOK(t, "disasm", "examples/fib.tsv") != head+"\n"+rest {
 		t.Error("disassembling the source and the bytecode gave different output")
+	}
+}
+
+func TestRunRejectsModifiedBytecode(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "fib.tsvc")
+	runOK(t, "build", "examples/fib.tsv", "-o", out)
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)/2] ^= 0xff
+	if err := os.WriteFile(out, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"run", "disasm"} {
+		_, stderr, code := tsv(t, cmd, out)
+		if code == 0 || !strings.Contains(stderr, "fib.tsvc: checksum mismatch (the file was modified or is corrupt)") {
+			t.Errorf("%s: code=%d stderr=%q", cmd, code, stderr)
+		}
 	}
 }
 

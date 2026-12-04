@@ -1180,6 +1180,17 @@ Owner decisions (binding), then what was taken without consultation. Spec: `spec
 | `sql` | `sql(strings: string[], values: Param[]): SqlQuery` in `tdbc/core`; `SqlQuery` is a class `{ text, params }`. `prepare`, `run`, `query`, `queryOne`, `rows` and `exec` take `string \| SqlQuery` (a union, the simplest sound option); params given beside a `SqlQuery` replace its own. `${}` is always a value, never inside quotes: documented, not detected |
 | Formatter | a template right after an identifier (other than `of`, `as`, `implements`), `)`, `]` or a template tail has no space before it |
 
+#### Checksum do .tsvc (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Layout | 32-byte SHA-256 trailer over all preceding bytes; no zeroed field to special-case; bytecode version 10 |
+| Verification | first thing in `Unmarshal`, so every path that loads a .tsvc (`run`, `disasm`, `debug`, `dev`) is covered. Programs compiled in memory never go through it (`Program.Checksum` is empty) |
+| Error | `x.tsvc: checksum mismatch (the file was modified or is corrupt)`; short files fail the same way |
+| Old versions | the version is checked first (as for every other version), so a v9 or older file is rejected with `unsupported bytecode version N, ...: rebuild the program with this tsv (versions before 10 have no checksum)`; no compatibility mode |
+| "New checksum per build" | satisfied by content: different content, different checksum; same source, same bytes. No timestamps or nonces, so builds stay deterministic |
+| Limit | not authentication; the hash can be recomputed by whoever edits the file. HMAC/ed25519 would be a separate stage |
+
 #### TDBC query logging (taken without consultation)
 
 | Topic | Decision |

@@ -68,6 +68,7 @@ esgota a memória e derruba a sessão.
 - Fonte da verdade: `/spec/bytecode.md`. **Qualquer mudança em opcodes ou no formato do arquivo exige atualizar a spec, o serializador, o disassembler e os testes no mesmo commit.**
 - Header com magic number e versão; constant pool; tabela de funções (params, locals, pilha máxima, código, tabela offset→linha); tabela de tipos/classes; tabela de handlers de exceção.
 - Todo programa deve poder ser inspecionado com o `disasm`.
+- O `.tsvc` termina com um trailer SHA-256 (bytecode v10) verificado no carregamento; detecta corrupção e edições casuais, **não** é autenticação (`spec/bytecode.md`).
 ## Stdlib
 - Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`. Fora da API do JS, `tdbc` (acesso a bancos de dados, driver SQLite nativo).
 - Nativos (I/O, fs, rede, math, hashing, operações básicas) ficam no host, registrados por `CALL_NATIVE id`, com assinaturas em `.d.tsv`.

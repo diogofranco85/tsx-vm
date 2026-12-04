@@ -1,7 +1,7 @@
 # REPL (stage 26b)
 
 `tsv repl [--allow-...] [--permission-profile=<name>]` is an interactive session
-for the language on **one persistent VM**. The bytecode is unchanged (version 9).
+for the language on **one persistent VM**. The bytecode is unchanged (version 10).
 
 ## Input
 

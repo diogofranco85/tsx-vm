@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 9. Little-endian. Signed integers are two's complement.
+Version 10. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -39,7 +39,7 @@ understand only by length, so every table is length-prefixed.
 | Field       | Type | Value                                      |
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
-| version     | u16  | `9`                                        |
+| version     | u16  | `10`                                       |
 | flags       | u16  | bit 0: debug info present (line columns and the locals table, version 9); others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
 | globals     | vec  | `str` name of each module-level variable   |
@@ -807,7 +807,8 @@ bytecode rejected by the loader are not catchable.
 
 Before any code runs, the loader checks:
 
-- the magic number and version;
+- the magic number and version (versions before 10 are refused with a "rebuild" message);
+- the SHA-256 trailer (see "Checksum trailer"), before the body is parsed;
 - every opcode is known and its immediates fit in the code array;
 - every constant, type, field slot, vtable slot, function and native index is
   in range;
@@ -848,7 +849,8 @@ would be needed before running untrusted bytecode.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v9  entry=<module>  globals=1
+TSX-VM bytecode v10  entry=<module>  globals=1
+checksum sha256:<64 hex digits>   (only when the program was loaded from a .tsvc)
 
 files:
   %1   fib.tsv
@@ -1119,3 +1121,19 @@ Version 1 had `int`/`float` as separate primitive types with `ADD_INT` and
 TypeScript) plus opt-in `i32`/`i64`, so `7 / 2` is `3.5`. The VM rejects a v1
 image rather than attempting to interpret it: the numeric semantics differ, so a
 silent reinterpretation would change results.
+
+## Checksum trailer (version 10)
+
+Version 10 appends a 32-byte trailer to the file: the SHA-256 of every byte
+before it (header included). `Marshal` writes it; `Unmarshal` recomputes it
+first and fails with `checksum mismatch (the file was modified or is corrupt)`
+if it differs or the file is shorter than 32 bytes. A flipped byte anywhere,
+or a truncation, is therefore always refused. The CLI prefixes the file name
+(`x.tsvc: checksum mismatch ...`). `disasm` prints `checksum sha256:<hex>` for
+a program loaded from a file. The checksum is a pure function of the content:
+no timestamp or nonce, so the same source gives the same file and different
+content gives a different checksum.
+
+**Limit:** an unkeyed SHA-256 catches corruption and casual edits. It is not
+authentication: whoever edits the file can recompute the hash. A keyed
+signature (HMAC or ed25519) would be a separate stage.

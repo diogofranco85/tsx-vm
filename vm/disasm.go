@@ -65,6 +65,9 @@ func (p *Program) Disassemble() string {
 		entry = p.Functions[p.Entry].Name
 	}
 	fmt.Fprintf(&sb, "TSX-VM bytecode v%d  entry=%s  globals=%d\n", Version, entry, len(p.Globals))
+	if p.Checksum != "" {
+		fmt.Fprintf(&sb, "checksum sha256:%s\n", p.Checksum)
+	}
 
 	if len(p.Files) > 1 {
 		sb.WriteString("\nfiles:\n")

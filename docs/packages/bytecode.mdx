@@ -299,6 +299,25 @@ Um trap dentro de uma faixa protegida vira uma instância da classe corresponden
 (`RangeError`, `TypeError`...), procurada pelo nome entre as classes do programa cuja raiz é
 `Error`. A tabela está em `spec/bytecode.md`, "Runtime errors".
 
+## Checksum (versão 10)
+
+Desde a versão 10, o `.tsvc` termina com um trailer de 32 bytes: o SHA-256 de todos os bytes
+anteriores. O loader o confere antes de interpretar qualquer coisa; um byte alterado em qualquer
+lugar, ou um arquivo truncado, é recusado com
+`x.tsvc: checksum mismatch (the file was modified or is corrupt)`. Vale para `tsv run`,
+`tsv disasm` e qualquer outro caminho que carregue um `.tsvc`, e o `disasm` mostra
+`checksum sha256:<hex>`. Arquivos de versões anteriores são recusados com a orientação de
+recompilar.
+
+O checksum é função do conteúdo: o mesmo código gera sempre o mesmo arquivo (builds
+determinísticos, sem timestamp nem nonce) e conteúdo diferente gera um checksum diferente.
+
+<Warning>
+  Um SHA-256 sem chave detecta corrupção acidental e edições casuais, mas **não é
+  autenticação**: quem edita o arquivo pode recalcular o hash. Garantir a origem exigiria uma
+  assinatura com chave (HMAC ou ed25519), que seria outra etapa.
+</Warning>
+
 ## Verificação no carregamento
 
 Antes de executar, o loader confere o magic e a versão, se cada opcode é conhecido e cabe no

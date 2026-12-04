@@ -2,7 +2,7 @@
 
 `tsv lsp` is a Language Server Protocol 3.17 server on stdin and stdout, in the
 same binary as the compiler. Nothing but protocol messages is written to stdout;
-problems go to stderr. The bytecode is unchanged (version 9).
+problems go to stderr. The bytecode is unchanged (version 10).
 
 ## Transport
 

@@ -1,7 +1,10 @@
 package vm
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/big"
@@ -177,8 +180,11 @@ type Program struct {
 	Globals []string
 	// Files names the source files the line tables refer to; index 0 is the
 	// reserved "no file".
-	Files     []string
-	Flags     uint16
+	Files []string
+	Flags uint16
+	// Checksum is the hex SHA-256 trailer of the image this program was
+	// loaded from; empty for a program built in memory.
+	Checksum  string
 	Constants []Constant
 	Types     []TypeInfo
 	Functions []*Function
@@ -494,7 +500,20 @@ func (p *Program) Marshal() ([]byte, error) {
 		}
 	}
 
-	return w.b, nil
+	sum := sha256.Sum256(w.b)
+	return append(w.b, sum[:]...), nil
+}
+
+// ChecksumSize is the length of the SHA-256 trailer of a .tsvc.
+const ChecksumSize = sha256.Size
+
+// Checksum returns the SHA-256 stored in the trailer of a .tsvc image (not
+// verified; Unmarshal does that).
+func Checksum(data []byte) (string, error) {
+	if len(data) < ChecksumSize {
+		return "", fmt.Errorf("file too short for a checksum")
+	}
+	return hex.EncodeToString(data[len(data)-ChecksumSize:]), nil
 }
 
 func (w *writer) provider(p *ProviderInfo) {
@@ -639,10 +658,23 @@ func Unmarshal(data []byte) (*Program, error) {
 	if version != Version {
 		// v1 used int/float with different division semantics, and v2 has no
 		// global count, so reinterpreting either would change results.
-		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d", version, Version)
+		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d: rebuild the program with this tsv (versions before 10 have no checksum)", version, Version)
 	}
 
-	p := &Program{}
+	// The trailer is the SHA-256 of every byte before it. It is checked before
+	// anything else is parsed, so a modified or truncated file never reaches
+	// the structural validation. It detects corruption and casual edits; it
+	// is not authentication (see spec/decisions.md).
+	if len(data) < ChecksumSize {
+		return nil, fmt.Errorf("checksum mismatch (the file was modified or is corrupt)")
+	}
+	body := data[:len(data)-ChecksumSize]
+	if sum := sha256.Sum256(body); !bytes.Equal(sum[:], data[len(body):]) {
+		return nil, fmt.Errorf("checksum mismatch (the file was modified or is corrupt)")
+	}
+	r.b = body
+
+	p := &Program{Checksum: hex.EncodeToString(data[len(body):])}
 	if p.Flags, err = r.u16(); err != nil {
 		return nil, fmt.Errorf("reading flags: %w", err)
 	}
