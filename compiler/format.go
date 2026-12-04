@@ -362,6 +362,15 @@ func (f *formatter) indentFor(ti int, comment bool) int {
 }
 
 func (f *formatter) noSpaceBefore(t Token, r role, p *emitted) bool {
+	// A template right after a value is a tag: sql`...` keeps it attached.
+	if (t.Kind == TokTemplate || t.Kind == TokTemplateHead) && p != nil && p.role != roleUnary {
+		switch p.kind {
+		case TokIdent:
+			return p.text != "of" && p.text != "as" && p.text != "implements"
+		case PuncRParen, PuncRBracket, TokTemplateTail:
+			return true
+		}
+	}
 	switch t.Kind {
 	case PuncComma, PuncRParen, PuncRBracket, PuncDot, PuncQuestionDot, TokTemplateMiddle, TokTemplateTail:
 		return true

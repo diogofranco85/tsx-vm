@@ -60,8 +60,12 @@ export interface DriverStatement {
 
 export interface DriverConnection {
   prepare(sql: string): Promise<DriverStatement>
-  // exec runs a script and returns how many rows it changed.
-  exec(sql: string): Promise<number>
+  // execScript runs a script of several statements, no parameters, and
+  // returns how many rows it changed. Connection.execScript is its only
+  // caller. prepare must refuse SQL with more than one statement, with a
+  // TdbcError coded TDBC_MULTIPLE_STATEMENTS: that is what keeps exec, run and
+  // query single-statement (an injected "; drop table ..." is refused).
+  execScript(sql: string): Promise<number>
   begin(): Promise<void>
   commit(): Promise<void>
   rollback(): Promise<void>
@@ -78,7 +82,8 @@ export interface Driver {
 
 // TdbcError is every error of TDBC. `code` is the database's (the SQLite
 // result name, SQLITE_CONSTRAINT), or TDBC_TYPE for a row that does not fit
-// its type, TDBC_CLOSED, TDBC_PARAM, TDBC_NO_DRIVER and TDBC_ERROR for the
+// its type, TDBC_CLOSED, TDBC_PARAM, TDBC_MULTIPLE_STATEMENTS (SQL with more
+// than one statement where one is expected), TDBC_NO_DRIVER and TDBC_ERROR for the
 // layer's own; `sql` is the statement that failed ("" when none).
 export class TdbcError extends Error {
   code: string
@@ -95,6 +100,29 @@ export class TdbcError extends Error {
 function withSql(e: Error, sql: string): Error {
   if (e instanceof TdbcError && e.sql === "") { e.sql = sql }
   return e
+}
+
+// SqlQuery is SQL text with its parameters, what the sql tag builds:
+// sql`select * from users where name = ${name}` is
+// { text: "select * from users where name = ?", params: [name] }.
+// Every ${} is a value bound as a parameter, never part of the SQL text, so it
+// must not sit inside a quoted SQL string ('${x}' becomes '?', a literal
+// question mark). An identifier (table or column name) cannot be a parameter.
+export final class SqlQuery {
+  readonly text: string
+  readonly params: Param[]
+
+  constructor(text: string, params: Param[]) {
+    this.text = text
+    this.params = params
+  }
+}
+
+// sql is the tag of tagged templates: strings has n+1 chunks, values the n
+// substitutions (a tag receives them as one array; the language has no rest
+// parameters). The chunks are joined with "?".
+export function sql(strings: string[], values: Param[]): SqlQuery {
+  return new SqlQuery(strings.join("?"), values)
 }
 
 export interface RunResult {
@@ -202,6 +230,14 @@ interface Bound {
   names: string[] | null
 }
 
+function textOf(q: string | SqlQuery): string {
+  return q instanceof SqlQuery ? q.text : q
+}
+
+function paramsOf(q: string | SqlQuery): Param[] | null {
+  return q instanceof SqlQuery ? q.params : null
+}
+
 function splitParams(params: Params | null): Bound {
   if (params === null) { return { values: [], names: null } }
   if (tdbcIsMap(params)) {
@@ -222,16 +258,19 @@ export final class Statement {
   private inner: DriverStatement
   private owner: Connection
   private open: boolean = true
+  // bound holds the parameters a SqlQuery brought; a call without params uses them.
+  private bound: Param[] | null
 
-  constructor(sql: string, inner: DriverStatement, owner: Connection) {
+  constructor(sql: string, inner: DriverStatement, owner: Connection, bound: Param[] | null) {
     this.sql = sql
     this.inner = inner
     this.owner = owner
+    this.bound = bound ?? null
   }
 
   private async exec(params: Params | null): Promise<RawResult> {
     if (!this.open) { throw new TdbcError("the statement is closed", "TDBC_CLOSED", this.sql) }
-    const bound = splitParams(params)
+    const bound = splitParams(params ?? this.bound)
     try {
       const res = await this.inner.run(bound.values, bound.names)
       this.owner.noteResult(res)
@@ -321,30 +360,39 @@ export final class Connection {
     if (!this.st.open) { throw new TdbcError("the connection is closed", "TDBC_CLOSED") }
   }
 
-  // exec runs a script (several statements, no parameters) and returns the
-  // number of rows it changed.
-  async exec(sql: string): Promise<number> {
+  // exec runs exactly one statement, with optional parameters, and returns the
+  // rows it changed. SQL with more than one statement is a TdbcError
+  // (TDBC_MULTIPLE_STATEMENTS), so an injected "; drop table ..." never runs.
+  async exec(sql: string | SqlQuery, params?: Params): Promise<number> {
+    return (await this.run(sql, params)).changes
+  }
+
+  // execScript runs a script of several statements and returns the rows it
+  // changed. It takes no parameters: use it only for fixed scripts such as
+  // migrations, NEVER with SQL built from input (spec/tdbc.md, SQL injection).
+  async execScript(sql: string): Promise<number> {
     this.live()
     try {
-      return await this.inner.exec(sql)
+      return await this.inner.execScript(sql)
     } catch (e) {
       throw withSql(e, sql)
     }
   }
 
-  async prepare(sql: string): Promise<Statement> {
+  async prepare(q: string | SqlQuery): Promise<Statement> {
     this.live()
+    const text = textOf(q)
     try {
-      const st = new Statement(sql, await this.inner.prepare(sql), this)
+      const st = new Statement(text, await this.inner.prepare(text), this, paramsOf(q))
       this.st.statements.push(st)
       return st
     } catch (e) {
-      throw withSql(e, sql)
+      throw withSql(e, text)
     }
   }
 
   // run prepares, runs and closes a statement.
-  async run(sql: string, params?: Params): Promise<RunResult> {
+  async run(sql: string | SqlQuery, params?: Params): Promise<RunResult> {
     const st = await this.prepare(sql)
     try {
       return await st.run(params)
@@ -353,7 +401,7 @@ export final class Connection {
     }
   }
 
-  async query<T>(sql: string, params?: Params): Promise<T[]> {
+  async query<T>(sql: string | SqlQuery, params?: Params): Promise<T[]> {
     const st = await this.prepare(sql)
     try {
       return await st.all<T>(params)
@@ -362,7 +410,7 @@ export final class Connection {
     }
   }
 
-  async queryOne<T>(sql: string, params?: Params): Promise<T | null> {
+  async queryOne<T>(sql: string | SqlQuery, params?: Params): Promise<T | null> {
     const st = await this.prepare(sql)
     try {
       return await st.one<T>(params)
@@ -371,7 +419,7 @@ export final class Connection {
     }
   }
 
-  async rows(sql: string, params?: Params): Promise<Row[]> {
+  async rows(sql: string | SqlQuery, params?: Params): Promise<Row[]> {
     const st = await this.prepare(sql)
     try {
       return await st.rows(params)

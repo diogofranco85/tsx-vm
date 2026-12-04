@@ -1615,6 +1615,12 @@ func (p *parser) call() (Expr, error) {
 				return nil, err
 			}
 			expr = &Index{Pos: posOf(t), Object: expr, Index: idx, Optional: optional}
+		case k == TokTemplate || k == TokTemplateHead:
+			lit, err := p.primary()
+			if err != nil {
+				return nil, err
+			}
+			expr = taggedTemplate(expr, lit.(*TemplateLit))
 		case k == PuncLt && p.atTypeArgs(), k == PuncLParen:
 			var targs []*TypeNode
 			if k == PuncLt {
@@ -1830,4 +1836,18 @@ func (p *parser) template() (Expr, error) {
 			return nil, p.errorAt(t, "expected '}' to close the template substitution, found %s", describe(t))
 		}
 	}
+}
+
+// taggedTemplate lowers expr`a${x}b` to the call expr(["a", "b"], [x]): the
+// cooked strings (n+1) and the substitutions as one array, since the language
+// has no rest parameters. Everything after parsing sees an ordinary call, so
+// typing, contextual typing, evaluation order and tooling come for free.
+func taggedTemplate(tag Expr, lit *TemplateLit) Expr {
+	strs := make([]Expr, len(lit.Quasis))
+	for i, q := range lit.Quasis {
+		strs[i] = &StringLit{Pos: lit.Pos, Value: q}
+	}
+	vals := append([]Expr{}, lit.Exprs...)
+	return &Call{Pos: lit.Pos, Callee: tag, Args: []Expr{
+		&ArrayLit{Pos: lit.Pos, Elems: strs}, &ArrayLit{Pos: lit.Pos, Elems: vals}}}
 }

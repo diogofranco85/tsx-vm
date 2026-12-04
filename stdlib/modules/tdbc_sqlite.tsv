@@ -54,7 +54,7 @@ class SqliteConnection implements DriverConnection {
     return new SqliteStatement(await dbPrepare(this.id, sql))
   }
 
-  async exec(sql: string): Promise<number> { return await dbExec(this.id, sql) }
+  async execScript(sql: string): Promise<number> { return await dbExec(this.id, sql) }
   async begin(): Promise<void> { await dbExec(this.id, "BEGIN") }
   async commit(): Promise<void> { await dbExec(this.id, "COMMIT") }
   async rollback(): Promise<void> { await dbExec(this.id, "ROLLBACK") }

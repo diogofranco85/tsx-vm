@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   const mode = process.argv[1]
   const db = await TDBC.connect("sqlite:" + process.argv[2] + (mode === "ro" ? "?mode=ro" : ""))
   if (mode !== "ro") {
-    await db.exec("create table if not exists t (a integer); insert into t values (1)")
+    await db.execScript("create table if not exists t (a integer); insert into t values (1)")
   }
   console.log((await db.rows("select count(*) as n from t"))[0].num("n"))
   await db.close()

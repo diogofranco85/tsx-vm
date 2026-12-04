@@ -206,3 +206,15 @@ func TestAnalysisHoverInsideSpread(t *testing.T) {
 		t.Errorf("hover ys = %q (%v)", h.Text, ok)
 	}
 }
+
+func TestAnalysisHoverInsideTaggedTemplate(t *testing.T) {
+	a := analyze(t, "function tag(s: string[], v: number[]): string { return \"\" }\nconst n = 5\nconst r = tag`a${n}b`\n")
+	if a.Err != nil {
+		t.Fatal(a.Err)
+	}
+	if h, ok := a.Hover(3, 19); !ok || !strings.Contains(h.Text, "const n: number") {
+		t.Errorf("hover n = %q (%v)", h.Text, ok)
+	}
+	a.Hover(3, 12) // on the template itself: must not panic
+	a.Hover(3, 11)
+}

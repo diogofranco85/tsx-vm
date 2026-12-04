@@ -1,5 +1,5 @@
 import { test, describe, expect, beforeEach, afterEach } from "test"
-import { TDBC, Connection, Param, Row, TdbcError } from "tdbc"
+import { TDBC, Connection, Param, sql, Row, TdbcError } from "tdbc"
 
 interface User { id: number; name: string; age: number | null }
 interface Wide { id: bigint; big: bigint }
@@ -45,9 +45,36 @@ describe("crud", () => {
     expect(one !== null && one.name === "z").toBe(true)
   })
 
-  test("exec runs a script and counts changes", async () => {
-    const n = await db.exec("insert into users (name) values ('a'); insert into users (name) values ('b')")
+  test("execScript runs a script and counts changes", async () => {
+    const n = await db.execScript("insert into users (name) values ('a'); insert into users (name) values ('b')")
     expect(n).toBe(2)
+  })
+
+  test("exec runs one statement, with params", async () => {
+    expect(await db.exec("insert into users (name, age) values (?, ?)", ["a", 1])).toBe(1)
+    expect(await db.exec("insert into users (name) values (:n) ; -- done", new Map<string, Param>([[":n", "b"]]))).toBe(1)
+    expect(await db.exec(sql`update users set age = ${5} where name = ${"a"}`)).toBe(1)
+  })
+
+  test("exec refuses more than one statement", async () => {
+    let code = ""
+    try { await db.exec("insert into users (name) values ('a'); drop table users") } catch (e) { code = (e as TdbcError).code }
+    expect(code).toBe("TDBC_MULTIPLE_STATEMENTS")
+    expect((await db.query<User>("select * from users")).length).toBe(0)
+  })
+
+  test("injection payloads return no rows through ?, :name and sql", async () => {
+    await db.exec("insert into users (name) values ('a')")
+    const evil = "x' or '1'='1"
+    expect((await db.query<User>("select * from users where name = ?", [evil])).length).toBe(0)
+    expect((await db.query<User>("select * from users where name = :n", new Map<string, Param>([[":n", evil]]))).length).toBe(0)
+    expect((await db.query<User>(sql`select * from users where name = ${evil}`)).length).toBe(0)
+    // the unsafe way, for contrast: concatenation matches every row
+    expect((await db.query<User>("select * from users where name = '" + evil + "'")).length).toBe(1)
+    let code = ""
+    try { await db.exec("select 1; drop table users") } catch (e) { code = (e as TdbcError).code }
+    expect(code).toBe("TDBC_MULTIPLE_STATEMENTS")
+    expect((await db.query<User>("select * from users")).length).toBe(1)
   })
 
   test("a prepared statement runs many times and iterates", async () => {

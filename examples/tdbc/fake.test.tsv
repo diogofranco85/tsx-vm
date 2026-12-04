@@ -44,7 +44,7 @@ class FakeConnection implements DriverConnection {
   constructor(log: Log) { this.log = log }
 
   async prepare(sql: string): Promise<DriverStatement> { return new FakeStatement(sql, this.rows, this.log) }
-  async exec(sql: string): Promise<number> { this.log.events.push("exec " + sql); return 0 }
+  async execScript(sql: string): Promise<number> { this.log.events.push("exec " + sql); return 0 }
   async begin(): Promise<void> { this.log.events.push("begin") }
   async commit(): Promise<void> { this.log.events.push("commit") }
   async rollback(): Promise<void> { this.log.events.push("rollback") }
@@ -100,7 +100,7 @@ describe("a third-party driver", () => {
     await db.transaction(async (tx) => {
       await tx.transaction(async (inner) => { await inner.exec("one") })
     })
-    expect(log.events).toEqual(["begin", "savepoint tdbc_sp1", "exec one", "release tdbc_sp1", "commit"])
+    expect(log.events).toEqual(["begin", "savepoint tdbc_sp1", "run one", "close stmt", "release tdbc_sp1", "commit"])
     log.events = []
     try {
       await db.transaction(async (tx) => {
@@ -111,6 +111,14 @@ describe("a third-party driver", () => {
       })
     } catch (e) {}
     expect(log.events).toEqual(["begin", "savepoint tdbc_sp1", "rollbackTo tdbc_sp1", "release tdbc_sp1", "rollback"])
+    await db.close()
+  })
+
+  test("execScript reaches the driver as a script", async () => {
+    const db = await TDBC.connect("fake://s")
+    log.events = []
+    await db.execScript("a; b")
+    expect(log.events).toEqual(["exec a; b"])
     await db.close()
   })
 

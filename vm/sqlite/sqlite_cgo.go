@@ -218,7 +218,7 @@ func (db *DB) Prepare(sql string) (*Stmt, error) {
 	}
 	if rc != 0 || extra != nil {
 		C.sqlite3_finalize(h)
-		return nil, misuse("prepare takes one statement; run a script with exec")
+		return nil, &Error{Code: "TDBC_MULTIPLE_STATEMENTS", Msg: "the SQL text holds more than one statement; exec, run and query take one (a fixed script, like a migration, goes through execScript, never built from input)"}
 	}
 	s := &Stmt{db: db, h: h}
 	db.stmts[s] = struct{}{}
