@@ -212,7 +212,7 @@ func TestAnalysisHoverInsideTaggedTemplate(t *testing.T) {
 	if a.Err != nil {
 		t.Fatal(a.Err)
 	}
-	if h, ok := a.Hover(3, 19); !ok || !strings.Contains(h.Text, "const n: number") {
+	if h, ok := a.Hover(3, 18); !ok || !strings.Contains(h.Text, "const n: number") {
 		t.Errorf("hover n = %q (%v)", h.Text, ok)
 	}
 	a.Hover(3, 12) // on the template itself: must not panic
