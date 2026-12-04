@@ -24,6 +24,7 @@
 // @autoInjectable is not provided (it would rewrite constructors).
 
 import { process } from "tsv:process"
+import { EventEmitter } from "tsv:events"
 import { ClassDecorator, ParameterDecorator, MetadataKey, metadataOf, ClassHandle } from "tsv:decorators"
 
 native "Fiber.getContext" function fiberGet(): Scope | null
@@ -246,6 +247,9 @@ final class Entry<T> extends Slot {
   makeAsync: ((r: Resolver) => Promise<T>) | null = null
   init: ((x: T) => Promise<void>) | null = null
   destroy: ((x: T) => Promise<void>) | null = null
+  // wire subscribes a new instance to the container's emitters (@OnEvent),
+  // pushing the functions that undo it.
+  wire: ((x: T, box: Container, into: (() => void)[]) => void) | null = null
   value: T | null = null
   perScope: Map<Scope, T> = new Map<Scope, T>()
   // pending and pendingIn are the builds in flight (the singleton's, and one
@@ -270,8 +274,16 @@ final class Entry<T> extends Slot {
 
   store(box: Container, sc: Scope | null, x: T): void {
     const d = this.destroy
+    const w = this.wire
+    const unsub: (() => void)[] = []
+    if (w !== null) { w(x, box, unsub) }
     let gone: (() => Promise<void>) | null = null
-    if (d !== null) { gone = async (): Promise<void> => { await d(x) } }
+    if (d !== null || unsub.length > 0) {
+      gone = async (): Promise<void> => {
+        for (const u of unsub) { u() }
+        if (d !== null) { await d(x) }
+      }
+    }
     if (this.lifecycle === 1) {
       this.value = x
       box.track(gone)
@@ -389,8 +401,33 @@ export final class Container {
   private parent: Container | null
   private destroyers: (() => Promise<void>)[] = []
   private closed: boolean = false
+  private emitters: Map<number, EmitterSlot> = new Map<number, EmitterSlot>()
 
   constructor(parent?: Container) { this.parent = parent }
+
+  // events is the emitter of the event map E: the nearest container that has
+  // one (see useEvents), else one made in the root container, so a child
+  // sees its parent's events. Services marked @OnEvent<E> are subscribed to
+  // it when the container creates them.
+  events<E>(): EventEmitter<E> {
+    const id = typeIndex<E>()
+    let at: Container = this
+    while (true) {
+      const s = at.emitters.get(id)
+      if (s !== null) { return cast<EmitterHolder<E>>(s).emitter }
+      const p = at.parent
+      if (p === null) { break }
+      at = p
+    }
+    const fresh = new EventEmitter<E>()
+    at.emitters.set(id, new EmitterHolder<E>(fresh))
+    return fresh
+  }
+
+  // useEvents makes emitter the one of E for this container and its children.
+  useEvents<E>(emitter: EventEmitter<E>): void {
+    this.emitters.set(typeIndex<E>(), new EmitterHolder<E>(emitter))
+  }
 
   // --- registration ---
 
@@ -718,17 +755,34 @@ export final class Container {
 
 export const container: Container = new Container()
 
+abstract class EmitterSlot {}
+
+final class EmitterHolder<E> extends EmitterSlot {
+  emitter: EventEmitter<E>
+  constructor(emitter: EventEmitter<E>) {
+    super()
+    this.emitter = emitter
+  }
+}
+
+// diWire subscribes x to the emitter of E in box, for the instances of a class
+// with @OnEvent<E> methods; the compiler writes the call.
+export function diWire<T, E>(x: T, box: Container, into: (() => void)[]): void {
+  into.push(box.events<E>().subscribe<T>(x))
+}
+
 // --- what the compiler calls for an injectable class ---
 
 // diRegisterClass is the registration of one injectable class: its lifecycle,
 // scope, name, tags and eagerness come from the providers table of the
 // bytecode, its dependencies' keys from the same entry.
-export function diRegisterClass<T>(id: number, make: (r: Resolver) => T, init: ((x: T) => Promise<void>) | null, destroy: ((x: T) => Promise<void>) | null): void {
+export function diRegisterClass<T>(id: number, make: (r: Resolver) => T, init: ((x: T) => Promise<void>) | null, destroy: ((x: T) => Promise<void>) | null, wire: ((x: T, box: Container, into: (() => void)[]) => void) | null): void {
   const nums = metaProviderNums(id)
   const strs = metaProviderStrs(id)
   const label = metaTypeName(id)
   const e = container.add<T>("c:" + String(id), label, { useFactory: make, init: init, destroy: destroy },
     { lifecycle: LIFECYCLES[nums[0]], scope: strs[0] === "" ? null : strs[0], eager: nums[1] === 1 }, true)
+  e.wire = wire
   const nTags = nums[2]
   const nProv = nums[3]
   const nDeps = nums[4]

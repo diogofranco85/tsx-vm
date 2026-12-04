@@ -15,9 +15,25 @@
 // types, so emit(name, ...args) needs no runtime arity check; collectArgs<F>
 // is its converse, a function of type F that packs its arguments in a tuple.
 //
+// @OnEvent (stage 34c): a method decorator. The compiler rewrites
+// `@OnEvent<AppEvents>("user.created", { once: true })` on a method into a call
+// of onEventBind with a bridge it generates, `(self) => (a, b) => self.m(a, b)`
+// typed from the event's listener type, so the library calls the method
+// without a dynamic `this`, without a cast and without a runtime type check.
+// Each decorated method becomes a Hook kept per class and per event map (the
+// type table index of `AppEvents`); `emitter.subscribe(obj)` attaches the hooks
+// of the class of obj, its superclasses first, that belong to its own map. The
+// container (tsv:di) does the same for the instances it creates.
+//
+// ponytail: the class of `subscribe(obj)` is the static type of obj (a class,
+// not an interface); a subclass instance typed as its base subscribes the
+// base's handlers only. Dispatch is still virtual, so an override is called.
+//
 // ponytail: only the listeners of `once(emitter, name)` for "error" use the
 // second Listener kind, a Waiter. Emitting "error" with no listener throws the
 // first argument when it is an Error, else Error("Unhandled error."), as Node.
+
+import { MethodDecorator, ClassHandle } from "tsv:decorators"
 
 native "Events.firstError" function firstError(args: $any): Error | null
 
@@ -176,6 +192,98 @@ export class EventEmitter<Events> {
   // rawOnce registers the two listeners of `once(emitter, name)`.
   rawWait(name: string, l: Listener): void { this.insert(name, l, false) }
   rawDrop(name: string, l: Listener): void { this.drop(name, l) }
+  rawAdd(name: string, l: Listener, prepend: boolean): void { this.insert(name, l, prepend) }
+
+  // subscribe registers every @OnEvent method of obj (a class instance) that
+  // belongs to this emitter's event map and returns the function that removes
+  // exactly those listeners. A `once` handler that already ran is gone anyway.
+  subscribe<T>(obj: T): () => void {
+    const mine = typeIndex<Events>()
+    const ids: number[] = []
+    let cur: ClassHandle | null = new ClassHandle(typeIndex<T>())
+    while (cur !== null) {
+      ids.unshift(cur.id)
+      cur = cur.parent()
+    }
+    const names: string[] = []
+    const added: Listener[] = []
+    for (const id of ids) {
+      const hooks = HOOKS.get(id)
+      if (hooks === null) { continue }
+      for (const h of hooks) {
+        if (h.mapId !== mine) { continue }
+        added.push(cast<Hook<T, Events>>(h).attach(this, obj))
+        names.push(h.name)
+      }
+    }
+    return (): void => {
+      for (let i = 0; i < added.length; i++) { this.drop(names[i], added[i]) }
+    }
+  }
+}
+
+abstract class HookBase {
+  readonly name: string
+  readonly mapId: number
+  constructor(name: string, mapId: number) {
+    this.name = name
+    this.mapId = mapId
+  }
+}
+
+// Hook is one decorated method: attach registers its bridge on an emitter.
+class Hook<C, Events> extends HookBase {
+  attach: (emitter: EventEmitter<Events>, self: C) => Listener
+  constructor(name: string, mapId: number, attach: (emitter: EventEmitter<Events>, self: C) => Listener) {
+    super(name, mapId)
+    this.attach = attach
+  }
+}
+
+const HOOKS: Map<number, HookBase[]> = new Map<number, HookBase[]>()
+
+export interface OnEventOptions {
+  once?: boolean
+  prepend?: boolean
+}
+
+// OnEvent decorates a method: `@OnEvent<AppEvents>("user.created")`. The
+// compiler checks the name and the method's signature against AppEvents and
+// rewrites the decorator into onEventBind; this body only runs where that
+// could not happen.
+export function OnEvent<Events, K extends keyof Events>(name: K, options?: OnEventOptions): (ctx: MethodDecorator) => void {
+  return (ctx: MethodDecorator): void => { throw new Error("@OnEvent can only decorate a method of a class") }
+}
+
+// onEventBind is what the compiler turns @OnEvent into; make is the bridge it
+// generates for the method.
+export function onEventBind<Events, K extends keyof Events, C>(name: K, options: OnEventOptions | null, make: (self: C) => Events[K]): (ctx: MethodDecorator) => void {
+  const key: string = name
+  let isOnce = false
+  let prepend = false
+  if (options !== null) {
+    const o = options.once
+    if (o !== null) { isOnce = o }
+    const p = options.prepend
+    if (p !== null) { prepend = p }
+  }
+  const attach = (emitter: EventEmitter<Events>, self: C): Listener => {
+    const l = new Typed<Events[K]>(make(self), isOnce)
+    emitter.rawAdd(key, l, prepend)
+    return l
+  }
+  const mapId = typeIndex<Events>()
+  return (ctx: MethodDecorator): void => {
+    const hook = new Hook<C, Events>(key, mapId, attach)
+    const list = HOOKS.get(ctx.class.id)
+    if (list === null) {
+      const fresh: HookBase[] = []
+      fresh.push(hook)
+      HOOKS.set(ctx.class.id, fresh)
+    } else {
+      list.push(hook)
+    }
+  }
 }
 
 // once resolves with the arguments of the next `name` event, and rejects with

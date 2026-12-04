@@ -42,6 +42,9 @@ func (c *checker) decoratorRuns(k *classInfo) ([]*DecoratorRun, error) {
 	add := func(pos Pos, static bool, name string, member *ClassMember, fn *FuncDecl) error {
 		g := decoratorGroup{pos: pos, static: static}
 		if member != nil {
+			if err := c.onEventDecs(k, member.Decorators, member); err != nil {
+				return err
+			}
 			target := vm.SiteField
 			if member.Fn != nil {
 				target = vm.SiteMethod
@@ -58,6 +61,9 @@ func (c *checker) decoratorRuns(k *classInfo) ([]*DecoratorRun, error) {
 				offset = 1
 			}
 			for i, p := range fn.Params[offset:] {
+				if err := c.onEventDecs(k, p.Decorators, nil); err != nil {
+					return err
+				}
 				runs, err := c.checkTarget(p.Decorators, vm.SiteParam,
 					&DecoratorRun{Name: p.Name, Member: name, Index: i, Static: static})
 				if err != nil {
@@ -89,6 +95,9 @@ func (c *checker) decoratorRuns(k *classInfo) ([]*DecoratorRun, error) {
 	var out []*DecoratorRun
 	for _, g := range groups {
 		out = append(out, g.runs...)
+	}
+	if err := c.onEventDecs(k, d.Decorators, nil); err != nil {
+		return nil, err
 	}
 	runs, err := c.checkTarget(d.Decorators, vm.SiteClass, &DecoratorRun{Name: d.Name})
 	if err != nil {

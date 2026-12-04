@@ -11,10 +11,13 @@ import (
 // classInfo is a checked class.
 type classInfo struct {
 	decl *ClassDecl
-	name string
-	typ  Type
-	base *classInfo
-	subs []*classInfo
+	// eventMaps are the event maps of the @OnEvent methods the class itself
+	// declares (stage 34c); the container subscribes an instance to each.
+	eventMaps []Type
+	name      string
+	typ       Type
+	base      *classInfo
+	subs      []*classInfo
 	// fields holds every instance field, inherited ones first; a field's
 	// index is its slot. vtable holds every method slot the same way.
 	fields []*fieldInfo

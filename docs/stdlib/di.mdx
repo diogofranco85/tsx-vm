@@ -253,3 +253,23 @@ DiError: "PORTA": no provider registered for "PORTA"
   explícito (`container.scope`).
 
 Veja `examples/di.tsv` e `spec/di.md`.
+
+## Eventos (`@OnEvent`)
+
+`container.events<AppEvents>()` devolve o `EventEmitter<AppEvents>` do container (criado na primeira
+chamada). Um container filho usa o do pai (o do ancestral mais próximo que tem um; sem nenhum, o da
+raiz); `useEvents<E>(emitter)` troca o emitter de um container.
+
+Quando o container cria uma instância de uma classe com métodos `@OnEvent<AppEvents>`, ele a inscreve
+nesse emitter; o `dispose` (ou o fim do escopo, para `@scoped`) a desinscreve. Cada instância é
+inscrita no emitter do container que a possui: um singleton, no do container que o registrou.
+
+```typescript
+@singleton()
+class Mailer {
+  @OnEvent<AppEvents>("user.created")
+  welcome(name: string): void { ... }
+}
+container.resolve(Mailer)
+container.events<AppEvents>().emit("user.created", "ana")
+```

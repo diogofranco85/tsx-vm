@@ -1120,3 +1120,21 @@ exit 0
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestRunOnEvent(t *testing.T) {
+	want := `audit: ana
+mail: welcome ana #1
+mail: first user was ana
+true
+audit: bo
+mail: welcome bo #2
+true
+2
+plain: stop
+false
+0 false
+`
+	if got := runOK(t, "run", "examples/onevent.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

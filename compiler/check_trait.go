@@ -187,15 +187,16 @@ func extMethod(name string) string {
 }
 
 // typeIndexCall checks `typeIndex<T>()`, which only the library may write: the
-// type-table index of T, which the test module's `toThrow<E>()` hands to the
+// type-table index of T (a class or a named interface; the events module
+// identifies an event map by it), which the test module's `toThrow<E>()` hands to the
 // native that asks whether an error is an E.
 func (c *checker) typeIndexCall(call *Call) (Type, error) {
 	t, err := c.resolve(call.TypeArgs[0])
 	if err != nil {
 		return TypeInvalid, err
 	}
-	if !t.IsClass() {
-		return TypeInvalid, c.errAt(call.TypeArgs[0].Pos, "typeIndex needs a class, found %s", t)
+	if !t.IsClass() && !namedInterface(t) {
+		return TypeInvalid, c.errAt(call.TypeArgs[0].Pos, "typeIndex needs a class or an interface, found %s", t)
 	}
 	c.lower(call, &Lowering{Operands: []Expr{&TypeIdx{Pos: call.Pos, T: t}}})
 	return TypeNumber, nil

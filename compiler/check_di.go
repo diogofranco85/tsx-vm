@@ -76,8 +76,11 @@ type diState struct {
 	dynamic map[Type]bool
 }
 
-func (c *checker) diFuncName(e Expr) string {
-	env := c.diEnv()
+func (c *checker) diFuncName(e Expr) string { return c.stdFuncName(e, c.diEnv(), diModule) }
+
+// stdFuncName is the name of the function of the library module (file key
+// module) that e names, or "" when e names anything else.
+func (c *checker) stdFuncName(e Expr, env *modEnv, module string) string {
 	if env == nil {
 		return ""
 	}
@@ -100,7 +103,7 @@ func (c *checker) diFuncName(e Expr) string {
 	} else if f, ok := c.funcs[name]; ok {
 		d = f
 	}
-	if d == nil || d.Pos.File != fileID(diModule) {
+	if d == nil || d.Pos.File != fileID(module) {
 		return ""
 	}
 	return d.Name
@@ -581,8 +584,21 @@ func (c *checker) diRegistration(cl *diClass) ([]Expr, error) {
 	if err != nil {
 		return nil, err
 	}
+	var wireFn Expr = &NullLit{Pos: pos}
+	if maps := eventMapsOf(k); len(maps) > 0 {
+		c.bindEntity("$diWire", env, "diWire")
+		var stmts []Stmt
+		for _, m := range maps {
+			stmts = append(stmts, &ExprStmt{Pos: pos, Expr: &Call{Pos: pos, Callee: id("$diWire"),
+				TypeArgs: []*TypeNode{known(k.typ), known(m)}, Args: []Expr{id("x"), id("box"), id("into")}}})
+		}
+		wireFn = &FuncLit{Pos: pos, Fn: &FuncDecl{Pos: pos, Name: anonymous, NamePos: pos, Arrow: true,
+			Params: []Param{{Pos: pos, Name: "x", Type: known(k.typ)}, {Pos: pos, Name: "box", Type: known(env.named["Container"])},
+				{Pos: pos, Name: "into", Type: known(ArrayOf(FuncOf(nil, TypeVoid)))}},
+			Result: known(TypeVoid), Body: &Block{Pos: pos, Stmts: stmts}}}
+	}
 	reg := &Call{Pos: pos, Callee: id("$diRegisterClass"), TypeArgs: []*TypeNode{known(k.typ)},
-		Args: []Expr{idx(k.typ), factory(k.typ, &NewExpr{Pos: pos, Class: k.name, ClassPos: pos, Args: args}), initFn, destroyFn}}
+		Args: []Expr{idx(k.typ), factory(k.typ, &NewExpr{Pos: pos, Class: k.name, ClassPos: pos, Args: args}), initFn, destroyFn, wireFn}}
 	out := []Expr{reg}
 	for _, it := range cl.provides {
 		out = append(out, &Call{Pos: pos, Callee: id("$diProvide"), TypeArgs: []*TypeNode{known(it)},
@@ -774,4 +790,22 @@ func (w *diWalk) noScoped(root, cl *diClass, seen map[*diClass]bool) error {
 		}
 	}
 	return nil
+}
+
+// eventMapsOf lists the event maps whose @OnEvent handlers k declares or
+// inherits, each once.
+func eventMapsOf(k *classInfo) []Type {
+	var out []Type
+	for ; k != nil; k = k.base {
+		for _, m := range k.eventMaps {
+			dup := false
+			for _, o := range out {
+				dup = dup || o == m
+			}
+			if !dup {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
 }

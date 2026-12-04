@@ -63,3 +63,26 @@ const [from, text] = await once(chat, "message")
 
 `process.on("exit" | "beforeExit", ...)` é descrito em [process](/stdlib/process). `process` não é
 um `EventEmitter`.
+
+## Decorators: `@OnEvent`
+
+`@OnEvent<Mapa>("nome", { once?, prepend? })` marca um método como tratador de um evento. O mapa de
+eventos é obrigatório (o argumento de tipo); o compilador confere que `"nome"` é uma chave dele e que
+os parâmetros do método aceitam os do evento (um método pode declarar menos parâmetros). Erro de
+nome ou de assinatura é erro de compilação no decorator. Só vale em método de instância público:
+classe, campo, `static`, acessor e `private` são recusados.
+
+```typescript
+class Mailer {
+  @OnEvent<AppEvents>("user.created")
+  welcome(name: string, id: number): void { ... }
+}
+
+const off = bus.subscribe(new Mailer())   // inscreve todos os @OnEvent do objeto do mapa de `bus`
+off()                                      // remove exatamente esses tratadores
+```
+
+`subscribe(obj)` respeita `once` e `prepend`, inclui os tratadores herdados (da base para a
+derivada) e só os do mesmo mapa do emitter. Com o [DI](/stdlib/di#eventos-onevent), o container
+inscreve sozinho cada instância que cria. O compilador gera uma ponte tipada
+`(self) => (a, b) => self.metodo(a, b)`: sem `this` dinâmico, sem cast e sem checagem em tempo de execução.

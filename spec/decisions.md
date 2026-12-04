@@ -323,6 +323,18 @@ since Node has the module).
 | REPL | `ReplRun` uses `runMain`, so `exit` handlers do not run on each REPL line |
 | For 34c | `EventEmitter` has `rawWait(name, l)`/`rawDrop(name, l)` to register and remove a `Listener` object; a decorator-bound listener can be a `Typed<F>` kept by the subscriber and removed with `rawDrop`. `Typed<F>` and the table are module-private; `subscribe(obj)` should live in the same module |
 
+## Stage 34c (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Event map | **required** as the type argument, `@OnEvent<AppEvents>("name")`, an interface; the decision text allowed "class or decorator", the decorator was chosen (no class-level declaration to keep in sync). An omitted argument is a compile error |
+| Where it applies | public instance methods only; class, field, parameter, `static`, accessor and non-public methods are errors at the decorator |
+| Signature | the method's parameters must accept the event's (parameter contravariance); declaring fewer is allowed, as for a listener |
+| Bridge | the checker rewrites the decorator into `onEventBind` with a generated typed closure; no opcode, no bytecode change. `typeIndex<T>()` now also takes a named interface |
+| `subscribe(obj)` | returns an unsubscribe function (as decisions for 34 say); the class is the static type of `obj`; superclass handlers first; only hooks of the emitter's own event map; an override is called virtually |
+| DI | `container.events<E>()` (lazy, one per map); a child container shares its parent's emitter (nearest ancestor that has one, else the root's); `useEvents<E>(emitter)` replaces it. The instance is subscribed to the emitter of the container that owns it (a singleton: where registered) and unsubscribed on that container's `dispose` or the scope's end. `diRegisterClass` takes a `wire` argument |
+| Hot reload | handler bodies are ordinary method bodies, called through the bridge: a changed body is live; hooks are registered when the class declaration runs |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.

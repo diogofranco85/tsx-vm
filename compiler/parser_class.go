@@ -701,7 +701,7 @@ func (p *parser) qualifiedName() string {
 	return name
 }
 
-// decorators parses `@a @b(x) @ns.c` into the decorators in source order.
+// decorators parses `@a @b(x) @c<T>(x) @ns.c` into the decorators in source order.
 func (p *parser) decorators() ([]*Decorator, error) {
 	var out []*Decorator
 	for p.at(PuncAt) {
@@ -717,13 +717,20 @@ func (p *parser) decorators() ([]*Decorator, error) {
 			d.Text += "." + member.Str
 			e = &Member{Pos: posOf(dot), Object: e, Name: member.Str, NamePos: posOf(member)}
 		}
+		var targs []*TypeNode
+		if p.at(PuncLt) && p.atTypeArgs() {
+			var err error
+			if targs, err = p.typeArgList(); err != nil {
+				return nil, err
+			}
+		}
 		if p.at(PuncLParen) {
 			open := p.advance()
 			args, err := p.list(PuncRParen)
 			if err != nil {
 				return nil, err
 			}
-			e = &Call{Pos: posOf(open), Callee: e, Args: args}
+			e = &Call{Pos: posOf(open), Callee: e, Args: args, TypeArgs: targs}
 		}
 		d.Expr = e
 		out = append(out, d)

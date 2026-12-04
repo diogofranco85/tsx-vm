@@ -1375,3 +1375,15 @@ tuple's arity) and `collectArgs<F>(fn)` builds the listener of `once`. See `spec
 "Stage 34b". `process.on` is typed by `ProcessEvents` and accepts `exit` and `beforeExit` besides the
 three signals (`spec/concurrency.md`: the handlers run outside the interpreter loop, from the end of
 `Machine.Run`). No bytecode change.
+
+## 21. `@OnEvent` (stage 34c)
+
+`@OnEvent<E>("k", { once?, prepend? })` (`tsv:events`), only on a public instance method. The parser
+accepts type arguments in a decorator. `compiler/check_events.go` checks that `E` is a named interface,
+`"k"` one of its members of function type, and the method's parameters accept the listener's (fewer
+is fine), then rewrites the decorator into `onEventBind<E, "k", C>(name, options, bridge)` where the
+bridge `(self: C): E["k"] => (a, b) => { self.m(a, b) }` is built from the types. `onEventBind` keeps
+a `Hook` per class and event map (identified by `typeIndex<E>()`, now valid for a named interface);
+`EventEmitter.subscribe(obj)` attaches the hooks of the class chain. A class that declares
+`@OnEvent` methods gets `diWire` in its provider registration (`diRegisterClass` gains a `wire`
+argument). No bytecode change.
