@@ -1,5 +1,5 @@
 // Stage 13: Map, Set, JSON, Date, path and process, with no I/O.
-import * as path from "path"
+import * as path from "tsv:path"
 
 const stock = new Map<string, number>([["apple", 3], ["pear", 5]])
 stock.set("apple", 4)

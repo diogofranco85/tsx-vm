@@ -6,7 +6,7 @@ import "testing"
 // which this logger omits), with a fixed clock.
 func TestLoggerPinoStyle(t *testing.T) {
 	expect(t, `
-import { createLogger } from "logger"
+import { createLogger } from "tsv:logger"
 const log = createLogger({ level: "debug", clock: () => 1700000000000 })
 log.info({ userId: 1 }, "login")
 log.info("plain")
@@ -37,7 +37,7 @@ Unknown level: "loud". Use trace, debug, info, warn, error, fatal or silent.
 
 func TestLoggerWritesThroughAnInjectedSinkAndClock(t *testing.T) {
 	expect(t, `
-import { createLogger } from "logger"
+import { createLogger } from "tsv:logger"
 const lines: string[] = []
 let now = 5
 const log = createLogger({ clock: () => now, write: (line: string) => { lines.push(line) } })
@@ -52,7 +52,7 @@ console.log(lines)
 
 func TestLoggerDefaultClockIsDateNow(t *testing.T) {
 	expect(t, `
-import { createLogger } from "logger"
+import { createLogger } from "tsv:logger"
 const lines: string[] = []
 createLogger({ write: (line: string) => { lines.push(line) } }).info("x")
 console.log(lines[0].startsWith("{\"level\":30,\"time\":"), lines[0].endsWith(",\"msg\":\"x\"}"))
@@ -61,7 +61,7 @@ console.log(lines[0].startsWith("{\"level\":30,\"time\":"), lines[0].endsWith(",
 
 func TestLoggerNonObjectFirstArgumentStaysValidJSON(t *testing.T) {
 	expect(t, `
-import { createLogger } from "logger"
+import { createLogger } from "tsv:logger"
 const log = createLogger({ clock: () => 1 })
 log.warn(123, "num")
 log.warn(true, "bool")

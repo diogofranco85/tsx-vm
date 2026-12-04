@@ -1,8 +1,8 @@
 // Bytes, hashes, passwords, URLs, logging and .env in one program. Random
 // values (salts, UUIDs) are only printed as lengths, so the output is exact.
-import * as crypto from "crypto"
-import { createLogger } from "logger"
-import { parse } from "dotenv"
+import * as crypto from "tsv:crypto"
+import { createLogger } from "tsv:logger"
+import { parse } from "tsv:dotenv"
 
 const text = "TSX-VM"
 const bytes = Buffer.from(text)

@@ -133,7 +133,7 @@ func (p *parser) importDecl(out *File) error {
 	return p.finishImport(out, d)
 }
 
-// finishImport reads `from "path"` when it was not read yet.
+// finishImport reads `from "tsv:path"` when it was not read yet.
 func (p *parser) finishImport(out *File, d *ImportDecl) error {
 	if !p.at(TokString) {
 		if t := p.peek(); t.Kind == TokIdent && t.Str == "from" {
@@ -332,7 +332,7 @@ func (p *parser) nameAnonymous(kw TokenKind) {
 	p.toks = append(p.toks[:i+1], append([]Token{name}, p.toks[i+1:]...)...)
 }
 
-// exportList parses `{ a, b as c }` with an optional `from "path"`.
+// exportList parses `{ a, b as c }` with an optional `from "tsv:path"`.
 func (p *parser) exportList(out *File) error {
 	open := p.advance() // '{'
 	var specs []ExportSpec

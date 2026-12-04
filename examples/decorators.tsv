@@ -1,7 +1,7 @@
 // Decorators (stage 18): typed functions that run once, when the module is
 // initialized, and may only attach metadata. Here a route registry built
 // from @controller and @get, then a listing of constructor parameter types.
-import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "decorators"
+import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "tsv:decorators"
 
 const Prefix = new MetadataKey<string>("prefix")
 const Route = new MetadataKey<string>("route")

@@ -77,7 +77,7 @@ type exportEntry struct {
 }
 
 // stdSpecifiers maps the import specifiers of the standard library, without
-// the optional `node:` prefix, to the embedded module that provides them.
+// the `tsv:` or `node:` prefix, to the embedded module that provides them.
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
 	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
@@ -85,6 +85,40 @@ var stdSpecifiers = map[string]string{
 	"test": "test", "test/di": "test_di", "test/http": "test_http",
 	"tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
 }
+
+// nodeModules are the standard modules that also exist in Node, the only ones
+// `node:` may name. `tsv:` is canonical for every module (spec/types.md §13).
+var nodeModules = map[string]bool{
+	"fs": true, "fs/promises": true, "path": true, "process": true, "buffer": true,
+	"crypto": true, "url": true, "net": true, "http": true,
+}
+
+// stdSpec resolves an import specifier to a standard module. ok is false when
+// spec is not a standard specifier (a relative path, a remote package...);
+// err is set when it carries a `tsv:`/`node:` prefix that is wrong.
+func stdSpec(spec string) (name string, ok bool, err error) {
+	switch {
+	case strings.HasPrefix(spec, "tsv:"):
+		bare := spec[len("tsv:"):]
+		if name, ok := stdSpecifiers[bare]; ok {
+			return name, true, nil
+		}
+		return "", true, fmt.Errorf("cannot import %q: there is no standard module %q (%s)", spec, bare, stdList)
+	case strings.HasPrefix(spec, "node:"):
+		bare := spec[len("node:"):]
+		if name, ok := stdSpecifiers[bare]; ok {
+			if nodeModules[bare] {
+				return name, true, nil
+			}
+			return "", true, fmt.Errorf("%q is not a Node module; import \"tsv:%s\"", spec, bare)
+		}
+		return "", true, fmt.Errorf("cannot import %q: there is no Node module %q among the standard modules (%s)", spec, bare, stdList)
+	}
+	name, ok = stdSpecifiers[spec]
+	return name, ok, nil
+}
+
+var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:test, tsv:test/di, tsv:test/http, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
 
 // stdModuleKey is the key of an embedded standard-library module.
 func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }
@@ -255,7 +289,10 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		return newError(from.Name, ref.Pos.Line, ref.Pos.Col, format, args...)
 	}
 	if from.Std {
-		if name, ok := stdSpecifiers[strings.TrimPrefix(spec, "node:")]; ok {
+		if name, ok, err := stdSpec(spec); ok {
+			if err != nil {
+				return nil, errAt("%v", err)
+			}
 			return l.std(name)
 		}
 		return nil, errAt("a standard module can only import other standard modules")
@@ -279,13 +316,16 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 			return l.viaAlias(from, rule, star, spec, errAt)
 		}
 	}
-	if name, ok := stdSpecifiers[strings.TrimPrefix(spec, "node:")]; ok {
+	if name, ok, err := stdSpec(spec); ok {
+		if err != nil {
+			return nil, errAt("%v", err)
+		}
 		return l.std(name)
 	}
 	if remoteLike(spec) {
 		return l.viaRemote(from, spec, errAt)
 	}
-	return nil, errAt("cannot import %q: it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http, decorators, di, tdbc)", spec)
+	return nil, errAt("cannot import %q: it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (%s)", spec, stdList)
 }
 
 // entryFile is the file a path names: itself when it ends in ".tsv", else

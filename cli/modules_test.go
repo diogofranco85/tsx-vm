@@ -170,7 +170,7 @@ func TestRunStdlibExample(t *testing.T) {
 
 func TestPermissions(t *testing.T) {
 	dir := project(t, map[string]string{"data/a.txt": "hi", "other/s.txt": "secret"})
-	src := `import { readFileSync, writeFileSync } from "fs"
+	src := `import { readFileSync, writeFileSync } from "tsv:fs"
 try { console.log(readFileSync("` + dir + `/data/a.txt", "utf8")) } catch (e) { console.log(e.message) }
 try { readFileSync("` + dir + `/other/s.txt") } catch (e) { console.log(e.name + ": " + e.message) }
 try { writeFileSync("` + dir + `/data/new.txt", "x") } catch (e) { console.log(e.message) }
@@ -218,7 +218,7 @@ func TestPermissionsDoNotFollowSymlinksOut(t *testing.T) {
 		t.Skip("symlinks unavailable:", err)
 	}
 	link := dir + "/data/link.txt"
-	src := `import { readFileSync, writeFileSync } from "fs"
+	src := `import { readFileSync, writeFileSync } from "tsv:fs"
 try { console.log(readFileSync("` + link + `")) } catch (e) { console.log(e.name) }
 try { writeFileSync("` + link + `", "PWNED") } catch (e) { console.log(e.name) }
 console.log(readFileSync("` + dir + `/data/ok.txt", "utf8"))
@@ -263,8 +263,8 @@ func TestPermissionsCatchDanglingLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := dir + "/data"
-	src := `import { writeFileSync, appendFileSync } from "fs"
-import { writeFile } from "fs/promises"
+	src := `import { writeFileSync, appendFileSync } from "tsv:fs"
+import { writeFile } from "tsv:fs/promises"
 try { writeFileSync("` + d + `/dang", "x") } catch (e) { console.log(e.name) }
 try { appendFileSync("` + d + `/dang", "x") } catch (e) { console.log(e.name) }
 try { await writeFile("` + d + `/dang", "x") } catch (e) { console.log(e.name) }

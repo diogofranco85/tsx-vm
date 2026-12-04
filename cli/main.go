@@ -48,6 +48,7 @@ usage:
       --repl                        a command line debugger on stdin (see docs/tooling/debug.mdx)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
   tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
+  tsv fix [--check] [--bare] [path...]  rewrite node: imports to tsv:
   tsv lsp                          the language server (LSP over stdio): diagnostics, hover,
                                    definition, completion, outline (see docs/tooling/lsp.mdx)
   tsv repl [--allow-...] [--permission-profile=<name>]
@@ -90,6 +91,8 @@ func run(args []string) error {
 		return cmdPermissions(args[1:])
 	case "fmt":
 		return cmdFmt(args[1:])
+	case "fix":
+		return cmdFix(args[1:])
 	case "lsp":
 		return cmdLSP(args[1:])
 	case "repl":

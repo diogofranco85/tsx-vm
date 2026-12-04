@@ -11,7 +11,7 @@
 // the bytes that arrived in the same instant.
 
 native "Net.connect" function netConnect(host: string, port: number): Promise<string[]>
-import { AbortSignal, abortable } from "flow"
+import { AbortSignal, abortable } from "tsv:flow"
 
 native "Net.read" function netRead(id: number): Promise<$any>
 native "Net.interrupt" function netInterrupt(id: number): void

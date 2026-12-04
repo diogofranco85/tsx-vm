@@ -4,16 +4,16 @@ description: "Sockets TCP com promessas, e a permissão de rede que também vale
 ---
 
 ```typescript
-import { connect, listen, Socket } from "net"
+import { connect, listen, Socket } from "tsv:net"
 ```
 
-Também se importa com `node:net`. A API é **mínima e baseada em promessas**, e não nos
+Também se importa com `net` (ou `node:`, por compatibilidade). A API é **mínima e baseada em promessas**, e não nos
 emissores de eventos do Node: a linguagem não tem objetos de evento onde pendurar
 `on("data")`, e um laço `await socket.read()` num fiber faz o mesmo mantendo um único dono para
 cada byte.
 
 ```typescript
-import { connect, listen, Socket } from "net"
+import { connect, listen, Socket } from "tsv:net"
 
 async function echo(s: Socket): Promise<void> {
   while (true) {

@@ -19,7 +19,7 @@ func envProgram(t *testing.T, file string) string {
 		t.Fatal(err)
 	}
 	lit, _ := json.Marshal(string(b))
-	return "import { parse } from \"dotenv\"\nconst m = parse(" + string(lit) + ")\n" +
+	return "import { parse } from \"tsv:dotenv\"\nconst m = parse(" + string(lit) + ")\n" +
 		"for (const k of m.keys()) { console.log(k + \"=\" + JSON.stringify(m.get(k))) }\n"
 }
 
@@ -35,7 +35,7 @@ func TestDotenvExpansion(t *testing.T) {
 
 func TestDotenvCyclesAreErrors(t *testing.T) {
 	got, err := runHost(t, `
-import { parse } from "dotenv"
+import { parse } from "tsv:dotenv"
 for (const text of ["A=$B\nB=$A", "A=${A}x\nB=$C\nC=$B", "A=$A:/bin"]) {
   try { console.log(JSON.stringify(parse(text).get("A"))) } catch (e) { console.log(e.message) }
 }
@@ -76,7 +76,7 @@ func TestDotenvConfigPrecedenceAndOptions(t *testing.T) {
 		return "", false
 	}}
 	got, err := runHost(t, `
-import { config, populate } from "dotenv"
+import { config, populate } from "tsv:dotenv"
 const r = config({ path: ["`+one+`", "`+two+`"] })
 console.log(r.error === null, process.env.get("A"), process.env.get("ONLY1"), process.env.get("ONLY2"), process.env.get("REF"), process.env.get("B"))
 const other = new Map<string, string>()
@@ -117,7 +117,7 @@ func TestDotenvPermissionDenials(t *testing.T) {
 	file := filepath.Join(dir, ".env")
 	os.WriteFile(file, []byte("K=v\n"), 0o644)
 	src := `
-import { config } from "dotenv"
+import { config } from "tsv:dotenv"
 const r = config({ path: "` + file + `" })
 console.log(r.parsed === null, r.error !== null)
 try { process.env.set("X", "1") } catch (e) { console.log(e.name, e.message) }
@@ -133,7 +133,7 @@ try { process.env.get("X") } catch (e) { console.log(e.name) }
 	}
 	// With read allowed but env not, loading the file works and populating fails.
 	got, err = runHost(t, `
-import { config } from "dotenv"
+import { config } from "tsv:dotenv"
 const r = config({ path: "`+file+`" })
 const e = r.error
 console.log(r.parsed === null, e === null ? "none" : e.name)

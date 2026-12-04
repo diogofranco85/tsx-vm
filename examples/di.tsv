@@ -1,7 +1,7 @@
 // Dependency injection (stage 19): services built from their constructor
 // types. The container is the standard module "di"; the compiler proves the
 // graph (a missing, ambiguous or circular dependency is a compile error).
-import { injectable, singleton, scoped, inject, container } from "di"
+import { injectable, singleton, scoped, inject, container } from "tsv:di"
 
 interface Logger { log(line: string): void }
 

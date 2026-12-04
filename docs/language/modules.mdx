@@ -34,8 +34,8 @@ i.tsv:1:19: import path "./b" must end with ".tsv"; did you mean "./b.tsv"?
 ```
 
 Pacotes remotos e aliases de caminho chegam na etapa 17. Os módulos da biblioteca padrão
-(`fs`, `fs/promises`, `path`, `process`, com ou sem o prefixo `node:`) são importados pelo
-nome.
+(`tsv:fs`, `tsv:fs/promises`, `tsv:path`, `tsv:process`...) são importados pelo nome com o
+prefixo `tsv:` (o nome simples também vale; `node:` só para módulos do Node).
 
 Um nome importado é **somente leitura** no arquivo que importa: atribuir a ele é erro.
 

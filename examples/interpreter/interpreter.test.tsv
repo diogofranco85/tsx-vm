@@ -1,4 +1,4 @@
-import { test, describe, expect } from "test"
+import { test, describe, expect } from "tsv:test"
 import { tokenize } from "./lexer.tsv"
 import { Parser } from "./parser.tsv"
 import { Interpreter } from "./eval.tsv"

@@ -1,4 +1,4 @@
-// The test API (stage 22): `import { test, describe, expect } from "test"`,
+// The test API (stage 22): `import { test, describe, expect } from "tsv:test"`,
 // Vitest and Jest style; see spec/testing.md. `tsv test` compiles each
 // *.test.tsv together with a one-line entry that calls runAll(), which runs
 // the registered tests and reports every outcome to the host (Test.event).

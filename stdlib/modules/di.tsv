@@ -23,8 +23,8 @@
 // Method injection is `container.call`, which hands the handler a Resolver;
 // @autoInjectable is not provided (it would rewrite constructors).
 
-import { process } from "process"
-import { ClassDecorator, ParameterDecorator, MetadataKey, metadataOf, ClassHandle } from "decorators"
+import { process } from "tsv:process"
+import { ClassDecorator, ParameterDecorator, MetadataKey, metadataOf, ClassHandle } from "tsv:decorators"
 
 native "Fiber.getContext" function fiberGet(): Scope | null
 native "Fiber.setContext" function fiberSet(s: Scope | null): void

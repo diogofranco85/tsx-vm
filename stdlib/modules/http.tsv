@@ -14,7 +14,7 @@
 // server, no request body size limit besides --max-memory. A body that is
 // never read or cancelled keeps its connection open until the program ends.
 
-import { AbortSignal, AbortError, cancelToken, abortable } from "flow"
+import { AbortSignal, AbortError, cancelToken, abortable } from "tsv:flow"
 
 native "Http.fetch" function httpFetch(method: string, url: string, headers: string[], body: Uint8Array | null, redirect: string, token: number): Promise<string[]>
 native "Http.gone" function httpGone(id: number): Promise<boolean>

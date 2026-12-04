@@ -4,7 +4,7 @@ description: "Bytes tipados, Buffer da API do Node, TextEncoder, TextDecoder, bt
 ---
 
 `Uint8Array`, `Buffer`, `TextEncoder`, `TextDecoder`, `btoa` e `atob` são **globais**. `Buffer`
-também se importa com `import { Buffer } from "buffer"`. Estão escritos em TSX-VM
+também se importa com `import { Buffer } from "tsv:buffer"`. Estão escritos em TSX-VM
 (`stdlib/modules/bytes.tsv`) sobre um bloco de bytes do host, que o GC conta e libera.
 
 ```typescript

@@ -13,7 +13,7 @@ const permManifest = `{"tsv":{"permissions":{
 func TestPermissionsCommands(t *testing.T) {
 	d := project(t, map[string]string{
 		"tsv.package.json": permManifest,
-		"a.tsv":            "import { readFileSync } from \"node:fs\"\nconsole.log(readFileSync(\"x\", \"utf8\"))\n",
+		"a.tsv":            "import { readFileSync } from \"tsv:fs\"\nconsole.log(readFileSync(\"x\", \"utf8\"))\n",
 	})
 	// list and show run in the project dir.
 	out := inDir(t, d, "permissions", "list")
@@ -57,7 +57,7 @@ func TestPermissionsCommands(t *testing.T) {
 func TestRunProfileAndFlagOverride(t *testing.T) {
 	d := project(t, map[string]string{
 		"tsv.package.json": `{"tsv":{"permissions":{"env":["A"],"profiles":{"dev":{"env":["B"]}}}}}`,
-		"a.tsv":            "import { process } from \"node:process\"\nconsole.log(process.env.get(\"A\"), process.env.get(\"B\"))\n",
+		"a.tsv":            "import { process } from \"tsv:process\"\nconsole.log(process.env.get(\"A\"), process.env.get(\"B\"))\n",
 	})
 	_, errs, code := inDirFail(t, d, "run", "a.tsv")
 	if code == 0 || !strings.Contains(errs, `env access to "B" denied; run with --allow-env=B or add it to permissions.env in tsv.package.json`) {
@@ -80,7 +80,7 @@ func TestRunProfileAndFlagOverride(t *testing.T) {
 func TestTestUsesTestProfile(t *testing.T) {
 	d := project(t, map[string]string{
 		"tsv.package.json": permManifest,
-		"a.test.tsv":       "import { test, expect } from \"test\"\nimport { process } from \"node:process\"\ntest(\"env\", () => { expect(process.env.get(\"T\")).toBe(null) })\ntest(\"other\", () => { expect(process.env.get(\"Z\")).toBe(null) })\n",
+		"a.test.tsv":       "import { test, expect } from \"tsv:test\"\nimport { process } from \"tsv:process\"\ntest(\"env\", () => { expect(process.env.get(\"T\")).toBe(null) })\ntest(\"other\", () => { expect(process.env.get(\"Z\")).toBe(null) })\n",
 	})
 	out, code := tsvTest(t, d, "--no-doctests")
 	if code == 0 || !strings.Contains(out, `env access to "Z" denied`) || strings.Contains(out, `access to "T"`) {

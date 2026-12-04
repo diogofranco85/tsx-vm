@@ -84,7 +84,8 @@
               "tooling/dev",
               "tooling/lsp",
               "tooling/repl",
-              "tooling/permissions"
+              "tooling/permissions",
+              "tooling/fix"
             ]
           }
         ]

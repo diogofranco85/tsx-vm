@@ -42,7 +42,7 @@ Uma operação negada lança `PermissionDenied`, um `Error` que dá para captura
 diz a permissão e a flag exata:
 
 ```typescript
-import { readFileSync } from "fs"
+import { readFileSync } from "tsv:fs"
 try { readFileSync("./secret.txt") } catch (e) { console.log(e.name + ": " + e.message) }
 try { process.env.get("HOME") } catch (e) { console.log(e.message) }
 ```

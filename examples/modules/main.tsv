@@ -1,10 +1,10 @@
 // Stage 13: modules. Run it with `tsv run examples/modules/main.tsv`.
-// import { config } from "dotenv"
+// import { config } from "tsv:dotenv"
 import greet, { Counter, add } from "./lib.tsv"
 import * as geometry from "./geometry.tsv"
 import type { Shape } from "./geometry.tsv"
 import { total } from "./reexport.tsv"
-import { createLogger } from "logger"
+import { createLogger } from "tsv:logger"
 
 // config({path:".env"})
 console.log(process.env.get("TSV_ENV"))

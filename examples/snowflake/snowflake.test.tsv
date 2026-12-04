@@ -1,5 +1,5 @@
-import { test, expect } from "test"
-import { Snowflake } from "crypto"
+import { test, expect } from "tsv:test"
+import { Snowflake } from "tsv:crypto"
 
 const epoch = 1577836800000
 

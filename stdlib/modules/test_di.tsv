@@ -6,8 +6,8 @@
 // resolved from a provider registered before it stays cached in the global
 // container (clearInstances() or a testContainer() avoids that).
 
-import { container, Container } from "di"
-import { testScope } from "test"
+import { container, Container } from "tsv:di"
+import { testScope } from "tsv:test"
 
 // testContainer is a fresh child of the global container.
 export function testContainer(): Container { return container.createChildContainer() }

@@ -42,7 +42,7 @@ TDBC_TYPE - row 0: missing column "id"
 }
 
 // fileProgram opens a database file, writes a row and reads it back.
-const fileProgram = `import { TDBC } from "tdbc"
+const fileProgram = `import { TDBC } from "tsv:tdbc"
 async function main(): Promise<void> {
   const mode = process.argv[1]
   const db = await TDBC.connect("sqlite:" + process.argv[2] + (mode === "ro" ? "?mode=ro" : ""))
@@ -102,7 +102,7 @@ func TestTdbcFilePermissions(t *testing.T) {
 func TestTdbcOpenConnectionAtExit(t *testing.T) {
 	needSqlite(t)
 	prog := filepath.Join(t.TempDir(), "main.tsv")
-	src := `import { TDBC } from "tdbc"
+	src := `import { TDBC } from "tsv:tdbc"
 async function main(): Promise<void> {
   const db = await TDBC.connect("sqlite::memory:")
   await db.exec("create table t (a)")
@@ -123,7 +123,7 @@ main()
 func TestTdbcPendingQueryIsNotADeadlock(t *testing.T) {
 	needSqlite(t)
 	prog := filepath.Join(t.TempDir(), "main.tsv")
-	src := `import { TDBC } from "tdbc"
+	src := `import { TDBC } from "tsv:tdbc"
 async function main(): Promise<void> {
   const db = await TDBC.connect("sqlite::memory:")
   const n = (await db.rows("with recursive r(n) as (select 1 union all select n + 1 from r where n < 300000) select count(*) as n from r"))[0].num("n")
@@ -163,7 +163,7 @@ func TestTdbcRowTypeErrorsPointAtTheCallSite(t *testing.T) {
 		{"interface Bad { a: Buffer }", "a column can only be Uint8Array, not Buffer"},
 	}
 	for _, c := range cases {
-		src := "import { TDBC } from \"tdbc\"\n" + c.decl + "\nasync function main(): Promise<void> {\n  const db = await TDBC.connect(\"sqlite::memory:\")\n  await db.query<Bad>(\"select 1\")\n}\nmain()\n"
+		src := "import { TDBC } from \"tsv:tdbc\"\n" + c.decl + "\nasync function main(): Promise<void> {\n  const db = await TDBC.connect(\"sqlite::memory:\")\n  await db.query<Bad>(\"select 1\")\n}\nmain()\n"
 		_, stderr, code := tsv(t, "run", writeProg(t, src))
 		if code == 0 || !strings.Contains(stderr, c.want) {
 			t.Errorf("%s: want %q, got code %d: %s", c.decl, c.want, code, stderr)
@@ -178,7 +178,7 @@ func TestTdbcRowTypeErrorsPointAtTheCallSite(t *testing.T) {
 // interrupted and the queued ones never start, so the exit is quick.
 func TestTdbcQueuedJobsDoNotDelayExit(t *testing.T) {
 	needSqlite(t)
-	src := `import { TDBC } from "tdbc"
+	src := `import { TDBC } from "tsv:tdbc"
 const db = await TDBC.connect("sqlite::memory:")
 const q = "with recursive c(i) as (select 1 union all select i+1 from c where i<400000000) select count(*) from c"
 db.exec(q)
@@ -209,7 +209,7 @@ func TestTdbcFileURIsDoNotEscapeTheGrant(t *testing.T) {
 		"file:" + target + "?immutable=1&vfs=unix-none",
 		"file:" + target + "?mode=ro",
 	} {
-		src := "import { TDBC } from \"tdbc\"\nconst db = await TDBC.connect(" + "\"sqlite:" + dsn + "\"" + ")\nawait db.exec(\"create table pwn(x)\")\nconsole.log(\"wrote\")\n"
+		src := "import { TDBC } from \"tsv:tdbc\"\nconst db = await TDBC.connect(" + "\"sqlite:" + dsn + "\"" + ")\nawait db.exec(\"create table pwn(x)\")\nconsole.log(\"wrote\")\n"
 		p := filepath.Join(dir, "main.tsv")
 		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
@@ -228,7 +228,7 @@ func TestTdbcFileURIsDoNotEscapeTheGrant(t *testing.T) {
 // debug: true writes one line per operation to stderr, and nothing to stdout.
 func TestTdbcDebugOutput(t *testing.T) {
 	needSqlite(t)
-	src := `import { TDBC } from "tdbc"
+	src := `import { TDBC } from "tsv:tdbc"
 const db = await TDBC.connect("sqlite::memory:", { debug: true })
 await db.execScript("create table u (name text unique)")
 await db.exec("insert into u values (?)", ["ana"])

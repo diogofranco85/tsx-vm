@@ -1,5 +1,5 @@
-import { test, describe, expect, beforeEach, afterEach } from "test"
-import { TDBC, Connection, Param, sql, Row, TdbcError, QueryLogger, QueryLogEntry } from "tdbc"
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { TDBC, Connection, Param, sql, Row, TdbcError, QueryLogger, QueryLogEntry } from "tsv:tdbc"
 
 interface Ev { id: number; at: Date; done: Date | null }
 interface Strict { at: Date }

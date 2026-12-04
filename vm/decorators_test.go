@@ -7,7 +7,7 @@ import (
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
-const decPrelude = `import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator, FieldDecorator, ParameterDecorator } from "decorators"
+const decPrelude = `import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator, FieldDecorator, ParameterDecorator } from "tsv:decorators"
 const Tag = new MetadataKey<string>("tag")
 const Count = new MetadataKey<number>("count")
 function log(label: string): (ctx: ClassDecorator) => void {

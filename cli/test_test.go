@@ -55,7 +55,7 @@ func mustContain(t *testing.T, got string, parts ...string) {
 	}
 }
 
-const head = "import { test, describe, expect, beforeEach, afterEach, beforeAll, afterAll } from \"test\"\n"
+const head = "import { test, describe, expect, beforeEach, afterEach, beforeAll, afterAll } from \"tsv:test\"\n"
 
 func TestRunnerPassingExitsZero(t *testing.T) {
 	dir := runnerProject(t, map[string]string{"a.test.tsv": head + `test("ok", () => { expect(1 + 1).toBe(2) })` + "\n"})
@@ -173,10 +173,10 @@ func TestRunnerDoctests(t *testing.T) {
 
 func TestRunnerDIIsolationAndTestClient(t *testing.T) {
 	dir := runnerProject(t, map[string]string{"a.test.tsv": head + `
-import { container } from "di"
-import { testContainer } from "test/di"
-import { testClient } from "test/http"
-import { Response } from "http"
+import { container } from "tsv:di"
+import { testContainer } from "tsv:test/di"
+import { testClient } from "tsv:test/http"
+import { Response } from "tsv:http"
 interface Clock { now(): number }
 class Fake implements Clock { now(): number { return 99 } }
 test("override", () => {
@@ -209,7 +209,7 @@ func TestRunnerNoTestsAndMissingFile(t *testing.T) {
 }
 
 func TestRunnerPermissionsDeniedByDefault(t *testing.T) {
-	dir := runnerProject(t, map[string]string{"a.test.tsv": head + "import { readFileSync } from \"fs\"\n" +
+	dir := runnerProject(t, map[string]string{"a.test.tsv": head + "import { readFileSync } from \"tsv:fs\"\n" +
 		`test("read", () => { readFileSync("a.test.tsv", "utf8") })` + "\n"})
 	out, code := tsvTest(t, dir)
 	mustContain(t, out, "✗ read")
@@ -318,7 +318,7 @@ func TestRunnerLocationHoldsWithAndWithoutDI(t *testing.T) {
 	body := "\ntest(\"x\", () => {\n  expect(1).toBe(2)\n})\n"
 	dir := runnerProject(t, map[string]string{
 		"plain.test.tsv": head + body,
-		"di.test.tsv":    head + "import { container } from \"di\"\n" + body,
+		"di.test.tsv":    head + "import { container } from \"tsv:di\"\n" + body,
 	})
 	out, _ := tsvTest(t, dir)
 	mustContain(t, out, "at plain.test.tsv:4:3", "at di.test.tsv:5:3")
@@ -350,7 +350,7 @@ func TestRunnerDoctestErrorsAreLocated(t *testing.T) {
 func TestRunnerAcceptsMaxMemoryAndRunAllFailsCleanlyUnderRun(t *testing.T) {
 	dir := runnerProject(t, map[string]string{
 		"a.test.tsv": head + `test("t", () => { expect(Date.now() > 0).toBe(true) })` + "\n",
-		"run.tsv":    "import { runAll } from \"test\"\nawait runAll()\n",
+		"run.tsv":    "import { runAll } from \"tsv:test\"\nawait runAll()\n",
 	})
 	out, code := tsvTest(t, dir, "--max-memory", "100000000", "a.test.tsv")
 	if code != 0 {

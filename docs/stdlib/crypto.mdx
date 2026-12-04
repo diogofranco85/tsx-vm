@@ -4,14 +4,14 @@ description: "Hashes, HMAC, números aleatórios, senhas com Argon2id e IDs Snow
 ---
 
 ```typescript
-import * as crypto from "crypto"
+import * as crypto from "tsv:crypto"
 ```
 
-Também se importa com `node:crypto`. Fora do módulo existem os globais `crypto.randomUUID()` e
+Também se importa com `crypto` (ou `node:`, por compatibilidade). Fora do módulo existem os globais `crypto.randomUUID()` e
 `crypto.getRandomValues(bytes)`, como na Web.
 
 ```typescript
-import * as crypto from "crypto"
+import * as crypto from "tsv:crypto"
 console.log(crypto.createHash("sha256").update("abc").digest("hex"))
 console.log(crypto.createHmac("sha256", "Jefe").update("what do ya want for nothing?").digest("hex"))
 async function main(): Promise<void> {
@@ -61,7 +61,7 @@ os timers continuam andando enquanto a senha é calculada.
 Os IDs crescem com o tempo, então ordenam por criação.
 
 ```typescript
-import { Snowflake } from "crypto"
+import { Snowflake } from "tsv:crypto"
 const ids = new Snowflake(7)          // máquina 7, época 2020-01-01T00:00:00Z
 const id: bigint = ids.next()
 console.log(ids.nextString())         // para JSON e APIs: bigint não cabe num number

@@ -13,7 +13,7 @@
 // ponytail: `encoding` accepts any name Buffer.toString knows; the `DOTENV_KEY`
 // decryption, `path` as a URL and `multiline` are not implemented.
 
-import { readFileSync } from "fs"
+import { readFileSync } from "tsv:fs"
 
 native "Dotenv.parse" function dotenvParse(texts: string[]): string[]
 native "Dotenv.expand" function dotenvExpand(pairs: string[], existing: string[] | null, override: boolean): string[]

@@ -1,5 +1,5 @@
-import { test, describe, expect, beforeEach, afterEach } from "test"
-import { TDBC, Connection, Param, sql, Row, TdbcError } from "tdbc"
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { TDBC, Connection, Param, sql, Row, TdbcError } from "tsv:tdbc"
 
 interface User { id: number; name: string; age: number | null }
 interface Wide { id: bigint; big: bigint }

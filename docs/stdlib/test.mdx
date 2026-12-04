@@ -6,7 +6,7 @@ description: "Test runner embutido: API no estilo Vitest, doctests, cliente HTTP
 `tsv test` roda os arquivos `*.test.tsv` e os doctests. A API é o módulo padrão `"test"`, escrito em TSX-VM, e cada matcher é conferido na compilação.
 
 ```typescript
-import { test, describe, expect, beforeEach } from "test"
+import { test, describe, expect, beforeEach } from "tsv:test"
 
 describe("soma", () => {
   let n = 0
@@ -55,8 +55,8 @@ Uma linha `//=>` afirma o valor impresso da expressão da linha de cima. O teste
 ## HTTP sem rede
 
 ```typescript
-import { testClient } from "test/http"
-import { Response } from "http"
+import { testClient } from "tsv:test/http"
+import { Response } from "tsv:http"
 
 const res = await testClient((req) => new Response("oi")).get("/x")
 ```

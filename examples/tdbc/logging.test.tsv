@@ -1,5 +1,5 @@
-import { test, describe, expect } from "test"
-import { TDBC, Param, Params, sql, TdbcError, QueryLogger, QueryLogEntry } from "tdbc"
+import { test, describe, expect } from "tsv:test"
+import { TDBC, Param, Params, sql, TdbcError, QueryLogger, QueryLogEntry } from "tsv:tdbc"
 
 class Capture implements QueryLogger {
   entries: QueryLogEntry[] = []

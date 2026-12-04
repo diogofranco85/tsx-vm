@@ -1,6 +1,6 @@
 // TDBC: a typed, async database layer; here over an in-memory SQLite.
-import { TDBC, Param, TdbcError } from "tdbc"
-import { Snowflake } from "crypto"
+import { TDBC, Param, TdbcError } from "tsv:tdbc"
+import { Snowflake } from "tsv:crypto"
 
 interface User { id: number; name: string; age: number | null, createdAt: Date }
 

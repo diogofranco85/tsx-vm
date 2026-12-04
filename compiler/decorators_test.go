@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const decHead = `import { ClassDecorator, MethodDecorator, FieldDecorator, ParameterDecorator, MetadataKey } from "decorators"
+const decHead = `import { ClassDecorator, MethodDecorator, FieldDecorator, ParameterDecorator, MetadataKey } from "tsv:decorators"
 function cls(ctx: ClassDecorator): void { }
 function meth(ctx: MethodDecorator): void { }
 function fld(ctx: FieldDecorator): void { }

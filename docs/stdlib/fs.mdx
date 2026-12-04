@@ -4,11 +4,11 @@ description: "Sistema de arquivos síncrono e assíncrono, com erros tipados."
 ---
 
 ```typescript
-import { readFileSync, writeFileSync } from "fs"
-import { readFile } from "fs/promises"
+import { readFileSync, writeFileSync } from "tsv:fs"
+import { readFile } from "tsv:fs/promises"
 ```
 
-Também se importa com `node:fs` e `node:fs/promises`. Todas as chamadas exigem
+Também se importa com `fs` e `fs/promises` (ou `node:`, por compatibilidade). Todas as chamadas exigem
 [permissão](/stdlib/process#permissoes): `--allow-read` e `--allow-write`, ou no
 `tsv.package.json`:
 

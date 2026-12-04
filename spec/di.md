@@ -1,7 +1,7 @@
 # Dependency injection (stage 19)
 
 The container is the standard module `"di"` (`stdlib/modules/di.tsv`,
-written in TSX-VM): `import { injectable, container } from "di"`. No other
+written in TSX-VM): `import { injectable, container } from "tsv:di"`. No other
 standard module depends on it. There is no AppModule and there are no service
 providers: only a class marked `@injectable`, `@singleton` or `@scoped` is
 resolvable, as in tsyringer.

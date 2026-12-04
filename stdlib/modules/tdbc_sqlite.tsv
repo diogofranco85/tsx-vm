@@ -8,7 +8,7 @@
 // DSN: sqlite:PATH or sqlite::memory:, then optionally ?mode=ro (read only)
 // or ?mode=rw (the same as the default, which creates a missing file).
 
-import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, TdbcError } from "tdbc/core"
+import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, TdbcError } from "tsv:tdbc/core"
 
 native "Db.open" function dbOpen(path: string, readOnly: boolean): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void

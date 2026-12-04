@@ -1,5 +1,5 @@
-import { test, describe, expect } from "test"
-import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, Param, TdbcError } from "tdbc"
+import { test, describe, expect } from "tsv:test"
+import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, Param, TdbcError } from "tsv:tdbc"
 
 // A driver written in TSX-VM, with no database behind it: one table of
 // (id, name) rows, to prove TDBC takes any class that implements the interfaces.

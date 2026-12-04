@@ -104,7 +104,7 @@ func TestREPLOverPipe(t *testing.T) {
 }
 
 func TestREPLPermissionFlags(t *testing.T) {
-	prog := "import { existsSync } from \"fs\"\nexistsSync(\"/\")\n"
+	prog := "import { existsSync } from \"tsv:fs\"\nexistsSync(\"/\")\n"
 	run := func(args ...string) (string, string) {
 		cmd := exec.Command(tsvBinary, append([]string{"repl"}, args...)...)
 		cmd.Dir = t.TempDir()

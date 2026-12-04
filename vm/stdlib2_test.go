@@ -171,7 +171,7 @@ func TestProcessExitIsAnErrorTheCLIUnwraps(t *testing.T) {
 
 func TestPathPosix(t *testing.T) {
 	expect(t, `
-import * as path from "node:path"
+import * as path from "tsv:path"
 console.log(path.join("a", "", "../b", "c/"), path.join(), path.normalize("/a//b/../c/."), path.normalize("../../x"))
 console.log(path.dirname("/a/b/"), path.dirname("a"), path.dirname("/a"), path.basename("/a/b.txt"), path.basename("/a/b.txt", ".txt"))
 console.log(path.extname(".bashrc"), path.extname("a.tar.gz"), path.extname("a."), path.isAbsolute("/x"), path.isAbsolute("x"))
@@ -185,8 +185,8 @@ func TestFsSyncAndAsync(t *testing.T) {
 	dir := t.TempDir()
 	h := &vm.Host{Perms: vm.AllowAll()}
 	got, err := runHost(t, `
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "fs"
-import { readFile, writeFile, readdir } from "fs/promises"
+import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "tsv:fs"
+import { readFile, writeFile, readdir } from "tsv:fs/promises"
 const d = "`+dir+`/x/y"
 mkdirSync(d, { recursive: true })
 writeFileSync(d + "/a.txt", "one")
@@ -223,7 +223,7 @@ func TestPermissionScopes(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "database"), 0o755)
 	os.WriteFile(filepath.Join(dir, "data/a"), []byte("ok"), 0o644)
 	os.WriteFile(filepath.Join(dir, "database/b"), []byte("no"), 0o644)
-	src := `import { readFileSync } from "fs"
+	src := `import { readFileSync } from "tsv:fs"
 console.log(readFileSync("` + dir + `/data/a", "utf8"))
 try { readFileSync("` + dir + `/database/b") } catch (e) { console.log(e.message) }
 try { readFileSync("` + dir + `/data/../database/b") } catch (e) { console.log("dotdot denied") }

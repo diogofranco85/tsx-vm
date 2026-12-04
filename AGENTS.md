@@ -42,6 +42,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando
 ./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
 ./bin/tsv dev [flags] arquivo.tsv   # roda e recarrega a cada mudança (spec/hotreload.md)
+./bin/tsv fix [--check] [--bare] [caminho...]  # troca imports node: por tsv: (spec/fix.md)
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion (spec/lsp.md)
 ./bin/tsv repl [--allow-...]    # REPL numa VM persistente; .help, .type <expr>, .exit (spec/repl.md)
@@ -119,7 +120,7 @@ esgota a memória e derruba a sessão.
 25. Hot reload no modo dev (`tsv dev`). *(concluída: `dev/`, `vm/hotreload.go`, `compiler/image.go`, `spec/hotreload.md`, sem mudança de bytecode)*
 26. Tooling (LSP, REPL) e permissões estilo Deno. *(concluída: 26a permissões no manifesto, perfis, `--permission-profile`, `import`, `tsv permissions`, `compiler/permissions.go`, `cli/perms.go`, `spec/permissions.md`; 26b `tsv lsp` e `tsv repl`: `lsp/`, `repl/`, `compiler/analysis.go`, `compiler/session.go`, `vm/repl.go`, `spec/lsp.md`, `spec/repl.md`, sem mudança de bytecode)*
 27. Marco: API de exemplo real.
-28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`.
+28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`. *(concluída: `compiler/fix.go`, `cli/fix.go`, `spec/fix.md`, sem mudança de bytecode)*
 29. IDs Snowflake no pacote `crypto`. *(concluída: classe `Snowflake` em `stdlib/modules/crypto.tsv`, `examples/snowflake/`, sem mudança de bytecode)*
 30. TDBC (estilo PDO/JDBC) com driver SQLite nativo. *(concluída: `stdlib/modules/tdbc*.tsv`, `vm/db.go`, `vm/sqlite/`, `spec/tdbc.md`, `examples/tdbc/`, sem mudança de bytecode)*
 31. Primitivas nativas para drivers escritos em TSV: leitura e escrita binária no `Buffer` (`readInt32BE`, `writeUInt16BE`, `readBigInt64BE`, `readDoubleBE`...), `pbkdf2` no `crypto`, TLS no `net` (`connect({ tls })`, `socket.startTls()`) e um leitor de mensagens com prefixo de tamanho. Permite a etapa 32 sem cgo.
@@ -132,6 +133,7 @@ Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases
 - `import`/`export` ES, caminhos relativos com `.tsv` obrigatório; ciclos são erro; `export internal` só é importável no mesmo diretório. O programa vira **um** `.tsvc` (`spec/types.md` §13).
 - `fs`, `process.env`, escrita e rede exigem `--allow-read`, `--allow-write`, `--allow-env`, `--allow-net` (com escopo opcional) ou `--allow-all`. **Todo** native de E/S passa por `Host.CheckPath`/`Host.CheckEnv`/`Host.CheckNet` em `vm/host.go`; não crie outro caminho de acesso à máquina.
 - `Uint8Array`/`Buffer` guardam os bytes num `*Bytes` do host (`vm/bytes.go`) rastreado pelo GC; `readFileSync(path)` devolve `Buffer` e `readFileSync(path, enc)` uma `string` (o checker escolhe o irmão `nome$text` pelo número de argumentos). Sinais (`process.on`) entram pela fila de conclusões (`Machine.Signal`); testes injetam sinais, nunca enviam sinais reais, exceto um e2e.
+- Imports da stdlib usam o prefixo `tsv:` (`import { readFileSync } from "tsv:fs"`). Toda biblioteca nova da stdlib é importada como `tsv:nome`; `node:` só existe por compatibilidade, para os módulos que o Node tem.
 - Módulos da stdlib vivem em `stdlib/modules/*.tsv` e declaram seus natives com `native "Chave" function f(...): T;`.
 
 ## O que NÃO fazer

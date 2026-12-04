@@ -905,7 +905,7 @@ func TestRunDecoratorsExample(t *testing.T) {
 
 func TestADecoratorThatThrowsNamesItsSite(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "boom.tsv")
-	program := "import { ClassDecorator } from \"decorators\"\nfunction boom(ctx: ClassDecorator): void { throw new Error(\"no\") }\nconsole.log(\"start\")\n@boom\nclass A {}\n"
+	program := "import { ClassDecorator } from \"tsv:decorators\"\nfunction boom(ctx: ClassDecorator): void { throw new Error(\"no\") }\nconsole.log(\"start\")\n@boom\nclass A {}\n"
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}

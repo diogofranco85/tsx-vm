@@ -155,13 +155,13 @@ Decided before running stages 19 to 26 in one go.
 
 | Stage | Topic | Decision |
 |---|---|---|
-| 19 | Where the container lives | a **standard module `"di"`** (`import { injectable, container } from "di"`), embedded like the others; no other standard module depends on it |
+| 19 | Where the container lives | a **standard module `"di"`** (`import { injectable, container } from "tsv:di"`), embedded like the others; no other standard module depends on it |
 | 20 | `match` | the **TC39 pattern-matching proposal** form: `match (x) { when { kind: "circle", r }: ...; default: ... }`, exhaustive over unions, `default` optional when every member is covered |
 | 20 | Pipe | **Hack style** with `%` (TC39 stage 2): `xs \|> map(%, double) \|> sum(%)` |
 | 20 | Immutability | **nothing breaks**: `let` and fields stay mutable as in TS; add `readonly T[]`, `Readonly<T>`, `as const` and mutation checks through them |
 | 20 | `Result<T, E>` | a **discriminated union** in the stdlib, `{ ok: true, value: T } \| { ok: false, error: E }`, with `Ok(v)`/`Err(e)`; postfix `expr?` in a function returning `Result<_, E>` unwraps or returns the error at once, like Rust, and the checker matches the error types |
 | 21 | Generators | **sync and async**: `function*`, `yield`, `for...of` over iterators, `async function*` and `for await`. `Body.read()`, `Socket.read()` and `map.keys()` may then become iterators |
-| 22 | Test API | **Vitest/Jest style**: `import { test, describe, expect } from "test"`, `expect(x).toBe(y)`, `toEqual`, `toThrow`, `beforeEach`...; `*.test.tsv` files found by `tsv test`; doctests in tsv code blocks inside `/** */` comments |
+| 22 | Test API | **Vitest/Jest style**: `import { test, describe, expect } from "tsv:test"`, `expect(x).toBe(y)`, `toEqual`, `toThrow`, `beforeEach`...; `*.test.tsv` files found by `tsv test`; doctests in tsv code blocks inside `/** */` comments |
 | 24 | Debugging | a **DAP server** in `tsv` (`tsv debug file.tsv`, stdio or TCP) and a **minimal VS Code extension** in `editors/vscode/` with the launch configuration and `.tsv` highlighting (moving what is in `.vscode/`); installed from a local `.vsix`, not published |
 | 25 | Changes that cannot apply live | **restart the process** with a message saying why; a body-only change applies live and keeps state; a type error keeps the current version running and shows the error |
 | 26 | LSP | **`tsv lsp`** over stdio, in the same binary, using the same compiler and the stage-17 resolver; the stage-24 extension starts it |
@@ -204,6 +204,12 @@ Added by the owner after stage 16. It runs after stage 27.
 | `tsv:` resolution | `tsv:fs`, `tsv:crypto` and the rest must resolve to the same standard modules, since that is what `tsv fix` writes |
 | The bare name | `"fs"` keeps working and is the same module as `"tsv:fs"` |
 
+### Stage 28 (owner's later instruction, 2026-12-04)
+
+- **`tsv:` is the canonical form for TSX-VM's own standard modules, and every future library uses `tsv:`, never `node:`.**
+- `node:` is accepted only for modules Node has (fs, fs/promises, path, process, buffer, crypto, url, net, http). `node:tdbc` (and di, decorators, logger, dotenv, flow, iter, test...) is a compile error suggesting `tsv:`. Nothing in the repo relied on it besides one doc sentence, so it was rejected.
+- `tsv fix` rewrites only `node:` by default; `--bare` also rewrites bare standard names (optional, off by default). Details in spec/fix.md.
+
 ## Stage 29: Snowflake IDs in `crypto`
 
 Added by the owner after stage 16. It runs after stage 28.
@@ -214,7 +220,7 @@ Added by the owner after stage 16. It runs after stage 28.
 | Type | **`gen.next()` returns a `bigint`**, exact; **`gen.nextString()`** returns the decimal string, the form APIs and JSON use |
 | Clock moving backwards | **wait until it catches up**: for a small step back the generator waits, without blocking other fibers, until it is past the last timestamp; for a large one it throws a clear error. It never repeats an id |
 | Waiting vs a synchronous `next()` (asked 2026-12-03) | **logical clock**: `next()` stays synchronous; on a small step back (up to `Snowflake.maxBackwardMs`, 5000 ms) or when the 4096 sequence of a millisecond runs out, it continues from the last timestamp (+1) instead of waiting; ids never repeat nor decrease; a larger step back throws |
-| Where it lives (owner, 2026-12-03) | in the `crypto` module: `import { Snowflake } from "crypto"` |
+| Where it lives (owner, 2026-12-03) | in the `crypto` module: `import { Snowflake } from "tsv:crypto"` |
 
 ### Stage 29 (taken without consultation)
 
@@ -644,7 +650,7 @@ boolean `||`/`&&` already work; what is missing is checked below (2026-12-03):
 - Globals or imports: **both**. The names of the `decorators` module
   (`ClassDecorator`, `MethodDecorator`, `FieldDecorator`, `ParameterDecorator`,
   `MetadataKey`, `metadataOf`, `ClassHandle`, `TypeRef`...) are implicit
-  globals, as `Map` and `JSON` are, and `import { ... } from "decorators"`
+  globals, as `Map` and `JSON` are, and `import { ... } from "tsv:decorators"`
   works too. A `@` anywhere in a file links the module in. Reason: the form
   closest to TypeScript, where decorators need no import, without forbidding
   the explicit one.
@@ -865,7 +871,7 @@ boolean `||`/`&&` already work; what is missing is checked below (2026-12-03):
   names the channel through `Promise.label`.
 - Stage 21. The new names (`Channel`, `select`, `AbortController`, `sleep`,
   `taskGroup`... and the generator types) are globals linked on mention, like
-  `Map` (modules `flow` and `iter`); `import ... from "flow"` also works.
+  `Map` (modules `flow` and `iter`); `import ... from "tsv:flow"` also works.
 - Stage 21. The lexer treats a method named `any` after `static` as a name, so
   `AbortSignal.any` can be declared like the Web.
 - Stage 21. Format: `function*`, `yield*` and `*name()` keep the star tight to

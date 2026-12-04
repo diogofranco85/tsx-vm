@@ -311,7 +311,7 @@ main()
 
 func TestServeSeesAClientDisconnectOnReqSignal(t *testing.T) {
 	out, errOut, err := runNet(t, `
-import { connect } from "net"
+import { connect } from "tsv:net"
 async function main(): Promise<void> {
   const log: string[] = []
   const seen = new Channel<string>(1, "seen")
@@ -340,7 +340,7 @@ func TestBodyAndSocketAreAsyncIterable(t *testing.T) {
 	}))
 	defer srv.Close()
 	out, errOut, err := runNet(t, fmt.Sprintf(`
-import { connect, listen } from "net"
+import { connect, listen } from "tsv:net"
 async function main(): Promise<void> {
   const res = await fetch(%q)
   let n = 0
@@ -367,7 +367,7 @@ main()
 
 func TestSocketReadAbortedByASignal(t *testing.T) {
 	out, errOut, err := runNet(t, `
-import { connect, listen } from "net"
+import { connect, listen } from "tsv:net"
 async function main(): Promise<void> {
   const l = listen({ port: 0 })
   const accepted = l.accept()

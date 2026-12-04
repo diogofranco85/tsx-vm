@@ -6,7 +6,7 @@ TSX-VM (`stdlib/modules/tdbc_core.tsv`); the SQLite driver (`tdbc_sqlite.tsv`) i
 natives (`vm/db.go`) and a cgo binding (`vm/sqlite`). No bytecode change.
 
 ```ts
-import { TDBC, Connection, Statement, Row, TdbcError, Param } from "tdbc"   // also "node:tdbc"
+import { TDBC, Connection, Statement, Row, TdbcError, Param } from "tsv:tdbc"   // also "tdbc"
 ```
 
 Modules: `tdbc` (what a program imports: the core plus the SQLite driver, registered on import),

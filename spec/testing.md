@@ -9,7 +9,7 @@ bytecode changes: the API is the standard module `"test"`, written in TSX-VM
 ## API
 
 ```
-import { test, it, describe, expect, beforeEach, afterEach, beforeAll, afterAll } from "test"
+import { test, it, describe, expect, beforeEach, afterEach, beforeAll, afterAll } from "tsv:test"
 ```
 
 - `test(name, fn, { timeout })`, `it`, `test.skip`, `test.only`, `test.todo(name)`.
@@ -137,7 +137,7 @@ the end, so the report names every wrong line. `--no-doctests` skips them.
 ## HTTP
 
 ```
-import { testClient } from "test/http"
+import { testClient } from "tsv:test/http"
 const client = testClient((req) => new Response("hi"))
 const res = await client.get("/x")     // also post, put, patch, delete, request
 ```

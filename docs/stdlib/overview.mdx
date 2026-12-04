@@ -29,6 +29,14 @@ O bytecode refere-se a um nativo pelo nome, e a VM o resolve no carregamento. Um
 desconhecido falha antes de o programa começar, não no meio da execução. O teste
 `vm/stdlib_test.go` garante que as declarações e o registro não divergem.
 
+## O prefixo `tsv:` {#prefixo-tsv}
+
+`tsv:` é a forma canônica de importar qualquer módulo da stdlib: `tsv:fs`, `tsv:crypto`,
+`tsv:tdbc`, `tsv:di`... O nome simples (`"fs"`) continua funcionando e é o mesmo módulo.
+`node:` só é aceito para os módulos que existem no Node (`fs`, `fs/promises`, `path`, `process`,
+`buffer`, `crypto`, `url`, `net`, `http`); `node:tdbc` é erro de compilação e sugere
+`tsv:tdbc`. Toda biblioteca nova usa `tsv:`. O [`tsv fix`](/tooling/fix) converte `node:` em `tsv:`.
+
 ## Disponível hoje
 
 | API | Implementação |
@@ -63,8 +71,7 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`di`](/stdlib/di) | código TSX-VM sobre os metadados de classe e o contexto de fiber |
 | `flow` e `iter` ([concorrência](/language/concurrency), [generators](/language/generators)) | código TSX-VM sobre promises, timers e o opcode `GEN_RESUME`; globais linkados ao serem citados |
 
-Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "fs"`, com
-ou sem `node:`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv`, `logger` e `tdbc` se importam. Os módulos da
+Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "tsv:fs"`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv`, `logger` e `tdbc` se importam. Os módulos da
 biblioteca vivem em `stdlib/modules/*.tsv` e declaram os próprios nativos com
 `native "Chave" function f(...): T;`.
 

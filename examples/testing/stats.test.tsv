@@ -1,6 +1,6 @@
-import { test, describe, expect, beforeEach, afterEach } from "test"
-import { testClient } from "test/http"
-import { Response } from "http"
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { testClient } from "tsv:test/http"
+import { Response } from "tsv:http"
 import { mean, largest, Counter } from "./stats.tsv"
 
 describe("stats", () => {

@@ -766,9 +766,13 @@ export default function () {}            // also a class, an interface or an exp
 
 - The path is relative and ends in `.tsv`; a missing extension or file is an
   error naming the path. Aliases and remote packages are in "Packages" below.
-- The standard modules `fs`, `fs/promises`, `path` and `process` are imported
-  by name, with or without the `node:` prefix. So are `crypto`, `url`, `net`, `http`, `di`, `test` and
-  `tdbc` (database access, `spec/tdbc.md`).
+- Standard modules are imported as `tsv:<name>` (`tsv:fs`, `tsv:fs/promises`,
+  `tsv:path`, `tsv:process`, `tsv:crypto`, `tsv:di`, `tsv:test`, `tsv:tdbc`...),
+  the canonical form; every future library uses `tsv:`. The bare name (`"fs"`)
+  is the same module. `node:<name>` is accepted only for modules Node has (`fs`,
+  `fs/promises`, `path`, `process`, `buffer`, `crypto`, `url`, `net`, `http`);
+  `node:tdbc` is an error: `"node:tdbc" is not a Node module; import "tsv:tdbc"`.
+  `tsv fix` (`spec/fix.md`) rewrites `node:` to `tsv:`.
 - An import cycle is a compile error that prints the whole cycle:
   `import cycle: a.tsv -> b.tsv -> a.tsv`.
 - `export internal function f()` (any declaration) can be imported only by
@@ -791,7 +795,7 @@ export default function () {}            // also a class, an interface or an exp
 (`compiler/module.go`, shared by build, run, disasm and fmt):
 1. relative (`./`, `../`): must end in `.tsv`;
 2. an alias of the importing package's `tsv.config.json`;
-3. a standard module (`fs`, `node:fs`...);
+3. a standard module (`tsv:fs`, `fs`, `node:fs`...);
 4. a remote package `host/owner/repo[/path]`, from `vendor/` when it exists,
    else from the global cache.
 
@@ -915,7 +919,7 @@ attach metadata**. It never replaces or changes a class, a method or a field,
 so the checker's proofs about them stay valid.
 
 ```typescript
-import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "decorators"
+import { MetadataKey, metadataOf, ClassDecorator, MethodDecorator } from "tsv:decorators"
 
 const Route = new MetadataKey<string>("route")
 

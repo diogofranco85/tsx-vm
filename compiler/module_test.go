@@ -40,7 +40,7 @@ func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
 		{"import in a block", map[string]string{"m.tsv": "if (true) {\n  import { a } from \"./l.tsv\"\n}\n"},
 			"m.tsv:2:3: 'import' is only allowed at the top level of a file"},
 		{"remote path", map[string]string{"m.tsv": "import { a } from \"https://x.dev/a.tsv\"\n"},
-			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (fs, fs/promises, path, process, buffer, crypto, url, dotenv, logger, net, http, decorators, di, tdbc)"},
+			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:test, tsv:test/di, tsv:test/http, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite)"},
 		{"type used as a value", map[string]string{"m.tsv": "import { T } from \"./l.tsv\"\nconst x = T\n", "l.tsv": "export interface T { a: number }\n"},
 			"m.tsv:2:11: undefined variable \"T\""},
 		// Two `export *` providing the same name are ambiguous, as in ES/TS.
@@ -153,5 +153,33 @@ func TestClosureAssignmentsDoNotLeakAcrossModules(t *testing.T) {
 	own := map[string]string{"m.tsv": "let d: number | null = 1\nconst f = (): void => { d = null }\nif (d !== null) { f(); console.log(d + 1) }\n"}
 	if err := link(t, own, "m.tsv"); err == nil || !strings.Contains(err.Error(), "possibly null") {
 		t.Fatalf("want 'possibly null', got %v", err)
+	}
+}
+
+func TestStdSpecifierForms(t *testing.T) {
+	tsvOnly := []string{"dotenv", "logger", "decorators", "di", "flow", "iter", "test", "test/di", "test/http", "tdbc", "tdbc/core", "tdbc/sqlite"}
+	node := []string{"fs", "fs/promises", "path", "process", "buffer", "crypto", "url", "net", "http"}
+	for _, n := range append(append([]string{}, node...), tsvOnly...) {
+		for _, spec := range []string{n, "tsv:" + n} {
+			if err := link(t, map[string]string{"m.tsv": "import * as m from \"" + spec + "\"\n"}, "m.tsv"); err != nil {
+				t.Errorf("%s: %v", spec, err)
+			}
+		}
+	}
+	for _, n := range node {
+		if err := link(t, map[string]string{"m.tsv": "import * as m from \"node:" + n + "\"\n"}, "m.tsv"); err != nil {
+			t.Errorf("node:%s: %v", n, err)
+		}
+	}
+	for _, n := range tsvOnly {
+		err := link(t, map[string]string{"m.tsv": "\nimport * as m from \"node:" + n + "\"\n"}, "m.tsv")
+		want := "m.tsv:2:20: \"node:" + n + "\" is not a Node module; import \"tsv:" + n + "\""
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("node:%s: got %v, want %s", n, err, want)
+		}
+	}
+	err := link(t, map[string]string{"m.tsv": "import * as m from \"tsv:nope\"\n"}, "m.tsv")
+	if err == nil || !strings.Contains(err.Error(), "m.tsv:1:20: cannot import \"tsv:nope\": there is no standard module \"nope\"") {
+		t.Errorf("got %v", err)
 	}
 }

@@ -9,7 +9,7 @@ import (
 // The fiber context belongs to the fiber that set it and to the fibers and
 // timers it creates; a sibling never sees it (stage 19).
 func TestFiberContextIsInheritedByChildrenAndNotByStrangers(t *testing.T) {
-	out, err := runHost(t, `import { container, scoped } from "di"
+	out, err := runHost(t, `import { container, scoped } from "tsv:di"
 let n = 0
 @scoped("a") class A { id: number = ++n }
 @scoped("b") class B { id: number = ++n }

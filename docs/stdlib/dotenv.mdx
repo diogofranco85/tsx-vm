@@ -4,11 +4,11 @@ description: "config, parse e populate, a flag --env-file e a leitura tipada de 
 ---
 
 ```typescript
-import { config, parse, populate } from "dotenv"
+import { config, parse, populate } from "tsv:dotenv"
 ```
 
 ```typescript
-import { config } from "dotenv"
+import { config } from "tsv:dotenv"
 config({ path: "d5.env" })
 console.log(process.env.int("PORT"), process.env.get("GREETING"), process.env.bool("DEBUG", false))
 try { process.env.required("SECRET") } catch (e) { console.log(e.message) }
@@ -131,7 +131,7 @@ Um valor presente mas inválido lança sempre, nomeando a variável:
 `console.log(process.env)` mostram essa visão completa:
 
 ```typescript
-import { config } from "dotenv"
+import { config } from "tsv:dotenv"
 config()                          // .env com PORT=9000
 console.log(process.env.keys())   // [ 'HOME', 'PATH', 'PORT', ... ]
 console.log(process.env)          // Env { HOME: '/home/eu', PATH: '/usr/bin', PORT: '9000', ... }

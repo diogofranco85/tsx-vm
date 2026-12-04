@@ -11,7 +11,7 @@ import (
 // must succeed.
 func diRun(t *testing.T, src string) string {
 	t.Helper()
-	out, errOut, code := runSrc(t, `import { injectable, singleton, scoped, container, Container, Token, Resolver, inject, injectAll, registry, provide } from "di"
+	out, errOut, code := runSrc(t, `import { injectable, singleton, scoped, container, Container, Token, Resolver, inject, injectAll, registry, provide } from "tsv:di"
 `+src)
 	if code != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
@@ -186,7 +186,7 @@ try { container.resolve<string>("CYC") } catch (e) { console.log(e.toString()) }
 }
 
 func TestDIManyTransientResolutionsAreCollected(t *testing.T) {
-	src := `import { injectable, container } from "di"
+	src := `import { injectable, container } from "tsv:di"
 @injectable() class Leaf { pad: number[] = [1, 2, 3] }
 @injectable() class Node { constructor(public a: Leaf, public b: Leaf) {} }
 let n = 0
@@ -206,7 +206,7 @@ console.log(n)
 }
 
 func TestDIGraphErrorsAtCompileTime(t *testing.T) {
-	head := "import { injectable, singleton, scoped, inject, injectAll } from \"di\"\ninterface Logger { log(s: string): void }\n"
+	head := "import { injectable, singleton, scoped, inject, injectAll } from \"tsv:di\"\ninterface Logger { log(s: string): void }\n"
 	cases := []struct{ name, src, want string }{
 		{"missing implementation", `@injectable() class S { constructor(public l: Logger) {} }
 @injectable() class U { constructor(public s: S) {} }`,
@@ -357,7 +357,7 @@ main()`, "T destroyed\nafter\n"},
 }
 
 func TestDIReviewCompileErrors(t *testing.T) {
-	head := "import { injectable, singleton, scoped, container } from \"di\"\n"
+	head := "import { injectable, singleton, scoped, container } from \"tsv:di\"\n"
 	cases := []struct{ name, src, want string }{
 		{"register a supertype under a subclass token", `class Animal {}
 @injectable() class Dog extends Animal {}
@@ -382,7 +382,7 @@ container.register<Animal>(Dog, { useValue: new Animal() })`,
 }
 
 func TestDICallNeedsNoResolverImport(t *testing.T) {
-	out, errOut, code := runSrc(t, "import { container } from \"di\"\nconsole.log(container.call((r) => 5))\n")
+	out, errOut, code := runSrc(t, "import { container } from \"tsv:di\"\nconsole.log(container.call((r) => 5))\n")
 	if code != 0 || out != "5\n" {
 		t.Fatalf("exit %d, %q, %q", code, out, errOut)
 	}

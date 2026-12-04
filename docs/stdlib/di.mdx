@@ -8,7 +8,7 @@ O container é o módulo padrão `"di"`, escrito em TSX-VM. Só uma classe marca
 *service providers*. Tudo é tipado: `container.resolve(Servico)` devolve `Servico`, sem `any`.
 
 ```typescript
-import { injectable, singleton, container } from "di"
+import { injectable, singleton, container } from "tsv:di"
 
 interface Logger { log(linha: string): void }
 
@@ -55,7 +55,7 @@ Um parâmetro cujo tipo é uma interface com **exatamente uma** implementação 
 compilação pedindo `@inject(Classe)` ou `@inject("nome")`.
 
 ```typescript
-import { injectable, singleton, inject, injectAll, container } from "di"
+import { injectable, singleton, inject, injectAll, container } from "tsv:di"
 
 interface Logger { log(linha: string): void }
 interface Plugin { nome(): string }
@@ -108,7 +108,7 @@ um decorator só anexa metadata e não pode reescrever o construtor.
 ## A API do container
 
 ```typescript
-import { container, Container, Resolver } from "di"
+import { container, Container, Resolver } from "tsv:di"
 interface Logger { log(linha: string): void }
 class Real implements Logger { log(l: string): void { console.log("real", l) } }
 class Falso implements Logger { log(l: string): void { console.log("falso", l) } }
@@ -149,7 +149,7 @@ fibers e os timers criados a partir dela, e nunca é compartilhado com outra req
 ao mesmo tempo (o VM guarda um valor de contexto por fiber, veja `spec/concurrency.md`).
 
 ```typescript
-import { scoped, singleton, container } from "di"
+import { scoped, singleton, container } from "tsv:di"
 
 let proximo = 1
 @scoped("requisicao")
@@ -220,7 +220,7 @@ Onde o programa deixa o grafo estático, o compilador prova que cada dependênci
 provider e que não há ciclo. O erro traz a **cadeia** e `arquivo:linha:coluna`:
 
 ```typescript
-import { injectable } from "di"
+import { injectable } from "tsv:di"
 interface Logger { log(linha: string): void }
 @injectable() class Servico { constructor(private logger: Logger) {} }
 @injectable() class Controller { constructor(private s: Servico) {} }
@@ -237,7 +237,7 @@ fora de uma classe injetável. O que o programa registra **em tempo de execuçã
 `DiError` com a mesma cadeia:
 
 ```typescript
-import { container } from "di"
+import { container } from "tsv:di"
 try { container.resolve<number>("PORTA") } catch (e) { console.log(e.toString()) }
 ```
 

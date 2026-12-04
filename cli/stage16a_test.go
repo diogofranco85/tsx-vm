@@ -72,7 +72,7 @@ func TestEnvFileFlag(t *testing.T) {
 
 func TestFsReadsBuffersAndStringsEndToEnd(t *testing.T) {
 	dir := project(t, map[string]string{"data.bin": "hi!"})
-	src := `import { readFileSync, writeFileSync } from "fs"
+	src := `import { readFileSync, writeFileSync } from "tsv:fs"
 const raw = readFileSync("` + dir + `/data.bin")
 console.log(raw, readFileSync("` + dir + `/data.bin", "utf8"))
 writeFileSync("` + dir + `/out.bin", new Uint8Array([104, 105]))

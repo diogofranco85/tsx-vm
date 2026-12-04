@@ -4,7 +4,7 @@ description: "Log estruturado em JSON, no estilo do pino."
 ---
 
 ```typescript
-import { createLogger } from "logger"
+import { createLogger } from "tsv:logger"
 const log = createLogger({ level: "debug", clock: () => 1700000000000 })
 log.info({ userId: 1 }, "login")
 const req = log.child({ reqId: "r1" })

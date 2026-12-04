@@ -85,20 +85,20 @@ func TestTopLevelAwait(t *testing.T) {
 }
 
 func TestPermissions(t *testing.T) {
-	denied := run(t, &vm.Host{}, "import { readFileSync } from \"fs\"\nreadFileSync(\"/etc/hostname\", \"utf8\")\n")
+	denied := run(t, &vm.Host{}, "import { readFileSync } from \"tsv:fs\"\nreadFileSync(\"/etc/hostname\", \"utf8\")\n")
 	if !strings.Contains(denied, "denied") {
 		t.Errorf("read should be denied: %q", denied)
 	}
 	allowed := &vm.Host{}
 	allowed.Perms = vm.AllowAll()
-	got := run(t, allowed, "import { existsSync } from \"fs\"\nexistsSync(\"/\")\n")
+	got := run(t, allowed, "import { existsSync } from \"tsv:fs\"\nexistsSync(\"/\")\n")
 	if got != "true\n" {
 		t.Errorf("got %q", got)
 	}
 }
 
 func TestImportsPersist(t *testing.T) {
-	got := run(t, nil, "import { basename } from \"path\"\nbasename(\"/a/b.txt\")\nbasename(\"/c\")\n")
+	got := run(t, nil, "import { basename } from \"tsv:path\"\nbasename(\"/a/b.txt\")\nbasename(\"/c\")\n")
 	if got != "'b.txt'\n'c'\n" {
 		t.Errorf("got %q", got)
 	}

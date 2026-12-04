@@ -1,5 +1,5 @@
-import { test, describe, expect } from "test"
-import { TDBC, Connection, TdbcError } from "tdbc"
+import { test, describe, expect } from "tsv:test"
+import { TDBC, Connection, TdbcError } from "tsv:tdbc"
 
 // `tsv test` runs with no permissions here, so a file database is refused and
 // a memory one is not; cli/tdbc_test.go covers the granted cases.

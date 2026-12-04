@@ -84,7 +84,7 @@ which only the library calls:
 
 These are modules in `stdlib/modules/*.tsv`, written in TSX-VM, linked into a
 program when it imports them (`fs`, `fs/promises`, `path`, `process`, with or
-without `node:`) or mentions a global they declare (`Map`, `Set`, `JSON`,
+without `node:`; `tsv:` is canonical) or mentions a global they declare (`Map`, `Set`, `JSON`,
 `Date`, `process`). Their host functions are declared in the module itself,
 with `native "key" function name(...): T;`, a form only embedded sources may
 use. Every file-system native passes `Host.CheckPath`, and `process.env`

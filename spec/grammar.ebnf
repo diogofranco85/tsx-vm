@@ -111,7 +111,7 @@ ctorDef            = "constructor" "(" [ params ] ")" block ;
 decorator          = "@" identifier { "." identifier } [ "(" [ arguments ] ")" ] ;
 
 (* Modules. A path is relative ("./x.tsv", "../y.tsv", ".tsv"
-   mandatory) or the name of a standard module, with or without "node:". *)
+   mandatory) or the name of a standard module, with the "tsv:" prefix, bare, or "node:" for Node modules. *)
 importDecl         = "import" [ "type" ] ( importClause "from" stringLiteral | stringLiteral ) ";" ;
 importClause       = namedImports | identifier [ "," ( namedImports | namespaceImport ) ] | namespaceImport ;
 namedImports       = "{" [ importSpec { "," importSpec } [ "," ] ] "}" ;

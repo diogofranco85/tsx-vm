@@ -394,7 +394,7 @@ main()
 
 func TestNetEchoServerAndClient(t *testing.T) {
 	src := `
-import { connect, listen, Socket } from "net"
+import { connect, listen, Socket } from "tsv:net"
 async function handle(s: Socket): Promise<void> {
   while (true) {
     const d = await s.read()
@@ -441,7 +441,7 @@ main()
 
 func TestSocketReadWithNoPeerIsADeadlockNotAHang(t *testing.T) {
 	src := `
-import { connect, listen } from "net"
+import { connect, listen } from "tsv:net"
 const l = listen({ port: 0 })
 const c = await connect({ host: "127.0.0.1", port: l.port })
 const s = await l.accept()
@@ -484,7 +484,7 @@ func TestReadFromExternalPeerIsNotADeadlock(t *testing.T) {
 		c.Write([]byte("late"))
 	}()
 	src := fmt.Sprintf(`
-import { connect } from "net"
+import { connect } from "tsv:net"
 async function main(): Promise<void> {
   const c = await connect({ host: "127.0.0.1", port: %d })
   const d = await c.read()
@@ -515,7 +515,7 @@ func TestNetPermissions(t *testing.T) {
 	}()
 	port := l.Addr().(*net.TCPAddr).Port
 	src := fmt.Sprintf(`
-import { connect, listen } from "net"
+import { connect, listen } from "tsv:net"
 async function main(): Promise<void> {
   try { const c = await connect({ host: "127.0.0.1", port: %[1]d }); c.close(); console.log("connected") } catch (e) { console.log(e.name, e.message) }
   try { listen({ port: 0 }).close(); console.log("listening") } catch (e) { console.log(e.name, e.message) }
@@ -576,7 +576,7 @@ func TestNetPermissionNameResolvesToGrantedIP(t *testing.T) {
 	}()
 	port := l.Addr().(*net.TCPAddr).Port
 	src := fmt.Sprintf(`
-import { connect } from "net"
+import { connect } from "tsv:net"
 async function main(): Promise<void> {
   try { const c = await connect({ host: "localhost", port: %d }); c.close(); console.log("connected") } catch (e) { console.log(e.name) }
 }

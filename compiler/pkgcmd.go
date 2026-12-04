@@ -160,7 +160,7 @@ func Tidy(dir string) (added, removed []string, err error) {
 				continue // an alias, not a remote package
 			}
 		}
-		if _, ok := stdSpecifiers[strings.TrimPrefix(spec, "node:")]; ok {
+		if _, ok, _ := stdSpec(spec); ok {
 			continue
 		}
 		mod := ""
