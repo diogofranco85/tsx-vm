@@ -79,6 +79,8 @@ export internal function normalize(s: string): string { return s.trim() }
 - As **permissões** (`tsv.permissions`) de uma dependência são ignoradas: só valem as do projeto
   que roda. Se a biblioteca precisa de `fs`, `net` ou `env`, **documente no README** quais flags o
   consumidor deve liberar.
+- O `tsv.autoImport` de uma dependência também é ignorado: só vale o do projeto que roda. Quem usa
+  a biblioteca recebe só o que ela importa de fato.
 - Os aliases de `tsv.config.json` valem só dentro do próprio pacote.
 - O código é compilado **do fonte** em cada projeto; nunca se distribui bytecode.
 - Ciclos de import são erro.

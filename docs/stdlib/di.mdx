@@ -245,6 +245,13 @@ try { container.resolve<number>("PORTA") } catch (e) { console.log(e.toString())
 DiError: "PORTA": no provider registered for "PORTA"
 ```
 
+### Interface sem implementação
+
+Se a classe que implementa a interface está num arquivo que ninguém importa, o compilador não
+a vê e o erro acima aparece, com a dica `the class must be part of the program`. Importe o
+arquivo ou liste-o em `tsv.autoImport.include` do `tsv.package.json`
+([Módulos](/language/modules#arquivos-que-ninguem-importa-autoimport)).
+
 ## Diferenças do tsyringer e do Nest
 
 - Interfaces são tokens, sem string nem símbolo.

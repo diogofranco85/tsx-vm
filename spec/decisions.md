@@ -1201,3 +1201,16 @@ Owner decisions (binding), then what was taken without consultation. Spec: `spec
 | Entry | `kind` is a `string` (no literal-union field). Named params are the strings `"name=value"`; `logParams: false` gives `"?"`. `prepare` is logged separately from the statement run, so `db.query` logs `prepare` then `query` |
 | Cost | with no logger nothing is built; only a null check per operation |
 | Locals named `sql` | parameters and locals called `sql` were renamed (`text`, `query`) in the core, the SQLite driver, the fake driver and the docs, so none can shadow the exported `sql` tag |
+
+#### autoImport (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Where | `tsv.package.json`, `tsv.autoImport: { include, exclude }`, lists of globs relative to the manifest directory; absolute paths and `..` leaving it are errors with `file:line:col` |
+| Default | no `include`, nothing is auto-imported |
+| Order | matched files sorted bytewise by `/`-separated path, loaded before the entry's own imports, as if the entry began with `import "<file>"` for each; the entry is never duplicated. Post-order, once-only execution, cycle errors and `export internal` are unchanged |
+| Exclude | always wins over `include`; a directory pattern excludes everything below it; it affects only the auto-import, an explicit `import` of an excluded file still works |
+| Globs | `*`, `?` in one segment, `**` across directories, own matcher over `path.Match`; only `.tsv`; `vendor/`, `node_modules/` and dot directories skipped; `*.test.tsv` not implicitly excluded; no match is not an error |
+| Scope | root project only (a dependency's is ignored, like its permissions); `tsv debug` ignores the manifest; `tsv dev` restarts when the matched set changes (the tree is walked at most every 250ms) |
+| DI hint | `no implementation registered for interface X (the class must be part of the program: import its file or add it to tsv.autoImport.include in tsv.package.json)`; the manifest part only with a manifest |
+| Bytecode | unchanged; a project without `autoImport` builds byte-identically |

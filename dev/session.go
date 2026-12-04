@@ -68,12 +68,15 @@ type run struct {
 // Session runs a program and applies changes to it. Its methods are called
 // from one goroutine at a time (Run, or a test).
 type Session struct {
-	cfg   Config
-	mu    sync.Mutex // serializes the status writer
-	img   *vm.Image  // the running program; nil when none runs
-	r     *run
-	watch *Watcher
-	files []string // the source files of the last build that loaded
+	cfg    Config
+	mu     sync.Mutex // serializes the status writer
+	img    *vm.Image  // the running program; nil when none runs
+	r      *run
+	watch  *Watcher
+	files  []string // the source files of the last build that loaded
+	auto   []string // the files tsv.autoImport matched at the last track
+	autoOn bool
+	autoAt time.Time
 	// sig is the signal that ended the session (SetSignal): the one the
 	// program's handlers get. SIGTERM when none was recorded.
 	sig atomic.Value
@@ -153,6 +156,9 @@ func (s *Session) track(files []string) {
 		all = append(all, compiler.ProjectFiles(dir)...)
 		// Created later next to the entry, they take over from the ones above.
 		all = append(all, filepath.Join(dir, "tsv.config.json"), filepath.Join(dir, "tsv.package.json"))
+		// The matched files are in the program already; a new or removed one
+		// is noticed by expanding the glob again (autoChanged).
+		s.auto, s.autoOn, _ = compiler.AutoImportFiles(s.cfg.Entry)
 	}
 	for _, f := range s.cfg.EnvFiles {
 		if abs, err := filepath.Abs(f); err == nil {
@@ -385,9 +391,7 @@ func (s *Session) Run(ctx context.Context) error {
 			s.stopWith(name)
 			return nil
 		case now := <-tick.C:
-			if changed := s.watch.Poll(now); len(changed) > 0 {
-				s.Handle(changed)
-			}
+			s.Poll(now)
 		}
 	}
 }
@@ -396,6 +400,10 @@ func (s *Session) Run(ctx context.Context) error {
 func (s *Session) Poll(now time.Time) *Event {
 	changed := s.watch.Poll(now)
 	if len(changed) == 0 {
+		if s.autoChanged(now) {
+			ev := s.Restart("a file matched by tsv.autoImport was added or removed")
+			return &ev
+		}
 		return nil
 	}
 	ev := s.Handle(changed)
@@ -410,4 +418,16 @@ func (s *Session) Watched() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// autoChanged reports whether the set of files tsv.autoImport matches is not
+// the one the running build was made from.
+func (s *Session) autoChanged(at time.Time) bool {
+	// ponytail: the tree is walked at most every 250ms; inotify would be exact.
+	if !s.autoOn || at.Sub(s.autoAt) < 250*time.Millisecond {
+		return false
+	}
+	s.autoAt = at
+	now, _, err := compiler.AutoImportFiles(s.cfg.Entry)
+	return err == nil && strings.Join(now, "\n") != strings.Join(s.auto, "\n")
 }

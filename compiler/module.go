@@ -181,6 +181,9 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 	if err != nil {
 		return nil, err
 	}
+	if err := l.loadAuto(m); err != nil {
+		return nil, err
+	}
 	if err := l.visit(m); err != nil {
 		return nil, err
 	}
@@ -227,6 +230,8 @@ func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 func (l *loader) visit(m *Module) error {
 	m.state = 1
 	l.stack = append(l.stack, m)
+	// deps may already hold the entry's auto-imported modules: they come
+	// before its own imports.
 	for _, d := range m.File.Imports {
 		dep, err := l.resolve(m, d.Ref)
 		if err != nil {

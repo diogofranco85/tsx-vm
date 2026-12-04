@@ -43,8 +43,12 @@ type Manifest struct {
 		// Permissions is kept raw so `tsv get` and `tidy` rewrite it intact;
 		// Perms is its parsed form (stage 26a).
 		Permissions json.RawMessage `json:"permissions,omitempty"`
+		// AutoImport is kept raw like Permissions; Auto is its parsed form
+		// (stage 35), only for the root project.
+		AutoImport json.RawMessage `json:"autoImport,omitempty"`
 	} `json:"tsv"`
 	Perms *ManifestPerms `json:"-"`
+	Auto  *AutoImport    `json:"-"`
 	File  string         `json:"-"` // as shown in diagnostics
 	Dir   string         `json:"-"` // the package root
 }
@@ -214,7 +218,7 @@ func (c *Config) aliasMatch(spec string) (rule *aliasRule, star string, err erro
 func loadManifest(path, name string) (*Manifest, error) { return loadManifestWith(path, name, true) }
 
 // loadManifestWith is loadManifest; perms false skips the "permissions"
-// section, as for a dependency, whose permissions are ignored.
+// and "autoImport" sections, as for a dependency, whose are ignored.
 func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -234,7 +238,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 			return nil, keyErr(file, src, "tsv", "\"tsv\" must be an object")
 		}
 	}
-	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions"}, "\"tsv\""); err != nil {
+	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions", "autoImport"}, "\"tsv\""); err != nil {
 		return nil, err
 	}
 	m := &Manifest{File: file, Dir: filepath.Dir(path)}
@@ -251,6 +255,11 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	}
 	if perms && len(m.TSV.Permissions) > 0 {
 		if m.Perms, err = parsePerms(file, src, m.Dir, m.TSV.Permissions); err != nil {
+			return nil, err
+		}
+	}
+	if perms && len(m.TSV.AutoImport) > 0 {
+		if m.Auto, err = parseAutoImport(file, src, m.TSV.AutoImport); err != nil {
 			return nil, err
 		}
 	}

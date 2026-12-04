@@ -209,6 +209,45 @@ hello modules 42 9 100 6
 area 9
 ```
 
+## Arquivos que ninguém importa (`autoImport`)
+
+O programa é o arquivo de entrada **mais o que ele importa**: uma classe num arquivo que
+ninguém importa é invisível ao compilador. Isso aparece com o [DI](/stdlib/di), quando uma
+classe `@injectable() ... implements IRepo` fica num arquivo solto. Para incluir arquivos sem
+importá-los, use `tsv.autoImport` no `tsv.package.json`:
+
+```json
+{
+  "tsv": {
+    "autoImport": {
+      "include": ["src/**/*.tsv"],
+      "exclude": ["src/**/*.test.tsv"]
+    }
+  }
+}
+```
+
+Regras:
+
+- Sem `include`, nada é importado automaticamente. Os padrões são relativos ao diretório do
+  manifesto; caminho absoluto ou `..` que sai dele é erro.
+- `*` e `?` valem dentro de um segmento do caminho, `**` atravessa diretórios. Só arquivos
+  `.tsv` entram. `vendor/`, `node_modules/` e diretórios que começam com `.` são sempre
+  ignorados. Padrão que não casa com nada não é erro. Tudo é resolvido na compilação: não há
+  leitura de disco em runtime, então não precisa de `--allow-read`.
+- Arquivos `*.test.tsv` **não** são excluídos sozinhos: use `exclude`, como acima.
+- **O que casa com `exclude` é ignorado pelo autoImport**, mesmo que `include` também case.
+  Um padrão que nomeia um diretório (`src/legacy/**`) exclui tudo abaixo dele.
+- `exclude` vale só para o autoImport. Um `import "./x.tsv"` escrito de propósito num arquivo
+  continua funcionando, mesmo que `x.tsv` esteja em `exclude`.
+- Cada arquivo casado entra como se o arquivo de entrada começasse com `import "<arquivo>"`,
+  **em ordem alfabética do caminho** e **antes** dos imports do próprio arquivo de entrada.
+  O arquivo de entrada nunca é duplicado. Cada módulo roda uma vez, em pós-ordem; ciclos são
+  erro e `export internal` vale como sempre.
+- Só vale o `autoImport` do projeto raiz: o de uma dependência remota é ignorado.
+- Vale em `tsv run`, `build`, `dev` (um arquivo novo ou removido reinicia), `test`, `repl` e no
+  `tsv lsp`. O `tsv debug` não lê o manifesto.
+
 ## Diferenças do TypeScript
 
 | TypeScript | TSX-VM |

@@ -813,12 +813,31 @@ path ending in `/` or naming a directory, which loads its `index.tsv`
 package whose config declares them; a remote package uses its own.
 
 **tsv.package.json** (strict JSON, since `tsv get` and `tidy` rewrite it):
-`name`, `version` and `"tsv": { dependencies, envFiles, permissions }`.
+`name`, `version` and `"tsv": { dependencies, envFiles, permissions, autoImport }`.
 `permissions` is enforced since stage 26a (spec/permissions.md). `envFiles` are the
 default of `--env-file` when the flag is absent. The directory of the nearest
 manifest is the **package root**: `export internal` is visible to every file
 under it (without a manifest, to the same directory, as before). A remote
 module's root is its own tree.
+
+**`tsv.autoImport`** (stage 35). `{ "include": [globs], "exclude": [globs] }`,
+both lists of strings; unknown keys and wrong types are errors with
+`file:line:col`. Patterns are relative to the manifest directory, with `/`; an
+absolute path or a `..` that leaves that directory is an error. Without
+`include` nothing is auto-imported. Matching is at compile time (no `fs`, no
+`--allow-read`): `*` and `?` stay inside a path segment, `**` crosses
+directories; only `.tsv` files match; `vendor/`, `node_modules/` and dot
+directories are never entered; `*.test.tsv` is **not** excluded implicitly; a
+pattern that matches nothing is not an error. **`exclude` always wins** over
+`include`, and a pattern that names a directory (`src/legacy/**` or `src/legacy`)
+excludes everything below it. `exclude` only affects the auto-import: an
+explicit `import "./x.tsv"` of an excluded file keeps working. Every matched
+file enters the program as if the entry began with `import "<file>"` for each,
+sorted by path (bytewise, `/` separated), **before** the entry's own imports;
+the entry is never duplicated; each module still runs once, post-order, cycles
+are errors, `export internal` applies. Only the root project's `autoImport`
+counts (a dependency's is ignored, like its permissions). `tsv debug` ignores
+the manifest. `tsv dev` restarts when a matching file appears or disappears.
 
 **Module paths.** `github.com`, `gitlab.com` and `codeberg.org`: exactly
 `host/owner/repo`. Any other host: `host/owner/repo` with a dotted host is

@@ -538,3 +538,19 @@ func TestAccessorChanges(t *testing.T) {
 		t.Fatalf("adding a setter reported %v %q", ev.Kind, ev.Text)
 	}
 }
+
+func TestAutoImportedFileAddedRestarts(t *testing.T) {
+	p := newProject(t, map[string]string{"main.tsv": tickerMain, "lib.tsv": lib(`"one"`),
+		"tsv.package.json": `{"tsv": {"autoImport": {"include": ["extra/*.tsv"]}}}`}, nil)
+	p.s.Start()
+	waitFor(t, p.out, "one:1")
+	if err := os.MkdirAll(filepath.Join(p.dir, "extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p.write("extra/e.tsv", "console.log(\"extra loaded\")\n")
+	ev := p.s.Poll(time.Now().Add(time.Second))
+	if ev == nil || ev.Kind != Restarted || !strings.Contains(p.status.String(), "tsv.autoImport was added or removed") {
+		t.Fatalf("got %v\n%s", ev, p.status.String())
+	}
+	waitFor(t, p.out, "extra loaded")
+}

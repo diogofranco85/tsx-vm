@@ -693,7 +693,7 @@ func (w *diWalk) visit(cl *diClass) error {
 			case len(impls) == 0 && d.optional:
 				continue
 			case len(impls) == 0:
-				return w.fail(d, d.typ.String(), "no implementation registered for interface %s", d.typ)
+				return w.fail(d, d.typ.String(), "no implementation registered for interface %s%s", d.typ, w.c.diHint())
 			case len(impls) > 1:
 				names := make([]string, len(impls))
 				for i, im := range impls {
@@ -808,4 +808,14 @@ func eventMapsOf(k *classInfo) []Type {
 		}
 	}
 	return out
+}
+
+// diHint says how a class gets into the program: a class nobody imports is
+// invisible to the compiler.
+func (c *checker) diHint() string {
+	hint := " (the class must be part of the program: import its file"
+	if e := c.mods[len(c.mods)-1]; e.ctx != nil && e.ctx.man != nil {
+		hint += " or add it to tsv.autoImport.include in " + manifestFile
+	}
+	return hint + ")"
 }
