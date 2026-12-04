@@ -139,8 +139,8 @@ mantém a conexão aberta até o programa acabar.
 fetch(url: string | URL | Request, init?: RequestInit): Promise<Response>
 ```
 
-`init`: `method`, `headers`, `body` (`string` ou `Uint8Array`) e `redirect` (`"follow"`, o
-padrão, `"manual"` ou `"error"`). Até 20 redirecionamentos são seguidos; `res.redirected` e
+`init`: `method`, `headers`, `body` (`string` ou `Uint8Array`), `redirect` (`"follow"`, o
+padrão, `"manual"` ou `"error"`) e `tls: { ca }` (veja [abaixo](#fetch-e-certificados)). Até 20 redirecionamentos são seguidos; `res.redirected` e
 `res.url` dizem o que aconteceu. Só `http:` e `https:`.
 
 Um erro de rede rejeita com `FetchError`, uma subclasse de `TypeError` cuja mensagem é `fetch
@@ -178,13 +178,14 @@ denied
 serve(options: ServeOptions | null, handler: (req: Request) => Response | Promise<Response>): Server
 ```
 
-`options`: `port` (`0`, o padrão, deixa o sistema escolher) e `hostname` (padrão `127.0.0.1`).
+`options`: `port` (`0`, o padrão, deixa o sistema escolher), `hostname` (padrão `127.0.0.1`) e, para
+[TLS e protocolos](#protocolos-e-tls), `tls`, `protocols` e `h2c`.
 O servidor já está ouvindo quando `serve` volta (um endereço negado ou ocupado lança ali). Cada
 requisição roda **num fiber próprio**, então um handler lento não segura os outros.
 
 | `Server` | |
 |---|---|
-| `port`, `hostname` | o endereço real |
+| `port`, `hostname`, `scheme` | o endereço real; `scheme` é `"https"` com `tls`, senão `"http"` |
 | `close()` | `Promise<void>`: para de aceitar e termina as requisições em andamento |
 | `finished` | `Promise<void>` que resolve depois de `close()` e da última resposta |
 
@@ -216,24 +217,120 @@ SIGTERM: closing
 bye
 ```
 
+## Protocolos e TLS
+
+Um mesmo `serve` fala **HTTP/1.1**, **HTTP/2** e **HTTP/3**. O handler não muda: `req.url`, os
+cabeçalhos, os corpos e o streaming são iguais nos três. A única diferença visível é
+`req.httpVersion`, somente leitura: `"1.1"`, `"2"` ou `"3"` (um `Request` que o programa cria diz
+`"1.1"`).
+
+| `protocols` | Precisa de | Como o cliente chega |
+|---|---|---|
+| `"http/1.1"` | nada | TCP; vale `keep-alive`, `chunked` e `HEAD` |
+| `"h2"` | `tls` (ALPN `h2`), ou `h2c: true` sem TLS | TCP |
+| `"h3"` | `tls` | UDP (QUIC), **na mesma porta** do listener TLS; as respostas por TCP levam `Alt-Svc: h3=":porta"; ma=2592000` |
+
+O padrão é `["http/1.1", "h2"]` com `tls` e `["http/1.1"]` sem. `"h3"` não pode ficar sozinho:
+os clientes descobrem o HTTP/3 pelo `Alt-Svc` de uma conexão TCP, então `protocols` precisa de
+`"http/1.1"` ou `"h2"` também. Sem `tls`, pedir `"h3"` ou `"h2"` falha em `serve()`:
+
+```text
+serve: protocols includes "h3" but there is no tls option: HTTP/3 needs a certificate (tls: { cert, key })
+```
+
+```typescript
+const server = serve({
+  port: 8443,
+  tls: { cert: { path: "cert.pem" }, key: { path: "key.pem" }, minVersion: "1.3" },
+  protocols: ["http/1.1", "h2", "h3"],
+}, (req: Request): Response => new Response("HTTP/" + req.httpVersion))
+console.log(server.scheme, server.port)
+await server.finished
+```
+
+`tls`:
+
+| Campo | Tipo | |
+|---|---|---|
+| `cert`, `key` | `string \| Uint8Array \| { path: string }` | o PEM em si, ou o arquivo em `{ path }`. Uma `string` que não contém `-----BEGIN` é um erro (não é tratada como caminho) |
+| `minVersion` | `"1.2" \| "1.3"` | padrão `"1.2"`. O HTTP/3 sempre usa TLS 1.3 |
+
+Um certificado ilegível, inválido, vencido ou que **não casa com a chave** falha em `serve()`, nunca na
+primeira requisição (`serve: invalid tls.cert / tls.key: ...`). `h2c: true` liga HTTP/2 em
+texto puro (prior knowledge) ao lado do HTTP/1.1; não combina com `tls`.
+
+Para um par autoassinado local:
+
+```text
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+  -keyout key.pem -out cert.pem
+```
+
+Nunca versione a chave privada.
+
+### fetch e certificados
+
+`fetch` fala HTTP/1.1 e, por TLS, **HTTP/2** (negociado por ALPN, como no Go). Para confiar num
+certificado que o sistema não conhece, passe a CA: `fetch(url, { tls: { ca: { path: "cert.pem" } } })`
+(`ca` aceita as mesmas três formas de `cert`). Com `ca`, só ela é confiável. Não existe opção
+para desligar a verificação.
+
+## Arquivos estáticos
+
+```typescript
+import { serve, serveStatic } from "tsv:http"
+
+const files = serveStatic("./public", { cacheControl: "public, max-age=300" })
+serve({ port: 8080 }, async (req: Request): Promise<Response> => {
+  return (await files(req)) ?? new Response("not found", { status: 404 })
+})
+```
+
+`serveStatic(root, options?)` devolve `(req) => Promise<Response | null>`: **`null` quando nada
+casa**, para o chamador cair em outra rota. Só atende `GET` e `HEAD`; qualquer outro método dá `null`
+(o chamador decide o 405). O caminho da URL é relativo a `root` (tire você mesmo um prefixo).
+
+| Opção | Padrão | |
+|---|---|---|
+| `index` | `true` | serve `index.html` de um diretório; sem a `/` final, responde `301` para a URL com `/`. `false`: diretório não existe. Nunca há listagem |
+| `dotfiles` | `false` | nomes que começam com `.` |
+| `cacheControl` | nenhum | valor do `Cache-Control` |
+
+- **Sem escapar de `root`**: `..` (também `%2e%2e`), `\`, NUL, `:` num segmento (`C:`, `::$DATA`),
+  caminhos absolutos e links simbólicos que saem de `root` dão `null`.
+- `Content-Type` por extensão (html, css, js, mjs, json, txt, svg, png, jpg, gif, webp, ico, woff2, wasm,
+  pdf, xml), `application/octet-stream` no resto; tipos de texto levam `charset=utf-8`.
+- `ETag` fraco (`W/"tamanho-mtime"`) e `Last-Modified`, com `304` para `If-None-Match` (que vence) e
+  `If-Modified-Since`.
+- `Range` de uma faixa (`bytes=a-b`, `a-`, `-n`): `206` com `Content-Range`, `416` se não cabe; várias
+  faixas ou uma faixa inválida dão o arquivo inteiro. `If-Range` vale. `Accept-Ranges: bytes`.
+- O arquivo sai do disco em pedaços de 64 KiB, nunca inteiro na memória.
+- A leitura é conferida na chamada de `serveStatic` (a raiz) e a cada arquivo. Sem permissão, lança
+  `PermissionDenied`: o handler dá 500, **não** 404.
+
 ## Permissão
 
 Veja [`net`](/stdlib/net#permissao) para as regras de `--allow-net`; `fetch` e `serve` passam
-pelo mesmo portão. No `tsv.package.json`, a chave é `net`:
+pelo mesmo portão. Certificados em arquivo e `serveStatic` pedem `--allow-read` (a raiz, ou os
+arquivos de certificado e chave); PEM passado como conteúdo não pede nada. O HTTP/3 abre também um
+socket **UDP** na porta do listener: o mesmo `--allow-net` o cobre (a mensagem de negação diz
+`UDP for HTTP/3`). No `tsv.package.json`, as chaves são `net` e `read`:
 
 ```json
 {
   "tsv": {
     "permissions": {
       "net": ["127.0.0.1:8099", "api.example.com:443"],
-      "profiles": { "prod": { "net": ["0.0.0.0:8099"] } }
+      "read": ["./public", "./certs"],
+      "profiles": { "prod": { "net": ["0.0.0.0:8443"], "read": ["./public", "/etc/tls"] } }
     }
   }
 }
 ```
 
-Assim `tsv run servidor.tsv` já pode escutar em `127.0.0.1:8099` e chamar
-`https://api.example.com` com `fetch`, sem flags. Veja
+Assim `tsv run servidor.tsv` já pode escutar em `127.0.0.1:8099`, servir `./public`, ler `./certs`
+e chamar `https://api.example.com` com `fetch`, sem flags. Veja
 [net: no tsv.package.json](/stdlib/net#no-tsv-package-json). Cada conexão, a de um redirecionamento inclusive, é conferida, e as variáveis
 de proxy do ambiente são ignoradas para que não contornem o portão.
 
@@ -246,5 +343,8 @@ de proxy do ambiente são ignoradas para que não contornem o portão.
 - `cause` é uma `string`, não um `Error` (não há cadeia de causas).
 - `serve(options, handler)` com `options` e `handler` separados, como o Deno antigo; o
   `handler` não recebe um segundo argumento com o endereço do cliente.
-- Sem `keep-alive` entre `fetch`es, sem cookies nem cache, sem servidor HTTP/2 nem TLS.
+- `fetch` não fala HTTP/3 nem h2c, e não usa certificado de cliente. Sem `keep-alive` entre `fetch`es,
+  sem cookies nem cache.
+- O HTTP/3 usa QUIC por UDP (quic-go; fora da compilação com `-tags noquic`, onde `"h3"` dá um erro claro).
+  O desligamento (`close()`) espera as requisições HTTP/3 em andamento.
 - O servidor não limita o tamanho do corpo de uma requisição além de `--max-memory`.

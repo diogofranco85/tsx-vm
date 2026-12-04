@@ -597,7 +597,7 @@ since Node has the module).
   (`Response.json(v)` and `res.json<T>()`), as in JS.
 - Stage 16b. The loop flushes buffered stdout before it blocks, so a server
   that prints "listening" is seen while it runs.
-- Stage 16b. Not done: TLS server, HTTP/2 server, `AbortSignal`, `FormData`,
+- Stage 16b. Not done (TLS, HTTP/2 and HTTP/3 servers came in stage 36): `AbortSignal`, `FormData`,
   `Blob`, `ReadableStream`, cookies, caching, keep-alive between fetches,
   request size limits, UDP.
 
@@ -1214,3 +1214,27 @@ Owner decisions (binding), then what was taken without consultation. Spec: `spec
 | Scope | root project only (a dependency's is ignored, like its permissions); `tsv debug` ignores the manifest; `tsv dev` restarts when the matched set changes (the tree is walked at most every 250ms) |
 | DI hint | `no implementation registered for interface X (the class must be part of the program: import its file or add it to tsv.autoImport.include in tsv.package.json)`; the manifest part only with a manifest |
 | Bytecode | unchanged; a project without `autoImport` builds byte-identically |
+
+#### HTTP transport (taken without consultation)
+
+Stage 36, part A. The owner asked: "implemente no http compatibilidade com http1, http2, http3, tls com certificados, capacidade de fornecer arquivos estaticos" and **explicitly authorized `github.com/quic-go/quic-go`** (with what it pulls in).
+
+| Topic | Decision |
+|---|---|
+| Dependency | `github.com/quic-go/quic-go` v0.45.2: the newest release whose `go.mod` says `go 1.21`, so `go.mod` keeps `go 1.21` and no toolchain bump. Indirect: `quic-go/qpack`, `golang.org/x/net` (also used directly for `h2c`), `golang.org/x/text`, `golang.org/x/exp`, `golang.org/x/mod`, `golang.org/x/tools`, `go.uber.org/mock`, `onsi/ginkgo/v2`, `go-task/slim-sprig`, `google/pprof` (module-graph only; the build compiles `quic-go`, `qpack`, `x/net`, `x/text`, `x/crypto`, `x/sys`) |
+| Build tag | `-tags noquic` drops quic-go (`vm/http3_stub.go`): `"h3"` then fails at `serve()` with `HTTP/3 is not available in this build`. Default builds include it; `CGO_ENABLED=0` works (quic-go is pure Go) |
+| Handler model | unchanged: one `httpServer.ServeHTTP` behind every transport. `request.httpVersion: "1.1" \| "2" \| "3"` (readonly) is the only difference |
+| `serve` options | `tls: { cert, key, minVersion? }`, `protocols?: ("http/1.1" \| "h2" \| "h3")[]`, `h2c?: boolean`; `Server.scheme` |
+| Defaults | with `tls`: http/1.1 + h2; without: http/1.1 only |
+| PEM typing | `string \| Uint8Array \| { path: string }`. A bare string must contain `-----BEGIN` or it is a `TypeError` (a path is never guessed). Same type for `fetch`'s `tls.ca` |
+| Validation | at `serve()`: cert/key parse and match, certificate not expired or not yet valid, `minVersion` is `"1.2"` or `"1.3"`, `h3` or `h2` without tls (and without `h2c` for h2) is an error, `h2c` with `tls` is an error, `protocols` with only `"h3"` is an error (clients discover h3 through Alt-Svc from TCP) |
+| h2c | cleartext HTTP/2 with prior knowledge only (no `Upgrade: h2c`), behind `h2c: true`, next to http/1.1 on the same port |
+| HTTP/3 | quic-go on UDP, same port number as the TCP listener; TLS 1.3 always; `Alt-Svc: h3=":port"; ma=2592000` is added to TCP responses that did not set their own; none on h3 responses. With port 0 the UDP side is retried (up to 8 times) if the chosen TCP port is taken on UDP. `Server.close()` waits for h3 requests in flight, then closes the socket |
+| Permissions | cert/key/CA files: `Host.CheckPath(read)` (so `--allow-read`), checked on the VM's turn; PEM contents need nothing. Listening: `CheckNet(listen)` as before. The UDP bind is checked again through `Host.CheckNet` with the real port and denied as `net access to "host:port" (listen, UDP for HTTP/3) denied`; one `--allow-net` entry covers TCP and UDP. No second path to the machine |
+| fetch | `ForceAttemptHTTP2: true` (h2 over TLS through ALPN). New `tls: { ca }`: replaces the system roots for that call. No skip-verify option exists. No h3, no h2c, no client certificates in `fetch` |
+| serveStatic | `serveStatic(root, { index?, dotfiles?, cacheControl? })` returns `(req) => Promise<Response \| null>`; only GET/HEAD (others return `null`, the caller decides 405); `null` when nothing matches. `root` is resolved and checked (`CheckPath`) at the call; a missing root or one that is not a directory throws |
+| Traversal | the URL path is percent-decoded once; `..`, NUL, `\`, and `:` in a segment are refused; dotfiles refused by default; the final real path (`EvalSymlinks`) must stay inside the real root. A refusal is `null` (404 in the caller), never an error |
+| Static headers | extension table (html css js mjs json txt svg png jpg jpeg gif webp ico woff2 wasm pdf xml), `application/octet-stream` fallback, `charset=utf-8` on text types; weak ETag `W/"size-mtimeMs"`, `Last-Modified`; `If-None-Match` wins over `If-Modified-Since`; one `Range` (206/416), several or malformed ranges serve the whole file; `If-Range` honoured; `Accept-Ranges: bytes`; a directory without trailing slash is `301` to the slash |
+| Streaming | the file is an `*os.File` in the host stream table, read in 64 KiB chunks by the response loop; a range narrows it with `io.LimitReader` |
+| Bytecode | unchanged; the interpreter loop is untouched |
+| Limits | no `Upgrade: h2c`, no WebSocket, no h3 in `fetch`, no 0-RTT policy, no multi-range responses, no compression, no URL prefix in `serveStatic` |

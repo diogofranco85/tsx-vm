@@ -36,7 +36,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
 ./bin/tsv run --permission-profile=prod --allow-import=github.com app.tsv   # perfil do tsv.package.json + permissão de import; as flags vencem o manifesto
 ./bin/tsv permissions list|show|describe|check <arquivo.tsv>  # perfis, permissões efetivas, o que o programa alcança
-./bin/tsv run --allow-net=127.0.0.1,api.example.com:443 <arquivo.tsv>  # rede (net, fetch, serve): host ou host:porta; sem valor libera tudo
+./bin/tsv run --allow-net=127.0.0.1,api.example.com:443 <arquivo.tsv>  # rede (net, fetch, serve): host ou host:porta; sem valor libera tudo (cobre o UDP do HTTP/3); certificados e serveStatic pedem --allow-read
 ./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
 ./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
 ./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando
@@ -130,7 +130,9 @@ esgota a memória e derruba a sessão.
 34. Biblioteca de eventos `tsv:events`: `EventEmitter<Events>` tipado por um mapa de eventos (exige `keyof` e tipos indexados `E["k"]` na linguagem), decorators no core (`@OnEvent("nome")` em métodos, inscritos sozinhos ao resolver a classe pelo DI ou com `emitter.subscribe(obj)`) e os eventos `exit`/`beforeExit` da VM em `process.on`. *(concluída: 34a keyof, T[K], parâmetros rest, Parameters<F>; 34b EventEmitter tipado, exit/beforeExit; 34c `@OnEvent` e `subscribe`: `compiler/check_events.go`, `stdlib/modules/events.tsv`, integração em `stdlib/modules/di.tsv`, `spec/types.md` §21, sem mudança de bytecode)*
 
 35. `tsv.autoImport` no manifesto (`include`/`exclude` com globs): arquivos que ninguém importa entram no programa como se o arquivo de entrada os importasse, em ordem alfabética e antes dos imports dele; `exclude` sempre vence e só vale para o autoImport. *(concluída: `compiler/autoimport.go`, dica no erro de DI em `compiler/check_di.go`, reinício no `tsv dev`, `spec/types.md`, sem mudança de bytecode)*
-36. (futuro) Decorators estilo Lombok/Spring.
+36. Transporte HTTP: HTTP/1.1, HTTP/2, HTTP/3, TLS e arquivos estáticos. *(concluída: `serve({ tls, protocols, h2c })`, `request.httpVersion`, `fetch(url, { tls: { ca } })`, `serveStatic`; `vm/http_transport.go`, `vm/http3.go`, `vm/http_static.go`, `stdlib/modules/http.tsv`, dependência quic-go, `docs/stdlib/http.mdx`, sem mudança de bytecode)*
+37. (futuro) Framework `App` sobre `serve`: roteador, middleware e cookies.
+38. (futuro) Decorators estilo Lombok/Spring.
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
@@ -145,7 +147,7 @@ Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
 - Não acoplar a VM ao compilador (só via formato de bytecode).
-- Não adicionar dependências grandes sem alinhar antes. A única dependência externa autorizada é `golang.org/x/crypto` (argon2 e blake2b); ela traz `golang.org/x/sys` (só para `cpu`) como dependência indireta. Por decisão do dono, a `libsqlite3` do sistema é ligada via cgo (`vm/sqlite`, sem módulo Go novo e sem `sqlite3.h`); `-tags nosqlite` ou `CGO_ENABLED=0` compilam sem ela (`spec/tdbc.md`).
+- Não adicionar dependências grandes sem alinhar antes. As dependências externas autorizadas são `golang.org/x/crypto` (argon2 e blake2b), que traz `golang.org/x/sys` (só para `cpu`) como dependência indireta, e, por decisão do dono (etapa 36), `github.com/quic-go/quic-go` v0.45.2 (HTTP/3) com o que ela traz (`quic-go/qpack`, `golang.org/x/net` para `h2c`, `golang.org/x/text`, `golang.org/x/exp` e outras indiretas); `-tags noquic` compila sem ela. Por decisão do dono, a `libsqlite3` do sistema é ligada via cgo (`vm/sqlite`, sem módulo Go novo e sem `sqlite3.h`); `-tags nosqlite` ou `CGO_ENABLED=0` compilam sem ela (`spec/tdbc.md`).
 - Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
 
 Apos cada implementação finalizada se necessario atualize a documentação em ./docs

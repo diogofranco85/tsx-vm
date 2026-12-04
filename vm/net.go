@@ -130,6 +130,9 @@ func (m *Machine) stopNet() {
 		rc.Close()
 	}
 	for _, s := range m.net.servers {
+		if s.h3 != nil {
+			s.h3.Close()
+		}
 		s.srv.Close()
 	}
 }

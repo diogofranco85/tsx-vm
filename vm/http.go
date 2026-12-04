@@ -3,6 +3,8 @@ package vm
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -171,6 +174,9 @@ type httpReq struct {
 	// gone is closed when the request's goroutine returned: the client left
 	// or the response ended, and later steps fail instead of waiting.
 	gone chan struct{}
+	// altSvc is added to a response that did not set Alt-Svc (HTTP/1.1 and
+	// HTTP/2 only: an HTTP/3 client already knows).
+	altSvc string
 }
 
 type httpServer struct {
@@ -181,11 +187,21 @@ type httpServer struct {
 	// taken its last request, after which late requests get a 503.
 	closing, dead chan struct{}
 	deadOnce      sync.Once
+	// h3 is the HTTP/3 server on the UDP side, when there is one; altSvc is
+	// the header that advertises it on the TCP side; h3active counts its
+	// requests in flight, which a graceful shutdown waits for.
+	h3       io.Closer
+	altSvc   string
+	h3active atomic.Int64
 }
 
 func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	req := &httpReq{r: r, ops: make(chan httpOp), gone: make(chan struct{})}
+	req := &httpReq{r: r, ops: make(chan httpOp), gone: make(chan struct{}), altSvc: s.altSvc}
 	defer close(req.gone)
+	if r.ProtoMajor == 3 {
+		s.h3active.Add(1)
+		defer s.h3active.Add(-1)
+	}
 	select {
 	case s.ch <- req:
 	case <-s.dead:
@@ -202,7 +218,7 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case op := <-req.ops:
-			err := op.run(w, &status)
+			err := op.run(w, &status, altSvcOf(r, s.altSvc))
 			op.ack <- err
 			if op.kind == 'x' {
 				panic(http.ErrAbortHandler) // cut the connection: the body was incomplete
@@ -218,11 +234,14 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // run performs one step. status is the status the head step set, which the
 // later write steps need to know whether the response may carry a body.
-func (op httpOp) run(w http.ResponseWriter, status *int) error {
+func (op httpOp) run(w http.ResponseWriter, status *int, altSvc string) error {
 	if op.kind == 'h' || op.kind == 'a' {
 		*status = op.status
 		hdr := w.Header()
 		addPairs(hdr, op.headers)
+		if _, ok := hdr["Alt-Svc"]; !ok && altSvc != "" {
+			hdr.Set("Alt-Svc", altSvc)
+		}
 		if _, ok := hdr["Content-Type"]; !ok {
 			hdr["Content-Type"] = nil // no sniffing: a program's bytes keep the type it gave
 		}
@@ -240,6 +259,14 @@ func (op httpOp) run(w http.ResponseWriter, status *int) error {
 		}
 	}
 	return nil
+}
+
+// altSvcOf is the Alt-Svc to send on r: only over TCP (HTTP/1.1 and HTTP/2).
+func altSvcOf(r *http.Request, v string) string {
+	if r.ProtoMajor == 3 {
+		return ""
+	}
+	return v
 }
 
 // bodyAllowed reports a status that may carry a body.
@@ -293,6 +320,10 @@ func init() {
 			if err := m.host.checkURL(raw); err != nil {
 				return Null, err
 			}
+			roots, err := m.host.caPool(asStr(a[6]), asStr(a[7]))
+			if err != nil {
+				return Null, err
+			}
 			headers := stringsOf(a[2])
 			var body []byte
 			if !isNull(a[3]) {
@@ -304,7 +335,7 @@ func init() {
 				ctx = c // an AbortSignal's token: aborting it cancels the request and its body
 			}
 			go func() {
-				resp, redirected, err := doFetch(ctx, h, method, raw, headers, body, redirect)
+				resp, redirected, err := doFetch(ctx, h, method, raw, headers, body, redirect, roots)
 				if err == nil {
 					resp.Body = slurpSmall(resp)
 				}
@@ -352,7 +383,8 @@ func init() {
 			}()
 			return Ref(p), nil
 		},
-		// serve(host, port) is [id, port, hostname].
+		// serve(host, port, tls, certPem, certPath, keyPem, keyPath,
+		// minVersion, protocols, h2c) is [id, port, hostname, scheme].
 		"Http.serve": func(m *Machine, a []Value) (Value, error) {
 			host := asStr(a[0])
 			port, err := portArg(a[1])
@@ -362,23 +394,31 @@ func init() {
 			if v, err := m.host.CheckNet(true, host, port); v != netAllowed {
 				return Null, err
 			}
-			ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+			c, err := m.host.parseServeConfig(a[2:])
 			if err != nil {
-				return Null, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
+				return Null, err
 			}
 			s := &httpServer{ch: make(chan *httpReq), quit: m.quit, closing: make(chan struct{}), dead: make(chan struct{})}
 			s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 30 * time.Second}
+			ln, err := m.listenServe(host, port, c, s)
+			if err != nil {
+				return Null, err
+			}
 			id := m.net.id()
 			m.net.servers[id] = s
 			m.net.listening++
 			addr := ln.Addr().String()
 			m.net.addAddr(addr, 1)
-			go s.srv.Serve(ln)
+			serveTCP(s, ln, c)
 			h, port2, _ := net.SplitHostPort(addr)
-			return m.strsValue([]string{strconv.Itoa(id), port2, strings.Trim(h, "[]")}), nil
+			scheme := "http"
+			if c.tls != nil {
+				scheme = "https"
+			}
+			return m.strsValue([]string{strconv.Itoa(id), port2, strings.Trim(h, "[]"), scheme}), nil
 		},
-		// next(id) resolves to [reqId, bodyId, method, url, name,
-		// value...] for the next request, or [] once the server is closed.
+		// next(id) resolves to [reqId, bodyId, method, url,
+		// httpVersion, name, value...] for the next request, or [] once the server is closed.
 		"Http.next": func(m *Machine, a []Value) (Value, error) {
 			s := m.net.servers[int(asNum(a[0]))]
 			if s == nil {
@@ -396,11 +436,15 @@ func init() {
 					m.net.reqs[id] = req
 					m.net.streams[bodyID] = req.r.Body
 					r := req.r
-					target := "http://" + r.Host + r.URL.RequestURI()
+					scheme := "http://"
+					if r.TLS != nil {
+						scheme = "https://"
+					}
+					target := scheme + r.Host + r.URL.RequestURI()
 					if r.URL.IsAbs() {
 						target = r.URL.String()
 					}
-					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target}
+					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target, httpVersionOf(r)}
 					return m.strsValue(append(out, flatten(r.Header)...)), nil
 				})
 			}()
@@ -466,6 +510,7 @@ func init() {
 			p, done := m.beginAsyncWith(false)
 			go func() {
 				s.srv.Shutdown(context.Background())
+				s.closeH3()
 				done(func(*Machine) (Value, error) { return Null, nil })
 			}()
 			return Ref(p), nil
@@ -521,7 +566,7 @@ func (m *Machine) respondOp(a []Value, kind byte) *Promise {
 
 // doFetch performs one request with redirect handling. It runs on a
 // goroutine and touches no VM memory.
-func doFetch(ctx context.Context, h *Host, method, raw string, headers []string, body []byte, redirect string) (*http.Response, bool, error) {
+func doFetch(ctx context.Context, h *Host, method, raw string, headers []string, body []byte, redirect string, roots *x509.CertPool) (*http.Response, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, method, raw, nil)
 	if err != nil {
 		return nil, false, err
@@ -544,6 +589,8 @@ func doFetch(ctx context.Context, h *Host, method, raw string, headers []string,
 				return dialChecked(ctx, h, addr)
 			},
 			TLSHandshakeTimeout: 30 * time.Second,
+			TLSClientConfig:     &tls.Config{RootCAs: roots},
+			ForceAttemptHTTP2:   true, // HTTP/2 over TLS through ALPN, as Go does by default
 		},
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 			hops = len(via)
@@ -563,4 +610,15 @@ func doFetch(ctx context.Context, h *Host, method, raw string, headers []string,
 		return nil, false, err
 	}
 	return resp, hops > 0 && redirect == "follow", nil
+}
+
+// closeH3 waits for the HTTP/3 requests in flight, then closes its socket.
+func (s *httpServer) closeH3() {
+	if s.h3 == nil {
+		return
+	}
+	for s.h3active.Load() > 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	s.h3.Close()
 }

@@ -182,6 +182,12 @@ func (s *safeBuilder) String() string {
 // returns the port with a function that waits for the program to end.
 func startServe(t *testing.T, src string, opts vm.Options) (port int, out, errOut *safeBuilder, wait func() error) {
 	t.Helper()
+	return startServeWith(t, src, opts, allowNet("127.0.0.1"))
+}
+
+// startServeWith is startServe with the permissions of the program.
+func startServeWith(t *testing.T, src string, opts vm.Options, perms vm.Permissions) (port int, out, errOut *safeBuilder, wait func() error) {
+	t.Helper()
 	p, err := compiler.Build(src, "n.tsv")
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +200,7 @@ func startServe(t *testing.T, src string, opts vm.Options) (port int, out, errOu
 			portCh <- n
 		}
 	}
-	opts.Host = &vm.Host{Perms: allowNet("127.0.0.1")}
+	opts.Host = &vm.Host{Perms: perms}
 	done := make(chan error, 1)
 	go func() { done <- vm.RunWith(p, out, errOut, opts) }()
 	select {

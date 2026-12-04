@@ -178,5 +178,5 @@ ser fechado. Um programa que atende milhares de requisições roda sob `--max-me
 ## Diferenças em relação ao Node
 
 - API de promessas, sem eventos (`on("data")`) nem `pipe`.
-- Sem TLS, UDP, `end()` (meio-fechamento), timeouts nem contrapressão além de `write`.
+- Sem TLS, UDP (o HTTP/3 do [`serve`](/stdlib/http#protocolos-e-tls) usa UDP por dentro), `end()` (meio-fechamento), timeouts nem contrapressão além de `write`.
 - `read()` devolve `Uint8Array`, nunca `string`; use `TextDecoder`.

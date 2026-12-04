@@ -16,6 +16,8 @@ imports are gated at compile time by `loader.allowImport` (`compiler/module.go`)
 
 A bare flag, or `true` in the manifest, grants the whole kind; a list scopes it.
 
+HTTP transport (stage 36): `serve({ tls })` reads the certificate and key files through `CheckPath` (read); PEM given as contents needs nothing. HTTP/3 binds UDP on the listener's port through `CheckNet(listen)`; one `net` entry covers TCP and UDP. `serveStatic(root)` and each file it serves pass `CheckPath` (read); a denial is a `PermissionDenied`, not a 404. `fetch(url, { tls: { ca: { path } } })` reads the CA through `CheckPath`.
+
 ## Manifest
 
 In `tsv.package.json`, under `"tsv"`:
