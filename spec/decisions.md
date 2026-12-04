@@ -245,6 +245,21 @@ uuid), SQLSTATE error codes in `TdbcError.code`, and TLS (`sslmode`). Tests
 run against a real server only when `TSV_TEST_DATABASE_URL` is set; the URL is
 never written to the repository.
 
+## Stage 33: `?:`, `??` and `||`/`&&` as in TS
+
+Added by the owner on 2026-12-03. Today `?:`, `??`, `??=`, `||=`/`&&=` and
+boolean `||`/`&&` already work; what is missing is checked below (2026-12-03):
+`s || "default"` on a `string` or `number` is an error ("requires boolean"),
+`v || "x"` on `string | null` is refused, and `cond ? "a" : 2` is an error
+("the branches of '?:' must have one type").
+
+| Topic | Decision |
+|---|---|
+| Truthiness (asked 2026-12-03) | **controlled**: `\|\|`, `&&`, `!`, `if`, `while`, `do`, `for` conditions, `?:` conditions and `\|\|=`/`&&=` accept `boolean`, `string`, `number`, `bigint` and `T \| null` of those (and of any object type, where only `null` is falsy). The falsy values are exactly `null`, `false`, `""`, `0`, `-0`, `NaN` and `0n`. A plain object, array, function or class instance that cannot be `null` stays a compile error (it is always truthy, which hides bugs). This is a fixed, documented rule, not a conversion: no value changes type |
+| Result type | `a \|\| b` and `a && b` give the type of the operands, never a conversion to boolean: `string \|\| string` is `string`; `(string \| null) \|\| string` is `string` (null removed from the left, as narrowing); `a && b` is `b`'s type joined with the falsy part of `a` |
+| Mixed branch types (asked 2026-12-03) | **become a union**, as in TS: `cond ? "a" : 2` is `string \| number`, and so are `a \|\| b` and `a ?? b` with different types. A contextual type still wins when present |
+| Narrowing | `if (s)` narrows `string \| null` to `string` in the then-branch; `if (!s)` narrows the else-branch. `x && x.length` narrows `x` on the right |
+
 ## How the stages are run
 
 - Stages run in order: 11, 11b, 12, 13, 14, then 15 to 27.

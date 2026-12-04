@@ -124,6 +124,7 @@ esgota a memória e derruba a sessão.
 30. TDBC (estilo PDO/JDBC) com driver SQLite nativo. *(concluída: `stdlib/modules/tdbc*.tsv`, `vm/db.go`, `vm/sqlite/`, `spec/tdbc.md`, `examples/tdbc/`, sem mudança de bytecode)*
 31. Primitivas nativas para drivers escritos em TSV: leitura e escrita binária no `Buffer` (`readInt32BE`, `writeUInt16BE`, `readBigInt64BE`, `readDoubleBE`...), `pbkdf2` no `crypto`, TLS no `net` (`connect({ tls })`, `socket.startTls()`) e um leitor de mensagens com prefixo de tamanho. Permite a etapa 32 sem cgo.
 32. Driver Postgres para o TDBC escrito em TSV sobre `net` (protocolo estendido, SCRAM-SHA-256, tipos principais, TLS).
+33. Operadores `?:`, `??` e `||`/`&&` como no TS: truthiness controlado em `||`, `&&`, `!`, `if`, `while`, `?:` e `||=`/`&&=` (falsos: `null`, `false`, `""`, `0`, `-0`, `NaN`, `0n`; objetos e arrays continuam erro) e ramos de tipos diferentes viram union.
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
