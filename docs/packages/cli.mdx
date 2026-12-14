@@ -133,6 +133,10 @@ nada é escrito: os caminhos que mudariam são impressos e o código de saída �
 com erro de sintaxe imprime o diagnóstico no stderr (`b.tsv:1:9: expected an expression, found ')'`),
 não é tocado e faz o código de saída ser `1`.
 
+A escrita passa por um arquivo temporário e um `rename` (como `tsv fix`): o arquivo mantém as
+permissões e **um link simbólico `.tsv` é substituído pelo arquivo formatado**, nunca escrito "através"
+do link (o alvo, que pode estar fora do projeto, não é tocado).
+
 As regras estão em `spec/format.md`. Em resumo: indentação de 2 espaços, aspas duplas, um
 espaço em volta de operadores binários, `;` de fim de instrução removido quando a omissão é
 segura, linhas em branco repetidas viram uma, e **as quebras de linha são mantidas como

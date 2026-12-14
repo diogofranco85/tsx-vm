@@ -80,14 +80,15 @@ type NativeFunc func(m *Machine, args []Value) (Value, error)
 
 // Machine executes a Program.
 type Machine struct {
-	prog    *Program
-	out     *bufio.Writer
-	errOut  io.Writer
-	stack   []Value
-	sp      int
-	calls   []frame
-	natives []native
-	globals []Value
+	argonBytes int // memory reserved by Argon2 jobs in flight, counted against --max-memory
+	prog       *Program
+	out        *bufio.Writer
+	errOut     io.Writer
+	stack      []Value
+	sp         int
+	calls      []frame
+	natives    []native
+	globals    []Value
 	// consts holds every pool constant as a Value built once at load, by
 	// pool index.
 	consts []Value

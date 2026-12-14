@@ -92,7 +92,7 @@ describe("Date", () => {
 
   test("the logger shows the ISO text", async () => {
     const cap = new Capture()
-    const lg = await TDBC.connect("sqlite::memory:", { logger: cap })
+    const lg = await TDBC.connect("sqlite::memory:", { logger: cap, logParams: true })
     await lg.execScript("create table t (a)")
     const p: Param[] = [when]
     await lg.run("insert into t (a) values (?)", p)

@@ -846,6 +846,14 @@ dependency of the manifest that prefixes the import path, so a deeper module
 path is declared by listing it. Versions are exact semver tags or a commit
 hash (7 to 40 hex digits) and live only in the manifest.
 
+**Module hosts (Security P2).** The host (first segment) must be a domain name: the last label
+starts with a letter, no label is `localhost`, and `net.ParseIP` rejects it; IP literals in any form
+the resolver accepts are refused by `validModule`. The `import` permission gates every node of the
+graph in `remoteSet.walk` before its manifest is read (so before any download), and `tsv get`/`tidy`
+take the policy from the manifest. `cmpVersion` follows semver.org precedence for pre-releases
+(numeric identifiers numerically). `export internal` compares the real (symlink-resolved)
+directory of the file. The git rewrite hook is the package variable `gitRewrite`, set only by tests.
+
 **Cache and verification.** Trees are cloned over HTTPS with `git` into
 `$TSV_CACHE`, else `$XDG_CACHE_HOME/tsv/pkg`, else `~/.cache/tsv/pkg`, as
 `host/owner/repo@version`, without `.git` and read-only. `tsv.sum` (project
@@ -853,7 +861,9 @@ root, committed) has one line `module version h1:<hash>` per module@version of
 the graph. The hash is Go's dirhash: SHA-256 of the sorted lines
 `<hex sha256 of file>  module@version/<path>\n`, base64, prefixed `h1:`. Every
 build recomputes it from the tree it reads (cache or vendor); a mismatch is a
-hard error naming module, version, expected and actual. A module missing from
+hard error naming module, version, expected and actual. On the **first pin** of a module (no `tsv.sum` line, `tsv get`/`tidy`) the tree is always downloaded
+into a temporary directory and hashed there; the cache entry of that name, if any, is replaced by the
+downloaded tree and never trusted. A module missing from
 `tsv.sum` is an error suggesting `tsv get` or `tsv tidy`. A package missing
 from the manifest is an error suggesting `tsv get <module>@<version>`.
 
@@ -1437,3 +1447,18 @@ A bound of a type parameter is resolved in the module that declares it.
 `new Regex(source).test(text)`: an NFA simulation (Pike), anchored, per code point, linear in the text
 times the size of the compiled program. The syntax is the subset documented in `docs/stdlib/http.mdx`;
 anything else is a `SyntaxError` naming the feature.
+
+## 24. Limits of the type checker (Security P2)
+
+- **Nesting.** The parser refuses more than 1000 levels (`parser.nest`, `maxNesting`); the checker, codegen
+  and formatter, which recurse over the AST, therefore never see a deeper tree. Left-nested operator
+  chains are built by a loop and are not counted (a 100000-term `1 + 1 + ...` checks fine).
+- **Type size.** `resolve` rejects a type whose tree size (arrays, promises, tuples, function types and
+  unions written out, memoized in `typeSize`) passes 100000 nodes: `type is too large to expand`.
+  Types are interned, so `type P<T> = [T, T]` applied n times is n nodes but 2^n leaves, and printing,
+  naming or describing it is exponential.
+- **`$any`.** `typeOpaque` is the library-internal type of natives. `checker.expr` rejects, in a module
+  that is not the standard library, any expression whose type is or holds it (`hasOpaque`), so
+  `expect(p).resolves.value()`, `Buffer.wrap(v)` and `adopt(v)` cannot launder a value into a native.
+- **`keyof` parameters.** A library type parameter `K extends keyof T` takes a single literal key; a union
+  is an error (`must be a single key of`), so `on<"a" | "b">` cannot pick `Events["a" | "b"]`.

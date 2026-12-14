@@ -670,7 +670,7 @@ query 200 "{\"q\":\"find me\"}"
 405 405 PUT, DELETE, PATCH, OPTIONS
 head 200 text/plain;charset=UTF-8 ""
 options 204 GET, HEAD, POST, OPTIONS
-cookies 200 seen abc ["a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax","b=2; Secure; SameSite=None","old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]
+cookies 200 seen abc ["a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax","b=2; Path=/; HttpOnly; Secure; SameSite=None","old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax"]
 cookie injection 500 "{\"error\":\"cookie value has an invalid character at 1; use encodeCookieValue() for arbitrary text\"}"
 redirect 301 /api/hello/redirected
 static 200 "static hello"

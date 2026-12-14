@@ -3,8 +3,10 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
+	"os"
 	"strings"
 	"sync"
 
@@ -31,6 +33,8 @@ type dbConn struct {
 	closing bool
 	done    chan struct{}
 	owner   Value
+	// maxResult bounds the bytes of one result (0: no bound).
+	maxResult int
 }
 
 type dbStmt struct {
@@ -225,6 +229,81 @@ func dbResultSize(r *sqlite.Result) int {
 	return n
 }
 
+// checkSidecars is the write gate for the files SQLite creates next to the
+// database (-journal, -wal, -shm): a read-write open needs write permission on
+// all three, so a grant of the one file does not leak writes to its neighbours.
+// A read-only open of a database in WAL mode also needs it for -wal and -shm
+// (reading a WAL database creates them), so with only a read grant it is
+// refused instead of writing outside the grant.
+func (m *Machine) checkSidecars(path string, ro bool) error {
+	suffixes := []string{"-journal", "-wal", "-shm"}
+	if ro {
+		if !walFile(path) {
+			return nil
+		}
+		suffixes = suffixes[1:]
+	}
+	for _, sfx := range suffixes {
+		if err := m.host.CheckPath(true, path+sfx); err != nil {
+			return err // PermissionDenied naming the sidecar, e.g. write access to "app.db-wal" denied
+		}
+	}
+	return nil
+}
+
+// walFile reports whether the file starts as a SQLite database in WAL mode
+// (bytes 18 and 19 of the header are 2).
+func walFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var h [20]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		return false
+	}
+	return string(h[:15]) == "SQLite format 3" && h[18] == 2 && h[19] == 2
+}
+
+// defaultMaxResult is maxResultSize when the connection does not say.
+const defaultMaxResult = 256 << 20
+
+// resultBudget turns the maxResultSize option (0: default, Infinity: none)
+// into bytes, 0 meaning no bound.
+func resultBudget(n float64) int {
+	switch {
+	case math.IsInf(n, 1):
+		return 0
+	case n <= 0:
+		return defaultMaxResult
+	case n >= 1<<53:
+		return 1 << 53
+	}
+	return int(n)
+}
+
+// resultRoom is the byte budget of the next result: the connection's bound,
+// cut to what --max-memory leaves, so the rows stop being built early.
+func (m *Machine) resultRoom(bound int) (int, error) {
+	h := m.heap
+	if h.limit == 0 {
+		return bound, nil
+	}
+	room := h.limit - h.live - h.since
+	if room < h.limit/2 {
+		m.collect()
+		room = h.limit - h.live - h.since
+	}
+	if room <= 0 {
+		return 0, rangeError("out of memory")
+	}
+	if bound == 0 || room < bound {
+		return room, nil
+	}
+	return bound, nil
+}
+
 func (m *Machine) dbResult(v Value) (*sqlite.Result, error) {
 	r := m.db.results[int(asNum(v))]
 	if r == nil {
@@ -258,6 +337,7 @@ func init() {
 				return Null, dbError(sqlite.ErrUnavailable)
 			}
 			path, ro := asStr(a[0]), asBool(a[1])
+			maxResult := resultBudget(asNum(a[2]))
 			if path != ":memory:" {
 				if err := m.host.CheckPath(false, path); err != nil {
 					return Null, err
@@ -268,10 +348,14 @@ func init() {
 					}
 				}
 				path = realPath(m.host.resolvePath(path))
+				if err := m.checkSidecars(path, ro); err != nil {
+					return Null, err
+				}
 			}
 			p, done := m.beginAsyncWith(false)
 			id := m.db.id()
 			c := startConn()
+			c.maxResult = maxResult
 			m.db.conns[id] = c
 			c.submit(done.guard(func() {
 				db, err := sqlite.Open(path, ro)
@@ -358,9 +442,13 @@ func init() {
 					return Null, dbFail("TDBC_PARAM", "every named parameter needs a value")
 				}
 			}
+			budget, err := m.resultRoom(s.conn.maxResult)
+			if err != nil {
+				return Null, err
+			}
 			p, done := m.beginAsyncWith(false)
 			s.conn.submit(done.guard(func() {
-				res, err := s.st.Run(cells, names)
+				res, err := s.st.Run(cells, names, budget)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
 						return Null, dbError(err)

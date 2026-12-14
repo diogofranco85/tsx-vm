@@ -40,6 +40,9 @@ Os que registram devolvem o emissor, então se encadeiam.
 | `listenerCount(nome)`, `listeners(nome)`, `eventNames()` | consulta |
 | `setMaxListeners(n)`, `getMaxListeners()` | limite por evento (padrão 10) |
 
+`name` é **um literal só** por chamada: `on<"a" | "b">(...)` ou passar uma variável do tipo `"a" | "b"` é
+erro de compilação (`must be a single key of ...`), porque o tratador de uma chave seria aceito para outra.
+
 Os tratadores rodam de forma síncrona, na ordem de registro. `emit` trabalha sobre uma cópia da
 lista: um tratador removido durante o `emit` ainda roda nele, e um adicionado só vale no próximo.
 Um tratador que lança propaga o erro para fora do `emit`. Passar do limite de tratadores de um

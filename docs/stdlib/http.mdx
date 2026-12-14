@@ -339,6 +339,10 @@ http.group("/orgs/:org", (g) => {
   só no corpo quando o status é menor que 500). Se o `onError` **também lança**, o servidor loga e
   responde 500: nunca cai.
 - O erro de um middleware vai para o `onError` do escopo **daquele** middleware.
+- As respostas automáticas **`OPTIONS`** (204 com `Allow`) e **405** passam pela cadeia de
+  middleware do escopo da rota encontrada (a primeira que casa o caminho com outro método), com a
+  resposta automática como passo mais interno. Assim a autenticação e o CORS de um grupo também
+  valem para elas, e um `OPTIONS` sem credenciais não revela que a rota protegida existe.
 
 ### Ciclo de vida da requisição
 
@@ -390,6 +394,11 @@ tiradas; nomes inválidos são ignorados). `setCookie(nome, valor, opções)` ac
 | `httpOnly`, `secure` | `HttpOnly`, `Secure` |
 | `sameSite` | `"Strict"`, `"Lax"` ou `"None"`; **`"None"` exige `secure: true`** |
 
+**Padrões seguros de `ctx.setCookie`** (e de `setSignedCookie`/`deleteCookie`): `httpOnly: true`,
+`sameSite: "Lax"`, `path: "/"` e `secure: true` quando a requisição chegou por TLS (`https`, `h2`, `h3`).
+O que você passar vence, `false` incluído (`{ httpOnly: false }` tira o atributo). `serializeCookie`,
+de baixo nível, não aplica padrão nenhum.
+
 A validação é estrita e lança `TypeError`: o nome é um *token* RFC 6265; o valor só aceita os
 *cookie-octets* (sem espaço, `;`, `,`, `"`, `\`, controles, CR/LF ou não ASCII), o que impede injeção
 de atributos ou de cabeçalhos; `__Secure-` exige `secure` e `__Host-` exige `secure`, `path: "/"` e
@@ -397,7 +406,28 @@ nenhum `domain`. **Codificação:** a biblioteca não codifica sozinha; para tex
 `encodeCookieValue(texto)` (percent-encoding do UTF-8, `%` incluído) e `decodeCookieValue(valor)`
 (`null` se malformado). `setSignedCookie(nome, valor, segredo)` grava `valor.assinatura` (HMAC-SHA256 do
 nome e do valor, base64url) e `ctx.cookies.getSigned(nome, segredo)` devolve o valor só se a assinatura
-confere (comparação em tempo constante), senão `null`. O segredo e a política de expiração são seus.
+confere (comparação em tempo constante), senão `null`. **O segredo precisa ter ao menos 32 bytes
+(UTF-8)**; um menor lança `TypeError` (também em `getSigned`). Gere um uma vez e guarde-o fora do
+código: `randomBytes(32).toString("base64url")` (de `tsv:crypto`). A assinatura **não expira**: ponha um
+carimbo de tempo no valor e confira-o ao ler, se precisar de validade.
+
+### Cabeçalhos de segurança
+
+Toda resposta do roteador (também 404, 405 e as de erro) leva, quando o handler ou um `onResponse` não
+os definiu: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` e
+`X-Frame-Options: DENY`; sobre TLS, também `Strict-Transport-Security: max-age=15552000`.
+**Não há `Content-Security-Policy` por padrão** (ela quebra scripts inline); peça uma na opção
+`securityHeaders`:
+
+```typescript
+const app = http.create({
+  securityHeaders: { contentSecurityPolicy: "default-src 'self'", xFrameOptions: "SAMEORIGIN", referrerPolicy: false },
+})
+http.create({ securityHeaders: false }) // nenhum cabeçalho automático
+```
+
+Cada campo (`xContentTypeOptions`, `referrerPolicy`, `xFrameOptions`, `strictTransportSecurity`,
+`contentSecurityPolicy`) é uma `string` ou `false` (tira aquele). `serve` puro não toca em cabeçalhos.
 
 ### Prefixo global e arquivos estáticos
 
@@ -614,8 +644,15 @@ fetch(url: string | URL | Request, init?: RequestInit): Promise<Response>
 ```
 
 `init`: `method`, `headers`, `body` (`string` ou `Uint8Array`), `redirect` (`"follow"`, o
-padrão, `"manual"` ou `"error"`) e `tls: { ca }` (veja [abaixo](#fetch-e-certificados)). Até 20 redirecionamentos são seguidos; `res.redirected` e
+padrão, `"manual"` ou `"error"`), `maxResponseSize` e `tls: { ca }` (veja [abaixo](#fetch-e-certificados)). Até 20 redirecionamentos são seguidos; `res.redirected` e
 `res.url` dizem o que aconteceu. Só `http:` e `https:`.
+
+**Limites da resposta.** `text()`, `json()` e `bytes()` leem no máximo `maxResponseSize` bytes (padrão
+**64 MiB**; `Infinity` tira o limite): um corpo maior lança `NetError` com `code` `"EMSGSIZE"`
+(`EMSGSIZE: the response body exceeds maxResponseSize (N bytes)`), como `maxBodySize` do servidor. A leitura
+por pedaços (`for await (const c of res.body)`) não tem esse limite. **`fetch` não descomprime
+sozinho**: não envia `Accept-Encoding` e entrega o corpo como veio (um `Content-Encoding: gzip` de
+200 KB não vira 200 MB sem você pedir). Um programa que quer gzip envia o cabeçalho e descomprime.
 
 Um erro de rede rejeita com `FetchError`, uma subclasse de `TypeError` cuja mensagem é `fetch
 failed` e cuja `cause` (uma `string`) diz o motivo. Uma permissão negada rejeita com
@@ -800,7 +837,8 @@ casa**, para o chamador cair em outra rota. Só atende `GET` e `HEAD`; qualquer 
   caminhos absolutos e links simbólicos que saem de `root` dão `null`.
 - `Content-Type` por extensão (html, css, js, mjs, json, txt, svg, png, jpg, gif, webp, ico, woff2, wasm,
   pdf, xml), `application/octet-stream` no resto; tipos de texto levam `charset=utf-8`.
-- `ETag` fraco (`W/"tamanho-mtime"`) e `Last-Modified`, com `304` para `If-None-Match` (que vence) e
+- `X-Content-Type-Options: nosniff` em toda resposta de arquivo.
+- `ETag` fraco (`W/"<hash curto>"`, um hash do tamanho e da data, que não os revela) e `Last-Modified`, com `304` para `If-None-Match` (que vence) e
   `If-Modified-Since`.
 - `Range` de uma faixa (`bytes=a-b`, `a-`, `-n`): `206` com `Content-Range`, `416` se não cabe; várias
   faixas ou uma faixa inválida dão o arquivo inteiro. `If-Range` vale. `Accept-Ranges: bytes`.

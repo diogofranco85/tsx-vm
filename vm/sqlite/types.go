@@ -64,3 +64,17 @@ func misuse(msg string) error { return &Error{Code: "SQLITE_MISUSE", Msg: msg} }
 
 // ErrClosed is what a job gets when its connection never opened.
 var ErrClosed = misuse("the connection is closed")
+
+// RowBytes estimates what a row costs in memory once it is a VM value.
+func RowBytes(row []Cell) int {
+	n := 32 * len(row)
+	for _, c := range row {
+		n += len(c.S) + len(c.B)
+	}
+	return n
+}
+
+// TooLarge is the error of a result that passes its byte budget.
+func TooLarge(max int) error {
+	return &Error{Code: "TDBC_TOO_LARGE", Msg: "the result is larger than " + itoa(max) + " bytes (maxResultSize, or what --max-memory leaves); add LIMIT or read in pages"}
+}

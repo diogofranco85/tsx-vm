@@ -12,9 +12,11 @@ import (
 	"hash"
 	"math"
 	"math/big"
+	"runtime"
 	"strings"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/crypto/blake2b"
 )
 
 // crypto natives (stage 16a). Hashes and HMACs run on the VM's turn: they are
@@ -32,6 +34,8 @@ func hashFor(name string) (func() hash.Hash, error) {
 		return sha1.New, nil
 	case "md5":
 		return md5.New, nil
+	case "blake2b", "blake2b512":
+		return func() hash.Hash { h, _ := blake2b.New512(nil); return h }, nil
 	}
 	return nil, plainError(KindError, "Digest method not supported: %s", name)
 }
@@ -45,6 +49,10 @@ const (
 	argonMaxOut     = 1024
 	argonMinSalt    = 8
 )
+
+// argonSem bounds the Argon2 jobs running at once (hash and verify): each one
+// holds up to 1 GiB and several cores. The rest wait on their goroutine.
+var argonSem = make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0))))
 
 func init() {
 	register(map[string]NativeFunc{
@@ -125,11 +133,23 @@ func init() {
 			case len(salt) < argonMinSalt:
 				return Null, plainError(KindRangeError, "argon2: the salt must have at least %d bytes", argonMinSalt)
 			}
+			// The memory of the job counts against --max-memory, with the jobs in flight.
+			need := int(mem) * 1024
+			if err := m.fitsErr(m.argonBytes + need); err != nil {
+				return Null, err
+			}
+			m.argonBytes += need
 			// The goroutine gets private copies: it never reads VM memory.
 			pw, sl := append([]byte(nil), bytesOf(a[0]).B...), append([]byte(nil), salt...)
-			prom, done := m.beginAsync()
+			prom, done := m.beginAsyncWith(false)
 			done.run(func() {
-				done(argon2.IDKey(pw, sl, uint32(t), uint32(mem), uint8(p), uint32(n)), nil)
+				argonSem <- struct{}{} // at most argonSlots jobs run at once
+				key := argon2.IDKey(pw, sl, uint32(t), uint32(mem), uint8(p), uint32(n))
+				<-argonSem
+				done(func(m *Machine) (Value, error) {
+					m.argonBytes -= need
+					return m.hostValue(key), nil
+				})
 			})
 			return Ref(prom), nil
 		},

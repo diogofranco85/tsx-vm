@@ -75,7 +75,9 @@ Importá-lo de outro diretório é erro e nomeia a regra:
 j.tsv:1:10: "k" is 'internal' to the directory of sub/lib.tsv: an internal export can only be imported by files in the same directory
 ```
 
-Re-exportar um export `internal` mantém a restrição.
+Re-exportar um export `internal` mantém a restrição. A regra olha o diretório **real** do arquivo
+(links simbólicos resolvidos): um link em outro diretório para o arquivo não tira o export de dentro
+do seu diretório.
 
 ## Aliases de path
 
@@ -173,6 +175,24 @@ pede, nunca uma mais nova. Um pacote remoto só importa os próprios arquivos e 
 dependências (um `../` que sai da raiz é erro). O cache fica em `$TSV_CACHE`, ou `$XDG_CACHE_HOME/tsv/pkg`,
 ou `~/.cache/tsv/pkg`, somente leitura. O código remoto é compilado do fonte; nunca se baixa bytecode.
 
+### Hosts de módulo e a permissão `import`
+
+O primeiro segmento do módulo precisa ser um **nome de domínio**: literais de IP (`127.0.0.1`,
+`10.0.0.1`, `[::1]`), `localhost` (ou qualquer rótulo `localhost`) e hosts cujo último rótulo não é um
+nome são recusados em `tsv get`, `tidy` e nos imports, para que um manifesto não aponte um download para a
+própria máquina ou para a rede interna. A permissão [`import`](/tooling/permissions) vale para **todos
+os nós** do grafo de dependências **antes de qualquer download**, não só para o que o programa importa:
+uma dependência de dependência fora da política dá `the dependency ... is not allowed by the 'import'
+permission` e nada é baixado. O gancho `TSV_GIT_REWRITE` dos testes não existe mais como variável de
+ambiente.
+
+### Primeiro registro no `tsv.sum`
+
+Na primeira vez que um módulo é fixado (`tsv get`/`tidy` sem linha no `tsv.sum`), a árvore é sempre baixada
+numa pasta temporária e o hash é calculado **dali**; o que já estiver no cache com aquele nome é
+ignorado (e substituído, de forma atômica, pela árvore baixada). Antes, um cache pré-semeado seria
+confiado como a primeira "verdade".
+
 ### Resolução
 
 Aliases **não** podem cobrir `tsv:` nem `node:`: um padrão que começa assim é erro em
@@ -186,6 +206,7 @@ senão do cache).
 
 - No TS os aliases não reescrevem a saída e exigem configurar o bundler; aqui o compilador resolve e
   a extensão `.tsv` continua obrigatória.
+- Versões com pré-lançamento seguem o semver: `v1.0.0-rc.2` < `v1.0.0-rc.10` < `v1.0.0`.
 - Como no Go: `tsv.sum` com hash de árvore, MVS e `vendor/`. Diferente do Go: sem `replace`,
   sem versões major no caminho e sem proxy; clona com `git`.
 

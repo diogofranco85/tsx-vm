@@ -9,10 +9,12 @@ func Available() bool { return false }
 type DB struct{}
 type Stmt struct{}
 
-func Open(path string, readOnly bool) (*DB, error)                 { return nil, ErrUnavailable }
-func (db *DB) Prepare(sql string) (*Stmt, error)                   { return nil, ErrUnavailable }
-func (db *DB) Exec(sql string) (int64, error)                      { return 0, ErrUnavailable }
-func (db *DB) Interrupt()                                          {}
-func (db *DB) Close()                                              {}
-func (s *Stmt) Run(params []Cell, names []string) (*Result, error) { return nil, ErrUnavailable }
-func (s *Stmt) Close()                                             {}
+func Open(path string, readOnly bool) (*DB, error) { return nil, ErrUnavailable }
+func (db *DB) Prepare(sql string) (*Stmt, error)   { return nil, ErrUnavailable }
+func (db *DB) Exec(sql string) (int64, error)      { return 0, ErrUnavailable }
+func (db *DB) Interrupt()                          {}
+func (db *DB) Close()                              {}
+func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error) {
+	return nil, ErrUnavailable
+}
+func (s *Stmt) Close() {}

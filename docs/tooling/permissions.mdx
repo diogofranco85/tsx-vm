@@ -104,7 +104,9 @@ tsv permissions check app.tsv              # o que o programa pode alcançar e o
 ```
 
 `check` compila o programa e lista os nativos protegidos que ele liga, por tipo. É um limite
-superior: importar `fs` liga leitura e escrita mesmo que só uma seja chamada.
+superior: importar `fs` liga leitura e escrita mesmo que só uma seja chamada. `serve` e `fetch`
+contam também **leitura** (arquivos de certificado e de CA dados como `{ path }`), além de rede; `sqlite`
+conta leitura e escrita.
 
 `tsv test` com vários caminhos exige que todos pertençam ao mesmo `tsv.package.json`. As permissões de uma dependência remota são ignoradas: só valem as do projeto raiz. Em `tsv dev`, editar o `tsv.package.json` reinicia o programa já com as novas permissões.
 

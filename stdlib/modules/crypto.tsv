@@ -85,7 +85,7 @@ export final class Hmac {
 }
 
 /**
- * Starts a hash (`sha1`, `sha256`, `sha512`, `md5`, `blake2b`...).
+ * Starts a hash (`sha1`, `sha256`, `sha512`, `md5`, `blake2b` (512 bits; Node's `blake2b512` too)).
  * @example
  * const hex = createHash("sha256").update("abc").digest().toString("hex")
  */
@@ -172,12 +172,27 @@ async function derive(password: string, salt: Buffer, time: number, memory: numb
 }
 
 /**
+ * VerifyLimits caps the cost a stored hash may demand: the parameters of a PHC
+ * string come from outside the program. Defaults: 64 MiB, 10 passes, 4 lanes.
+ */
+export interface VerifyLimits {
+  // maxMemory is in bytes (default 64 MiB).
+  maxMemory?: number
+  maxTime?: number
+  maxParallelism?: number
+}
+
+/**
  * verifyPassword checks a password against a PHC Argon2id string. It throws
- * an Error for a hash it cannot parse, and compares in constant time.
+ * an Error for a hash it cannot parse, and a RangeError when the hash asks for
+ * more memory, passes or lanes than `limits` allows (it never runs it); it
+ * compares in constant time.
+ * @param limits what a hash may ask for; raise it only for hashes you made
  * @returns whether the password matches
  * @throws Error for a hash it cannot parse
+ * @throws RangeError for a hash costlier than `limits`
  */
-export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+export async function verifyPassword(password: string, hash: string, limits?: VerifyLimits): Promise<boolean> {
   const parts = hash.split("$")
   if (parts.length !== 6 || parts[0] !== "" || parts[1] !== "argon2id") { throw malformed("not an argon2id PHC string") }
   if (param(field(parts, 2), "v") !== ARGON_VERSION) { throw malformed("unsupported argon2 version") }
@@ -186,6 +201,12 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   const memory = param(costs[0], "m")
   const time = param(costs[1], "t")
   const threads = param(costs[2], "p")
+  const maxMemory = (limits === null ? null : limits.maxMemory) ?? 67108864
+  const maxTime = (limits === null ? null : limits.maxTime) ?? 10
+  const maxThreads = (limits === null ? null : limits.maxParallelism) ?? 4
+  if (memory * 1024 > maxMemory) { throw new RangeError("verifyPassword: the hash asks for " + String(memory) + " KiB of memory, over maxMemory (" + String(maxMemory) + " bytes)") }
+  if (time > maxTime) { throw new RangeError("verifyPassword: the hash asks for " + String(time) + " passes, over maxTime (" + String(maxTime) + ")") }
+  if (threads > maxThreads) { throw new RangeError("verifyPassword: the hash asks for " + String(threads) + " lanes, over maxParallelism (" + String(maxThreads) + ")") }
   const salt = Buffer.from(field(parts, 4), "base64")
   const want = Buffer.from(field(parts, 5), "base64")
   if (stripPadding(salt.toString("base64")) !== parts[4] || stripPadding(want.toString("base64")) !== parts[5]) {
@@ -208,6 +229,7 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 export final class Snowflake {
   static readonly maxBackwardMs: number = 5000
   private last: number = -1
+  private raw: number = -1
   private seq: number = 0
   private readonly clock: () => number
 
@@ -227,13 +249,18 @@ export final class Snowflake {
     }
   }
 
-  /** The next id; throws if the clock moved back more than `maxBackwardMs` or the epoch is in the future. */
+  /** The next id; throws if the clock returns a non-finite number, the id clock gets more than `maxBackwardMs` ahead of it (the clock moved back, or ids ran faster than 4096 per ms) or the epoch is in the future. */
   next(): bigint {
-    let ts = Math.floor(this.clock()) - this.epoch
+    const now = this.clock()
+    if (!Number.isFinite(now)) { throw new RangeError(`Snowflake: the clock returned ${now}, not a finite number of milliseconds`) }
+    let ts = Math.floor(now) - this.epoch
     if (ts < 0) { throw new RangeError(`Snowflake epoch ${this.epoch} is in the future`) }
+    const seen = this.raw
+    this.raw = ts
     if (ts < this.last) {
       if (this.last - ts > Snowflake.maxBackwardMs) {
-        throw new Error(`Snowflake: the clock moved back ${this.last - ts} ms; refusing to generate ids`)
+        if (ts < seen) { throw new Error(`Snowflake: the clock moved back ${seen - ts} ms; refusing to generate ids`) }
+        throw new Error(`Snowflake: the id clock is ${this.last - ts} ms ahead of the clock (ids were made faster than 4096 per millisecond, or the clock moved back earlier); refusing to generate ids`)
       }
       ts = this.last
     }

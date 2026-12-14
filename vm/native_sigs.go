@@ -57,7 +57,7 @@ var nativeSigs = map[string]nativeSig{
 	"Db.close":               {min: 1, max: 1, returns: true, params: "n", result: '?'},
 	"Db.exec":                {min: 2, max: 2, returns: true, params: "ns", result: '?'},
 	"Db.hold":                {min: 2, max: 2, returns: false, params: "n?", result: '\x00'},
-	"Db.open":                {min: 2, max: 2, returns: true, params: "sb", result: '?'},
+	"Db.open":                {min: 3, max: 3, returns: true, params: "sbn", result: '?'},
 	"Db.prepare":             {min: 2, max: 2, returns: true, params: "ns", result: '?'},
 	"Db.resColumns":          {min: 1, max: 1, returns: true, params: "n", result: '?'},
 	"Db.resFree":             {min: 1, max: 1, returns: false, params: "n", result: '\x00'},

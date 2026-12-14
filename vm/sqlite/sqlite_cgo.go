@@ -427,8 +427,10 @@ func (s *Stmt) index(name string) C.int {
 }
 
 // Run binds params (by position, or by names[i] when names is not nil), runs
-// the statement to its end and returns every row.
-func (s *Stmt) Run(params []Cell, names []string) (*Result, error) {
+// the statement to its end and returns every row. maxBytes (0 for none) bounds
+// the estimated size of the rows (RowBytes): the loop stops with a
+// TDBC_TOO_LARGE error before building more, so a huge result never exists.
+func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error) {
 	if s.h == nil {
 		return nil, misuse("the statement is closed")
 	}
@@ -458,6 +460,7 @@ func (s *Stmt) Run(params []Cell, names []string) (*Result, error) {
 	for i := 0; i < ncol; i++ {
 		res.Columns = append(res.Columns, C.GoString(C.sqlite3_column_name(s.h, C.int(i))))
 	}
+	size := 64
 	for {
 		rc := C.sqlite3_step(s.h)
 		if rc == 101 {
@@ -471,6 +474,10 @@ func (s *Stmt) Run(params []Cell, names []string) (*Result, error) {
 			row[i] = s.cell(C.int(i))
 		}
 		res.Rows = append(res.Rows, row)
+		size += RowBytes(row)
+		if maxBytes > 0 && size > maxBytes {
+			return nil, TooLarge(maxBytes)
+		}
 	}
 	// The delta, not sqlite3_changes(): that one keeps the count of the last
 	// write after a DDL statement or a pragma.

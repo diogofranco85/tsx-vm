@@ -128,10 +128,16 @@ func encodeString(s string, enc encoding) []byte {
 	case encBase64, encBase64URL:
 		return decodeBase64Lenient(s)
 	case encLatin1, encASCII:
-		units := utf16.Encode([]rune(s))
-		out := make([]byte, len(units))
-		for i, u := range units {
-			out[i] = byte(u)
+		// One byte per UTF-16 unit, built without the []rune and []uint16
+		// intermediates (about 6 times the input).
+		out := make([]byte, 0, len(s))
+		for _, r := range s {
+			if r >= 0x10000 {
+				r1, r2 := utf16.EncodeRune(r)
+				out = append(out, byte(r1), byte(r2))
+			} else {
+				out = append(out, byte(r))
+			}
 		}
 		return out
 	}
@@ -376,9 +382,13 @@ func init() {
 			}
 			return Str(decodeBytes(b[from:to], enc)), nil
 		},
-		"Bytes.byteLength": func(_ *Machine, a []Value) (Value, error) {
+		"Bytes.byteLength": func(m *Machine, a []Value) (Value, error) {
 			enc, err := parseEncoding(a[1])
 			if err != nil {
+				return Null, err
+			}
+			// The result is at most len(s) bytes, but it is built to be counted.
+			if err := m.fitsErr(len(asStr(a[0]))); err != nil {
 				return Null, err
 			}
 			return Num(float64(len(encodeString(asStr(a[0]), enc)))), nil

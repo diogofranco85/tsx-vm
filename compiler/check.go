@@ -406,6 +406,14 @@ func (c *checker) errAt(p Pos, format string, args ...any) *Error {
 // resolve turns a written type into a Type. A union is flattened, through
 // aliases, so `null | null` is just `null`.
 func (c *checker) resolve(n *TypeNode) (Type, error) {
+	t, err := c.resolveNode(n)
+	if err == nil && typeSize(t) > maxTypeSize {
+		return TypeInvalid, c.errAt(n.Pos, "type is too large to expand (more than %d nodes once aliases and generics are written out)", maxTypeSize)
+	}
+	return t, err
+}
+
+func (c *checker) resolveNode(n *TypeNode) (Type, error) {
 	switch {
 	case n.Known != TypeInvalid:
 		return n.Known, nil
@@ -1342,6 +1350,9 @@ func (c *checker) expr(e Expr) (Type, error) {
 	t, err := c.exprType(e)
 	if err != nil {
 		return TypeInvalid, err
+	}
+	if c.env != nil && !c.env.mod.Std && hasOpaque(t) {
+		return TypeInvalid, c.errAt(e.Position(), "this expression has a library-internal type (%s) that a program cannot hold or pass on", t)
 	}
 	c.info.Types[e] = t
 	return t, nil

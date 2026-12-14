@@ -380,8 +380,10 @@ func permCheck(r *resolved, file string) error {
 	}
 	used := map[string][]string{}
 	for _, n := range p.Natives {
-		if c := vm.NativePermission(n.Name); c != "" {
-			used[c] = append(used[c], n.Name)
+		for _, c := range vm.NativePermissions(n.Name) {
+			if c != "" {
+				used[c] = append(used[c], n.Name)
+			}
 		}
 	}
 	missing := false

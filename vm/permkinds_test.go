@@ -12,6 +12,13 @@ func TestNativePermissionTable(t *testing.T) {
 			t.Errorf("fs op %s should need %s", name, want)
 		}
 	}
+	// Security P2: serve and fetch also read certificate and CA files.
+	if k := NativePermissions("Http.serve"); len(k) != 2 || k[0] != "net" || k[1] != "read" {
+		t.Errorf("Http.serve: %v", k)
+	}
+	if k := NativePermissions("Http.fetch"); len(k) != 2 || k[1] != "read" {
+		t.Errorf("Http.fetch: %v", k)
+	}
 	if NativePermission("Process.env") != "env" || NativePermission("Http.fetch") != "net" || NativePermission("Math.abs") != "" {
 		t.Error("table")
 	}

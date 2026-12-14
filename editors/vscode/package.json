@@ -124,7 +124,8 @@
         "tsv.path": {
           "type": "string",
           "default": "",
-          "description": "Path of the tsv binary used for the language server (tsv lsp). Empty: TSV_PATH, then tsv on PATH."
+          "scope": "machine",
+          "markdownDescription": "Path of the tsv binary used for the language server (tsv lsp). Empty: TSV_PATH, then tsv on PATH. Machine scoped: a workspace (a folder you opened) cannot set it, so opening a project never picks which program runs."
         }
       }
     }

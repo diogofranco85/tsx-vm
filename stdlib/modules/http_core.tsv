@@ -196,6 +196,9 @@ export final class Body {
   private stream: number = 0
   private whole: boolean = false
   bodyUsed: boolean = false
+  // maxSize bounds bytes() (and so text() and json()): fetch sets it from
+  // maxResponseSize; the body of a server request is bounded by the host.
+  maxSize: number = Infinity
 
   // Only the library builds a non-empty Body: from bytes, from a producer or
   // from a host stream (a fetch response, a server request).
@@ -263,9 +266,17 @@ export final class Body {
     this.bodyUsed = true
     this.whole = true
     const chunks: Uint8Array[] = []
+    let total = 0
     while (true) {
       const c = await this.next()
       if (c === null) { break }
+      total += c.length
+      if (total > this.maxSize) {
+        this.cancel()
+        const err = new NetError("EMSGSIZE: the response body exceeds maxResponseSize (" + String(this.maxSize) + " bytes)")
+        err.code = "EMSGSIZE"
+        throw err
+      }
       chunks.push(c)
     }
     return Buffer.concat(chunks)
@@ -303,6 +314,10 @@ export interface RequestInit {
   signal?: AbortSignal
   // tls.ca: extra trusted roots (PEM) for an https URL, instead of the system's.
   tls?: FetchTls
+  // maxResponseSize bounds what text(), json() and bytes() read, in bytes
+  // (default 64 MiB; Infinity lifts it). A larger body makes them throw a
+  // NetError with code "EMSGSIZE". Streaming with read() is not bounded.
+  maxResponseSize?: number
 }
 
 // PemSource is a PEM given as its contents (a string holding "-----BEGIN ..."
@@ -507,7 +522,9 @@ export async function fetch(input: string | URL | Request, init?: RequestInit): 
     httpBodyClose(stream)
     stream = 0
   }
-  return new Response(null, { status: status, statusText: info[1], headers: headersOf(info, 5) }, new Body(null, null, stream), info[2], info[4] === "1")
+  const rb = new Body(null, null, stream)
+  rb.maxSize = (init === null ? null : init.maxResponseSize) ?? 67108864
+  return new Response(null, { status: status, statusText: info[1], headers: headersOf(info, 5) }, rb, info[2], info[4] === "1")
 }
 
 export type HttpProtocol = "http/1.1" | "h2" | "h3"
@@ -816,8 +833,9 @@ export function serveStatic(root: string, options?: StaticOptions): (req: Reques
     const stream = Number(info[1])
     const size = Number(info[2])
     const mtime = Number(info[3])
-    const etag = "W/\"" + info[2] + "-" + info[3] + "\""
+    const etag = info[6]
     const headers = new Headers()
+    headers.set("x-content-type-options", "nosniff")
     headers.set("etag", etag)
     headers.set("last-modified", info[5])
     headers.set("accept-ranges", "bytes")

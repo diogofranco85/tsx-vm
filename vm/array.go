@@ -15,7 +15,7 @@ var arrayNatives = map[string]NativeFunc{
 	"Array.indexOf":     arrFn(arrIndexOf),
 	"Array.lastIndexOf": arrFn(arrLastIndexOf),
 	"Array.includes":    arrFn(arrIncludes),
-	"Array.join":        arrFn(arrJoin),
+	"Array.join":        arrJoinNative,
 	"Array.reverse":     arrFn(arrReverse),
 	"Array.fill":        arrFn(arrFill),
 	"Array.sortNumbers": arrFn(arrSortNumbers),
@@ -207,12 +207,24 @@ func arrIncludes(a *Array, rest []Value) (Value, error) {
 	return Bool(false), nil
 }
 
-func arrJoin(a *Array, rest []Value) (Value, error) {
+// arrJoinNative stops building at what --max-memory leaves, not only at the
+// string length limit.
+func arrJoinNative(m *Machine, args []Value) (Value, error) {
 	sep := ","
-	if len(rest) > 0 {
-		sep = asStr(rest[0])
+	if len(args) > 1 {
+		sep = asStr(args[1])
 	}
-	return Str(joinArray(a, sep, nil)), nil
+	limit, tooBig := maxStringUnits, errStringLength
+	if m != nil && m.heap.limit > 0 {
+		if room := max(m.heap.limit-m.heap.live, 0); room < limit {
+			limit, tooBig = room, rangeError("out of memory")
+		}
+	}
+	out, err := joinLimit(asArr(args[0]), sep, limit, tooBig)
+	if err != nil {
+		return Null, err
+	}
+	return Str(out), nil
 }
 
 func arrReverse(a *Array, _ []Value) (Value, error) {

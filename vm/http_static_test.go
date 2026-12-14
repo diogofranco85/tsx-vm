@@ -118,8 +118,9 @@ func TestServeStaticBehaviour(t *testing.T) {
 	// Validators.
 	r, _ := do("GET", "/a.txt")
 	etag, lm := r.Header.Get("ETag"), r.Header.Get("Last-Modified")
-	if !strings.HasPrefix(etag, `W/"10-`) || lm == "" {
-		t.Fatalf("etag %q lm %q", etag, lm)
+	// Security P2: the validator is a hash, not the raw size and mtime; nosniff is set.
+	if len(etag) != len(`W/""`)+16 || strings.Contains(etag, "10-") || lm == "" || r.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("etag %q lm %q nosniff %q", etag, lm, r.Header.Get("X-Content-Type-Options"))
 	}
 	if r, b := do("GET", "/a.txt", "If-None-Match", etag); r.StatusCode != 304 || b != "" || r.Header.Get("ETag") != etag {
 		t.Errorf("304 etag: %d %q", r.StatusCode, b)

@@ -27,6 +27,9 @@ func openManifest(dir string, create bool) (*remoteSet, error) {
 		p.Manifest = &Manifest{File: manifestFile, Dir: abs}
 	}
 	r := newRemoteSet(p.Manifest, true)
+	if p.Manifest.Perms != nil {
+		r.imports = p.Manifest.Perms.Base.ImportPolicy()
+	}
 	return r, nil
 }
 

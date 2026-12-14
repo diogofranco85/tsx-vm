@@ -1377,3 +1377,63 @@ the host side.
 | `JSON.stringify` / inspect | Cycle detection by a set (O(1)), output written in place (no per-level copy), nesting capped at 10000 (`RangeError: maximum nesting depth exceeded`). `console.log` follows Node's depth 2: a container nested deeper prints `[Object]`, `[Array]` or `[ClassName]` (empty ones still print `[]`, `{}`). This changes the output of programs that print more than three levels. |
 | Other | `NUM_TO_I64` rejects 2^63; `AWAIT` only in async functions, generator bodies and the entry function; `JUMP` and `JUMP_IF_TRUE` honour `Options.Interrupt` backward once the step budget is spent, the verifier refuses every other backward conditional jump or switch, and a handler placed before the code that threw is checked when the scheduler resumes into it (a crafted loop without `YIELD` could not be interrupted; checking all jumps cost 70% on `bench/numeric.tsv`, checking these two costs nothing measurable); `tsv disasm` is covered by the loader's descriptor check. |
 | Not done | A host-side check of non-primitive native parameter and result types (needs the compiler's type lowering in the VM); preempting a crafted loop that is not interrupted still depends on `Options.Interrupt` (the CLI sets none, so `tsv run` of a hostile image can spin until killed). |
+
+## Security P2 (2026-12-14)
+
+Hardening findings (resource limits, defaults, supply chain, tooling) of the security audit. Where a
+decision changes what users see, it is marked **default change**. No bytecode change (still v11).
+
+### HTTP
+
+| Question | Decision |
+|---|---|
+| `fetch` gzip | `DisableCompression: true` on the transport: `fetch` no longer sends `Accept-Encoding` nor decodes. A program that wants gzip sends the header and decodes. (A 200 KB body no longer becomes 200 MB.) **Default change** |
+| `maxResponseSize` | `fetch(url, { maxResponseSize })`, default 64 MiB, `Infinity` lifts it. Bounds `bytes()`, `text()` and `json()` (not chunked `read()`): over it, `NetError` code `EMSGSIZE` ("the response body exceeds maxResponseSize (N bytes)"), like the server's `maxBodySize`. The body is cancelled. |
+| OPTIONS and 405 | Run through the middleware chain of the scope of the first route found on the path under another method (`RouteHit.allowScope`), with the automatic answer as the innermost step; a static mount's 405 goes through the mount's scope. Auth and CORS now apply to them. **Behavior change** |
+| Signed cookie secret | Shorter than 32 UTF-8 bytes: `TypeError` (in `setSignedCookie` and `getSigned`). Generate with `randomBytes(32).toString("base64url")`. No expiry (not cheap and compatible): documented, put a timestamp in the value. **Default change** |
+| Cookie defaults | `ctx.setCookie`, `setSignedCookie` and `deleteCookie` default `httpOnly: true`, `sameSite: "Lax"`, `path: "/"`, and `secure: true` when the request URL is `https:` (the scheme the server saw: TLS, h2 or h3); what the caller passes, `false` included, wins. `serializeCookie` (low level) has no defaults. `deleteCookie` applies the same defaults so it matches the cookie it deletes. **Default change** |
+| Static | `X-Content-Type-Options: nosniff` on every `serveStatic` response; the weak ETag is `W/"` + 16 hex digits of SHA-256 of `size-mtime` + `"` (deterministic across restarts, 304 behavior unchanged). |
+| Router security headers | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, and `Strict-Transport-Security: max-age=15552000` only over TLS, added to every router response (after `onResponse` hooks) unless already set. No CSP by default. `http.create({ securityHeaders: false \| { xContentTypeOptions, referrerPolicy, xFrameOptions, strictTransportSecurity, contentSecurityPolicy } })`, each a string or `false`. Plain `serve` is untouched. **Default change** |
+| Huge regex segment | Verified, not changed: a 64 KiB path with `:id(\d+)` matches linearly (test `a regex route parameter on a 64 KiB segment stays bounded`). |
+
+### Resource limits
+
+| Question | Decision |
+|---|---|
+| Argon2 | `verifyPassword(password, hash, { maxMemory, maxTime, maxParallelism })` (the argument order stays password, hash): defaults 64 MiB (bytes), 10, 4; over them it rejects with `RangeError` before running. A semaphore of `min(GOMAXPROCS, 4)` bounds concurrent jobs (hash and verify) and the memory of the jobs in flight (`Machine.argonBytes`) is checked against `--max-memory` with `fitsErr` before starting. **Default change** for hashes made elsewhere with more than 64 MiB / 10 passes / 4 lanes |
+| TDBC results | `Stmt.Run(params, names, maxBytes)` stops building rows past the budget with `TDBC_TOO_LARGE`; budget = min(`maxResultSize` (connect option, default 256 MiB, `Infinity` none), `--max-memory` minus the live heap). **Default change** (a 300 MiB result used to work) |
+| Strings and buffers | `replace`/`replaceAll` bound the result size (`replaceSizeBound`, with `$&`, `` $` ``, `$'`) before building and fail with `invalid string length` or `out of memory`; `Buffer.byteLength` checks `fitsErr` and the latin1 encoder no longer builds `[]rune` and `[]uint16` (6x the input); dotenv expansion caps a value at 1 MiB and the file at 16 MiB (`env file: the expanded value of K is too large`); `joinArray` writes into one builder, detects cycles with a set, fails at depth 10000 (`maximum nesting depth exceeded`) or at 512 Mi units (or what `--max-memory` leaves in `Array.join`); `String(array)` keeps what it built past those bounds. |
+
+### Compiler
+
+| Question | Decision |
+|---|---|
+| Nesting | 1000 levels of expressions, statements and types (`parser.nest` in `assignment`, `statement`, `postfixType` and prefix operators): `nesting is too deep` with file:line:col; operator chains do not count (100000 terms check fine). |
+| Type size | `resolve` rejects a type of more than 100000 tree nodes (`type is too large to expand`); alias and generic instantiation of `[T, T]` 20 times used to take 4.6 s and 30 times over 50 s. |
+| `$any` | An expression of type `$any` (or holding it) in a non-std module is an error. `Resolves.value()`, `Buffer.wrap` and `adopt` stay in the library, unusable from a program. |
+| `K extends keyof` | In library declarations, a union for `K` is an error: one literal per call. |
+| `export internal` | Compared by the real directory (symlinks resolved). |
+
+### Packages and tooling
+
+| Question | Decision |
+|---|---|
+| First pin | `tsv get`/`tidy` of a module without a `tsv.sum` line always download into a temporary directory, hash it there and replace the cache entry (`replaceTree`: rename the old away, rename the new in); the cache is not evidence. Vendor and offline paths are unchanged. |
+| Import policy | `remoteSet.imports` is applied in `walk` to every node before its manifest is fetched; `tsv get`/`tidy` use the manifest's policy. Message: ``the dependency X@v is not allowed by the `import` permission``. |
+| Module hosts | IP literals (any `net.ParseIP` form), hosts whose last label is not alphabetic (`x.1`, `127.1`) and any `localhost` label are refused by `validModule`. |
+| `TSV_GIT_REWRITE` | No longer read from the environment: the package variable `gitRewrite`, set by tests only. `ls-remote` gets `--`. |
+| `tsv fmt` | Writes through a temp file and `rename` (`writeAtomic`, shared with `tsv fix`): permissions kept, a symlink is replaced by the file, its target untouched. |
+| VS Code | `tsv.path` has `"scope": "machine"`, and `extension.js` reads it with `inspect()` using only the user's global values (an `.vscode/settings.json` cannot choose the binary). The extension was rebuilt and reinstalled. |
+| `cmpVersion` | Semver.org precedence for pre-release identifiers (`rc.2` < `rc.10`). |
+
+### SQLite, TDBC and misc
+
+| Question | Decision |
+|---|---|
+| Side files | Read-write open: `CheckPath(write)` on `<db>-journal`, `-wal`, `-shm` (a grant of one file no longer opens a database for writing: `PermissionDenied` naming the side file). Read-only open of a WAL database (header bytes 18-19 = 2): the same for `-wal` and `-shm`, else refused (chosen over `immutable=1`, which would let a concurrent writer corrupt the read and needs a `file:` URI the binding refuses). Non-WAL read-only: unchanged. **Behavior change** |
+| `debug` logging | `logParams` defaults to **false** (`"?"` in the log); `setLogger(logger)` without the flag also hides values; a custom `logger` is also given `"?"` unless `logParams: true`. **Default change** (tests that read values pass `logParams: true`) |
+| `registerDriver` | Throws `TdbcError` for a taken name; `{ replace: true }` swaps on purpose. **Behavior change** |
+| `Process.cwd` | Left ungated, documented as information, no change. |
+| `tsv permissions check` | `vm.NativePermissions` lists every kind a native may need: `Http.serve`/`Http.fetch` are `net` and `read` (certificate and CA files), `Db.open` `read` and `write`; `NativePermission` is its first element. |
+| Snowflake | A non-finite clock is `RangeError: ... not a finite number of milliseconds`; a logical clock more than `maxBackwardMs` ahead because of throughput says "the id clock is N ms ahead of the clock", and only a clock that really went back says "moved back" (it did for both). `createHash("blake2b")` and `"blake2b512"` (512 bits, `x/crypto/blake2b`, already a dependency) are accepted; HMAC works with them. |
+| Not done | A cookie expiry (documented instead), preempting a native that is already running when `--max-memory` is hit by Argon2 itself (it is refused before it starts), and `immutable=1` for read-only WAL opens. |

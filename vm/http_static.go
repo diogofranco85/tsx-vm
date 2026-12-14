@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -140,7 +142,7 @@ func init() {
 			m.net.streams[id] = f
 			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(f.Name()), "."))
 			return m.strsValue([]string{"file", strconv.Itoa(id), strconv.FormatInt(st.Size(), 10),
-				strconv.FormatInt(st.ModTime().UnixMilli(), 10), ext, st.ModTime().UTC().Format(http.TimeFormat)}), nil
+				strconv.FormatInt(st.ModTime().UnixMilli(), 10), ext, st.ModTime().UTC().Format(http.TimeFormat), staticETag(st.Size(), st.ModTime().UnixMilli())}), nil
 		},
 		// httpDate(text) is the time in milliseconds of an HTTP date, NaN if invalid.
 		"Http.httpDate": func(_ *Machine, a []Value) (Value, error) {
@@ -186,4 +188,11 @@ func errText(err error) string {
 		return pe.Err.Error()
 	}
 	return fmt.Sprint(err)
+}
+
+// staticETag is a weak validator that does not reveal the file's size and
+// modification time: a short hash of both.
+func staticETag(size, mtimeMs int64) string {
+	sum := sha256.Sum256([]byte(strconv.FormatInt(size, 10) + "-" + strconv.FormatInt(mtimeMs, 10)))
+	return `W/"` + hex.EncodeToString(sum[:8]) + `"`
 }

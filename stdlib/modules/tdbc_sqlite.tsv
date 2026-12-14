@@ -10,7 +10,7 @@
 
 import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, TdbcError } from "tsv:tdbc/core"
 
-native "Db.open" function dbOpen(path: string, readOnly: boolean): Promise<number>
+native "Db.open" function dbOpen(path: string, readOnly: boolean, maxResultSize: number): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void
 native "Db.exec" function dbExec(id: number, text: string): Promise<number>
 native "Db.prepare" function dbPrepare(id: number, text: string): Promise<number>
@@ -83,7 +83,7 @@ export final class SqliteDriver implements Driver {
     }
     if (rest === "") { throw new TdbcError("sqlite: the DSN has no path; use sqlite:./app.db or sqlite::memory:", "TDBC_ERROR") }
     try {
-      return new SqliteConnection(await dbOpen(rest, readOnly))
+      return new SqliteConnection(await dbOpen(rest, readOnly, options.maxResultSize ?? 0))
     } catch (e) {
       throw e
     }

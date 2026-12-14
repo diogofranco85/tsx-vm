@@ -199,7 +199,13 @@ export final class Cookies {
 
 // The signature covers the name too, so a signed value cannot be moved to
 // another cookie.
+// A secret shorter than 32 bytes (UTF-8) is refused: make one with
+// randomBytes(32).toString("base64url"). The signature has no expiry; put a
+// timestamp in the value and check it when you need one.
 function sign(name: string, value: string, secret: string): string {
+  if (new TextEncoder().encode(secret).length < 32) {
+    throw new TypeError("the cookie signing secret must be at least 32 bytes; generate one with randomBytes(32).toString(\"base64url\")")
+  }
   return createHmac("sha256", secret).update(name + "=" + value).digest("base64url")
 }
 
@@ -371,7 +377,23 @@ export final class Ctx<P> {
    * @param opts path, domain, maxAge, secure, httpOnly, sameSite...
    */
   setCookie(name: string, value: string, opts?: CookieOptions): void {
-    this.queue(name, serializeCookie(name, value, opts), opts)
+    const o = this.withDefaults(opts)
+    this.queue(name, serializeCookie(name, value, o), o)
+  }
+
+  // Secure defaults of ctx.setCookie: httpOnly, SameSite=Lax, Path=/ and, when
+  // the request came over TLS (https, h2, h3), Secure. What the caller gives,
+  // false included, wins.
+  private withDefaults(opts: CookieOptions | null): CookieOptions {
+    return {
+      path: (opts === null ? null : opts.path) ?? "/",
+      domain: opts === null ? null : opts.domain,
+      maxAge: opts === null ? null : opts.maxAge,
+      expires: opts === null ? null : opts.expires,
+      httpOnly: (opts === null ? null : opts.httpOnly) ?? true,
+      secure: (opts === null ? null : opts.secure) ?? (this.s.url.protocol === "https:"),
+      sameSite: (opts === null ? null : opts.sameSite) ?? "Lax"
+    }
   }
 
   /**
@@ -387,12 +409,12 @@ export final class Ctx<P> {
    * deleteCookie expires a cookie; path and domain must match the ones it was set with.
    */
   deleteCookie(name: string, opts?: CookieOptions): void {
+    const d = this.withDefaults(opts)
     const o: CookieOptions = {
-      path: opts === null ? null : opts.path, domain: opts === null ? null : opts.domain,
-      secure: opts === null ? null : opts.secure, httpOnly: opts === null ? null : opts.httpOnly,
-      sameSite: opts === null ? null : opts.sameSite, maxAge: 0, expires: new Date(0)
+      path: d.path, domain: d.domain, secure: d.secure, httpOnly: d.httpOnly,
+      sameSite: d.sameSite, maxAge: 0, expires: new Date(0)
     }
-    this.queue(name, serializeCookie(name, "", o), opts)
+    this.queue(name, serializeCookie(name, "", o), d)
   }
 
   private queue(name: string, line: string, opts: CookieOptions | null): void {
@@ -633,6 +655,9 @@ class RouteHit {
   route: RouteEntry | null = null
   caps: string[] = []
   allow: string[] = []
+  // scope of the first route found on the path under another method: the
+  // automatic OPTIONS and 405 answers run through its middleware.
+  allowScope: RouteScope | null = null
 }
 
 export class RouteScope {
@@ -695,7 +720,10 @@ function pick(node: TrieNode, method: string, hit: RouteHit): boolean {
   let r = node.leaf.get(method)
   if (r === null && method === "HEAD") { r = node.leaf.get("GET") }
   if (r !== null) { hit.route = r; return true }
-  for (const k of node.leaf.keys()) { if (!hit.allow.includes(k)) { hit.allow.push(k) } }
+  for (const k of node.leaf.keys()) {
+    if (!hit.allow.includes(k)) { hit.allow.push(k) }
+    if (hit.allowScope === null) { hit.allowScope = node.leaf.get(k)?.scope ?? null }
+  }
   return false
 }
 
@@ -742,6 +770,30 @@ class RouterCore {
   onResponse: ResponseHook[] = []
   notFound: NotFoundHandler | null = null
   server: Server | null = null
+  secHeaders: string[] = ["x-content-type-options", "nosniff", "referrer-policy", "strict-origin-when-cross-origin", "x-frame-options", "DENY"]
+  hsts: string = "max-age=15552000"
+}
+
+function secValue(v: string | false | null, dflt: string): string {
+  if (v === null) { return dflt }
+  return typeof v === "string" ? v : ""
+}
+
+function setSecurity(core: RouterCore, o: boolean | SecurityHeaders | null): void {
+  if (o === null) { return }
+  if (typeof o === "boolean") {
+    if (!o) { core.secHeaders = []; core.hsts = "" }
+    return
+  }
+  core.secHeaders = []
+  const pairs: string[][] = [
+    ["x-content-type-options", secValue(o.xContentTypeOptions, "nosniff")],
+    ["referrer-policy", secValue(o.referrerPolicy, "strict-origin-when-cross-origin")],
+    ["x-frame-options", secValue(o.xFrameOptions, "DENY")],
+    ["content-security-policy", secValue(o.contentSecurityPolicy, "")]
+  ]
+  for (const p of pairs) { if (p[1] !== "") { core.secHeaders.push(p[0]); core.secHeaders.push(p[1]) } }
+  core.hsts = secValue(o.strictTransportSecurity, "max-age=15552000")
 }
 
 function defaultError(err: Error): Response {
@@ -758,6 +810,7 @@ function errorOf(e: Error | null): Error { return e ?? new Error("a non-Error va
 function newCore(options: HttpOptions | null): RouterCore {
   const core = new RouterCore()
   if (options !== null && options.prefix !== null) { core.prefix = checkPrefix(options.prefix ?? "") }
+  if (options !== null) { setSecurity(core, options.securityHeaders) }
   return core
 }
 
@@ -765,6 +818,25 @@ export interface HttpOptions {
   // prefix is put before every route, group and static mount ("/api"). It
   // cannot hold parameters.
   prefix?: string
+  // securityHeaders: the default headers of every router response (a header
+  // the handler or an onResponse hook set wins). false turns them all off; an
+  // object overrides each one (a string, or false to drop that one). There is
+  // no Content-Security-Policy by default (it breaks inline scripts): give
+  // one in contentSecurityPolicy.
+  securityHeaders?: boolean | SecurityHeaders
+}
+
+export interface SecurityHeaders {
+  // default "nosniff"
+  xContentTypeOptions?: string | false
+  // default "strict-origin-when-cross-origin"
+  referrerPolicy?: string | false
+  // default "DENY"
+  xFrameOptions?: string | false
+  // default "max-age=15552000"; only sent over TLS
+  strictTransportSecurity?: string | false
+  // default none
+  contentSecurityPolicy?: string | false
 }
 
 function checkPrefix(p: string): string {
@@ -1042,6 +1114,11 @@ export final class App extends Router<""> {
       }
     }
     for (const line of s.setCookies) { res.headers.append("set-cookie", line) }
+    const sec = this.core.secHeaders
+    for (let i = 0; i + 1 < sec.length; i += 2) { if (!res.headers.has(sec[i])) { res.headers.set(sec[i], sec[i + 1]) } }
+    if (this.core.hsts !== "" && s.url.protocol === "https:" && !res.headers.has("strict-transport-security")) {
+      res.headers.set("strict-transport-security", this.core.hsts)
+    }
     return res
   }
 
@@ -1075,17 +1152,21 @@ export final class App extends Router<""> {
         return await this.chain(s, mount.scope, (st: ReqState): Promise<Response> => this.serveMounts(st))
       }
       if (hit.allow.length === 0) {
-        return this.methodNotAllowed("GET, HEAD")
+        return await this.chain(s, mount.scope, (st: ReqState): Promise<Response> => Promise.resolve(this.methodNotAllowed("GET, HEAD")))
       }
     }
     if (hit.allow.length > 0) {
       const allow = methodsAllowed(hit.allow)
-      if (method === "OPTIONS") {
-        const r = new Response(null, { status: 204 })
-        r.headers.set("allow", allow)
-        return r
-      }
-      return this.methodNotAllowed(allow)
+      // The automatic answer is the innermost step: the scope's middleware (auth, CORS) runs first.
+      const sc = hit.allowScope ?? this.core.scope
+      return await this.chain(s, sc, (st: ReqState): Promise<Response> => {
+        if (method === "OPTIONS") {
+          const r = new Response(null, { status: 204 })
+          r.headers.set("allow", allow)
+          return Promise.resolve(r)
+        }
+        return Promise.resolve(this.methodNotAllowed(allow))
+      })
     }
     return await this.chain(s, this.core.scope, (st: ReqState): Promise<Response> => this.missing(st))
   }

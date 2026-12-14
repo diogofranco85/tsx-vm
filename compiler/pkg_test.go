@@ -38,7 +38,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 func remoteEnv(t *testing.T) string {
 	t.Helper()
 	hub := t.TempDir()
-	t.Setenv("TSV_GIT_REWRITE", "github.com/="+hub+"/")
+	setGitRewrite(t, "github.com/="+hub+"/")
 	cache := filepath.Join(t.TempDir(), "cache")
 	t.Setenv("TSV_CACHE", cache)
 	// The cache is read-only by design; make it removable for TempDir.
@@ -259,7 +259,7 @@ func TestVendor(t *testing.T) {
 	}
 	// With vendor/ present the cache is not used.
 	t.Setenv("TSV_CACHE", t.TempDir())
-	t.Setenv("TSV_GIT_REWRITE", "github.com/=/nonexistent/")
+	setGitRewrite(t, "github.com/=/nonexistent/")
 	if err := build(t, dir); err != nil {
 		t.Fatalf("build from vendor: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestReviewRegressions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TSV_CACHE", t.TempDir())
-	t.Setenv("TSV_GIT_REWRITE", "github.com/=/nonexistent/")
+	setGitRewrite(t, "github.com/=/nonexistent/")
 	if _, err := Vendor(dir); err == nil {
 		t.Fatal("vendor should fail offline")
 	}
@@ -488,5 +488,86 @@ func TestGitConfigDoesNotChangeTheHash(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", "true")
 	if err := build(t, dir); err != nil {
 		t.Fatalf("autocrlf changed the tree: %v", err)
+	}
+}
+
+// setGitRewrite redirects module downloads for one test (a test-only hook; it
+// is no longer read from the environment).
+func setGitRewrite(t *testing.T, v string) {
+	t.Helper()
+	old := gitRewrite
+	gitRewrite = v
+	t.Cleanup(func() { gitRewrite = old })
+}
+
+// Security P2: a cache entry seeded before the first pin is not trusted, an
+// `import` policy gates every node before anything is downloaded, IP literals
+// and localhost are not module hosts, pre-releases compare as semver says.
+func TestPackagesSecurityP2(t *testing.T) {
+	hub := remoteEnv(t)
+	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
+	dir := remoteProject(t, "", "import { a } from \"github.com/u/lib\"\n")
+	// An attacker seeds the cache with a different tree under the same name.
+	cache, _ := cacheRoot()
+	evil := filepath.Join(cache, "github.com", "u", "lib@v1.0.0")
+	writeTree(t, evil, map[string]string{"index.tsv": "export const a = 666\n"})
+	if _, err := Get(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(evil, "index.tsv"))
+	if err != nil || string(got) != "export const a = 1\n" {
+		t.Errorf("the seeded cache entry was kept: %q %v", got, err)
+	}
+	if err := build(t, dir); err != nil {
+		t.Errorf("build after the pin: %v", err)
+	}
+
+	// The import policy applies to the dependencies of dependencies, before the download.
+	publish(t, hub, "u/b", "v1.0.0", map[string]string{"index.tsv": "export const b = 1\n"})
+	publish(t, hub, "u/a", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n", "tsv.package.json": manifestWith(`"github.com/u/b": "v1.0.0"`)})
+	pol := t.TempDir()
+	writeTree(t, pol, map[string]string{"m.tsv": "import { a } from \"github.com/u/a\"\n", "tsv.package.json": `{ "name": "app", "version": "1.0.0", "tsv": { "dependencies": { "github.com/u/a": "v1.0.0" }, "permissions": { "import": ["github.com/u/a"] } } }`})
+	if _, _, err := Tidy(pol); err == nil || !strings.Contains(err.Error(), "github.com/u/b@v1.0.0 is not allowed by the `import` permission") {
+		t.Errorf("transitive dependency outside the policy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "github.com", "u", "b@v1.0.0")); err == nil {
+		t.Error("the node outside the policy was downloaded")
+	}
+
+	for _, mod := range []string{"127.0.0.1/a/b", "localhost.localdomain/a/b", "a.localhost/a/b", "10.0.0.1/a/b", "1.2.3.4/a/b", "[::1]/a/b", "x.1/a/b"} {
+		if err := validModule(mod); err == nil {
+			t.Errorf("%s accepted as a module path", mod)
+		}
+	}
+	for _, mod := range []string{"github.com/a/b", "git.example.org/team/repo/sub", "my-host.dev/a/b"} {
+		if err := validModule(mod); err != nil {
+			t.Errorf("%s: %v", mod, err)
+		}
+	}
+
+	order := []string{"v1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta", "v1.0.0-beta", "v1.0.0-beta.2", "v1.0.0-beta.11", "v1.0.0-rc.1", "v1.0.0"}
+	for i := range order {
+		for j := range order {
+			want := 0
+			if i < j {
+				want = -1
+			} else if i > j {
+				want = 1
+			}
+			if got := cmpVersion(order[i], order[j]); (got > 0) != (want > 0) || (got < 0) != (want < 0) {
+				t.Errorf("cmpVersion(%s, %s) = %d, want sign %d", order[i], order[j], got, want)
+			}
+		}
+	}
+	if cmpVersion("v1.0.0-rc.10", "v1.0.0-rc.2") <= 0 {
+		t.Error("rc.10 must be above rc.2")
+	}
+}
+
+// The git rewrite hook is a variable only tests set: the environment does not move a download.
+func TestGitRewriteIgnoresEnvironment(t *testing.T) {
+	t.Setenv("TSV_GIT_REWRITE", "github.com/=/tmp/evil/")
+	if u := gitURL("github.com/a/b"); u != "https://github.com/a/b.git" {
+		t.Errorf("gitURL = %s", u)
 	}
 }

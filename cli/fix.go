@@ -78,24 +78,31 @@ func fixFile(path string, check, bare bool) (bool, error) {
 	if n == 0 || check {
 		return n > 0, nil
 	}
+	return true, writeAtomic(path, text)
+}
+
+// writeAtomic replaces path with text through a temporary file and a rename,
+// keeping the file's permissions. A symbolic link at path is replaced by the
+// file, never written through (the link may point outside the project).
+func writeAtomic(path, text string) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return false, err
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".tsv-fix-*")
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := tmp.WriteString(text); err != nil {
 		tmp.Close()
-		return false, err
+		return err
 	}
 	if err := tmp.Close(); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
-		return false, err
+		return err
 	}
-	return true, os.Rename(tmp.Name(), path)
+	return os.Rename(tmp.Name(), path)
 }

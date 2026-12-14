@@ -177,6 +177,7 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 		l.imports = *o.Import
 	}
 	l.remote.offline = firstOpts(opts).Offline
+	l.remote.imports = l.imports
 	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
 	if err != nil {
 		return nil, err
@@ -220,9 +221,21 @@ func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 	m := &Module{Key: key, Name: name, File: f, Std: ctx == nil, ctx: ctx}
 	if !m.Std {
 		m.Dir = filepath.Dir(key)
-		m.Pkg = m.Dir
-		if ctx != nil && (ctx.remote != nil || ctx.man != nil) && within(ctx.root, m.Dir) {
-			m.Pkg = ctx.root
+		// The `internal` rule follows the file's real directory: a symlink in
+		// another directory must not move an internal export out of its own.
+		real := m.Dir
+		if r, err := filepath.EvalSymlinks(key); err == nil {
+			real = filepath.Dir(r)
+		}
+		m.Pkg = real
+		if ctx != nil && (ctx.remote != nil || ctx.man != nil) {
+			root := ctx.root
+			if r, err := filepath.EvalSymlinks(root); err == nil {
+				root = r
+			}
+			if within(root, real) {
+				m.Pkg = ctx.root
+			}
 		}
 	}
 	l.mods[key] = m

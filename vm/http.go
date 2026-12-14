@@ -654,6 +654,9 @@ func doFetch(ctx context.Context, h *Host, method, raw string, headers []string,
 		Transport: &http.Transport{
 			Proxy:             nil,
 			DisableKeepAlives: true,
+			// A program that wants gzip sends Accept-Encoding and decodes itself:
+			// transparent decoding had no bound (a 200 KB body became 200 MB).
+			DisableCompression: true,
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 				return dialChecked(ctx, h, addr)
 			},

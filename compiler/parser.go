@@ -60,6 +60,24 @@ type parser struct {
 	// restOK is set just before the parameters of a function declaration or
 	// a method are parsed, the only places a rest parameter may be written.
 	restOK bool
+	// depth is how many expressions, statements and types the parser is
+	// inside of; past maxNesting it is an error, so the checker, codegen and
+	// formatter (which walk the AST recursively) never see a tree deeper than
+	// that.
+	depth int
+}
+
+// maxNesting is the deepest nesting of expressions, statements and types the
+// parser accepts (spec/grammar: nesting limit).
+const maxNesting = 1000
+
+// nest enters one level of nesting; every success is paired with p.depth--.
+func (p *parser) nest() error {
+	if p.depth >= maxNesting {
+		return p.errorAt(p.peek(), "nesting is too deep: more than %d levels of expressions, statements or types", maxNesting)
+	}
+	p.depth++
+	return nil
 }
 
 // angle consumes a '<' or '>' of a type list and records it.
@@ -762,6 +780,14 @@ func (p *parser) typeAnnotation() (*TypeNode, error) {
 
 // postfixType parses `primaryType { "[" "]" }`.
 func (p *parser) postfixType() (*TypeNode, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.postfixTypeBody()
+}
+
+func (p *parser) postfixTypeBody() (*TypeNode, error) {
 	if t := p.peek(); t.Kind == TokIdent && t.Str == "readonly" && p.ahead(1).Kind != PuncColon && p.ahead(1).Kind != PuncComma {
 		p.advance()
 		inner, err := p.postfixType()
@@ -1043,6 +1069,14 @@ func (p *parser) deferBody() (*Block, error) {
 }
 
 func (p *parser) statement() (Stmt, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.statementBody()
+}
+
+func (p *parser) statementBody() (Stmt, error) {
 	switch p.peek().Kind {
 	case PuncSemi:
 		// The empty statement (spec/grammar.ebnf emptyStmt), as after a
@@ -1438,6 +1472,14 @@ func isLvalue(e Expr) bool {
 
 // assignment is right-associative and requires an lvalue on the left.
 func (p *parser) assignment() (Expr, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.assignmentBody()
+}
+
+func (p *parser) assignmentBody() (Expr, error) {
 	if p.at(KwYield) {
 		return p.yieldExpr()
 	}
@@ -1564,6 +1606,13 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 
 func (p *parser) unary() (Expr, error) {
 	op := p.peek()
+	switch op.Kind {
+	case PuncPlusPlus, PuncMinusMinus, KwAwait, PuncBang, PuncMinus, PuncPlus, KwTypeof:
+		if err := p.nest(); err != nil { // a chain of prefix operators nests the tree
+			return nil, err
+		}
+		defer func() { p.depth-- }()
+	}
 	if op.Kind == PuncPlusPlus || op.Kind == PuncMinusMinus {
 		p.advance()
 		target, err := p.unary()

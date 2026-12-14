@@ -139,6 +139,20 @@ if (x > 2) { console.log(x) }
 Uma expressão incompleta continua na linha seguinte: `let x = 1 +` e `2` na próxima linha
 formam `1 + 2`. O cabeçalho do `for` mantém seus próprios `;`.
 
+## Limite de aninhamento
+
+O parser aceita até **1000 níveis** de aninhamento de expressões, instruções e tipos (parênteses,
+colchetes, chaves, chamadas, operadores prefixados, `Array<Array<...>>`). Passar disso é um erro
+normal com arquivo, linha e coluna:
+
+```text
+m.tsv:1:1010: nesting is too deep: more than 1000 levels of expressions, statements or types
+```
+
+O limite existe porque o verificador de tipos, o gerador de código e o formatador percorrem a árvore
+recursivamente: um arquivo hostil de 100 mil `(` derrubava o processo (e o `tsv lsp`). Cadeias à
+esquerda (`1 + 1 + ... + 1`) não aninham o parser e não contam. Código real nunca chega perto.
+
 ## Palavras reservadas e construções recusadas
 
 Algumas palavras não viram identificadores. O compilador explica por quê, em vez de

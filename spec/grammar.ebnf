@@ -10,6 +10,11 @@
    non-nesting) are skipped. Semicolons are optional: see "Semicolon
    insertion" at the end of this file.
 
+   Nesting limit (Security P2): expressions, statements and types nest at
+   most 1000 levels (parentheses, brackets, braces, call arguments, prefix
+   operators, generic type arguments); deeper input is a syntax error
+   "nesting is too deep". Operator chains (a + b + c ...) do not count.
+
    Productions marked "not supported yet" are part of the grammar but the
    parser refuses them, most with a dedicated diagnostic (labels, `&` types and
    a trailing comma in an array literal only fail with a generic syntax

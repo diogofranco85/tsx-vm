@@ -73,7 +73,8 @@ se não estiver lá, o erro aparece no `import` (`... is not in the cache; run t
 
 A extensão de `editors/vscode` inicia `tsv lsp` quando um arquivo `.tsv` abre. Ela **não tem dependência de
 npm**: um cliente JSON-RPC de poucas linhas (`lspclient.js`) liga o servidor ao VS Code. Ache o binário com
-`tsv` no `PATH`, a variável `TSV_PATH` ou a configuração `tsv.path`. Se o servidor não puder ser iniciado, a
+`tsv` no `PATH`, a variável `TSV_PATH` ou a configuração `tsv.path`. Essa configuração tem escopo de **máquina**: só as suas configurações de
+usuário valem, o `.vscode/settings.json` de um projeto aberto não escolhe qual programa roda. Se o servidor não puder ser iniciado, a
 extensão avisa e o realce, os snippets e o depurador continuam funcionando.
 
 Qualquer outro editor com cliente LSP basta apontar para o comando `tsv lsp` (arquivos `*.tsv`).

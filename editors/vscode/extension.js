@@ -21,7 +21,10 @@ function activate(context) {
   const out = vscode.window.createOutputChannel("TSX-VM");
   context.subscriptions.push(out);
 
-  const command = process.env.TSV_PATH || vscode.workspace.getConfiguration("tsv").get("path") || "tsv";
+  // Only the user's own settings count: a value written by a workspace (a
+  // cloned project's .vscode/settings.json) never chooses the program to run.
+  const set = vscode.workspace.getConfiguration("tsv").inspect("path") || {};
+  const command = process.env.TSV_PATH || set.globalRemoteValue || set.globalLocalValue || set.globalValue || "tsv";
   client = new Client(command, ["lsp"], {
     onNotification(method, params) {
       if (method !== "textDocument/publishDiagnostics") return;

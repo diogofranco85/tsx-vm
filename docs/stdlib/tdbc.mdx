@@ -178,7 +178,9 @@ try { await db.exec("insert into nope values (1)") } catch (e) {}
 [tdbc] 0.06ms prepare insert into nope values (1) ERROR SQLITE_ERROR: no such table: nope
 ```
 
-Útil para desenvolvimento. Como vai para stderr, não se mistura com a saída do programa.
+Útil para desenvolvimento. Como vai para stderr, não se mistura com a saída do programa. **Os valores
+dos parâmetros não aparecem** (`["?"]`) a menos que você peça com `logParams: true`, para que senhas e tokens
+não cheguem ao log por descuido; no exemplo acima, as linhas de `insert` com valores mostrariam `["?"]`.
 
 ### 2. Um logger próprio
 
@@ -294,11 +296,13 @@ const db = await TDBC.connect("sqlite::memory:", { logger: cap })
 |---|---|---|
 | `debug` | `false` | uma linha por operação em stderr |
 | `logger` | `null` | um `QueryLogger`; com `debug: true` junto, **só o logger** roda |
-| `logParams` | `true` | `false` troca cada valor por `"?"`, para senhas e tokens nunca chegarem ao log |
+| `logParams` | `false` | cada valor de parâmetro vira `"?"` no log; `true` mostra os valores (ajuda de desenvolvimento) |
+| `maxResultSize` | 256 MiB | bytes que um resultado pode ter; `Infinity` tira o teto (veja [Limites](#limites)) |
 | `clock` | relógio da VM | uma função `() => number` em milissegundos, para testes |
 
-<Warning>Com `logParams: true` (o padrão), os valores dos parâmetros vão para o log, inclusive senhas
-e tokens. Em produção, use `logParams: false` ou um logger que filtre os campos sensíveis.</Warning>
+<Warning>O padrão de `logParams` mudou para `false` (antes era `true`): com `true`, os valores dos
+parâmetros vão para o log, inclusive senhas e tokens. Ligue só em desenvolvimento, ou use um logger que
+filtre os campos sensíveis. `db.setLogger(logger)` também assume `false` quando não se passa `logParams`.</Warning>
 
 - O logger roda de forma **síncrona**, dentro da operação: mantenha-o rápido. Se ele lançar, a
   operação **não** falha; o erro do logger é avisado uma vez em stderr.
@@ -313,7 +317,12 @@ Abrir `sqlite:./app.db` é acesso a arquivo e passa por `Host.CheckPath`, o mesm
 nada. O SQL não escapa disso: `ATTACH`, `VACUUM INTO`, `load_extension`, `fts3_tokenizer` e os pragmas fora de uma lista de permitidos (`temp_store_directory`, `writable_schema`...) são recusados.
 
 O SQLite cria `-journal`, `-wal` e `-shm` ao lado do banco, então a permissão de escrita deve cobrir a
-**pasta** do arquivo (`--allow-write=./data`), não só o arquivo.
+**pasta** do arquivo (`--allow-write=./data`), não só o arquivo. Isso agora é **conferido na abertura**:
+abrir para escrita exige `--allow-write` também para `<banco>-journal`, `-wal` e `-shm`; uma concessão de
+um único arquivo (`--allow-write=./app.db`) é recusada com `PermissionDenied` citando o arquivo
+auxiliar. Um banco **em modo WAL** aberto só para leitura (`?mode=ro` ou sem `--allow-write`) também é
+recusado, porque ler um banco WAL cria `-shm`; dê `--allow-write` na pasta (o banco continua somente
+leitura com `?mode=ro`).
 
 ```json
 {
@@ -386,7 +395,8 @@ class MemDriver implements Driver {
   }
 }
 
-TDBC.registerDriver(new MemDriver())
+TDBC.registerDriver(new MemDriver())   // um nome já registrado (inclusive "sqlite") lança TdbcError
+// TDBC.registerDriver(new MemDriver(), { replace: true })  // trocar de propósito
 
 interface Person { id: number; name: string }
 
@@ -430,8 +440,10 @@ Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect(
 
 ## Limites
 
-- O resultado é lido por inteiro antes da primeira linha (`iterate` itera sobre a memória). O limite
-  `--max-memory` é checado quando o resultado chega, não enquanto o SQLite o monta: limite consultas
-  grandes com `limit`.
+- O resultado é lido por inteiro antes da primeira linha (`iterate` itera sobre a memória), mas **a
+  montagem para cedo**: o laço de leitura recebe um orçamento em bytes, o menor entre `maxResultSize`
+  (opção de `connect`, padrão 256 MiB) e o que `--max-memory` ainda deixa livre, e falha com
+  `TdbcError` de código `TDBC_TOO_LARGE` em vez de montar milhões de linhas e só então conferir. Use
+  `limit` ou leia em páginas. `maxResultSize` vale para o driver SQLite.
 - `prepare` aceita um comando (comentários e espaços depois dele são aceitos); use `exec` para um script. Um byte NUL no SQL é erro.
 - Sem cursores, sem `blob` incremental, sem funções definidas pelo usuário.
