@@ -3,8 +3,8 @@ title: "Visão geral dos pacotes"
 description: "Como o toolchain se divide em pacotes Go e o que cada um faz."
 ---
 
-O módulo Go é `github.com/diogofranco85/tsx-vm` e exige Go 1.21. Ele não tem dependências
-externas: só a biblioteca padrão.
+O módulo Go é `github.com/diogofranco85/tsx-vm` e exige Go 1.26 (piso da quic-go). As dependências externas são
+`golang.org/x/crypto`, `golang.org/x/net` e `github.com/quic-go/quic-go` (veja o `AGENTS.md`).
 
 ```mermaid
 flowchart LR

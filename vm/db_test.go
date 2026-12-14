@@ -28,7 +28,7 @@ func TestParamConversion(t *testing.T) {
 
 // Stopping the machine joins every connection goroutine, even one that is busy.
 func TestStopDBJoinsGoroutines(t *testing.T) {
-	if !sqlite.Available {
+	if !sqlite.Available() {
 		t.Skip("built without sqlite")
 	}
 	before := runtime.NumGoroutine()

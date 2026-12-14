@@ -416,7 +416,7 @@ Regras do contrato:
 
 ## Como o SQLite roda
 
-O driver liga a `libsqlite3` do sistema por cgo, sem dependência Go nova. Cada conexão tem uma
+O driver carrega a `libsqlite3` do sistema em tempo de execução (cgo com `dlopen`/`dlsym`, sem dependência Go nova e sem o pacote `-dev`). Se a biblioteca não existir, o binário inicia normalmente e `TDBC.connect("sqlite:...")` lança `TdbcError` (`sqlite driver unavailable: libsqlite3.so.0 not found`). Cada conexão tem uma
 **goroutine** própria e uma fila: as operações de uma conexão são serializadas, na ordem em que os
 fibers as pediram, e nunca tocam a heap da VM fora do escalonador. Uma operação pendente conta como
 E/S real (não é deadlock). Uma conexão aberta é raiz do GC até o `close()`; ao fim do programa a VM

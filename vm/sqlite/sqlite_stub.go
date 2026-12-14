@@ -3,7 +3,7 @@
 package sqlite
 
 // Available is false: this build has no SQLite driver.
-const Available = false
+func Available() bool { return false }
 
 // DB and Stmt exist so the VM compiles; none can be made.
 type DB struct{}

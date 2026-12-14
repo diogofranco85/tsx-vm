@@ -246,7 +246,7 @@ func init() {
 		// open(path, readOnly) resolves to the connection's id. The file is
 		// file access: it goes through the one gate, Host.CheckPath.
 		"Db.open": func(m *Machine, a []Value) (Value, error) {
-			if !sqlite.Available {
+			if !sqlite.Available() {
 				return Null, dbError(sqlite.ErrUnavailable)
 			}
 			path, ro := asStr(a[0]), asBool(a[1])

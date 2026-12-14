@@ -244,7 +244,7 @@ func TestArrayMethodsMutateOrCopyLikeJS(t *testing.T) {
 	self := boxed(1)
 	self.Elems = append(self.Elems, Ref(self))
 	if got := call(t, "Array.join", Ref(self)); !strictEqual(got, Str("1,")) {
-		t.Errorf("cyclic join = %q", got)
+		t.Errorf("cyclic join = %s", Inspect(got))
 	}
 }
 

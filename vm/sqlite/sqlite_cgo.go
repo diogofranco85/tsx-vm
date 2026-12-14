@@ -3,55 +3,147 @@
 package sqlite
 
 // ponytail: this machine has libsqlite3.so.0 but no sqlite3.h and no
-// libsqlite3.so symlink (both come with libsqlite3-dev), so the preamble
-// declares the few prototypes and constants it uses instead of including the
-// header, and links the runtime library by its file name (`-l:`, GNU ld). That
-// also works where the dev package is installed. The ABI of these functions
-// has been stable since SQLite 3.x; if a platform's linker lacks `-l:` (macOS),
-// switch the flag to `-lsqlite3` and add the dev package to the build notes.
+// libsqlite3.so symlink (both come with libsqlite3-dev), and Go's cgo flag
+// allowlist rejects `-l:libsqlite3.so.0`. So nothing links SQLite: the
+// preamble declares the few prototypes it uses as function pointers, and
+// tsv_load resolves them with dlopen/dlsym on first use. A missing library
+// becomes an error at connect, not a binary that will not start. The ABI of
+// these functions has been stable since SQLite 3.x. Ceiling: Linux and macOS
+// library names only; add a name to LIBNAMES for another platform.
 
 /*
-#cgo LDFLAGS: -l:libsqlite3.so.0
+#cgo LDFLAGS: -ldl
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <strings.h>
+
+#ifdef __APPLE__
+#define LIBNAMES "libsqlite3.dylib",
+#else
+#define LIBNAMES "libsqlite3.so.0", "libsqlite3.so",
+#endif
 
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 
-int sqlite3_open_v2(const char*, sqlite3**, int, const char*);
-int sqlite3_close_v2(sqlite3*);
-int sqlite3_busy_timeout(sqlite3*, int);
-int sqlite3_limit(sqlite3*, int, int);
-int sqlite3_prepare_v2(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
-int sqlite3_step(sqlite3_stmt*);
-int sqlite3_reset(sqlite3_stmt*);
-int sqlite3_clear_bindings(sqlite3_stmt*);
-int sqlite3_finalize(sqlite3_stmt*);
-int sqlite3_stmt_readonly(sqlite3_stmt*);
-int sqlite3_bind_parameter_count(sqlite3_stmt*);
-int sqlite3_bind_parameter_index(sqlite3_stmt*, const char*);
-int sqlite3_bind_null(sqlite3_stmt*, int);
-int sqlite3_bind_int64(sqlite3_stmt*, int, long long);
-int sqlite3_bind_double(sqlite3_stmt*, int, double);
-int sqlite3_bind_text(sqlite3_stmt*, int, const char*, int, void(*)(void*));
-int sqlite3_bind_blob(sqlite3_stmt*, int, const void*, int, void(*)(void*));
-int sqlite3_bind_zeroblob(sqlite3_stmt*, int, int);
-int sqlite3_column_count(sqlite3_stmt*);
-const char* sqlite3_column_name(sqlite3_stmt*, int);
-int sqlite3_column_type(sqlite3_stmt*, int);
-long long sqlite3_column_int64(sqlite3_stmt*, int);
-double sqlite3_column_double(sqlite3_stmt*, int);
-const unsigned char* sqlite3_column_text(sqlite3_stmt*, int);
-const void* sqlite3_column_blob(sqlite3_stmt*, int);
-int sqlite3_column_bytes(sqlite3_stmt*, int);
-int sqlite3_errcode(sqlite3*);
-const char* sqlite3_errmsg(sqlite3*);
-long long sqlite3_last_insert_rowid(sqlite3*);
-int sqlite3_changes(sqlite3*);
-int sqlite3_total_changes(sqlite3*);
-void sqlite3_interrupt(sqlite3*);
-int sqlite3_db_config(sqlite3*, int, ...);
-int sqlite3_set_authorizer(sqlite3*, int (*)(void*, int, const char*, const char*, const char*, const char*), void*);
+static int (*p_sqlite3_open_v2)(const char*, sqlite3**, int, const char*);
+static int (*p_sqlite3_close_v2)(sqlite3*);
+static int (*p_sqlite3_busy_timeout)(sqlite3*, int);
+static int (*p_sqlite3_limit)(sqlite3*, int, int);
+static int (*p_sqlite3_prepare_v2)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
+static int (*p_sqlite3_step)(sqlite3_stmt*);
+static int (*p_sqlite3_reset)(sqlite3_stmt*);
+static int (*p_sqlite3_clear_bindings)(sqlite3_stmt*);
+static int (*p_sqlite3_finalize)(sqlite3_stmt*);
+static int (*p_sqlite3_stmt_readonly)(sqlite3_stmt*);
+static int (*p_sqlite3_bind_parameter_count)(sqlite3_stmt*);
+static int (*p_sqlite3_bind_parameter_index)(sqlite3_stmt*, const char*);
+static int (*p_sqlite3_bind_null)(sqlite3_stmt*, int);
+static int (*p_sqlite3_bind_int64)(sqlite3_stmt*, int, long long);
+static int (*p_sqlite3_bind_double)(sqlite3_stmt*, int, double);
+static int (*p_sqlite3_bind_text)(sqlite3_stmt*, int, const char*, int, void(*)(void*));
+static int (*p_sqlite3_bind_blob)(sqlite3_stmt*, int, const void*, int, void(*)(void*));
+static int (*p_sqlite3_bind_zeroblob)(sqlite3_stmt*, int, int);
+static int (*p_sqlite3_column_count)(sqlite3_stmt*);
+static const char* (*p_sqlite3_column_name)(sqlite3_stmt*, int);
+static int (*p_sqlite3_column_type)(sqlite3_stmt*, int);
+static long long (*p_sqlite3_column_int64)(sqlite3_stmt*, int);
+static double (*p_sqlite3_column_double)(sqlite3_stmt*, int);
+static const unsigned char* (*p_sqlite3_column_text)(sqlite3_stmt*, int);
+static const void* (*p_sqlite3_column_blob)(sqlite3_stmt*, int);
+static int (*p_sqlite3_column_bytes)(sqlite3_stmt*, int);
+static int (*p_sqlite3_errcode)(sqlite3*);
+static const char* (*p_sqlite3_errmsg)(sqlite3*);
+static long long (*p_sqlite3_last_insert_rowid)(sqlite3*);
+static int (*p_sqlite3_changes)(sqlite3*);
+static int (*p_sqlite3_total_changes)(sqlite3*);
+static void (*p_sqlite3_interrupt)(sqlite3*);
+static int (*p_sqlite3_set_authorizer)(sqlite3*, int (*)(void*, int, const char*, const char*, const char*, const char*), void*);
+static int (*p_sqlite3_db_config)(sqlite3*, int, ...);
+static int sqlite3_open_v2(const char* a0, sqlite3** a1, int a2, const char* a3) { return p_sqlite3_open_v2(a0, a1, a2, a3); }
+static int sqlite3_close_v2(sqlite3* a0) { return p_sqlite3_close_v2(a0); }
+static int sqlite3_busy_timeout(sqlite3* a0, int a1) { return p_sqlite3_busy_timeout(a0, a1); }
+static int sqlite3_limit(sqlite3* a0, int a1, int a2) { return p_sqlite3_limit(a0, a1, a2); }
+static int sqlite3_prepare_v2(sqlite3* a0, const char* a1, int a2, sqlite3_stmt** a3, const char** a4) { return p_sqlite3_prepare_v2(a0, a1, a2, a3, a4); }
+static int sqlite3_step(sqlite3_stmt* a0) { return p_sqlite3_step(a0); }
+static int sqlite3_reset(sqlite3_stmt* a0) { return p_sqlite3_reset(a0); }
+static int sqlite3_clear_bindings(sqlite3_stmt* a0) { return p_sqlite3_clear_bindings(a0); }
+static int sqlite3_finalize(sqlite3_stmt* a0) { return p_sqlite3_finalize(a0); }
+static int sqlite3_stmt_readonly(sqlite3_stmt* a0) { return p_sqlite3_stmt_readonly(a0); }
+static int sqlite3_bind_parameter_count(sqlite3_stmt* a0) { return p_sqlite3_bind_parameter_count(a0); }
+static int sqlite3_bind_parameter_index(sqlite3_stmt* a0, const char* a1) { return p_sqlite3_bind_parameter_index(a0, a1); }
+static int sqlite3_bind_null(sqlite3_stmt* a0, int a1) { return p_sqlite3_bind_null(a0, a1); }
+static int sqlite3_bind_int64(sqlite3_stmt* a0, int a1, long long a2) { return p_sqlite3_bind_int64(a0, a1, a2); }
+static int sqlite3_bind_double(sqlite3_stmt* a0, int a1, double a2) { return p_sqlite3_bind_double(a0, a1, a2); }
+static int sqlite3_bind_text(sqlite3_stmt* a0, int a1, const char* a2, int a3, void(*a4)(void*)) { return p_sqlite3_bind_text(a0, a1, a2, a3, a4); }
+static int sqlite3_bind_blob(sqlite3_stmt* a0, int a1, const void* a2, int a3, void(*a4)(void*)) { return p_sqlite3_bind_blob(a0, a1, a2, a3, a4); }
+static int sqlite3_bind_zeroblob(sqlite3_stmt* a0, int a1, int a2) { return p_sqlite3_bind_zeroblob(a0, a1, a2); }
+static int sqlite3_column_count(sqlite3_stmt* a0) { return p_sqlite3_column_count(a0); }
+static const char* sqlite3_column_name(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_name(a0, a1); }
+static int sqlite3_column_type(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_type(a0, a1); }
+static long long sqlite3_column_int64(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_int64(a0, a1); }
+static double sqlite3_column_double(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_double(a0, a1); }
+static const unsigned char* sqlite3_column_text(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_text(a0, a1); }
+static const void* sqlite3_column_blob(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_blob(a0, a1); }
+static int sqlite3_column_bytes(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_bytes(a0, a1); }
+static int sqlite3_errcode(sqlite3* a0) { return p_sqlite3_errcode(a0); }
+static const char* sqlite3_errmsg(sqlite3* a0) { return p_sqlite3_errmsg(a0); }
+static long long sqlite3_last_insert_rowid(sqlite3* a0) { return p_sqlite3_last_insert_rowid(a0); }
+static int sqlite3_changes(sqlite3* a0) { return p_sqlite3_changes(a0); }
+static int sqlite3_total_changes(sqlite3* a0) { return p_sqlite3_total_changes(a0); }
+static void sqlite3_interrupt(sqlite3* a0) { return p_sqlite3_interrupt(a0); }
+static int sqlite3_set_authorizer(sqlite3* a0, int (*a1)(void*, int, const char*, const char*, const char*, const char*), void* a2) { return p_sqlite3_set_authorizer(a0, a1, a2); }
+static int tsv_db_config(sqlite3* db, int op, int v, int* r) { return p_sqlite3_db_config(db, op, v, r); }
+
+// tsv_load opens the system SQLite and resolves every symbol above. It returns
+// 0 on success, 1 when no library file opens and 2 when a symbol is missing
+// (tsv_missing names it). The binary never links SQLite, so a machine without
+// it still starts and TDBC reports the error on connect.
+static const char* tsv_missing_name = "";
+static const char* tsv_missing(void) { return tsv_missing_name; }
+static int tsv_load(void) {
+	static const char* const names[] = { LIBNAMES 0 };
+	void* h = 0;
+	for (int i = 0; names[i] && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+	if (!h) return 1;
+#define TSV_SYM(n) if (!(p_##n = (typeof(p_##n))dlsym(h, #n))) { tsv_missing_name = #n; return 2; }
+	TSV_SYM(sqlite3_open_v2);
+	TSV_SYM(sqlite3_close_v2);
+	TSV_SYM(sqlite3_busy_timeout);
+	TSV_SYM(sqlite3_limit);
+	TSV_SYM(sqlite3_prepare_v2);
+	TSV_SYM(sqlite3_step);
+	TSV_SYM(sqlite3_reset);
+	TSV_SYM(sqlite3_clear_bindings);
+	TSV_SYM(sqlite3_finalize);
+	TSV_SYM(sqlite3_stmt_readonly);
+	TSV_SYM(sqlite3_bind_parameter_count);
+	TSV_SYM(sqlite3_bind_parameter_index);
+	TSV_SYM(sqlite3_bind_null);
+	TSV_SYM(sqlite3_bind_int64);
+	TSV_SYM(sqlite3_bind_double);
+	TSV_SYM(sqlite3_bind_text);
+	TSV_SYM(sqlite3_bind_blob);
+	TSV_SYM(sqlite3_bind_zeroblob);
+	TSV_SYM(sqlite3_column_count);
+	TSV_SYM(sqlite3_column_name);
+	TSV_SYM(sqlite3_column_type);
+	TSV_SYM(sqlite3_column_int64);
+	TSV_SYM(sqlite3_column_double);
+	TSV_SYM(sqlite3_column_text);
+	TSV_SYM(sqlite3_column_blob);
+	TSV_SYM(sqlite3_column_bytes);
+	TSV_SYM(sqlite3_errcode);
+	TSV_SYM(sqlite3_errmsg);
+	TSV_SYM(sqlite3_last_insert_rowid);
+	TSV_SYM(sqlite3_changes);
+	TSV_SYM(sqlite3_total_changes);
+	TSV_SYM(sqlite3_interrupt);
+	TSV_SYM(sqlite3_set_authorizer);
+	TSV_SYM(sqlite3_db_config);
+#undef TSV_SYM
+	return 0;
+}
 
 // The authorizer is what keeps SQL from reaching memory or files the
 // permission gate never saw. It denies ATTACH, the functions that load code or
@@ -84,9 +176,9 @@ static int tsv_auth(void* u, int action, const char* a, const char* b, const cha
 static int tsv_lock_down(sqlite3* db) {
 	int r = 0;
 	sqlite3_limit(db, 7, 0); // SQLITE_LIMIT_ATTACHED
-	sqlite3_db_config(db, 1005, 0, &r); // SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION off
-	sqlite3_db_config(db, 1004, 0, &r); // SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER off
-	sqlite3_db_config(db, 1010, 1, &r); // SQLITE_DBCONFIG_DEFENSIVE: no writable_schema, no raw writes
+	tsv_db_config(db, 1005, 0, &r); // SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION off
+	tsv_db_config(db, 1004, 0, &r); // SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER off
+	tsv_db_config(db, 1010, 1, &r); // SQLITE_DBCONFIG_DEFENSIVE: no writable_schema, no raw writes
 	return sqlite3_set_authorizer(db, tsv_auth, 0);
 }
 static int tsv_bind_empty(sqlite3_stmt* s, int i) { return sqlite3_bind_text(s, i, "", 0, (void(*)(void*))-1); }
@@ -101,8 +193,27 @@ import (
 	"unsafe"
 )
 
-// Available is true: this build links the system SQLite.
-const Available = true
+var (
+	loadOnce sync.Once
+	loadErr  error
+)
+
+// load resolves the system SQLite once; the error says what was missing.
+func load() error {
+	loadOnce.Do(func() {
+		switch C.tsv_load() {
+		case 1:
+			loadErr = &Error{Code: "TDBC_NO_DRIVER", Msg: "sqlite driver unavailable: libsqlite3.so.0 not found (install the system SQLite library, e.g. libsqlite3-0)"}
+		case 2:
+			loadErr = &Error{Code: "TDBC_NO_DRIVER", Msg: "sqlite driver unavailable: the system SQLite lacks " + C.GoString(C.tsv_missing())}
+		}
+	})
+	return loadErr
+}
+
+// Available reports whether the system SQLite loaded: false in a build without
+// the driver (stub) or on a machine without the library.
+func Available() bool { return load() == nil }
 
 // DB is one open connection. Not safe for concurrent use, except Interrupt.
 type DB struct {
@@ -133,6 +244,9 @@ func Open(path string, readOnly bool) (*DB, error) {
 		flags |= 1 // READONLY
 	} else {
 		flags |= 2 | 4 // READWRITE | CREATE
+	}
+	if err := load(); err != nil {
+		return nil, err
 	}
 	if strings.IndexByte(path, 0) >= 0 {
 		return nil, misuse("the path holds a NUL byte")

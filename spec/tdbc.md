@@ -112,8 +112,12 @@ DSN: `sqlite:PATH`, `sqlite::memory:`, with `?mode=ro` (read only) or `?mode=rw`
 which creates a missing file). A read-only open never creates the file. `ConnectOptions.readOnly`
 is the same as `mode=ro`.
 
-- **Build.** cgo against the system `libsqlite3.so.0`, no Go module and no header: `vm/sqlite`
-  declares the prototypes it uses and links `-l:libsqlite3.so.0` (`ponytail:` in the code). The
+- **Build.** cgo, no Go module and no header, and **no link-time dependency on SQLite**: `vm/sqlite`
+  declares the prototypes it uses as function pointers and resolves them once with
+  `dlopen`/`dlsym` (`libsqlite3.so.0`, then `libsqlite3.so`; `libsqlite3.dylib` on macOS), linking
+  only `-ldl` (`ponytail:` in the code). If the library or a symbol is missing, the binary still
+  starts and `sqlite:` throws `TdbcError` (`TDBC_NO_DRIVER`, "sqlite driver unavailable: ...");
+  `sqlite.Available()` is the same check. The
   tag `nosqlite`, or `CGO_ENABLED=0`, builds without it; `sqlite:` then throws `TdbcError`
   (`TDBC_NO_DRIVER`, "this tsv was built without the sqlite driver").
 - **Threads.** A SQLite connection is not thread-safe. Each connection owns one goroutine and a

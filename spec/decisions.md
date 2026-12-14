@@ -1134,7 +1134,7 @@ No bytecode change. Code: `ClassMember.Accessor`/`Prop` in `compiler/ast.go`, `c
 
 Owner decisions (binding), then what was taken without consultation. Spec: `spec/tdbc.md`.
 
-1. **Driver build.** cgo against the system libsqlite3, with no new Go module (no mattn, no modernc). The binding is own code in `vm/sqlite`. The machine has `libsqlite3.so.0` but no `sqlite3.h` or `libsqlite3.so`, so the cgo preamble declares the prototypes and links `-l:libsqlite3.so.0` (a `ponytail:` note in the code). Build tag `nosqlite`, or `CGO_ENABLED=0`, builds without SQLite and `TDBC.connect("sqlite:...")` throws a clear `TdbcError`. The AGENTS.md dependency rule stands: there is no new Go module.
+1. **Driver build.** cgo against the system libsqlite3, with no new Go module (no mattn, no modernc). The binding is own code in `vm/sqlite`. The machine has `libsqlite3.so.0` but no `sqlite3.h` or `libsqlite3.so`, so the cgo preamble declares the prototypes (a `ponytail:` note in the code). Linking was first `-l:libsqlite3.so.0`; Go 1.24+ rejects that flag, so since the Go 1.27 upgrade the library is loaded with `dlopen` (see "Go 1.27 and quic-go upgrade"). Build tag `nosqlite`, or `CGO_ENABLED=0`, builds without SQLite and `TDBC.connect("sqlite:...")` throws a clear `TdbcError`. The AGENTS.md dependency rule stands: there is no new Go module.
 2. **API style.** PDO-like, typed, async (Promise-based). One goroutine per connection serializes its operations and answers through the completion queue; the VM heap is only touched on the scheduler's thread.
 3. **Rows.** `query<T>` validates every row against `T`, reusing the `JSON.parse<T>` validator. A generic `Row` (`str`, `num`, `bool`, `bigint`, `bytes`, `isNull`, `columns`, nullable readers) serves dynamic queries. No `any`.
 4. **Driver interface.** `Driver`, `DriverConnection`, `DriverStatement`; the high-level `Connection`, `Statement` and `Row` are written once in TSX-VM over it; drivers register with `TDBC.registerDriver`; `connect` dispatches on the DSN scheme. A fake driver in the tests proves it.
@@ -1313,3 +1313,14 @@ The verifier (`vm/verify*.go`, `vm.Verify`) and bytecode **v11**.
 | Unreachable returns | A non-void function ends with `HALT` then `RET` (was `RET`), and the failure path of an exhaustive `match` ends in `HALT`, so no path leaves a missing value on the stack. |
 | When it runs | Always for a `.tsvc` from a file; for in-memory programs only with `tsv run --verify` or `TSV_VERIFY=1` (set in CI by the self-check test). About 0.5 ms per KB of code. |
 | `tsv dev` | Rebuilds that reuse the running image's tables are not verified; the restart builds are. |
+
+## Go 1.27 and quic-go upgrade (decided by the owner, 2026-12-14)
+
+A security audit found net/http CVEs in Go 1.22.2 (CVE-2025-22871 bare-LF chunk extension smuggling, CVE-2024-24791, CVE-2025-4673) and CVE-2024-53259 in quic-go v0.45.2.
+
+| Question | Decision |
+|---|---|
+| Toolchain | Built and tested with Go 1.27.5. `go.mod` says `go 1.26.0`, quic-go's floor; `GOTOOLCHAIN=local` stays, so Go 1.26+ must be installed. |
+| Dependencies | quic-go v0.66.0 (`http3.RoundTripper` is now `http3.Transport`), qpack v0.6.0, x/crypto v0.54.0, x/net v0.56.0. `x/exp`, `x/mod`, `x/tools` and the test-only modules left the graph. The authorized list in AGENTS.md is updated. |
+| SQLite linking | Go 1.24+ rejects `#cgo LDFLAGS: -l:libsqlite3.so.0`. The binding now uses `dlopen`/`dlsym` (`-ldl`): hand-declared function pointers resolved once, small C shims, so the Go side is unchanged. The authorizer, defensive mode and limits are untouched. A missing library or symbol is an error at `TDBC.connect` (`TDBC_NO_DRIVER`), not a binary that will not start. `sqlite.Available` became a function: true only if the library loaded. |
+| Regression | `TestServeRejectsBareLFChunkExtension` sends a bare-LF chunk extension over raw TCP and requires a refusal, so a toolchain downgrade is caught. |

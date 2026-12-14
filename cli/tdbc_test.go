@@ -14,7 +14,7 @@ import (
 // needSqlite skips a test of a build without the driver.
 func needSqlite(t *testing.T) {
 	t.Helper()
-	if !sqlite.Available {
+	if !sqlite.Available() {
 		t.Skip("built without the sqlite driver")
 	}
 }

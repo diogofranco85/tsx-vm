@@ -16,7 +16,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-# Never try to download a toolchain: go.mod asks for 1.21, and whatever Go is
+# Never try to download a toolchain: go.mod asks for 1.26, and whatever Go is
 # installed should be used as is, offline.
 export GOTOOLCHAIN=local
 
@@ -36,7 +36,7 @@ find_go() {
       return
     fi
   done
-  echo "error: no working Go toolchain found (need Go 1.21 or newer)." >&2
+  echo "error: no working Go toolchain found (need Go 1.26 or newer)." >&2
   echo "Install Go, or place it at ~/.local/share/go, then re-run." >&2
   exit 1
 }

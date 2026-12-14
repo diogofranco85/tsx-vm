@@ -1,25 +1,18 @@
 module github.com/diogofranco85/tsx-vm
 
-// 1.21 is the floor: the code uses the min/max builtins and
-// binary.LittleEndian.Append*. Nothing newer is required, so any Go from 1.21
-// on can build this without downloading a toolchain.
-go 1.21
+// 1.26 is the floor because quic-go v0.66 asks for it (the code itself needs
+// only 1.21). The build uses GOTOOLCHAIN=local, so Go 1.26 or newer must be
+// installed; no toolchain is downloaded.
+go 1.26.0
 
 require (
-	github.com/quic-go/quic-go v0.45.2
-	golang.org/x/crypto v0.24.0
-	golang.org/x/net v0.25.0
+	github.com/quic-go/quic-go v0.66.0
+	golang.org/x/crypto v0.54.0
+	golang.org/x/net v0.56.0
 )
 
 require (
-	github.com/go-task/slim-sprig v0.0.0-20230315185526-52ccab3ef572 // indirect
-	github.com/google/pprof v0.0.0-20210407192527-94a9f03dee38 // indirect
-	github.com/onsi/ginkgo/v2 v2.9.5 // indirect
-	github.com/quic-go/qpack v0.4.0 // indirect
-	go.uber.org/mock v0.4.0 // indirect
-	golang.org/x/exp v0.0.0-20240506185415-9bf2ced13842 // indirect
-	golang.org/x/mod v0.17.0 // indirect
-	golang.org/x/sys v0.21.0 // indirect
-	golang.org/x/text v0.16.0 // indirect
-	golang.org/x/tools v0.21.1-0.20240508182429-e35e4ccd0d2d // indirect
+	github.com/quic-go/qpack v0.6.0 // indirect
+	golang.org/x/sys v0.47.0 // indirect
+	golang.org/x/text v0.40.0 // indirect
 )

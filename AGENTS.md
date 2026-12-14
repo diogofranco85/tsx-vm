@@ -23,7 +23,7 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
 ## Comandos
 ```
 ./bin/tsv --version            # versão (arquivo VERSION), commit e data do build
-make build                      # compila bin/tsv (compilador + VM); precisa de cgo e libsqlite3.so.0 (ou -tags nosqlite)
+make build                      # compila bin/tsv (compilador + VM); precisa de Go 1.26+, e de cgo e libsqlite3.so.0 só em tempo de execução (ou -tags nosqlite)
 make test                       # go test ./...
 make check                      # gofmt + go vet + testes
 make examples                   # roda todos os programas de examples/
@@ -150,7 +150,7 @@ Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
 - Não acoplar a VM ao compilador (só via formato de bytecode).
-- Não adicionar dependências grandes sem alinhar antes. As dependências externas autorizadas são `golang.org/x/crypto` (argon2 e blake2b), que traz `golang.org/x/sys` (só para `cpu`) como dependência indireta, e, por decisão do dono (etapa 36), `github.com/quic-go/quic-go` v0.45.2 (HTTP/3) com o que ela traz (`quic-go/qpack`, `golang.org/x/net` para `h2c`, `golang.org/x/text`, `golang.org/x/exp` e outras indiretas); `-tags noquic` compila sem ela. Por decisão do dono, a `libsqlite3` do sistema é ligada via cgo (`vm/sqlite`, sem módulo Go novo e sem `sqlite3.h`); `-tags nosqlite` ou `CGO_ENABLED=0` compilam sem ela (`spec/tdbc.md`).
+- Não adicionar dependências grandes sem alinhar antes. As dependências externas autorizadas são `golang.org/x/crypto` (argon2 e blake2b), que traz `golang.org/x/sys` (só para `cpu`) como dependência indireta, e, por decisão do dono (etapa 36), `github.com/quic-go/quic-go` v0.66.0 (HTTP/3) com o que ela traz (`quic-go/qpack`, `golang.org/x/net` para `h2c`, `golang.org/x/text`); o módulo exige Go 1.26 (piso da quic-go, `GOTOOLCHAIN=local`)); `-tags noquic` compila sem ela. Por decisão do dono, a `libsqlite3` do sistema é carregada em tempo de execução via cgo com `dlopen` (`vm/sqlite`, sem módulo Go novo, sem `sqlite3.h` e sem dependência de link; sem a biblioteca, `TDBC.connect` dá erro claro); `-tags nosqlite` ou `CGO_ENABLED=0` compilam sem ela (`spec/tdbc.md`).
 - Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
 
 Apos cada implementação finalizada se necessario atualize a documentação em ./docs

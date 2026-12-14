@@ -28,7 +28,7 @@ func TestServeHTTP3AltSvcAndStreaming(t *testing.T) {
 	if got := resp.Header.Get("Alt-Svc"); got != fmt.Sprintf(`h3=":%d"; ma=2592000`, port) {
 		t.Errorf("Alt-Svc = %q", got)
 	}
-	rt := &http3.RoundTripper{TLSClientConfig: &tls.Config{RootCAs: pair.pool}}
+	rt := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: pair.pool}}
 	defer rt.Close()
 	h3 := &http.Client{Timeout: netDeadline, Transport: rt}
 	if code, body := httpGet(h3, base+"/x"); code != 200 || body != "3 https:// GET" {
