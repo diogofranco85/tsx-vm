@@ -105,8 +105,16 @@ func (c *dbConn) loop() {
 		c.queue[0] = nil
 		c.queue = c.queue[1:]
 		c.mu.Unlock()
-		job()
+		runJob(job)
 	}
+}
+
+// runJob runs one job of the connection's goroutine. Jobs that answer a
+// promise are guarded by doneFn.guard; this is the last line for the ones
+// that do not (closing), so no panic ends the process.
+func runJob(job func()) {
+	defer func() { _ = recover() }()
+	job()
 }
 
 // submit queues a job; it never blocks the scheduler.
@@ -265,7 +273,7 @@ func init() {
 			id := m.db.id()
 			c := startConn()
 			m.db.conns[id] = c
-			c.submit(func() {
+			c.submit(done.guard(func() {
 				db, err := sqlite.Open(path, ro)
 				if err == nil {
 					c.setDB(db)
@@ -278,17 +286,8 @@ func init() {
 					}
 					return Num(float64(id)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
-		},
-		// hold(id, owner) makes the Connection object a root until close.
-		"Db.hold": func(m *Machine, a []Value) (Value, error) {
-			c, err := m.dbConn(a[0])
-			if err != nil {
-				return Null, err
-			}
-			c.owner = a[1]
-			return Null, nil
 		},
 		"Db.exec": func(m *Machine, a []Value) (Value, error) {
 			c, err := m.dbConn(a[0])
@@ -297,7 +296,7 @@ func init() {
 			}
 			sql := asStr(a[1])
 			p, done := m.beginAsyncWith(false)
-			c.submit(func() {
+			c.submit(done.guard(func() {
 				n, err := c.exec(sql)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
@@ -305,7 +304,7 @@ func init() {
 					}
 					return Num(float64(n)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
 		},
 		"Db.prepare": func(m *Machine, a []Value) (Value, error) {
@@ -315,7 +314,7 @@ func init() {
 			}
 			sql, cid := asStr(a[1]), int(asNum(a[0]))
 			p, done := m.beginAsyncWith(false)
-			c.submit(func() {
+			c.submit(done.guard(func() {
 				var st *sqlite.Stmt
 				var err error
 				if c.db == nil {
@@ -334,7 +333,7 @@ func init() {
 					m.db.stmts[id] = &dbStmt{conn: c, st: st}
 					return Num(float64(id)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
 		},
 		// run(stmt, params, names) executes the statement and resolves to the
@@ -360,7 +359,7 @@ func init() {
 				}
 			}
 			p, done := m.beginAsyncWith(false)
-			s.conn.submit(func() {
+			s.conn.submit(done.guard(func() {
 				res, err := s.st.Run(cells, names)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
@@ -373,16 +372,8 @@ func init() {
 					m.db.results[id] = res
 					return Num(float64(id)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
-		},
-		"Db.stmtClose": func(m *Machine, a []Value) (Value, error) {
-			id := int(asNum(a[0]))
-			if s := m.db.stmts[id]; s != nil {
-				delete(m.db.stmts, id)
-				s.conn.submit(s.st.Close)
-			}
-			return Null, nil
 		},
 		// close(id) finalizes the statements, closes the file and resolves
 		// once the connection's goroutine is gone.
@@ -400,10 +391,10 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(false)
 			c.shut()
-			go func() {
+			done.run(func() {
 				<-c.done
 				done(func(*Machine) (Value, error) { return Null, nil })
-			}()
+			})
 			return Ref(p), nil
 		},
 	}, true)
@@ -504,8 +495,11 @@ func (m *Machine) uint8Array(b []byte) Value {
 		return m.bytesValue(b) // the program has no Uint8Array: nothing can read it
 	}
 	o := m.newObj(cls)
+	if len(o.Fields) == 0 {
+		return m.bytesValue(b) // a class of that name with no layout: nothing can read it
+	}
 	o.Fields[0] = m.bytesValue(b)
-	o.Fields[fieldSlot(cls, "length")] = Num(float64(len(b)))
+	setField(o, "length", Num(float64(len(b))))
 	return Ref(o)
 }
 
@@ -557,6 +551,9 @@ func init() {
 			if !ok {
 				var err error
 				if sch, err = parseSchema(key); err != nil {
+					return Null, err
+				}
+				if err = sch.check(m); err != nil {
 					return Null, err
 				}
 				sch.markDB()
@@ -622,4 +619,31 @@ func (t *jsonSchema) validateRow(n *jsonNode, i int) string {
 		}
 	}
 	return ""
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// hold(id, owner) makes the Connection object a root until close.
+		"Db.hold": func(m *Machine, a []Value) (Value, error) {
+			c, err := m.dbConn(a[0])
+			if err != nil {
+				return Null, err
+			}
+			c.owner = a[1]
+			return Null, nil
+		},
+	}, false)
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		"Db.stmtClose": func(m *Machine, a []Value) (Value, error) {
+			id := int(asNum(a[0]))
+			if s := m.db.stmts[id]; s != nil {
+				delete(m.db.stmts, id)
+				s.conn.submit(s.st.Close)
+			}
+			return Null, nil
+		},
+	}, false)
 }

@@ -1221,7 +1221,54 @@ Rules:
   receiver and the arguments against the method's signature;
 - `MAKE_CLOSURE` checks every capture against the upvalue's declared type, and a captured cell
   must be a cell; `CALL_CLOSURE` and `SPAWN` need a function type whose arity matches
-  and whose members agree on whether they return a value.
+  and whose members agree on whether they return a value;
+- `CALL` never targets a generator body (`Gen`), and the entry function is not one: only
+  `GEN_RESUME` runs it;
+- `AWAIT` appears only in an async function, a generator body (async generator) or the entry
+  function (top-level `await`);
+- a loop closes with `JUMP` or `JUMP_IF_TRUE`: any other conditional jump, and `SWITCH_*`, goes
+  forward only. The interpreter checks `Options.Interrupt` on those two backward edges (after the
+  step budget is spent) and when it resumes into a handler placed before the code that threw, so
+  a crafted loop with no `YIELD` is still interruptible, at no cost to the other jumps (checking
+  them too slowed `bench/numeric.tsv` by 70%).
+
+**Declarations are tied to the code they describe (Security P1).** What a call leaves on the
+stack is decided by the callee at run time, so the verifier no longer trusts a declaration it
+cannot tie to the callee:
+
+- *Method signatures.* Every method's declared signature has the function's parameter count,
+  parameter types that overlap its locals, and a result equal to the function's own
+  (`Promise<R>` for an async one), exactly. A method that fills a slot a base class already has
+  must take as many parameters and leave a value exactly when the base method does
+  (`INVOKE_VIRTUAL` checks the receiver's static type and runs the object's class).
+- *Interface views.* The itable of a (shape, view) pair is built only if each view method's
+  implementation has the view signature's arity and leaves a value exactly when the signature's
+  result is not void; a function-valued field must be a function type of that arity and kind.
+  A mismatch is "does not have the members of", never a call.
+- *Natives.* `bindNatives` compares every `NativeRef` with the host's own table
+  (`vm/native_sigs.go`, generated from the stdlib declarations and checked by
+  `TestNativeSigsMatchDeclarations`): the argument count within the declared minimum and
+  maximum (a rest parameter is variadic), whether the native returns a value (the interpreter
+  pushes one exactly when the host native does), and, for parameters and results the declaration
+  types as `number`, `string`, `boolean` or `bigint`, that the image declares that kind (or a
+  union or *any* that contains it). An image that disagrees is refused at load.
+- *Closures, interface and virtual calls.* The callee is not known statically, and a value of
+  type *any* may be stored into a function-typed slot. `Verify` therefore records, for each
+  `CALL_CLOSURE`, `INVOKE_VIRTUAL` and `INVOKE_INTERFACE`, whether the call site leaves a value
+  (`Function.expect`, not serialized), and the interpreter compares it with the callee's own
+  result before the frame exists: a mismatch is a `TypeError` trap (`"f" leaves nothing but the
+  call site expects a value`) and the caller's slots are never touched.
+- *Frame boundary.* `RET` and `RET_VAL` trap, with an internal-error message, if the frame holds
+  fewer operands than its base (an underflow some rule missed), instead of returning over the
+  caller's locals.
+
+**Cost bounds.** The type comparison is memoized per pair of types and counts its work; an
+image whose declarations need more than 20 million comparisons is refused with a clear error
+(a family of closure types whose parameters are again such families was exponential). Every
+declaration (locals, upvalues, hints, natives, methods) is range-checked before any check that
+reads across them, and the loader validates the descriptor table (`Unmarshal` runs
+`validateVTypes`), so a descriptor that names itself never reaches the verifier or the
+disassembler. Rendering a descriptor visits at most 200 nodes.
 
 **Unions are checked by membership.** The language narrows a union with a test the bytecode does
 not repeat (`typeof x === "number"` and then `ADD_NUM`), so an operand that is a union is
@@ -1239,18 +1286,20 @@ type error and a sound stack", not "no `TypeError` trap can happen".
 | `LOAD_LOCAL`/`STORE_LOCAL`/`NEW_CELL` slot and upvalue indices are in range | structure |
 | a jump lands on an instruction; the code never runs past its end | structure, no fall-off |
 | the operand stack never underflows into the caller's window and fits `maxStack` | stack heights |
-| `RET` and `RET_VAL` leave the caller what its call expects | result declarations, `RET` only in void functions |
+| `RET` and `RET_VAL` leave the caller what its call expects | result declarations, `RET` only in void functions, method signatures equal to their function, natives equal to the host table, `Function.expect` checked at run time for closure and method calls, operand-underflow check at `RET` |
 | a call passes `paramCount` arguments, a native its declared `argCount` | structure and declared signatures |
 | a typed opcode (`asNum`, `asStr`, `asArr`, `asObj`...) gets its kind | kind rules above; union members that do not fit trap (`kindMismatch` becomes a `TypeError`) rather than reach a wrong read |
 | `GET_FIELD slot` has a field at that slot | the receiver rule; the interpreter also checks `slot < len(Fields)` of the actual object |
 | compact `number[]` opcodes touch only compact arrays | not needed: every array opcode dispatches on the array's own representation and traps a non-number store |
 | `unsafe` pointer casts in `vm/value.go` | not needed: a `Value`'s kind is read from its pointee's header, every `asX` checks it first, and a scalar points at a static sentinel, so no bytecode can forge one |
-| generators and closures: upvalue indices | structure; `GEN_YIELD` only in a generator body |
+| generators and closures: upvalue indices | structure; `GEN_YIELD` only in a generator body; a generator body entered any other way (a closure, a timer, `SPAWN`) traps at the call, and a `GEN_YIELD` with no generator traps |
 | `$any` natives | declared *any*; only library code can write `$any` (the checker refuses it elsewhere) |
 
-**Not proved (read before linking third-party code, stage 39b).** (1) A native's signature is
-what the image declares; the host checks the name and the argument count at load, not the
-types, and checks each value with the native's own readers. (2) Class conformance of a value
+**Not proved (read before linking third-party code, stage 39b).** (1) A native's argument
+count, whether it returns, and its primitive parameter and result kinds are checked against the
+host's table at load (see "Natives" above); every other parameter and result type
+(arrays, objects, unions, `$any`) is still the image's declaration, checked value by value with
+the native's own readers. (2) Class conformance of a value
 passed where a structural type (a view) is expected is checked at run time by the itable
 (`an object of type A does not have the members of I`). (3) A union's non-matching members
 trap instead of being rejected, as above. (4) Declared field and parameter types are trusted

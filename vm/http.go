@@ -387,7 +387,7 @@ func init() {
 			if c := m.net.ctxs[token]; c != nil {
 				ctx = c // an AbortSignal's token: aborting it cancels the request and its body
 			}
-			go func() {
+			done.run(func() {
 				resp, redirected, err := doFetch(ctx, h, method, raw, headers, body, redirect, roots)
 				if err == nil {
 					resp.Body = slurpSmall(resp)
@@ -405,7 +405,7 @@ func init() {
 					}
 					return m.strsValue(append(out, flatten(resp.Header)...)), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// bodyRead(id) resolves to the next chunk, empty at the end.
@@ -416,7 +416,7 @@ func init() {
 				return Ref(m.resolved(m.bytesValue([]byte{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				buf := make([]byte, readChunk)
 				n, err := readSome(rc, buf)
 				done(func(m *Machine) (Value, error) {
@@ -440,7 +440,7 @@ func init() {
 					}
 					return m.bytesValue(buf[:n]), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// serve(host, port, tls, certPem, certPath, keyPem, keyPath,
@@ -487,7 +487,7 @@ func init() {
 				return Ref(m.resolved(m.strsValue([]string{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				req := s.next()
 				done(func(m *Machine) (Value, error) {
 					if req == nil {
@@ -516,7 +516,7 @@ func init() {
 					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target, httpVersionOf(r)}
 					return m.strsValue(append(out, flatten(r.Header)...)), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// gone(reqId) resolves to true when the client went away before the
@@ -528,7 +528,7 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(false)
 			quit := m.quit
-			go func() {
+			done.run(func() {
 				gone := false
 				select {
 				case <-req.r.Context().Done():
@@ -541,7 +541,7 @@ func init() {
 				case <-quit:
 				}
 				done(func(*Machine) (Value, error) { return Bool(gone), nil })
-			}()
+			})
 			return Ref(p), nil
 		},
 		// respond(id, status, headers, body) sends a whole response.
@@ -577,11 +577,11 @@ func init() {
 			m.net.listening--
 			close(s.closing)
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				s.srv.Shutdown(context.Background())
 				s.closeH3()
 				done(func(*Machine) (Value, error) { return Null, nil })
-			}()
+			})
 			return Ref(p), nil
 		},
 	}, true)
@@ -621,7 +621,7 @@ func (m *Machine) respondOp(a []Value, kind byte) *Promise {
 	}
 	p, done := m.beginAsyncWith(false)
 	quit := m.quit
-	go func() {
+	done.run(func() {
 		err := req.sendOp(op, quit)
 		done(func(*Machine) (Value, error) {
 			if err != nil {
@@ -629,7 +629,7 @@ func (m *Machine) respondOp(a []Value, kind byte) *Promise {
 			}
 			return Null, nil
 		})
-	}()
+	})
 	return p
 }
 

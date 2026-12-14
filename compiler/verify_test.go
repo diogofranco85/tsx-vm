@@ -80,8 +80,12 @@ func FuzzVerifiedImagesDoNotPanic(f *testing.F) {
 		data[at] = val
 		sum := sha256.Sum256(data[:len(data)-vm.ChecksumSize])
 		copy(data[len(data)-vm.ChecksumSize:], sum[:])
+		start := time.Now()
 		p, err := vm.Unmarshal(data)
 		if err != nil || vm.Verify(p) != nil {
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("loading and verifying took %v", d)
+			}
 			return
 		}
 		var stop atomic.Bool

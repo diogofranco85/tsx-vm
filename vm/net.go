@@ -236,7 +236,7 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(false)
 			h, ctx, addr := m.host, m.net.ctx, net.JoinHostPort(host, strconv.Itoa(port))
-			go func() {
+			done.run(func() {
 				c, err := dialChecked(ctx, h, addr)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
@@ -244,7 +244,7 @@ func init() {
 					}
 					return m.strsValue(m.net.addConn(c)), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// Abort.token() makes a cancellation handle: the context an operation
@@ -264,7 +264,7 @@ func init() {
 			p, done := m.beginAsyncWith(m.net.isLocal(s))
 			conn := s.conn
 			conn.SetReadDeadline(time.Time{}) // a read interrupted before gave the socket a past deadline
-			go func() {
+			done.run(func() {
 				buf := make([]byte, readChunk)
 				n, err := conn.Read(buf)
 				done(func(m *Machine) (Value, error) {
@@ -283,7 +283,7 @@ func init() {
 					}
 					return m.bytesValue(buf[:n]), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		"Net.write": func(m *Machine, a []Value) (Value, error) {
@@ -294,7 +294,7 @@ func init() {
 			data := append([]byte(nil), bytesOf(a[1]).B...)
 			p, done := m.beginAsyncWith(false)
 			conn := s.conn
-			go func() {
+			done.run(func() {
 				_, err := conn.Write(data)
 				done(func(*Machine) (Value, error) {
 					if err != nil {
@@ -302,7 +302,7 @@ func init() {
 					}
 					return Null, nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// listen(host, port) is [id, port, hostname].
@@ -330,7 +330,7 @@ func init() {
 				return Ref(m.resolved(m.strsValue([]string{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				c, err := l.ln.Accept()
 				done(func(m *Machine) (Value, error) {
 					switch {
@@ -344,7 +344,7 @@ func init() {
 					}
 					return Null, netErr(err, "accept")
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 	}, true)

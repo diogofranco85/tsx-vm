@@ -361,12 +361,24 @@ programas compilados na hora vêm do compilador confiável e não passam por ele
 peça com `tsv run --verify` ou `TSV_VERIFY=1`. O custo é linear, cerca de 0,5 ms por KB de
 código: 37 ms no maior exemplo (`http_app.tsv`, 71 KB), 8 ms em `examples/interpreter`.
 
+Amarras que a verificação dá às declarações (Security P1): a assinatura de cada método tem o
+mesmo resultado da função e a mesma aridade nas sobrescritas; a itable de uma visão só aceita
+uma implementação de mesma aridade e mesmo "devolve valor"; o carregador compara cada nativo da
+imagem com a tabela do host (argumentos, se devolve valor e tipos primitivos), então uma
+imagem não consegue fazer o interpretador e o verificador discordarem sobre quantos valores uma
+chamada deixa na pilha; o verificador anota em cada chamada de closure ou de método se ela
+deixa valor, e o interpretador confere o chamado antes de abrir o frame. `CALL` de corpo de
+gerador e `AWAIT` fora de código async são recusados. A comparação de tipos é memoizada, com
+orçamento: declarações construídas para explodir o custo são recusadas com mensagem clara.
+Nenhuma mudança de formato: continua versão 11.
+
 <Warning>
   Uma união é aceita quando **algum** membro serve ao opcode, porque a linguagem estreita a
   união com um teste (`typeof x === "number"`) que o bytecode não repete; o membro que não serve
   cai nas leituras tipadas do interpretador, que viram um `TypeError`, nunca um acesso errado.
-  A assinatura de um nativo é a que a imagem declara (o host confere nome e número de
-  argumentos), e a conformidade de um valor a uma visão estrutural é checada em execução pela
+  Os tipos não primitivos da assinatura de um nativo (arrays, objetos, uniões) são os que a
+  imagem declara; o host confere nome, número de argumentos, se devolve valor e os tipos
+  primitivos. A conformidade de um valor a uma visão estrutural é checada em execução pela
   itable. Detalhes e a tabela de suposições do interpretador em `spec/bytecode.md`,
   "Verification".
 </Warning>

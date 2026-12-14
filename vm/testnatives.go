@@ -64,16 +64,6 @@ func init() {
 			}
 			return strings2(h.Faults(int(asNum(a[0])))), nil
 		},
-		// Test.spawn runs a function of no parameters, sync or async, in a
-		// fiber of its own and returns the promise of its outcome. The fiber
-		// starts with the context of its creator, so DI scopes never leak
-		// from one test into the next.
-		// Test.tag marks the running fiber, and so everything it starts, as
-		// belonging to test n-1 (0 for none), to blame a late fault on it.
-		"Test.tag": func(m *Machine, a []Value) (Value, error) {
-			m.cur.tag = int(asNum(a[0]))
-			return Null, nil
-		},
 		"Test.spawn": func(m *Machine, a []Value) (Value, error) {
 			c := asClosure(a[0])
 			if c.Fn.ParamCount != 0 {
@@ -158,4 +148,19 @@ func init() {
 			return Str(m.prog.Types[n].Name), nil
 		},
 	}, true)
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// Test.spawn runs a function of no parameters, sync or async, in a
+		// fiber of its own and returns the promise of its outcome. The fiber
+		// starts with the context of its creator, so DI scopes never leak
+		// from one test into the next.
+		// Test.tag marks the running fiber, and so everything it starts, as
+		// belonging to test n-1 (0 for none), to blame a late fault on it.
+		"Test.tag": func(m *Machine, a []Value) (Value, error) {
+			m.cur.tag = int(asNum(a[0]))
+			return Null, nil
+		},
+	}, false)
 }

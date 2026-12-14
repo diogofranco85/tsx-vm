@@ -31,7 +31,13 @@ type Bytes struct {
 const bytesBase = 32
 
 // bytesOf is the *Bytes of a Uint8Array instance (its first field).
-func bytesOf(v Value) *Bytes { return asBytes(asObj(v).Fields[0]) }
+func bytesOf(v Value) *Bytes {
+	o := asObj(v)
+	if len(o.Fields) == 0 { // a class of that name without the layout, from a crafted image
+		panic(kindMismatch("internal: " + o.Shape.Info.Name + " is not a Uint8Array: it has no buffer field"))
+	}
+	return asBytes(o.Fields[0])
+}
 
 // toUint8 is ToUint8: truncate, then wrap modulo 256; NaN and infinities
 // are 0.

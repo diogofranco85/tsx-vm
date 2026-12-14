@@ -443,7 +443,28 @@ func Inspect(v Value) string {
 	return inspectNested(v, nil)
 }
 
+// maxInspectDepth is how many containers deep Inspect prints, as Node's
+// default `depth: 2`: a container nested deeper shows as [Object], [Array] or
+// [ClassName]. It also keeps the printer's recursion (and its cycle scan of
+// path) bounded on adversarial nesting.
+const maxInspectDepth = 2
+
 func inspectNested(v Value, path []Value) string {
+	if len(path) > maxInspectDepth {
+		switch kindOf(v) {
+		case KindArray:
+			if asArr(v).Len() > 0 {
+				return "[Array]"
+			}
+		case KindObject:
+			if x := asObj(v); !isError(x.Shape) && len(x.Fields) > 0 {
+				if x.Shape.Info.Kind == TypeClass {
+					return "[" + x.Shape.Info.Name + "]"
+				}
+				return "[Object]"
+			}
+		}
+	}
 	switch kindOf(v) {
 	case KindString:
 		return quoteJS(asStr(v))

@@ -94,13 +94,13 @@ func (m *Machine) resolveShapes() {
 		}
 		s.itabs = make([]*itable, len(m.views))
 		for _, v := range m.views {
-			s.itabs[v.view] = resolveItable(s, v.Info)
+			s.itabs[v.view] = resolveItable(s, v.Info, p.VTypes)
 		}
 	}
 }
 
 // resolveItable matches a view's members to a shape by name.
-func resolveItable(s *Shape, view *TypeInfo) *itable {
+func resolveItable(s *Shape, view *TypeInfo, vts []VTNode) *itable {
 	fieldOf := func(name string) int {
 		for _, f := range s.Info.Fields {
 			if f.Name == name {
@@ -125,13 +125,64 @@ func resolveItable(s *Shape, view *TypeInfo) *itable {
 			}
 		}
 		if entry.fn == nil {
-			if entry.field = fieldOf(want.Name); entry.field < 0 {
+			if entry.field = fieldOf(want.Name); entry.field < 0 || !fieldFits(s.Info, entry.field, vts, want) {
 				return nil
 			}
+		} else if !entry.fn.fits(vts, want) {
+			// Same name, another signature: a call through the view would
+			// leave a different number of values than its site counts on.
+			return nil
 		}
 		it.methods = append(it.methods, entry)
 	}
 	return it
+}
+
+// fits reports whether the class method fn can stand for the view's method
+// want: the same number of parameters (besides the receiver) and a result
+// that is a value exactly when the view's is. A method signature is a closure
+// descriptor of vts; a program with no declarations has none to compare.
+func (fn *Function) fits(vts []VTNode, want Method) bool {
+	if want.Sig == 0 || int(want.Sig) >= len(vts) || vts[want.Sig].Kind != VTClosure {
+		return true
+	}
+	sig := vts[want.Sig]
+	return int(fn.ParamCount) == len(sig.List)+1 && (sig.Elem != 0) == fn.leavesValue()
+}
+
+// fieldFits is fits for a function property: the field's declared type must
+// be a function of the view method's arity and result kind (or a union of
+// those and null), because INVOKE_INTERFACE calls the closure in it.
+func fieldFits(t *TypeInfo, slot int, vts []VTNode, want Method) bool {
+	if want.Sig == 0 || int(want.Sig) >= len(vts) || vts[want.Sig].Kind != VTClosure {
+		return true
+	}
+	vt := uint32(0)
+	for _, f := range t.Fields {
+		if int(f.Slot) == slot {
+			vt = f.VT
+		}
+	}
+	if vt == 0 || int(vt) >= len(vts) {
+		return true
+	}
+	sig := vts[want.Sig]
+	ok := func(m uint32) bool {
+		if int(m) >= len(vts) {
+			return false
+		}
+		n := vts[m]
+		return n.Kind == VTNull || n.Kind == VTClosure && len(n.List) == len(sig.List) && (n.Elem != 0) == (sig.Elem != 0)
+	}
+	if n := vts[vt]; n.Kind == VTUnion {
+		for _, m := range n.List {
+			if !ok(m) {
+				return false
+			}
+		}
+		return true
+	}
+	return ok(vt)
 }
 
 // isA reports whether s is the class at index target or a subclass of it.

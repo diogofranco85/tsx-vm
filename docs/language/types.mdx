@@ -274,6 +274,9 @@ console.log(1 + 1n)
 ```
 
 A divisão trunca em direção a zero. Dividir por `0n` e usar um expoente negativo são traps.
+`**` e `*` recusam um resultado de mais de 2^24 bits (2 MiB) com
+`RangeError: Maximum BigInt size exceeded`, e respeitam `--max-memory` antes de calcular
+(o Node aceita até 2^30 bits; o cálculo em Go puro não pode ser interrompido).
 Não existe `+` unário para bigint (no JS, `+1n` lança erro), e `++`/`--` só valem para
 `number`, `i32` e `i64`.
 

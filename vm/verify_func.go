@@ -138,6 +138,9 @@ func (fv *fverify) run(pc int) error {
 		if err != nil {
 			return err
 		}
+		if fv.a.spent {
+			return fv.fail(pc, "the program's type declarations make the verifier compare more than %d type pairs; it is rejected as too costly to verify", maxOverlapWork)
+		}
 		if len(st.stack) > int(f.MaxStack) {
 			return fv.fail(pc, "the stack reaches %d value(s) but maxStack is %d", len(st.stack), f.MaxStack)
 		}
@@ -448,6 +451,9 @@ func (fv *fverify) step(pc int, ins instruction, st *vstate) (term bool, targets
 				break
 			}
 		}
+		if int(ins.u32(0)) <= pc && op != OpJumpIfTrue {
+			return false, nil, fv.fail(pc, "a loop closes with JUMP or JUMP_IF_TRUE; the interpreter checks for an interrupt only there")
+		}
 		return false, []int{int(ins.u32(0))}, nil
 	case OpSwitchI32, OpSwitchStr:
 		var v []uint32
@@ -464,11 +470,21 @@ func (fv *fverify) step(pc int, ins instruction, st *vstate) (term bool, targets
 		for _, e := range ins.Table {
 			targets = append(targets, int(e.Target))
 		}
-		return true, append(targets, int(ins.Defalt)), nil
+		targets = append(targets, int(ins.Defalt))
+		for _, t := range targets {
+			if t <= pc {
+				return true, nil, fv.fail(pc, "a switch jumps backward; a loop closes with JUMP or JUMP_IF_TRUE, where the interpreter checks for an interrupt")
+			}
+		}
+		return true, targets, nil
 
 	case OpCall:
 		fn := p.Functions[ins.u32(0)]
 		argc := int(ins.u8(4))
+		if fn.Gen {
+			err = fv.fail(pc, "calls %q, a generator body, which only GEN_RESUME may run", fn.Name)
+			break
+		}
 		var v []uint32
 		if v, err = fv.pop(pc, st, argc); err != nil {
 			break
@@ -493,6 +509,7 @@ func (fv *fverify) step(pc int, ins instruction, st *vstate) (term bool, targets
 			break
 		}
 		if op == OpCallClosure {
+			fv.expect(pc, ret != 0)
 			fv.pushRet(st, ret)
 		} else if e := a.elemOf(ret, VTPromise); a.only(ret, VTPromise) {
 			fv.push(st, a.intern(VTNode{Kind: VTPromise, Elem: fv.nullToVoid(e)}))
@@ -525,6 +542,7 @@ func (fv *fverify) step(pc int, ins instruction, st *vstate) (term bool, targets
 			}
 		}
 		if err == nil {
+			fv.expect(pc, sn.Elem != 0)
 			fv.pushRet(st, sn.Elem)
 		}
 	case OpCallNative:
@@ -688,6 +706,9 @@ func (fv *fverify) step(pc int, ins instruction, st *vstate) (term bool, targets
 	case OpEndTry, OpYield:
 
 	case OpAwait:
+		if !f.Async && !f.Gen && fv.idx != p.Entry {
+			return false, nil, fv.fail(pc, "AWAIT outside an async function, an async generator body or the entry function (top-level await)")
+		}
 		var v []uint32
 		if v, err = fv.pop(pc, st, 1); err != nil {
 			break
@@ -743,6 +764,19 @@ func (fv *fverify) hint(pc int, k VTKind) (uint32, error) {
 	return a.intern(VTNode{Kind: k, Elem: a.top}), nil
 }
 
+// expect records, for the interpreter's frame-boundary check, whether the
+// call at pc leaves a value (Machine.expectResult).
+func (fv *fverify) expect(pc int, value bool) {
+	if fv.f.expect == nil {
+		fv.f.expect = make([]uint8, len(fv.f.Code))
+	}
+	w := uint8(expectNone)
+	if value {
+		w = expectValue
+	}
+	fv.f.expect[pc] = w
+}
+
 func (fv *fverify) nullToVoid(t uint32) uint32 {
 	if t == fv.a.null {
 		return 0
@@ -750,15 +784,7 @@ func (fv *fverify) nullToVoid(t uint32) uint32 {
 	return t
 }
 
-// callResult is what calling fn leaves on the stack: its result, or the
-// Promise an async function's frame settles.
-func (fv *fverify) callResult(fn *Function) uint32 {
-	r := fv.v.canon[fn.Result]
-	if fn.Async {
-		return fv.a.intern(VTNode{Kind: VTPromise, Elem: r})
-	}
-	return r
-}
+func (fv *fverify) callResult(fn *Function) uint32 { return fv.v.callResult(fn) }
 
 // closureType is the type of a closure made from fn.
 func (fv *fverify) closureType(fn *Function) uint32 {

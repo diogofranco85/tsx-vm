@@ -229,7 +229,68 @@ func (m *Machine) bindNatives() error {
 		if !ok {
 			return fmt.Errorf("this VM does not provide the native %q required by the program", ref.Name)
 		}
+		if err := m.prog.checkNativeRef(ref); err != nil {
+			return err
+		}
 		m.natives[i] = fn
+	}
+	return nil
+}
+
+// primitiveKinds maps the letters of nativeSig.params and result to the
+// descriptor kind an image must declare for them.
+var primitiveKinds = map[byte]VTKind{'n': VTNumber, 's': VTString, 'b': VTBool, 'g': VTBigint}
+
+// checkNativeRef compares what an image declares for a native with the
+// host's own description of it (nativeSigs): the argument count, whether it
+// returns a value (the interpreter pushes one exactly when the host native
+// does, so the verifier must believe the same) and, for the parameters and
+// result the declaration types as a primitive, their kind. A program with no
+// type table (built in memory without declarations) has only the argument
+// count to compare.
+func (p *Program) checkNativeRef(ref NativeRef) error {
+	sig, ok := nativeSigs[ref.Name]
+	if !ok {
+		return fmt.Errorf("native %q has no host signature", ref.Name)
+	}
+	argc := int(ref.ArgCount)
+	if argc < sig.min || (sig.max >= 0 && argc > sig.max) {
+		return fmt.Errorf("native %q is declared with %d argument(s) but the host takes %s", ref.Name, argc, sig.arity())
+	}
+	if len(p.VTypes) == 0 {
+		return nil
+	}
+	if (ref.Result != 0) != sig.returns {
+		return fmt.Errorf("native %q is declared %s but the host native %s", ref.Name,
+			map[bool]string{true: "to return a value", false: "to return nothing"}[ref.Result != 0],
+			map[bool]string{true: "returns one", false: "returns nothing"}[sig.returns])
+	}
+	// A union or `any` may hold the primitive (a narrowed `string | null`
+	// is a legal argument); any other kind cannot.
+	mayBe := func(t uint32, k VTKind) bool {
+		if t == 0 || int(t) >= len(p.VTypes) {
+			return true // reported with the declarations
+		}
+		n := p.VTypes[t]
+		switch n.Kind {
+		case k, VTTop:
+			return true
+		case VTUnion:
+			for _, c := range n.List {
+				if int(c) < len(p.VTypes) && p.VTypes[c].Kind == k {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for k, t := range ref.Params {
+		if want, prim := primitiveKinds[sig.params[min(k, len(sig.params)-1)]]; prim && !mayBe(t, want) {
+			return fmt.Errorf("native %q parameter %d is declared %s but the host takes %s", ref.Name, k+1, p.vtString(t), vtKindNames[want])
+		}
+	}
+	if want, prim := primitiveKinds[sig.result]; prim && !mayBe(ref.Result, want) {
+		return fmt.Errorf("native %q result is declared %s but the host returns %s", ref.Name, p.vtString(ref.Result), vtKindNames[want])
 	}
 	return nil
 }
@@ -561,6 +622,10 @@ func (m *Machine) exec() error {
 			}
 		case OpMulBig:
 			b, a := m.popBig(), m.popBig()
+			// The product has at most the bits of both factors.
+			if err := m.bigFits(uint64(a.BitLen()) + uint64(b.BitLen())); err != nil {
+				return err
+			}
 			if err := m.pushAlloc(Big(new(big.Int).Mul(a, b))); err != nil {
 				return err
 			}
@@ -583,6 +648,17 @@ func (m *Machine) exec() error {
 			b, a := m.popBig(), m.popBig()
 			if b.Sign() < 0 {
 				return m.trapKind(KindRangeError, "bigint exponent must be non-negative")
+			}
+			if bits := uint64(a.BitLen()); bits > 1 { // 0, 1 and -1 stay small
+				// bits*exp (rounded down) is below the result's size; refuse
+				// before Exp, which can neither be interrupted nor stopped by
+				// the memory limit once it runs.
+				if !b.IsUint64() || b.Uint64() > maxBigBits/(bits-1) {
+					return m.trapKind(KindRangeError, "Maximum BigInt size exceeded")
+				}
+				if err := m.bigFits((bits-1)*b.Uint64() + 1); err != nil {
+					return err
+				}
 			}
 			if err := m.pushAlloc(Big(new(big.Int).Exp(a, b, nil))); err != nil {
 				return err
@@ -739,7 +815,7 @@ func (m *Machine) exec() error {
 			m.push(I32(int32(v)))
 		case OpNumToI64:
 			v := m.popNum()
-			if v != math.Trunc(v) || math.IsNaN(v) || v < math.MinInt64 || v > math.MaxInt64 {
+			if v != math.Trunc(v) || math.IsNaN(v) || v < math.MinInt64 || v >= 9223372036854775808.0 {
 				return m.trapKind(KindRangeError, "cannot convert %s to i64: it is not an integer in range", FormatNumber(v))
 			}
 			m.push(I64(int64(v)))
@@ -873,7 +949,16 @@ func (m *Machine) exec() error {
 
 		// --- control flow ---
 		case OpJump:
-			f.pc = int(u32At(code, f.pc))
+			target := int(u32At(code, f.pc))
+			// A loop closes with a backward jump. The compiler puts a YIELD
+			// in every loop, but an image may not: once the step budget is
+			// spent, honour the interrupt on every backward edge (a jump, a
+			// switch, a null test, a handler) too. One compare in a loop that
+			// does yield, since YIELD resets the count.
+			if target < f.pc && m.steps >= m.budget && m.spinning() {
+				return ErrInterrupted
+			}
+			f.pc = target
 		case OpJumpIfFalse:
 			target := int(u32At(code, f.pc))
 			f.pc += 4
@@ -884,6 +969,9 @@ func (m *Machine) exec() error {
 			target := int(u32At(code, f.pc))
 			f.pc += 4
 			if m.popBool() {
+				if target < f.pc && m.steps >= m.budget && m.spinning() {
+					return ErrInterrupted
+				}
 				f.pc = target
 			}
 		case OpLoadUpvalue:
@@ -965,7 +1053,7 @@ func (m *Machine) exec() error {
 		case OpCallClosure:
 			argc := int(code[f.pc])
 			f.pc++
-			if err := m.callClosure(argc); err != nil {
+			if err := m.callClosure(argc, f.pc-2); err != nil {
 				return err
 			}
 			f = &m.calls[len(m.calls)-1]
@@ -1028,7 +1116,10 @@ func (m *Machine) exec() error {
 				return err
 			}
 			if int(slot) >= len(o.Shape.VTable) || o.Shape.VTable[slot] == nil {
-				return m.trapKind(KindTypeError, "%s has no implementation of method %q", o.Shape.Info.Name, m.prog.Types[typ].Methods[slot].Name)
+				return m.trapKind(KindTypeError, "%s has no implementation of method %q", o.Shape.Info.Name, m.prog.Types[typ].methodName(slot))
+			}
+			if err := m.expectResult(f, f.pc-8, o.Shape.VTable[slot]); err != nil {
+				return err
 			}
 			if err := m.invoke(o.Shape.VTable[slot], argc); err != nil {
 				return err
@@ -1046,13 +1137,18 @@ func (m *Machine) exec() error {
 			if err != nil {
 				return err
 			}
+			if int(slot) >= len(it.methods) {
+				return m.trapKind(KindTypeError, "%s has no method at slot %d", m.prog.Types[typ].Name, slot)
+			}
 			if me := it.methods[slot]; me.fn != nil {
-				err = m.invoke(me.fn, argc)
+				if err = m.expectResult(f, f.pc-8, me.fn); err == nil {
+					err = m.invoke(me.fn, argc)
+				}
 			} else {
 				// A function property: the closure replaces the receiver
 				// under the arguments.
 				m.stack[m.sp-argc-1] = o.Fields[me.field]
-				err = m.callClosure(argc)
+				err = m.callClosure(argc, f.pc-8)
 			}
 			if err != nil {
 				return err
@@ -1065,10 +1161,12 @@ func (m *Machine) exec() error {
 			m.push(Bool(typeofKind(m.pop()) == k))
 		case OpSwitchI32:
 			v := m.popI32()
-			f.pc = switchTarget(code, f.pc, func(key uint32) int { return cmpInt(v, int32(key)) })
+			target := switchTarget(code, f.pc, func(key uint32) int { return cmpInt(v, int32(key)) })
+			f.pc = target
 		case OpSwitchStr:
 			v := m.popStr()
-			f.pc = switchTarget(code, f.pc, func(key uint32) int { return cmpStr(v, m.prog.Constants[key].Str) })
+			target := switchTarget(code, f.pc, func(key uint32) int { return cmpStr(v, m.prog.Constants[key].Str) })
+			f.pc = target
 		case OpIsType:
 			typ := u32At(code, f.pc)
 			f.pc += 4
@@ -1100,12 +1198,18 @@ func (m *Machine) exec() error {
 			// range non-empty and the disassembly readable.
 
 		case OpRet:
+			if m.sp < f.base {
+				return m.badReturn(f)
+			}
 			if done := m.ret(Null, false); done {
 				return nil
 			}
 			f = &m.calls[len(m.calls)-1]
 			code = f.fn.Code
 		case OpRetVal:
+			if m.sp <= f.base {
+				return m.badReturn(f)
+			}
 			v := m.pop()
 			if done := m.ret(v, true); done {
 				return nil
@@ -1168,7 +1272,9 @@ func (m *Machine) exec() error {
 			f = &m.calls[len(m.calls)-1]
 			code = f.fn.Code
 		case OpGenYield:
-			m.genYield()
+			if err := m.genYield(); err != nil {
+				return err
+			}
 			f = &m.calls[len(m.calls)-1]
 			code = f.fn.Code
 
@@ -1258,6 +1364,11 @@ func (m *Machine) call(fn *Function, argc int) error {
 	m.sp = base
 
 	fr := frame{fn: fn, lbase: lbase, base: base, ret: lbase}
+	if fn.Gen {
+		// A generator body only runs through GEN_RESUME, which splices its
+		// frame in; entered as a plain call it has no generator to yield to.
+		return m.trapKind(KindTypeError, "%q is a generator body and cannot be called", fn.Name)
+	}
 	if fn.Async {
 		// Created before the frame exists, so the creation site is the call.
 		fr.promise = m.newPromise()
@@ -1320,11 +1431,42 @@ func (m *Machine) callNative(idx, argc int) error {
 	return nil
 }
 
-// callClosure is CALL_CLOSURE argc: the closure sits under its arguments.
-func (m *Machine) callClosure(argc int) error {
+// spinning reports, on a backward edge, that the step budget is spent and the
+// run was interrupted.
+func (m *Machine) spinning() bool {
+	return m.steps >= m.budget && m.interrupt != nil && m.interrupt.Load()
+}
+
+// maxBigBits bounds the size of a bigint a program can build (2 MiB); node's
+// own cap is 2^30 bits, but its multiplication is not a pure-Go Karatsuba.
+const maxBigBits = 1 << 24
+
+// bigFits traps before a bigint of up to bits bits is computed when it is
+// beyond the cap or the memory limit.
+func (m *Machine) bigFits(bits uint64) error {
+	if bits > maxBigBits {
+		return m.trapKind(KindRangeError, "Maximum BigInt size exceeded")
+	}
+	return m.fits(int(bits/8) + 1)
+}
+
+// badReturn traps a RET or RET_VAL that finds fewer operands than its own
+// frame holds: returning would shift the stack under the caller's locals.
+// The verifier proves it cannot happen; this is the interpreter's own line of
+// defence at the frame boundary.
+func (m *Machine) badReturn(f *frame) error {
+	return m.trapKind(KindError, "the operand stack of %q underflowed its frame (a corrupt or unverified image)", f.fn.Name)
+}
+
+// callClosure is CALL_CLOSURE argc: the closure sits under its arguments. at
+// is the offset of the calling instruction, for expectResult.
+func (m *Machine) callClosure(argc, at int) error {
 	c := asClosure(m.stack[m.sp-argc-1])
 	if int(c.Fn.ParamCount) != argc {
 		return m.trapKind(KindTypeError, "%q takes %d argument(s), called with %d", c.Fn.Name, c.Fn.ParamCount, argc)
+	}
+	if err := m.expectResult(&m.calls[len(m.calls)-1], at, c.Fn); err != nil {
+		return err
 	}
 	if err := m.call(c.Fn, argc); err != nil {
 		return err
@@ -1334,6 +1476,30 @@ func (m *Machine) callClosure(argc int) error {
 	top.ret = top.lbase - 1
 	top.up = c.Up
 	return nil
+}
+
+// expectResult is the frame boundary of a call whose callee is only known at
+// run time (CALL_CLOSURE, INVOKE_VIRTUAL, INVOKE_INTERFACE). Verify records,
+// per such instruction, whether the call site leaves a value, from the
+// static type of the callee; the function actually reached may be another
+// (a union the verifier checks by membership, a method overridden with
+// another signature, a closure stored through `any`). Entering a callee that
+// would leave a different number of values than the site counts on would
+// shift the operand stack under the caller's locals, so it traps here, before
+// the frame exists. A program that was never verified (compiler output run
+// in memory) has no record and is trusted.
+func (m *Machine) expectResult(f *frame, at int, callee *Function) error {
+	e := f.fn.expect
+	if e == nil {
+		return nil
+	}
+	w := e[at]
+	if w == 0 || (w == expectValue) == callee.leavesValue() {
+		return nil
+	}
+	return m.trapKind(KindTypeError, "%q leaves %s but the call site expects %s: its signature differs from the one the call was checked against",
+		callee.Name, map[bool]string{true: "a value", false: "nothing"}[callee.leavesValue()],
+		map[bool]string{true: "a value", false: "nothing"}[w == expectValue])
 }
 
 // closure is MAKE_CLOSURE: it captures target's upvalues from frame f.

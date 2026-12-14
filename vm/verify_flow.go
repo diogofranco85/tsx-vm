@@ -23,6 +23,12 @@ func Verify(p *Program) error {
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
+	if e := p.Functions[p.Entry]; e.Gen {
+		return fmt.Errorf("verify: the entry function %q is a generator body", e.Name)
+	}
+	for _, f := range p.Functions {
+		f.expect = nil // a re-verified function is stamped afresh
+	}
 	for i, f := range p.Functions {
 		if err := v.function(i, f); err != nil {
 			return err
@@ -76,6 +82,9 @@ func newVerifier(p *Program) (*verifier, error) {
 	if err := v.checkDeclarations(); err != nil {
 		return nil, err
 	}
+	if v.a.spent {
+		return nil, fmt.Errorf("the program's type declarations make the verifier compare more than %d type pairs; it is rejected as too costly to verify", maxOverlapWork)
+	}
 	v.fieldAt = make([]map[uint16]uint32, len(p.Types))
 	v.methodAt = make([]map[uint16]uint32, len(p.Types))
 	for i, t := range p.Types {
@@ -110,45 +119,13 @@ func (v *verifier) checkDeclarations() error {
 			return err
 		}
 	}
-	for i := 1; i < len(p.Types); i++ {
-		t := p.Types[i]
-		for _, f := range t.Fields {
-			if err := value(f.VT, fmt.Sprintf("field %s.%s", t.Name, f.Name)); err != nil {
-				return err
-			}
-		}
-		for _, m := range t.Methods {
-			what := fmt.Sprintf("method %s.%s", t.Name, m.Name)
-			if err := value(m.Sig, what); err != nil {
-				return err
-			}
-			if p.VTypes[m.Sig].Kind != VTClosure {
-				return fmt.Errorf("%s declares signature %s, which is not a function type", what, p.vtString(m.Sig))
-			}
-			if m.FuncIndex == 0 {
-				continue
-			}
-			fn := p.Functions[m.FuncIndex]
-			if len(fn.LocalTypes) != int(fn.LocalCount) {
-				continue // reported with the function
-			}
-			sig := a.nodes[v.canon[m.Sig]]
-			if len(sig.List) != int(fn.ParamCount)-1 {
-				return fmt.Errorf("%s declares %d parameter(s) but its function %q takes %d besides the receiver",
-					what, len(sig.List), fn.Name, int(fn.ParamCount)-1)
-			}
-			for k, pt := range sig.List {
-				if !a.overlap(pt, uncell(a, v.canon[fn.LocalTypes[k+1]])) {
-					return fmt.Errorf("%s: parameter %d is declared %s but its function takes %s",
-						what, k+1, a.text(pt), a.text(uncell(a, v.canon[fn.LocalTypes[k+1]])))
-				}
-			}
-		}
-	}
-	for i, f := range p.Functions {
+	for _, f := range p.Functions {
 		what := fmt.Sprintf("function %q", f.Name)
 		if len(f.LocalTypes) != int(f.LocalCount) {
 			return fmt.Errorf("%s declares %d local type(s) for %d slot(s)", what, len(f.LocalTypes), f.LocalCount)
+		}
+		if f.ParamCount > f.LocalCount {
+			return fmt.Errorf("%s has %d parameter(s) but only %d local slot(s)", what, f.ParamCount, f.LocalCount)
 		}
 		for k, t := range f.LocalTypes {
 			if err := value(t, fmt.Sprintf("%s local %d", what, k)); err != nil {
@@ -173,7 +150,50 @@ func (v *verifier) checkDeclarations() error {
 			}
 			last = int(h.PC)
 		}
-		_ = i
+	}
+	for i := 1; i < len(p.Types); i++ {
+		t := p.Types[i]
+		for _, f := range t.Fields {
+			if err := value(f.VT, fmt.Sprintf("field %s.%s", t.Name, f.Name)); err != nil {
+				return err
+			}
+		}
+		for _, m := range t.Methods {
+			what := fmt.Sprintf("method %s.%s", t.Name, m.Name)
+			if err := value(m.Sig, what); err != nil {
+				return err
+			}
+			if p.VTypes[m.Sig].Kind != VTClosure {
+				return fmt.Errorf("%s declares signature %s, which is not a function type", what, p.vtString(m.Sig))
+			}
+			if m.FuncIndex == 0 {
+				continue
+			}
+			fn := p.Functions[m.FuncIndex]
+			if fn.Gen {
+				return fmt.Errorf("%s is implemented by %q, a generator body, which only GEN_RESUME may run", what, fn.Name)
+			}
+			sig := a.nodes[v.canon[m.Sig]]
+			if fn.ParamCount == 0 || len(sig.List) != int(fn.ParamCount)-1 {
+				return fmt.Errorf("%s declares %d parameter(s) but its function %q takes %d besides the receiver",
+					what, len(sig.List), fn.Name, int(fn.ParamCount)-1)
+			}
+			for k, pt := range sig.List {
+				if !a.overlap(pt, uncell(a, v.canon[fn.LocalTypes[k+1]])) {
+					return fmt.Errorf("%s: parameter %d is declared %s but its function takes %s",
+						what, k+1, a.text(pt), a.text(uncell(a, v.canon[fn.LocalTypes[k+1]])))
+				}
+			}
+			// What the call leaves on the stack is decided by the callee at
+			// run time, and INVOKE_* trusts this signature: it must be the
+			// function's own result, exactly.
+			if got := v.callResult(fn); sig.Elem != got {
+				return fmt.Errorf("%s declares the result %s but its function %q returns %s", what, a.text(sig.Elem), fn.Name, a.text(got))
+			}
+		}
+	}
+	if err := v.checkOverrides(); err != nil {
+		return err
 	}
 	for i, n := range p.Natives {
 		what := fmt.Sprintf("native %q", n.Name)
@@ -202,4 +222,45 @@ func uncell(a *arena, t uint32) uint32 {
 		return a.nodes[t].Elem
 	}
 	return t
+}
+
+// callResult is what calling fn leaves on the stack: its result, or the
+// Promise an async function's frame settles.
+func (v *verifier) callResult(fn *Function) uint32 {
+	r := v.canon[fn.Result]
+	if fn.Async {
+		return v.a.intern(VTNode{Kind: VTPromise, Elem: r})
+	}
+	return r
+}
+
+// checkOverrides requires a method that fills a slot a base class already
+// has to take the same number of parameters and leave the same number of
+// values: INVOKE_VIRTUAL checks the call against the receiver's static type
+// and runs whichever implementation the object's class has in that slot.
+func (v *verifier) checkOverrides() error {
+	p, a := v.p, v.a
+	for i := 1; i < len(p.Types); i++ {
+		t := p.Types[i]
+		if t.Kind != TypeClass {
+			continue
+		}
+		for _, m := range t.Methods {
+			seen := 0
+			for sup := t.SuperIndex; sup != 0 && int(sup) < len(p.Types) && seen <= len(p.Types); sup = p.Types[sup].SuperIndex {
+				seen++
+				for _, bm := range p.Types[sup].Methods {
+					if bm.Slot != m.Slot {
+						continue
+					}
+					mn, bn := a.nodes[v.canon[m.Sig]], a.nodes[v.canon[bm.Sig]]
+					if len(mn.List) != len(bn.List) || (mn.Elem == 0) != (bn.Elem == 0) {
+						return fmt.Errorf("method %s.%s (slot %d) overrides %s.%s with a different signature: %s against %s",
+							t.Name, m.Name, m.Slot, p.Types[sup].Name, bm.Name, a.text(v.canon[m.Sig]), a.text(v.canon[bm.Sig]))
+					}
+				}
+			}
+		}
+	}
+	return nil
 }

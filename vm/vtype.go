@@ -122,20 +122,30 @@ func (p *Program) vtString(i uint32) string {
 }
 
 func vtText(vts []VTNode, types []TypeInfo, i uint32, depth int) string {
+	budget := maxVTTextNodes
+	return vtTextN(vts, types, i, depth, &budget)
+}
+
+// maxVTTextNodes bounds the descriptors one rendering visits: a descriptor
+// can list 255 children, each with 255 more, so depth alone does not bound
+// the output of an image built to make `tsv disasm` or a diagnostic huge.
+const maxVTTextNodes = 200
+
+func vtTextN(vts []VTNode, types []TypeInfo, i uint32, depth int, budget *int) string {
 	if i == 0 {
 		return "void"
 	}
-	if int(i) >= len(vts) || depth > 8 {
+	if *budget--; *budget < 0 || int(i) >= len(vts) || depth > 8 {
 		return "…"
 	}
 	n := vts[i]
 	switch n.Kind {
 	case VTArray:
-		return vtText(vts, types, n.Elem, depth+1) + "[]"
+		return vtTextN(vts, types, n.Elem, depth+1, budget) + "[]"
 	case VTCell:
-		return "cell<" + vtText(vts, types, n.Elem, depth+1) + ">"
+		return "cell<" + vtTextN(vts, types, n.Elem, depth+1, budget) + ">"
 	case VTPromise:
-		return "Promise<" + vtText(vts, types, n.Elem, depth+1) + ">"
+		return "Promise<" + vtTextN(vts, types, n.Elem, depth+1, budget) + ">"
 	case VTObject:
 		if n.Type == 0 || int(n.Type) >= len(types) {
 			return "object"
@@ -144,13 +154,13 @@ func vtText(vts []VTNode, types []TypeInfo, i uint32, depth int) string {
 	case VTClosure:
 		parts := make([]string, len(n.List))
 		for k, c := range n.List {
-			parts[k] = vtText(vts, types, c, depth+1)
+			parts[k] = vtTextN(vts, types, c, depth+1, budget)
 		}
-		return "(" + strings.Join(parts, ", ") + ") => " + vtText(vts, types, n.Elem, depth+1)
+		return "(" + strings.Join(parts, ", ") + ") => " + vtTextN(vts, types, n.Elem, depth+1, budget)
 	case VTUnion:
 		parts := make([]string, len(n.List))
 		for k, c := range n.List {
-			parts[k] = vtText(vts, types, c, depth+1)
+			parts[k] = vtTextN(vts, types, c, depth+1, budget)
 		}
 		return strings.Join(parts, " | ")
 	}

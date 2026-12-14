@@ -155,6 +155,33 @@ type Function struct {
 	// Hints types the instructions whose result the opcode alone does not
 	// give: NEW_ARRAY, ARRAY_LIT and PROMISE_NEW (version 11). Sorted by PC.
 	Hints []Hint
+
+	// expect is filled by Verify, never serialized: per instruction offset,
+	// what the call site of a CALL_CLOSURE, INVOKE_VIRTUAL or
+	// INVOKE_INTERFACE leaves on the stack (expectNone, expectValue; 0 for
+	// every other offset). Nil in a function that has no such call or was
+	// never verified. See Machine.expectResult.
+	expect []uint8
+}
+
+const (
+	expectNone  = 1
+	expectValue = 2
+)
+
+// leavesValue reports whether calling f leaves a value for its caller: its
+// result, or the Promise an async function's frame settles.
+func (f *Function) leavesValue() bool { return f.Async || f.Result != 0 }
+
+// methodName names the method at a vtable slot of t for a diagnostic. A slot
+// is not an index into Methods (an inherited or abstract slot has gaps).
+func (t *TypeInfo) methodName(slot uint16) string {
+	for _, m := range t.Methods {
+		if m.Slot == slot {
+			return m.Name
+		}
+	}
+	return "?"
 }
 
 // Hint says what type the instruction at PC produces, an index into
@@ -769,6 +796,14 @@ func Unmarshal(data []byte) (*Program, error) {
 
 	if err := p.validate(); err != nil {
 		return nil, err
+	}
+	// The descriptors are shared by the verifier, the disassembler and the
+	// diagnostics, so a malformed table (a descriptor that names itself or a
+	// later one) never gets that far.
+	if len(p.VTypes) > 0 {
+		if err := p.validateVTypes(); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }

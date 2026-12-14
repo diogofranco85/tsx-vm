@@ -76,16 +76,6 @@ func init() {
 			}
 			return Ref(b), nil
 		},
-		"Crypto.fillRandom": func(_ *Machine, a []Value) (Value, error) {
-			b := bytesOf(a[0]).B
-			if len(b) > 65536 {
-				return Null, plainError(KindRangeError, "The ArrayBufferView's byte length (%d) exceeds the number of bytes of entropy available via this API (65536)", len(b))
-			}
-			if _, err := rand.Read(b); err != nil {
-				return Null, plainError(KindError, "the system random source failed: %v", err)
-			}
-			return Null, nil
-		},
 		"Crypto.randomInt": func(_ *Machine, a []Value) (Value, error) {
 			lo, hi := asNum(a[0]), asNum(a[1])
 			if lo != math.Trunc(lo) || hi != math.Trunc(hi) || math.Abs(lo) > 1<<53 || math.Abs(hi) > 1<<53 {
@@ -138,9 +128,9 @@ func init() {
 			// The goroutine gets private copies: it never reads VM memory.
 			pw, sl := append([]byte(nil), bytesOf(a[0]).B...), append([]byte(nil), salt...)
 			prom, done := m.beginAsync()
-			go func() {
+			done.run(func() {
 				done(argon2.IDKey(pw, sl, uint32(t), uint32(mem), uint8(p), uint32(n)), nil)
-			}()
+			})
 			return Ref(prom), nil
 		},
 	}, true)
@@ -150,4 +140,19 @@ func init() {
 // tests.
 func argon2idRaw(pw, salt []byte, t, mem uint32, p uint8, n uint32) []byte {
 	return argon2.IDKey(pw, salt, t, mem, p, n)
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		"Crypto.fillRandom": func(_ *Machine, a []Value) (Value, error) {
+			b := bytesOf(a[0]).B
+			if len(b) > 65536 {
+				return Null, plainError(KindRangeError, "The ArrayBufferView's byte length (%d) exceeds the number of bytes of entropy available via this API (65536)", len(b))
+			}
+			if _, err := rand.Read(b); err != nil {
+				return Null, plainError(KindError, "the system random source failed: %v", err)
+			}
+			return Null, nil
+		},
+	}, false)
 }

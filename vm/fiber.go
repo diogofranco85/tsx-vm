@@ -3,7 +3,11 @@ package vm
 import (
 	"container/heap"
 	"errors"
+	"fmt"
 	"math"
+	"runtime"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -126,6 +130,12 @@ func (m *Machine) drive(err error) error {
 		resumed, ferr := m.unwind(err)
 		switch {
 		case resumed:
+			// A handler may sit before the code that threw: a loop through
+			// try/catch has no backward jump to check.
+			if m.spinning() {
+				m.leave()
+				return ErrInterrupted
+			}
 			err = nil
 		case ferr != nil:
 			m.leave()
@@ -138,19 +148,51 @@ func (m *Machine) drive(err error) error {
 }
 
 // safeExec is exec with a typed-read mismatch (kindMismatch) turned into a
-// TypeError trap, so a bug never crashes the host. Defence in depth: the
-// checker is the real guarantee.
+// TypeError trap, so a bug never crashes the host, and any other Go runtime
+// error (an index out of range, a nil dereference) into an InternalError that
+// ends the program with a stack trace (see InternalError). Defence in depth:
+// the checker and the verifier are the real guarantee.
 func (m *Machine) safeExec() (err error) {
 	defer func() {
-		if r := recover(); r != nil {
-			km, ok := r.(kindMismatch)
-			if !ok {
-				panic(r)
-			}
-			err = m.trapKind(KindTypeError, "%s", string(km))
+		r := recover()
+		if r == nil {
+			return
+		}
+		switch x := r.(type) {
+		case kindMismatch:
+			err = m.trapKind(KindTypeError, "%s", string(x))
+		case runtime.Error:
+			err = m.internalFault(x)
+		default:
+			panic(r)
 		}
 	}()
 	return m.exec()
+}
+
+// InternalError ends the program when the host itself failed while running
+// it: a Go runtime error the verifier should have made impossible. It is a
+// VM bug or an image crafted to provoke one, so it is not an exception the
+// program can catch, it stops every fiber (the run returns it), and the
+// command line exits with status 1.
+type InternalError struct {
+	Detail string
+	Frames []TraceEntry
+}
+
+func (e *InternalError) Error() string {
+	var sb strings.Builder
+	sb.WriteString("internal error: ")
+	sb.WriteString(e.Detail)
+	sb.WriteString("\n\t(this is a bug in the VM or a malicious image; the program was stopped)")
+	for _, f := range e.Frames {
+		fmt.Fprintf(&sb, "\n\tat %s", f)
+	}
+	return sb.String()
+}
+
+func (m *Machine) internalFault(r runtime.Error) *InternalError {
+	return &InternalError{Detail: r.Error(), Frames: m.trace()}
 }
 
 // resume continues a suspended fiber with the outcome of what it awaited.
@@ -448,11 +490,52 @@ func (m *Machine) drainCompletions() bool {
 // the outcome. The completion is queued and applied by the scheduler between
 // turns, so the heap is never touched from another goroutine; a value passed
 // to done must therefore be a plain Go value, which hostValue converts.
-func (m *Machine) beginAsync() (*Promise, func(any, error)) {
+func (m *Machine) beginAsync() (*Promise, doneVal) {
 	p, finish := m.beginAsyncWith(false)
 	return p, func(v any, err error) {
 		finish(func(m *Machine) (Value, error) { return m.hostValue(v), err })
 	}
+}
+
+// doneFn and doneVal are the completion functions beginAsyncWith and
+// beginAsync hand out. Their run method starts the host goroutine (or job)
+// with a recover: a panic in host code (a bug, or an image that got a native
+// to read an argument it does not hold) rejects the promise with an internal
+// error instead of killing the process, and a completion that was already
+// delivered is not delivered twice.
+type doneFn func(func(*Machine) (Value, error))
+type doneVal func(any, error)
+
+func hostPanic(r any) error {
+	return plainError(KindError, "internal error in a host operation (a VM bug or a malicious image): %v", r)
+}
+
+// guard wraps fn so that a panic rejects the promise.
+func (d doneFn) guard(fn func()) func() {
+	return func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err := hostPanic(r)
+				d(func(*Machine) (Value, error) { return Null, err })
+			}
+		}()
+		fn()
+	}
+}
+
+// run runs fn on a new goroutine, guarded.
+func (d doneFn) run(fn func()) { go d.guard(fn)() }
+
+// run runs fn on a new goroutine; a panic rejects the promise.
+func (d doneVal) run(fn func()) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				d(nil, hostPanic(r))
+			}
+		}()
+		fn()
+	}()
 }
 
 // beginAsyncWith is beginAsync for a host operation whose outcome needs the
@@ -463,31 +546,48 @@ func (m *Machine) beginAsync() (*Promise, func(any, error)) {
 // listeners), which the loop tells apart from real I/O when it looks for a
 // deadlock (spec/concurrency.md section 7). A goroutine that finishes after
 // the program ended gives up instead of blocking on a queue nobody drains.
-func (m *Machine) beginAsyncWith(local bool) (*Promise, func(func(*Machine) (Value, error))) {
+func (m *Machine) beginAsyncWith(local bool) (*Promise, doneFn) {
 	p := m.newPromise()
 	m.pendingIO++
 	if local {
 		m.pendingLocal++
 	}
 	m.ioPromises[p] = struct{}{}
+	var once sync.Once
 	return p, func(build func(*Machine) (Value, error)) {
-		select {
-		case m.completions <- func(m *Machine) {
-			m.pendingIO--
-			if local {
-				m.pendingLocal--
-			}
-			delete(m.ioPromises, p)
-			v, err := build(m)
-			if err != nil {
-				m.reject(p, m.errorFor(err))
-				return
-			}
-			m.resolve(p, v)
-		}:
-		case <-m.quit:
-		}
+		once.Do(func() { m.deliver(p, local, build) })
 	}
+}
+
+// deliver queues the completion of an asynchronous operation.
+func (m *Machine) deliver(p *Promise, local bool, build func(*Machine) (Value, error)) {
+	select {
+	case m.completions <- func(m *Machine) {
+		m.pendingIO--
+		if local {
+			m.pendingLocal--
+		}
+		delete(m.ioPromises, p)
+		v, err := buildGuarded(m, build)
+		if err != nil {
+			m.reject(p, m.errorFor(err))
+			return
+		}
+		m.resolve(p, v)
+	}:
+	case <-m.quit:
+	}
+}
+
+// buildGuarded runs a completion's builder on the scheduler's turn; a panic
+// in it (it reads host values and builds heap values) rejects the promise.
+func buildGuarded(m *Machine, build func(*Machine) (Value, error)) (v Value, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			v, err = Null, hostPanic(r)
+		}
+	}()
+	return build(m)
 }
 
 // awaitsSignal reports whether the loop should also wait for a signal: some

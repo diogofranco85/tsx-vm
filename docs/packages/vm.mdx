@@ -44,6 +44,39 @@ tipos dos operandos, campos, chamadas, nativos, retornos e handlers (`spec/bytec
 `tsv run --verify` ou `TSV_VERIFY=1`. Custo linear, cerca de 0,5 ms por KB de código. Um
 `.tsvc` de versão anterior à 11 é recusado: não tem as declarações de tipo.
 
+### O que o verificador amarra ao código (Security P1)
+
+Quantos valores uma chamada deixa na pilha quem decide, em execução, é o chamado; por isso o
+verificador não confia em declaração que não consiga ligar ao chamado:
+
+- **nativos**: `New` compara cada `NativeRef` da imagem com a tabela do próprio host
+  (`vm/native_sigs.go`, gerada das declarações em `stdlib/` e conferida por
+  `TestNativeSigsMatchDeclarations`): número de argumentos (com mínimo, máximo e parâmetro
+  rest), se o nativo devolve valor e o tipo primitivo (`number`, `string`, `boolean`,
+  `bigint`) de parâmetros e resultado. Uma imagem que discorda é recusada no carregamento.
+  Tipos que não são primitivos (arrays, objetos, uniões) continuam sendo a declaração da
+  imagem, conferidos valor a valor pelo próprio nativo;
+- **métodos e itables**: a assinatura declarada de um método tem o resultado exatamente igual
+  ao da função; uma sobrescrita mantém aridade e se devolve valor; a itable de um par
+  (forma, visão) só existe quando a implementação tem a aridade e o "devolve valor" da visão;
+- **closures por `any`**: o tipo *any* ainda cabe num slot de função, então `Verify` anota em
+  cada `CALL_CLOSURE`, `INVOKE_VIRTUAL` e `INVOKE_INTERFACE` se a chamada deixa valor, e o
+  interpretador confere o chamado antes de abrir o frame (`TypeError`, sem tocar nos locais do
+  chamador);
+- **fronteira de frame**: `RET` e `RET_VAL` com menos operandos que a base do frame viram trap,
+  e qualquer `runtime.Error` do Go dentro do interpretador vira `*vm.InternalError`, que
+  encerra o programa (não é capturável por `catch`), com a pilha de chamadas e a nota de que é
+  bug da VM ou imagem maliciosa;
+- **custo**: a comparação de tipos é memoizada e tem um orçamento de 20 milhões de pares; uma
+  imagem que o estoura é recusada com mensagem clara.
+
+`CALL` de um corpo de gerador e `AWAIT` fora de função async, corpo de gerador ou função de
+entrada também são recusados. Um laço fecha com `JUMP` ou `JUMP_IF_TRUE` (o verificador recusa
+um salto condicional ou `SWITCH` para trás, e um handler antes do código que lança é conferido
+ao retomar): é onde o interpretador atende `Options.Interrupt` depois de gastar o orçamento
+de passos, mesmo num laço sem `YIELD` (só uma imagem escreve isso). O `tsv run` não define
+`Interrupt`, então um `.tsvc` hostil que gira para sempre só termina com Ctrl-C.
+
 ## Programa
 
 | Tipo | Conteúdo |
@@ -137,7 +170,8 @@ são calculadas todas de uma vez (formas × visões); um cache por ponto de cham
 quando as tabelas crescerem. Veja [Visões e itables](/packages/bytecode#visoes-e-itables).
 
 `console.log` percorre objetos e arrays como o `util.inspect` do Node e marca um ciclo com
-`[Circular]`.
+`[Circular]`; abaixo de dois níveis de contêiner imprime `[Object]`, `[Array]` ou
+`[NomeDaClasse]`, como o `depth: 2` do Node.
 
 ## Exceções
 
@@ -156,7 +190,9 @@ imprime `Uncaught ` e o stack; um trap relançado por um `finally` continua sain
 ## Traps
 
 Um erro de execução é um `*vm.Trap`, com `Detail` e `Frames []TraceEntry{Function, Line}`.
-A linha de cada frame vem da tabela de linhas da função.
+A linha de cada frame vem da tabela de linhas da função. Um `*vm.InternalError` é outra coisa:
+a própria VM falhou (um `runtime.Error` do Go que o verificador devia ter tornado impossível);
+o programa para com a pilha de chamadas, sem que `catch` o veja, e o `tsv` sai com 1.
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
