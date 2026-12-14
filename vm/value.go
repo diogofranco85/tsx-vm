@@ -80,6 +80,13 @@ func header(v Value) *gcHeader {
 type strBox struct {
 	gcHeader
 	s string
+	// UTF-16 index cache, filled on first use by ustrOf (the VM is
+	// single-threaded and strings are immutable, so it is safe):
+	// 0 unknown, 1 ASCII, 2 non-ASCII with units.
+	// ponytail: the units are not counted by --max-memory (strBox is outside
+	// the registry); they cost at most 2 bytes per code unit while the box lives.
+	state uint8
+	units []uint16
 }
 
 // bigBox is a bigint; it enters the heap registry like an array.
@@ -125,7 +132,7 @@ func Str(s string) Value {
 	if s == "" {
 		return Value{p: unsafe.Pointer(emptyStr)}
 	}
-	return Value{p: unsafe.Pointer(&strBox{gcHeader{kind: KindString}, s})}
+	return Value{p: unsafe.Pointer(&strBox{gcHeader: gcHeader{kind: KindString}, s: s})}
 }
 
 // Big wraps a bigint; a nil pointer is Null.

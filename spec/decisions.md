@@ -1341,3 +1341,17 @@ Findings of the security audit, decided by the owner.
 | `@std/` | Stdlib privileges follow the loader (`Module.Std` only for the embedded stdlib/prelude), and a user file whose display name would start with `@std/` or `<prelude:` is shown as `./@std/...`, so name comparisons (`@std/di.tsv`...) cannot be spoofed. |
 | `tsv debug --port` | Loopback only; random 128-bit token printed on stderr and required in a first `authenticate` request; first line must be `Content-Length`; the command line's program and `--allow-*` always win over `launch`. Stdio (VS Code) is unchanged and has no token. |
 | Union soundness | `seen` assumptions added during a failed union-branch attempt or a failed `structural` proof are rolled back, so only pairs of successful proofs persist. Recursive interfaces are still accepted (positive tests). |
+
+## Security P0-B (2026-12-14)
+
+HTTP denial of service and request routing, decided by the owner's audit.
+
+| Question | Decision |
+|---|---|
+| String indexing | `strBox` caches on first use whether the string is ASCII or its UTF-16 units (`ustrOf`), so `length`/`charCodeAt`/`s[i]`/`slice` are O(1) per call after one O(n) pass (were O(n) per call: 63 s for 60 KB of "é"). Strings are immutable and the VM is single-threaded, so the cache needs no lock. The cache (2 bytes per unit, non-ASCII only) is not counted by `--max-memory`, as `strBox` is outside the heap registry. |
+| Body limit | `serve({ maxBodySize })`, default 10 MiB, `Infinity` lifts it. Larger `Content-Length`: 413 before the handler. Growing chunked body: reads throw `NetError` code `EMSGSIZE`; `serve` and the router answer 413. |
+| Header limit and timeouts | `maxHeaderSize` 64 KiB (431), `headersTimeout` 10 s, `idleTimeout` 60 s, `bodyTimeout` 30 s without progress (per-read deadline via `http.ResponseController`; `ETIMEDOUT`). No `WriteTimeout` (streaming responses). HTTP/2: 100 streams, idle timeout; HTTP/3: 100 streams, `MaxHeaderBytes`, idle timeout. Options in ms. |
+| Host | A `Host` with `/ ? # @ \` or whitespace is a 400. HTTP/1.0 without `Host` uses the listener's local address, so the path cannot become the host. |
+| `JSON.parse` keys | Past 8 keys an object keeps a `map` of key to position: linear, last duplicate wins, first position kept. |
+| Static redirect | `Location` of the directory slash redirect is built from the non-empty path segments, never `//host`. |
+| `fetch` redirects | `Authorization`, `Cookie` and `Proxy-Authorization` are dropped when the scheme, host or port changes (and stay dropped for later hops). |

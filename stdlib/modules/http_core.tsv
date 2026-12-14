@@ -17,8 +17,9 @@
 //
 // ponytail: only http and https URLs, no FormData, Blob or ReadableStream (the Body above is the
 // stream), no cookies, no cache, no keep-alive between fetches, no HTTP/3 or
-// h2c in fetch, no client certificates, no request body size limit besides
-// --max-memory. A body that is never read or cancelled keeps its connection
+// h2c in fetch, no client certificates, the request body is
+// limited to 10 MiB (serve maxBodySize), headers to 64 KiB, with fixed
+// timeouts (headers 10 s, idle 60 s, body 30 s without progress; options of serve). A body that is never read or cancelled keeps its connection
 // open until the program ends.
 
 import { AbortSignal, AbortError, cancelToken, abortable } from "tsv:flow"
@@ -27,7 +28,7 @@ native "Http.fetch" function httpFetch(method: string, url: string, headers: str
 native "Http.gone" function httpGone(id: number): Promise<boolean>
 native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>
 native "Http.bodyClose" function httpBodyClose(id: number): void
-native "Http.serve" function httpServe(host: string, port: number, tls: boolean, certPem: string, certPath: string, keyPem: string, keyPath: string, minVersion: string, protocols: string[], h2c: boolean): string[]
+native "Http.serve" function httpServe(host: string, port: number, tls: boolean, certPem: string, certPath: string, keyPem: string, keyPath: string, minVersion: string, protocols: string[], h2c: boolean, maxBodySize: number, maxHeaderSize: number, headersTimeout: number, idleTimeout: number, bodyTimeout: number): string[]
 native "Http.next" function httpNext(id: number): Promise<string[]>
 native "Http.respond" function httpRespond(id: number, status: number, headers: string[], body: Uint8Array | null): Promise<void>
 native "Http.head" function httpHead(id: number, status: number, headers: string[]): Promise<void>
@@ -528,6 +529,21 @@ export interface ServeOptions {
   protocols?: HttpProtocol[]
   // h2c: cleartext HTTP/2 with prior knowledge (no tls), next to http/1.1.
   h2c?: boolean
+  // maxBodySize bounds a request body in bytes (default 10 MiB). A larger
+  // Content-Length gets 413 at once; a body that grows past it (chunked) makes
+  // read()/text()/json() throw a NetError with code "EMSGSIZE", which the
+  // server (and the http router) answers with 413. Infinity lifts the limit.
+  maxBodySize?: number
+  // maxHeaderSize bounds the request line plus headers in bytes (default
+  // 64 KiB; larger gets 431).
+  maxHeaderSize?: number
+  // headersTimeout is the time in ms to receive the request headers (default 10000).
+  headersTimeout?: number
+  // idleTimeout is the time in ms an idle connection stays open (default 60000).
+  idleTimeout?: number
+  // bodyTimeout is the longest wait in ms for the next piece of a request
+  // body (default 30000): a slow drip is cut, a long upload that progresses is not.
+  bodyTimeout?: number
 }
 
 export final class Server {
@@ -600,7 +616,11 @@ export final class Server {
         const h = this.handler
         res = await h(req)
       } catch (e) {
-        console.error("serve: the handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
+        if (e instanceof NetError && e.code === "EMSGSIZE") {
+          res = new Response("Payload Too Large", { status: 413 })
+        } else {
+          console.error("serve: the handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
+        }
       }
       await send(id, res)
     } catch (e) {
@@ -687,7 +707,7 @@ export function serve<R extends Response | Promise<Response>>(options: ServeOpti
     const ps = options.protocols
     if (ps !== null) { for (const p of ps) { protocols.push(p) } }
   }
-  const info = httpServe(hostname, port, useTls, pemText("serve tls.cert", cert), pemPath(cert), pemText("serve tls.key", key), pemPath(key), min, protocols, h2c)
+  const info = httpServe(hostname, port, useTls, pemText("serve tls.cert", cert), pemPath(cert), pemText("serve tls.key", key), pemPath(key), min, protocols, h2c, options === null ? 0 : (options.maxBodySize ?? 0), options === null ? 0 : (options.maxHeaderSize ?? 0), options === null ? 0 : (options.headersTimeout ?? 0), options === null ? 0 : (options.idleTimeout ?? 0), options === null ? 0 : (options.bodyTimeout ?? 0))
   return new Server(info, (req: Request): Promise<Response> => answer<R>(handler, req))
 }
 
@@ -786,7 +806,11 @@ export function serveStatic(root: string, options?: StaticOptions): (req: Reques
     if (info[0] === "redirect") {
       const u = new URL(req.url)
       const res = new Response(null, { status: 301 })
-      res.headers.set("location", u.pathname + "/" + u.search)
+      // Built from the non-empty segments: "//evil.com" must not become the
+      // scheme-relative "//evil.com/", an open redirect.
+      let loc = ""
+      for (const seg of u.pathname.split("/")) { if (seg !== "") { loc += "/" + seg } }
+      res.headers.set("location", loc + "/" + u.search)
       return res
     }
     const stream = Number(info[1])

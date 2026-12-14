@@ -19,7 +19,8 @@
 // once at registration, linear time), then plain, then catch-all, with
 // backtracking, so a failed constraint just continues the search.
 //
-// ponytail: one process, one thread: no per-route timeouts, body limits,
+// ponytail: one process, one thread: no per-route timeouts or body limits (the
+// server-wide ones are serve options: maxBodySize 10 MiB, timeouts),
 // compression, WebSocket or graceful shutdown on signals (call http.close()
 // from process.on("SIGTERM")). A `use` applies to every route of its scope,
 // whatever the order of the calls. Params are typed only for routes written in
@@ -746,8 +747,9 @@ class RouterCore {
 function defaultError(err: Error): Response {
   let status = 500
   if (err instanceof HttpError) { status = err.status }
+  if (err instanceof NetError && err.code === "EMSGSIZE") { status = 413 }
   if (status >= 500) { console.error("http: " + (err.stack === "" ? err.toString() : err.stack)) }
-  const res = new Response(status >= 500 ? "Internal Server Error" : err.message, { status: status })
+  const res = new Response(status >= 500 ? "Internal Server Error" : (status === 413 ? "Payload Too Large" : err.message), { status: status })
   return res
 }
 

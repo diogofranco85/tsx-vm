@@ -32,6 +32,24 @@ func newUstr(s string) ustr {
 	return ustr{s: s, units: utf16.Encode([]rune(s))}
 }
 
+// ustrOf indexes the string value v, caching the ASCII flag or the UTF-16
+// units on its box so that a loop of charCodeAt/[i] is O(1) per call.
+func ustrOf(v Value) ustr {
+	want(v, KindString)
+	b := (*strBox)(v.p)
+	if b.s == "" {
+		return ustr{} // the shared empty box must not be written
+	}
+	if b.state == 0 {
+		if isASCII(b.s) {
+			b.state = 1
+		} else {
+			b.units, b.state = utf16.Encode([]rune(b.s)), 2
+		}
+	}
+	return ustr{s: b.s, units: b.units}
+}
+
 func (u ustr) len() int {
 	if u.units == nil {
 		return len(u.s)
@@ -141,7 +159,7 @@ var stringNatives = map[string]NativeFunc{
 // strFn adapts a method that needs UTF-16 indexing of its receiver.
 func strFn(f func(u ustr, rest []Value) (Value, error)) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		return f(newUstr(asStr(args[0])), args[1:])
+		return f(ustrOf(args[0]), args[1:])
 	}
 }
 

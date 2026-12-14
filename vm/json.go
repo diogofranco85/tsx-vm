@@ -300,6 +300,7 @@ func (s *jsonScanner) array(depth int) (*jsonNode, error) {
 func (s *jsonScanner) object(depth int) (*jsonNode, error) {
 	s.i++
 	n := &jsonNode{kind: 'o'}
+	var seen map[string]int
 	s.ws()
 	if s.i < len(s.s) && s.s[s.i] == '}' {
 		s.i++
@@ -324,11 +325,26 @@ func (s *jsonScanner) object(depth int) (*jsonNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		// A repeated key keeps the last value, as in JS.
+		// A repeated key keeps the last value, as in JS. Past 8 keys an index
+		// map keeps this linear (a 1 MB object of distinct keys took 9 s).
 		dup := false
-		for i, ek := range n.keys {
-			if ek == k {
+		if seen == nil && len(n.keys) >= 8 {
+			seen = make(map[string]int, 2*len(n.keys))
+			for i, ek := range n.keys {
+				seen[ek] = i
+			}
+		}
+		if seen != nil {
+			if i, ok := seen[k]; ok {
 				n.values[i], dup = v, true
+			} else {
+				seen[k] = len(n.keys)
+			}
+		} else {
+			for i, ek := range n.keys {
+				if ek == k {
+					n.values[i], dup = v, true
+				}
 			}
 		}
 		if !dup {
