@@ -4,3 +4,4 @@ bin/
 bench/*.ts
 bench/*.prof
 cli/default.pgo.tmp
+*.vsix

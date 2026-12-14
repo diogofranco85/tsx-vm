@@ -1,0 +1,62 @@
+# Publishes the Mintlify docs in docs/ to GitHub Pages as a static export.
+# One-time setup: Settings > Pages > Build and deployment > Source: GitHub Actions.
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", ".github/workflows/docs.yml"]
+  pull_request:
+    paths: ["docs/**", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  MINT: mint@4.3.87
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check links
+        run: npx -y "$MINT" broken-links
+      - name: Export static site
+        # Project pages live under /<repo>; a user or org site (<owner>.github.io) lives at /.
+        run: |
+          repo="${{ github.event.repository.name }}"
+          if [ "$repo" = "${{ github.repository_owner }}.github.io" ]; then base=""; else base="/$repo"; fi
+          npx -y "$MINT" export --output site.zip ${base:+--base-path "$base"}
+          mkdir ../_site
+          unzip -q site.zip -d ../_site
+          rm -f "../_site/serve.js" "../_site/Start Docs.bat" "../_site/Start Docs.command" "../_site/README.md"
+          touch ../_site/.nojekyll
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

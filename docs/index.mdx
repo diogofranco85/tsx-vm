@@ -1,34 +1,159 @@
 ---
 title: "TSX-VM"
-description: "Sintaxe de TypeScript, semântica estática e sólida, bytecode e VM próprios."
+sidebarTitle: "Introdução"
+description: "A sintaxe do TypeScript, com tipos estáticos e sólidos, compilada para um bytecode próprio e executada numa VM própria."
+mode: "wide"
 ---
 
-TSX-VM é uma linguagem com **sintaxe o mais parecida possível com TypeScript**, compilada
-direto para um **bytecode próprio** (`.tsvc`) e executada numa **VM própria**, stack-based,
-no estilo JVM/CLR. Compilador e VM são escritos em Go.
+<div className="mt-2 mb-10 max-w-3xl">
+  <p className="text-xl leading-8 text-gray-700 dark:text-gray-300">
+    Escreva como em TypeScript. Rode numa VM feita para isso: **sem JavaScript, sem `any`, sem
+    surpresas em tempo de execução**. Se o compilador aceita o programa, a VM nunca precisa olhar um
+    tipo.
+  </p>
+</div>
 
-<Warning>
-  TSX-VM **não** transpila para JavaScript e **não** usa nenhum motor JS. Não há V8,
-  QuickJS nem Node por baixo: o código do usuário só roda na VM do projeto.
-</Warning>
+<CardGroup cols={2}>
+  <Card title="Primeiros passos" icon="rocket" href="/quickstart" horizontal>
+    Compile o toolchain e rode o primeiro programa em dois minutos.
+  </Card>
+  <Card title="Referência da linguagem" icon="book-open" href="/language/syntax" horizontal>
+    Sintaxe, tipos, classes, generics, `async`, módulos e decorators.
+  </Card>
+</CardGroup>
 
-```typescript fib.tsv
-function fib(n: number): number {
-  if (n < 2) {
-    return n
-  }
-  return fib(n - 1) + fib(n - 2)
-}
+## Em poucas linhas
 
-for (let i = 0; i < 10; i += 1) {
-  console.log(`fib(${i}) = ${fib(i)}`)
-}
+<CodeGroup>
+
+```typescript api.tsv
+import { http } from "tsv:http"
+
+interface User { id: number; name: string }
+const users: User[] = [{ id: 1, name: "ana" }]
+
+// ctx.params.id é tipado a partir do literal da rota
+http.get("/users/:id(\\d+)", (ctx): Response => {
+  const user = users.find((u) => u.id === Number(ctx.params.id))
+  return user === null ? ctx.json({ error: "not found" }, { status: 404 }) : ctx.json(user)
+})
+
+http.post("/users", async (ctx): Promise<Response> => {
+  const user = await ctx.req.json<User>()   // validado contra o tipo User
+  users.push(user)
+  return ctx.json(user, { status: 201 })
+})
+
+http.listen({ port: 3000 })
 ```
 
-## O que muda em relação ao TypeScript
+```typescript tipos.tsv
+type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number; h: number }
 
-A superfície é a do TS. O que muda é o que fica por baixo: se o type checker aceita um
-programa, a VM nunca precisa olhar um tipo em tempo de execução.
+function area(s: Shape): number {
+  switch (s.kind) {
+    case "circle": return Math.PI * s.r * s.r
+    case "rect": return s.w * s.h
+  }
+}
+
+console.log(area({ kind: "rect", w: 3, h: 4 }))   // 12
+console.log(area({ kind: "circle", r: "2" }))
+// tipos.tsv:11:18: argument 1 of "area" expects { kind: "circle"; r: number } | ...,
+//                  found { kind: string; r: string }
+```
+
+```typescript async.tsv
+async function fetchUser(id: number): Promise<string> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 10))
+  return `user ${id}`
+}
+
+// fibers num scheduler cooperativo: await suspende só o fiber atual
+const names = await Promise.all([fetchUser(1), fetchUser(2), fetchUser(3)])
+console.log(names)   // [ 'user 1', 'user 2', 'user 3' ]
+```
+
+```typescript eventos.tsv
+import { EventEmitter } from "tsv:events"
+
+interface ChatEvents {
+  message: (from: string, text: string) => void
+}
+
+const chat = new EventEmitter<ChatEvents>()
+chat.on("message", (from, text) => console.log(`${from}: ${text}`))
+chat.emit("message", "ana", "oi")   // ana: oi
+chat.emit("message", "ana")         // erro de compilação: falta um argumento
+```
+
+</CodeGroup>
+
+```bash
+tsv run --allow-net=127.0.0.1 api.tsv
+```
+
+## O que vem na caixa
+
+<CardGroup cols={3}>
+  <Card title="Tipos sólidos" icon="shield-check" href="/language/types">
+    Sem `any`, `undefined` nem coerção implícita. Unions, generics, `keyof`, `Result` e `match`.
+  </Card>
+  <Card title="Bytecode e VM próprios" icon="microchip" href="/packages/vm">
+    Bytecode tipado (`.tsvc`) com checksum e verificador, GC e interpretador não recursivo.
+  </Card>
+  <Card title="Concorrência leve" icon="bolt" href="/language/concurrency">
+    `async`/`await` sobre fibers, canais, cancelamento e structured concurrency.
+  </Card>
+  <Card title="HTTP/1, 2 e 3" icon="globe" href="/stdlib/http">
+    Roteador com grupos, middleware, cookies e params tipados; TLS e arquivos estáticos.
+  </Card>
+  <Card title="Banco de dados" icon="database" href="/stdlib/tdbc">
+    TDBC no estilo PDO/JDBC, assíncrono e tipado, com driver SQLite nativo.
+  </Card>
+  <Card title="DI e eventos" icon="diagram-project" href="/stdlib/di">
+    Injeção de dependências resolvida na compilação, `EventEmitter` tipado e `@OnEvent`.
+  </Card>
+  <Card title="Permissões" icon="lock" href="/tooling/permissions">
+    Disco, ambiente e rede negados por padrão, como no Deno, com perfis no manifesto.
+  </Card>
+  <Card title="Ferramentas" icon="screwdriver-wrench" href="/tooling/lsp">
+    LSP com docs e signature help, debugger, REPL, `tsv dev` com hot reload, `fmt` e `test`.
+  </Card>
+  <Card title="Pacotes" icon="cubes" href="/language/creating-packages">
+    Pacotes remotos com `tsv get`, versões exatas, `tsv.sum` e `vendor/`.
+  </Card>
+</CardGroup>
+
+## Comece agora
+
+<Steps>
+  <Step title="Compile o toolchain">
+    Compilador e VM ficam num único binário. Precisa de Go 1.21 ou mais novo.
+
+    ```bash
+    git clone https://github.com/diogofranco85/tsx-vm.git && cd tsx-vm
+    make build
+    ./bin/tsv --version
+    ```
+  </Step>
+  <Step title="Escreva um programa">
+    ```typescript hello.tsv
+    const name = "mundo"
+    console.log(`olá, ${name}`)
+    ```
+  </Step>
+  <Step title="Rode">
+    ```bash
+    ./bin/tsv run hello.tsv
+    # olá, mundo
+    ```
+  </Step>
+</Steps>
+
+## Diferenças em relação ao TypeScript
+
+A superfície é a do TS. O que muda é o que fica por baixo.
 
 | TypeScript | TSX-VM |
 |---|---|
@@ -43,22 +168,12 @@ programa, a VM nunca precisa olhar um tipo em tempo de execução.
 | `enum` | sem mapeamento reverso (`E[0]` é erro) |
 | `xs.filter(x => x)` | erro de tipo; predicados devolvem `boolean` |
 
-<CardGroup cols={2}>
-  <Card title="Primeiros passos" icon="rocket" href="/quickstart">
-    Compile o toolchain e rode o primeiro programa.
-  </Card>
-  <Card title="Referência da linguagem" icon="book" href="/language/syntax">
-    Sintaxe, tipos, operadores, instruções, closures, classes e unions.
-  </Card>
-  <Card title="Biblioteca padrão" icon="box" href="/stdlib/overview">
-    `console`, `string`, `Array`, `Math` e `Number` hoje; o resto da API do JS no roadmap.
-  </Card>
-  <Card title="Pacotes" icon="cubes" href="/packages/overview">
-    `cli`, `compiler`, `vm` e o formato do bytecode.
-  </Card>
-</CardGroup>
+<Warning>
+  TSX-VM **não** transpila para JavaScript e **não** usa nenhum motor JS. Não há V8,
+  QuickJS nem Node por baixo: o código do usuário só roda na VM do projeto.
+</Warning>
 
 <Note>
-  A linguagem está em desenvolvimento, por etapas. Cada página diz o que já funciona e o
-  que só chega numa etapa futura. Veja o [roadmap](/roadmap).
+  A linguagem está em desenvolvimento, por etapas. Cada página diz o que já funciona e o que só
+  chega numa etapa futura. Veja o [roadmap](/roadmap).
 </Note>
