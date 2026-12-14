@@ -29,6 +29,7 @@ func (g *gen) typeIndex(t Type) int {
 		info.Kind = vm.TypeClass
 		if k.decl != nil {
 			info.File, info.Line = g.fileIndex(k.decl.Pos.File), uint32(k.decl.Pos.Line)
+			info.Stub = k.decl.Linked
 		}
 		if k.base != nil {
 			info.SuperIndex = uint32(g.typeIndex(k.base.typ))

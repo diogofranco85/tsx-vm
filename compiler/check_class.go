@@ -353,7 +353,9 @@ func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
 			return nil
 		}
 		state[k] = 1
-		if k.base != nil && k.base.inst == nil {
+		// A base from another module was ordered, built and checked with
+		// that module: listing it again would repeat its metadata.
+		if k.base != nil && k.base.inst == nil && k.base.decl.Pos.File == k.decl.Pos.File {
 			if err := visit(k.base); err != nil {
 				return err
 			}
@@ -1709,6 +1711,9 @@ func hasToString(t Type) bool {
 // is assigned, and only when no subclass adds fields, since those are
 // assigned after this constructor returns.
 func (c *checker) definiteAssignment(k *classInfo) error {
+	if k.ctor.Extern {
+		return nil // the library's constructor proved it when it was compiled
+	}
 	assigned := map[string]bool{}
 	for _, f := range k.fields {
 		if f.owner != k || f.assigned {

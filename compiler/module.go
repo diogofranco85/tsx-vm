@@ -49,6 +49,13 @@ type Module struct {
 	state   int // 1 visiting, 2 done
 	// ctx is the package the file belongs to: its aliases and its manifest.
 	ctx *pkgCtx
+	// Lib is the compiled library this module stands for (a .tsvl): its File
+	// is the library's declarations, and the linker puts the library's
+	// bytecode in place of them (stage 39b).
+	Lib *vm.Library
+	// alias are other file names whose positions belong to this module (the
+	// text of a library's generic bodies).
+	alias []string
 }
 
 // pkgCtx is what a file's imports are resolved against: the project's
@@ -213,6 +220,9 @@ func newLoader(abs string, read ReadFunc) (*loader, error) {
 func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 	if ctx != nil {
 		name = userName(name)
+		if strings.HasSuffix(key, LibSuffix) {
+			return l.parseLib(key, name, source, ctx)
+		}
 	}
 	f, err := Parse(source, name)
 	if err != nil {
@@ -258,6 +268,11 @@ func (l *loader) visit(m *Module) error {
 	}
 	if err := l.implicitStd(m); err != nil {
 		return err
+	}
+	if m.Lib != nil {
+		if err := l.libStd(m); err != nil {
+			return err
+		}
 	}
 	for _, dep := range m.deps {
 		switch dep.state {
@@ -319,7 +334,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		return nil, errAt("a standard module can only import other standard modules")
 	}
 	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
-		if !strings.HasSuffix(spec, ".tsv") {
+		if !strings.HasSuffix(spec, ".tsv") && !strings.HasSuffix(spec, LibSuffix) {
 			return nil, errAt("import path %q must end with \".tsv\"; did you mean %q?", spec, spec+".tsv")
 		}
 		abs := filepath.Join(from.Dir, filepath.FromSlash(spec))
@@ -352,7 +367,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 // entryFile is the file a path names: itself when it ends in ".tsv", else
 // the index.tsv of the directory it names.
 func entryFile(path string) string {
-	if strings.HasSuffix(path, ".tsv") {
+	if strings.HasSuffix(path, ".tsv") || strings.HasSuffix(path, LibSuffix) {
 		return path
 	}
 	return filepath.Join(path, "index.tsv")
@@ -364,7 +379,7 @@ func (l *loader) load(from *Module, abs, spec string, errAt func(string, ...any)
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
-	src, err := l.read(abs)
+	src, abs, err := l.readModule(abs)
 	if err != nil {
 		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(from.ctx, abs))
 	}
@@ -407,8 +422,11 @@ func (l *loader) viaAlias(from *Module, r *aliasRule, star, spec string, errAt f
 		if m, ok := l.mods[abs]; ok {
 			return m, nil
 		}
-		if src, err := l.read(abs); err == nil {
-			return l.parse(abs, l.nameOf(from.ctx, abs), string(src), from.ctx)
+		if src, found, err := l.readModule(abs); err == nil {
+			if m, ok := l.mods[found]; ok {
+				return m, nil
+			}
+			return l.parse(found, l.nameOf(from.ctx, found), string(src), from.ctx)
 		}
 		tried = append(tried, l.nameOf(from.ctx, abs))
 	}
@@ -468,9 +486,12 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
-	src, err := l.read(abs)
+	src, abs, err := l.readModule(abs)
 	if err != nil {
 		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(ctx, abs))
+	}
+	if m, ok := l.mods[abs]; ok {
+		return m, nil
 	}
 	return l.parse(abs, l.nameOf(ctx, abs), string(src), ctx)
 }

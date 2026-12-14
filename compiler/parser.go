@@ -1,5 +1,7 @@
 package compiler
 
+import "strings"
+
 // Binding powers for infix operators, from loosest to tightest, matching the
 // production order in spec/grammar.ebnf. Assignment is handled separately
 // because it is right-associative and needs an lvalue.
@@ -49,6 +51,9 @@ type parser struct {
 	// declaration being parsed.
 	std    bool
 	native string
+	// decl marks a declaration file (.d.tsv, stage 39b): `declare` may
+	// precede a declaration and a function or method has no body.
+	decl bool
 	// decs are the decorators read before a class, waiting for its
 	// declaration; methodParams is set while the parameters of a method or
 	// constructor are parsed, the only place a parameter may be decorated.
@@ -113,7 +118,7 @@ func parseWithAngles(source, file string) (*File, map[int]bool, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file)}
+	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file), decl: strings.HasSuffix(file, DeclSuffix)}
 	f, err := p.parseFile()
 	if f != nil {
 		f.docs = docComments(toks, comments)
@@ -130,15 +135,20 @@ func (p *parser) parseFile() (*File, error) {
 	// Promises reject with Errors, so async code needs the Error prelude too.
 	out.UsesErrors = out.UsesErrors || out.UsesAsync || len(out.UsesStd) > 0
 	for !p.at(TokEOF) {
+		start, n := p.i, countDecls(out)
 		if err := p.topDecl(out); err != nil {
 			return nil, err
 		}
+		out.items = append(out.items, newTopItem(out, n, start, p.i))
 	}
 	return out, nil
 }
 
 // topDecl parses one top-level declaration or statement into out.
 func (p *parser) topDecl(out *File) error {
+	if p.decl && p.atDeclare() {
+		p.advance()
+	}
 	switch {
 	case p.at(KwImport):
 		return p.importDecl(out)
@@ -545,6 +555,9 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 		fn.Native = p.native
 		return fn, p.endStmt()
 	}
+	if p.decl && !p.at(PuncLBrace) {
+		return p.externBody(fn)
+	}
 
 	if !p.at(PuncLBrace) {
 		t := p.peek()
@@ -555,6 +568,14 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 		return nil, err
 	}
 	return fn, nil
+}
+
+// externBody ends a body-less function of a declaration file: the checker
+// sees an empty body and skips it, the linker puts the library's code in its
+// place.
+func (p *parser) externBody(fn *FuncDecl) (*FuncDecl, error) {
+	fn.Extern, fn.Linked, fn.Body = true, p.file, &Block{Pos: posOf(p.peek())}
+	return fn, p.endStmt()
 }
 
 // anonymous names a function literal that is not bound to a name. Names in

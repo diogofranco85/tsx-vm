@@ -136,6 +136,63 @@ Repositório **privado**: o download usa o `git` do sistema, então as credencia
 credential helper) valem. O compilador só busca hosts permitidos por `--allow-import` ou pela chave
 `import` do manifesto ([Permissões](/tooling/permissions)).
 
+## Distribuir sem o código-fonte: biblioteca compilada
+
+Uma biblioteca pode ser distribuída como **bytecode** num arquivo `.tsvl`, sem o `.tsv`. Isso **dificulta a
+leitura, mas não protege o código**: o bytecode é lido por `tsv disasm`, como um `.jar` ou uma DLL do .NET
+são lidos por um decompilador. Use para entregar um binário versionado e uma API documentada, nunca para
+guardar um segredo.
+
+```bash
+tsv build --lib geometry.tsv        # escreve geometry.tsvl e geometry.d.tsv
+```
+
+O arquivo de entrada **exporta** a API pública; ele e os arquivos que ele importa (caminhos relativos e a
+biblioteca padrão) viram a biblioteca. O `build --lib` escreve:
+
+- `geometry.tsvl`: o bytecode, as declarações e o texto das funções genéricas (sem comentários), com um
+  SHA-256 no fim (detecta corrupção, **não** é assinatura);
+- `geometry.d.tsv`: as declarações, na própria sintaxe da linguagem com `declare` e sem corpos, cada export
+  precedido do seu comentário `/** */` original. É o que o editor mostra (hover, autocompletar, ajuda de
+  assinatura; *ir para definição* abre esse arquivo). Distribua-o ao lado do `.tsvl`.
+
+```typescript
+/** Soma dois números. */
+export declare function add(a: number, b: number): number;
+```
+
+Quem consome importa o `.tsvl`; o compilador confere o programa contra as declarações e **liga** o
+bytecode da biblioteca em **um único** `.tsvc`:
+
+```typescript
+import { Circle, maxBy } from "./geometry.tsvl"
+console.log(new Circle(2).area(), maxBy<string>(["fig", "banana"], (w) => w.length))
+```
+
+Também vale importar `.tsvl` por alias do `tsv.config.json` (`"@geo": ["./lib/geometry.tsvl"]`) e, num
+diretório, `index.tsvl` quando não há `index.tsv`. Um exemplo completo está em `examples/lib/`.
+
+**Segurança.** O bytecode de terceiros é verificado pelo `vm.Verify` a cada compilação, também em
+`tsv run x.tsv`: tipos, alturas de pilha, índices e saltos. Um `.tsvl` adulterado não roda. As declarações
+são conferidas contra o bytecode (nome, parâmetros, resultado, campos e métodos de cada classe); uma
+divergência é um erro de compilação na linha da declaração:
+
+```text
+geometry.d.tsv:6:25: "add" is declared (number, number) => string but the bytecode is (number, number) => number
+```
+
+Uma biblioteca só pode chamar *natives* que a VM tem (a mesma tabela que valida qualquer `.tsvc`).
+
+**Funções genéricas** (`function maxBy<T>(...)`) não podem virar bytecode: o compilador de quem usa gera uma
+cópia para cada `T`. Elas vão no `.tsvl` como texto sem comentários.
+
+**O que ainda não é aceito** em uma biblioteca compilada (erro em `tsv build --lib`, com arquivo, linha e
+coluna): variáveis exportadas (exporte uma função que as devolve), classes e métodos genéricos, campos
+`static`, decorators, `trait`, `enum` com dados, `export ... from`, `export * from`, `export { a as b }`,
+genéricos escritos como `const f = <T>(...) =>`, e uma subclasse sem construtor escrito. Uma biblioteca compilada
+também não importa outra, nem pacotes remotos. `tsv dev` e `tsv repl` ainda não aceitam programas que a usam.
+Assinatura ed25519 e distribuição por `tsv get` ficam para a próxima etapa.
+
 ## Checklist
 
 - [ ] repositório em `host/dono/repo`, com `tsv.package.json` e `index.tsv` na raiz

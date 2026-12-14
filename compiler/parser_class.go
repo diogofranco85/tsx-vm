@@ -230,6 +230,9 @@ func (p *parser) accessorSig(sig *PropSig, accessor string, name Token, out *[]*
 
 func (p *parser) classDecl() (*ClassDecl, error) {
 	d := &ClassDecl{Pos: posOf(p.peek()), Decorators: p.decs}
+	if p.decl {
+		d.Linked = p.file
+	}
 	p.decs = nil
 	if p.peek().Kind == TokIdent {
 		d.Abstract = p.advance().Str == "abstract"
@@ -360,10 +363,13 @@ func (p *parser) classMember(d *ClassDecl) error {
 		}
 		ctor := &FuncDecl{Pos: posOf(name), Name: "constructor", NamePos: posOf(name), Params: params,
 			Result: &TypeNode{Pos: posOf(name), Name: "void"}, Method: true}
-		if !p.at(PuncLBrace) {
+		if p.decl && !p.at(PuncLBrace) {
+			if _, err := p.externBody(ctor); err != nil {
+				return err
+			}
+		} else if !p.at(PuncLBrace) {
 			return p.errorAt(p.peek(), "expected '{' to open the constructor body, found %s", describe(p.peek()))
-		}
-		if ctor.Body, err = p.block(); err != nil {
+		} else if ctor.Body, err = p.block(); err != nil {
 			return err
 		}
 		d.Ctor = ctor
@@ -471,6 +477,10 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 			return p.errorAt(name, "abstract method %s cannot have a body", strQuote(name.Str))
 		}
 		if err := p.endStmt(); err != nil {
+			return err
+		}
+	} else if p.decl && !p.at(PuncLBrace) {
+		if _, err := p.externBody(fn); err != nil {
 			return err
 		}
 	} else {

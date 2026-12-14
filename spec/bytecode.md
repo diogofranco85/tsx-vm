@@ -1295,7 +1295,7 @@ type error and a sound stack", not "no `TypeError` trap can happen".
 | generators and closures: upvalue indices | structure; `GEN_YIELD` only in a generator body; a generator body entered any other way (a closure, a timer, `SPAWN`) traps at the call, and a `GEN_YIELD` with no generator traps |
 | `$any` natives | declared *any*; only library code can write `$any` (the checker refuses it elsewhere) |
 
-**Not proved (read before linking third-party code, stage 39b).** (1) A native's argument
+**Not proved (read before linking third-party code; a linked `.tsvl` is verified as part of the program, "Compiled libraries").** (1) A native's argument
 count, whether it returns, and its primitive parameter and result kinds are checked against the
 host's table at load (see "Natives" above); every other parameter and result type
 (arrays, objects, unions, `$any`) is still the image's declaration, checked value by value with
@@ -1306,3 +1306,49 @@ trap instead of being rejected, as above. (4) Declared field and parameter types
 as declarations; the verifier proves the code obeys them, not that they are the types the
 source wrote. (5) Exhaustive `match` and non-void functions end with an unreachable `HALT`
 (then `RET`) the checker proved never runs.
+
+## Compiled libraries (`.tsvl`, stage 39b)
+
+A `.tsvl` ships a package without its source. It does not change the `.tsvc` format or the
+bytecode version (11): the library's program is an ordinary `.tsvc` image embedded in a container,
+and linking produces an ordinary program.
+
+```
+u32  magic        0x4c565354  ("TSVL" in memory order, little endian)
+u16  version      1
+str  name
+u32  n, n x str   standard modules the code links ("map", "fs", "<prelude:error>"...)
+str  declarations the text of the .d.tsv
+str  ir           the generic functions, comments removed
+u32  n, n x (str name, u32 function index)   exported functions, "f" or "Class.method"
+u32  n, n x (str name, u32 type index)       exported classes
+u32  size, bytes  the library's program: a complete .tsvc image, with its own trailer
+[32] sha256 of every byte before it
+```
+
+`str` is `u32` length and UTF-8 bytes. `UnmarshalLibrary` checks the trailer first, then the
+embedded image with `Unmarshal` (every opcode, index and jump), then that each exported index
+exists. The disassembler (`tsv disasm x.tsvl`) prints the name, the checksum, the standard
+modules, the declarations, the IR and the program's disassembly. The trailer detects corruption,
+not tampering; trust comes from the verifier and, in 39c, from signatures.
+
+**Linking** (`Program.Link`, `vm/link.go`). The consumer is compiled from the library's `.d.tsv`,
+so each declared function, method, constructor, class and the library's own top-level code
+(`$init`) is a *stub*: a `Function` or `TypeInfo` whose `Stub` names the library
+(not serialized). Link appends the library's tables to the program's and rewrites every index:
+
+| Table | Rule |
+|---|---|
+| files, constants | looked up by value, appended when new |
+| types | a class stub takes the library's class of that name (layout compared); a standard-library class (no file, or an `@std/` file) or a view or shape merges with the program's type of the same name, layout and member types; anything else is appended |
+| descriptors | rewritten through the type map, unions re-sorted, interned |
+| functions | a stub takes the library function of that name (parameter count, `async`, generator, parameter and result descriptors compared); the rest are appended |
+| globals | standard-module globals map to the program's by name; the rest are appended |
+| natives | looked up by name, argument count, async and descriptors; each must exist in the host (`builtinNatives`) and agree with `native_sigs.go`, else the link fails |
+| class metadata | appended for the library's classes that are new, remapped |
+| code | every `PUSH_CONST`, `LOAD/STORE_GLOBAL`, `CALL`, `MAKE_CLOSURE`, `CALL_NATIVE`, type-carrying opcode and `SWITCH_STR` key; handlers' types, hints, local, upvalue and result descriptors, line files |
+
+A mismatch is a `LinkError` the compiler reports at the declaration (`lib.d.tsv:6:25: "add" is
+declared (number, number) => string but the bytecode is (number, number) => number`). The result
+is then verified with `Verify`, always, even for a program that is not written to a file.
+A program built from a library has no `.tsvl` at run time.

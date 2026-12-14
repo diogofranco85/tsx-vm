@@ -793,11 +793,19 @@ export default function () {}            // also a class, an interface or an exp
 
 **Resolution order** of an import specifier, in one resolver
 (`compiler/module.go`, shared by build, run, disasm and fmt):
-1. relative (`./`, `../`): must end in `.tsv`;
+1. relative (`./`, `../`): must end in `.tsv`, or in `.tsvl` for a compiled library (below);
 2. an alias of the importing package's `tsv.config.json`;
 3. a standard module (`tsv:fs`, `fs`, `node:fs`...);
 4. a remote package `host/owner/repo[/path]`, from `vendor/` when it exists,
    else from the global cache.
+
+**Compiled libraries** (stage 39b, `spec/bytecode.md` "Compiled libraries"). A path that ends in
+`.tsvl` (relative, an alias target, a file of a vendored or cached package) names a library built
+by `tsv build --lib`. The checker reads its declarations (`x.d.tsv`, embedded in it; the syntax is
+this language's with `declare` and no bodies), and the compiler links its bytecode into the one
+program. A directory import loads `index.tsv`, or `index.tsvl` when there is none. Importing the
+`.d.tsv` itself is an error ("import the .tsvl"). A generic export is monomorphized from its IR
+text; what a library may export is listed in `spec/decisions.md`, "Stage 39b".
 
 **tsv.config.json** (JSONC: `//`, `/* */` and trailing commas allowed) is the
 first one found walking up from the entry file's directory. Keys:

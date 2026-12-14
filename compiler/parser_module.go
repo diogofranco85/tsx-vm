@@ -372,3 +372,13 @@ func (p *parser) exportList(out *File) error {
 	out.Exports = append(out.Exports, specs...)
 	return p.endStmt()
 }
+
+// DeclSuffix ends the name of a declaration file, the text form of a compiled
+// library's exports (spec/types.md section 13).
+const DeclSuffix = ".d.tsv"
+
+// atDeclare is the `declare` that may precede a declaration of a .d.tsv.
+func (p *parser) atDeclare() bool {
+	t := p.peek()
+	return t.Kind == TokIdent && t.Str == "declare" && p.ahead(1).Kind != PuncLParen && p.ahead(1).Kind != PuncAssign
+}

@@ -325,6 +325,12 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	for _, m := range mods {
 		m.env = newEnv(m)
 		c.envs[fileID(m.Name)] = m.env
+		for _, n := range m.alias {
+			c.envs[fileID(n)] = m.env
+		}
+		if m.Lib != nil {
+			c.info.Libs = append(c.info.Libs, LibUse{ID: m.Name, Lib: m.Lib})
+		}
 		c.info.UsesAsync = c.info.UsesAsync || m.File.UsesAsync
 	}
 	c.stdEnv = newEnv(&Module{Name: "<std>", Std: true})

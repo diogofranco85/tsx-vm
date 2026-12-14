@@ -1,0 +1,96 @@
+// The source of a compiled library (stage 39b). Build it with
+//
+//   tsv build --lib examples/lib/geometry.tsv
+//
+// which writes geometry.tsvl (the bytecode) and geometry.d.tsv (what an editor
+// and the compiler read: the exports and their documentation). main.tsv in this
+// directory imports the .tsvl and never sees this file.
+
+/** A point on the plane. */
+export interface Point {
+  x: number
+  y: number
+}
+
+/** How a shape is drawn. */
+export enum Style {
+  Solid,
+  Dashed,
+}
+
+let created = 0
+
+/**
+ * A circle.
+ *
+ * @example
+ * const c = new Circle(2)
+ * c.area()
+ */
+export class Circle {
+  private radius: number
+
+  /** @param radius the radius, in any unit */
+  constructor(radius: number) {
+    this.radius = radius
+    created++
+  }
+
+  /** The area, in the unit of the radius squared. */
+  area(): number {
+    return Math.PI * this.radius * this.radius
+  }
+
+  /** The radius it was built with. */
+  get size(): number {
+    return this.radius
+  }
+
+  /** A circle of radius 1. */
+  static unit(): Circle {
+    return new Circle(1)
+  }
+}
+
+/**
+ * The distance between two points.
+ *
+ * @param a the first point
+ * @param b the second point
+ * @returns the length of the segment
+ */
+export function distance(a: Point, b: Point): number {
+  const dx = a.x - b.x
+  const dy = a.y - b.y
+  return Math.sqrt(dx * dx + dy * dy)
+}
+
+/** How many circles were built so far. */
+export function circlesBuilt(): number {
+  return created
+}
+
+/**
+ * The largest of the values by a key, or null when there are none.
+ *
+ * @param items the values
+ * @param key   the number to compare
+ */
+export function maxBy<T>(items: T[], key: (item: T) => number): T | null {
+  // generic: the compiler of the program that calls it builds a copy for T
+  let best: T | null = null
+  let bestKey = 0
+  for (const item of items) {
+    const k = key(item)
+    if (best === null || k > bestKey) {
+      best = item
+      bestKey = k
+    }
+  }
+  return best
+}
+
+/** Waits a tick and doubles the value. */
+export async function later(value: number): Promise<number> {
+  return value * 2
+}

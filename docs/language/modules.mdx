@@ -109,6 +109,8 @@ hello aliases
 
 - Um `*` no máximo; vários alvos são tentados em ordem; o padrão exato vence, depois o
   prefixo mais longo. Dois padrões com `*` de mesmo prefixo que casam igualmente são erro de ambiguidade.
+- Um caminho que termina em `.tsvl` é uma [biblioteca compilada](/language/creating-packages#distribuir-sem-o-código-fonte-biblioteca-compilada)
+  (`import { f } from "./lib.tsvl"`), também por alias; num diretório vale o `index.tsvl` quando não há `index.tsv`.
 - O import de um alias nomeia um arquivo `.tsv` (`@app/user.tsv`) ou um diretório com `index.tsv`
   (`"@lib/"`). Sem isso: `alias "@app/*" has no existing target (tried src/app/user.tsv); an alias import names a ".tsv" file or a directory with an index.tsv`.
 - Um alvo fora da raiz do projeto, uma chave desconhecida em `compilerOptions` (com "did you mean")

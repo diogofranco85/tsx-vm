@@ -258,7 +258,7 @@ func manifestEnvFiles(entry string) ([]string, error) {
 func cmdBuild(args []string) error {
 	var src, out string
 	var pf permFlags
-	release := false
+	release, lib := false, false
 	for i := 0; i < len(args); i++ {
 		if ok, err := pf.take(args[i]); err != nil {
 			return err
@@ -266,6 +266,8 @@ func cmdBuild(args []string) error {
 			continue
 		}
 		switch args[i] {
+		case "--lib":
+			lib = true
 		case "--release":
 			release = true
 		case "--debug":
@@ -278,21 +280,23 @@ func cmdBuild(args []string) error {
 			i++
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
+				return fmt.Errorf("usage: tsv build [--debug|--release|--lib] <file.tsv> [-o out.tsvc|out.tsvl]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
+		return fmt.Errorf("usage: tsv build [--debug|--release|--lib] <file.tsv> [-o out.tsvc|out.tsvl]")
 	}
-	if out == "" {
-		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
-	}
-
 	rp, err := resolvePerms(entryDir(src), &pf, "")
 	if err != nil {
 		return err
+	}
+	if lib {
+		return buildLib(src, out, rp.build())
+	}
+	if out == "" {
+		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
 	}
 	p, err := load(src, rp.build())
 	if err != nil {
@@ -312,9 +316,44 @@ func cmdBuild(args []string) error {
 	return nil
 }
 
+// buildLib is `tsv build --lib`: the library's .tsvl and the .d.tsv next to
+// it, checked the way a consumer would link them.
+func buildLib(src, out string, opts compiler.BuildOptions) error {
+	r, err := compiler.BuildLibrary(src, opts)
+	if err != nil {
+		return err
+	}
+	if out == "" {
+		out = filepath.Join(filepath.Dir(src), r.Name+compiler.LibSuffix)
+	}
+	tsvl, dtsv, err := compiler.WriteLibrary(r, out)
+	if err != nil {
+		return err
+	}
+	if err := compiler.CheckLibrary(tsvl); err != nil {
+		os.Remove(tsvl)
+		os.Remove(dtsv)
+		return fmt.Errorf("the library does not link against its own declarations: %w", err)
+	}
+	fmt.Printf("wrote %s and %s\n", tsvl, dtsv)
+	return nil
+}
+
 func cmdDisasm(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc>")
+		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc|file.tsvl>")
+	}
+	if strings.HasSuffix(args[0], compiler.LibSuffix) {
+		data, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		lib, err := vm.UnmarshalLibrary(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", args[0], err)
+		}
+		fmt.Print(lib.Disassemble())
+		return nil
 	}
 	var p *vm.Program
 	var err error

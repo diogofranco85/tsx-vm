@@ -99,6 +99,8 @@ type Signature struct {
 // Info is the output of the checker: everything codegen needs that is not in
 // the AST. Keeping it separate keeps the AST free of mutable annotations.
 type Info struct {
+	// Libs are the compiled libraries linked into the program, in link order.
+	Libs []LibUse
 	// Types holds the resolved type of every expression node.
 	Types map[Expr]Type
 	// Refs maps each declaration and identifier use to its storage.
@@ -648,7 +650,7 @@ func (c *checker) body(fn *FuncDecl, sig Signature) error {
 		// A non-void function must return on every path. The VM has no
 		// implicit return value, so this is a soundness requirement, not a
 		// style rule.
-		if result := c.fn.result; c.fn.inferred || !c.fn.infer {
+		if result := c.fn.result; !fn.Extern && (c.fn.inferred || !c.fn.infer) {
 			if result != TypeVoid && !(fn.GenBody && result == TypeNull) && !c.alwaysReturns(fn.Body) {
 				if err := c.notExhaustive(fn.Body); err != nil {
 					return err

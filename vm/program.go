@@ -123,6 +123,10 @@ type TypeInfo struct {
 	// two classes of one name in different files differ in nothing else the
 	// bytecode records, and the debugger's evaluation must tell them apart.
 	File, Line uint32
+	// Stub names the compiled library that implements a class the compiler
+	// declared from a .d.tsv (stage 39b). Never serialized: Program.Link
+	// replaces the declaration with the library's class.
+	Stub string
 }
 
 // Function is one entry of the function table.
@@ -155,6 +159,9 @@ type Function struct {
 	// Hints types the instructions whose result the opcode alone does not
 	// give: NEW_ARRAY, ARRAY_LIT and PROMISE_NEW (version 11). Sorted by PC.
 	Hints []Hint
+	// Stub names the compiled library whose code replaces this body-less
+	// declaration (stage 39b). Never serialized; see Program.Link.
+	Stub string
 
 	// expect is filled by Verify, never serialized: per instruction offset,
 	// what the call site of a CALL_CLOSURE, INVOKE_VIRTUAL or

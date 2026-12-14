@@ -1599,6 +1599,12 @@ type FuncDecl struct {
 	// Native is the key of a host function declared with `native "key"
 	// function f(...)`, which has no body (standard library only).
 	Native string
+	// Extern marks a function or method of a .d.tsv: it has no body, the
+	// library's bytecode is linked in its place (stage 39b).
+	Extern bool
+	// Linked names the compiled library whose code replaces an Extern
+	// declaration (the library's path); codegen marks the stub with it.
+	Linked string
 	// Lib marks a method of the standard library: a call through a function
 	// value may pass more arguments than the value takes.
 	Lib bool
@@ -1668,6 +1674,8 @@ func (d *InterfaceDecl) Position() Pos { return d.Pos }
 
 // EnumDecl is `[const] enum Name { A, B = 2 }`, allowed at the top level.
 // A `const enum` behaves the same.
+func (d *EnumDecl) Position() Pos { return d.Pos }
+
 type EnumDecl struct {
 	Pos     Pos
 	Name    string
@@ -1700,6 +1708,9 @@ type ClassDecl struct {
 	Implements []*TypeNode
 	Members    []*ClassMember
 	Ctor       *FuncDecl
+	// Linked names the compiled library that implements a class declared in
+	// a .d.tsv (see FuncDecl.Linked).
+	Linked string
 	// TypeParams and Toks: see FuncDecl.
 	TypeParams []TypeParam
 	Toks       []Token
@@ -1778,6 +1789,9 @@ type File struct {
 	// docs holds the `/** */` comments by the position of the name they
 	// document (jsdoc.go); only the language server reads it.
 	docs map[[2]int]string
+	// items are the top-level items in source order with the tokens they
+	// span; `tsv build --lib` writes the .d.tsv from them (library_decl.go).
+	items []*topItem
 }
 
 // ModuleRef is a string path naming another module.
@@ -1785,6 +1799,8 @@ type ModuleRef struct {
 	Path string
 	Pos  Pos
 }
+
+func (d *ImportDecl) Position() Pos { return d.Pos }
 
 // ImportDecl is one `import` statement.
 type ImportDecl struct {

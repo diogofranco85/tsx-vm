@@ -77,7 +77,11 @@ Resolved through the checker's references, the imports of the module (including
 `as` aliases, default imports and namespaces), written types, `new C`, and
 members of classes and interfaces. A declaration of the embedded standard library
 has no file and gives `null`; the import path of a relative import opens the
-module's first line.
+module's first line. For a compiled library (`.tsvl`, stage 39b) the module is its
+`.d.tsv`, so hover, completion, signature help and the documentation come from the
+`/** */` comments of that text, and go to definition opens `x.d.tsv`, the file next to
+the `.tsvl` that `tsv build --lib` writes (`lsp/lib_test.go`). The editor never links:
+a mismatch between the `.d.tsv` and the bytecode is reported by `tsv build` and `tsv run`.
 
 ## Completion
 
