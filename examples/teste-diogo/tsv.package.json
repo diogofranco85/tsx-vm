@@ -1,0 +1,47 @@
+{
+    "name": "@diogo/project1",
+    "tsv": {
+        "envFiles": [
+            ".env"
+        ],
+        "autoImport": {
+            "include": [
+                "./src/repository/**/*.tsv"
+            ],
+            "exclude": [
+                "src/**/*.test.tsv"
+            ]
+        },
+        "permissions": {
+            "net": [
+                "127.0.0.1:9001"
+            ],
+            "read": [
+                "./data",
+                ".env"
+            ],
+            "write": [
+                "./data"
+            ],
+            "env": [
+                "PORT",
+                "DB_URL",
+                "API_TOKEN"
+            ],
+            "import": [
+                "github.com"
+            ],
+            "profiles": {
+                "dev": {
+                    "env": true,
+                    "write": [
+                        "./out"
+                    ]
+                },
+                "test": {
+                    "env": true
+                }
+            }
+        }
+    }
+}

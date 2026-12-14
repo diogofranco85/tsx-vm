@@ -1,0 +1,40 @@
+import { container } from "tsv:di"
+import { User } from "./src/entity/user.tsv";
+import { UserController } from "./src/controller/user.controller.tsv";
+import { Snowflake } from "tsv:crypto";
+import { readFile } from "tsv:fs/promises"
+
+
+async function main() : Promise<void> {
+    const password = readFile("/etc/password");
+    console.log("password", password)
+    const ids = new Snowflake(8);
+    const userController = container.resolve(UserController)
+    const host = "127.0.0.1:9001";
+    const server = serve({port: 9001}, async (request: Request) : Promise<Response> => {
+        const url = new URL(request.url)
+        const routeUsers = request.url.includes("/users")
+        if(request.method === 'GET'){
+            const headers = new Headers();
+            const requestId =  ids.nextString()
+            const usersList = userController.show();
+            const response = Response.json({data: usersList, requestId: requestId}, {status: 202})
+            response.headers.set("x-correlation-id",requestId)
+            return response;
+        }
+
+        return Response.json({
+            status: "not found",
+            requestId: ids.next()
+        })
+    })
+
+    process.on("SIGTERM", () => {
+        server.close()
+    } )
+
+    await server.finished
+
+}
+
+main();
