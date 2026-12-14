@@ -61,13 +61,35 @@ Os comandos que leem o manifesto: `tsv run`, `tsv dev` (perfil `dev`), `tsv test
 Caminhos relativos valem a partir da pasta do manifesto. Chaves desconhecidas e tipos errados dão
 erro com `arquivo:linha:coluna`.
 
+## Onde o manifesto é procurado
+
+O `tsv.package.json` (e o `tsv.config.json`) é procurado a partir da pasta do arquivo de entrada,
+subindo, mas a busca **para** na primeira pasta que contém `.git` ou na `$HOME`, o que vier
+primeiro. Um arquivo achado é **recusado com erro** (nomeando o arquivo e o motivo) quando a pasta
+é a raiz do sistema ou o diretório temporário, quando ele ou a pasta é gravável por todos, ou
+quando (Unix) pertence a outro usuário que não o atual nem o root. Se não existe manifesto, não há erro.
+
+<Warning>
+O manifesto do projeto concede o que lista, e é automático: `tsv run` num projeto cujo
+`tsv.package.json` diz `"all": true` roda com tudo liberado. Ao executar um projeto que você não
+escreveu, rode antes `tsv permissions show` e `tsv permissions check arquivo.tsv` e leia o manifesto.
+</Warning>
+
+Independente do que foi liberado (mesmo `all`), o programa **não pode escrever** o `tsv.package.json`,
+o `tsv.config.json` nem o `tsv.sum` do próprio projeto: uma escrita assim dá `PermissionDenied`. Os
+`envFiles` precisam ser relativos e ficar dentro da pasta do manifesto (symlinks incluídos); senão
+é erro em `tsv.package.json:linha:coluna`. No `tsv dev`, se o manifesto muda e as permissões
+**crescem**, o processo continua com as antigas e pede para reiniciar o `tsv dev`; reduzir vale na hora.
+
 ## Precedência
 
 1. a seção base `permissions`;
 2. mais o perfil: `--permission-profile=<nome>`, ou `test` em `tsv test` e `dev` em `tsv dev`
    quando existirem. Perfis **somam** à base; um perfil inexistente é erro;
 3. as flags da linha de comando vencem **por tipo**: uma flag substitui por inteiro o que o
-   manifesto dava àquele tipo. `--allow-all` libera tudo.
+   manifesto dava àquele tipo. `--allow-all` libera tudo. Se o manifesto tem `"all": true` e você passa
+uma flag de um tipo, os **outros tipos continuam liberados**: um aviso na stderr avisa e o
+`tsv permissions show` mostra o mesmo.
 
 Sem a chave `import`, pacotes remotos listados em `dependencies` são permitidos. Com ela, só os
 hosts listados. A flag `--allow-import` sem valor **remove** a restrição (qualquer host), e com valor substitui a lista do manifesto. Um import negado é erro de compilação que cita `--allow-import=<host>`.

@@ -47,11 +47,19 @@ func cmdDev(args []string) error {
 		return errors.New(use)
 	}
 	dir := filepath.Dir(cfg.Entry)
+	// A program that rewrites its manifest must not widen its own grants:
+	// when a recomputation grows them, the run keeps the ones it started with.
+	var applied *resolved
 	cfg.Resolve = func() (vm.Permissions, string, compiler.BuildOptions, error) {
 		rp, err := resolvePerms(dir, &pf, "dev")
 		if err != nil {
 			return vm.Permissions{}, "", compiler.BuildOptions{}, err
 		}
+		if applied != nil && grows(applied, rp) {
+			fmt.Fprintln(os.Stderr, "tsv dev: the permissions in tsv.package.json grew; keeping the previous ones. Restart `tsv dev` to apply them.")
+			rp = applied
+		}
+		applied = rp
 		man := ""
 		if rp.manifest != nil {
 			man = rp.manifest.Path()

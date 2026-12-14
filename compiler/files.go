@@ -41,3 +41,14 @@ func fileName(id int) string {
 func isPrelude(name string) bool { return strings.HasPrefix(name, "<prelude:") }
 
 func isStdFile(name string) bool { return isPrelude(name) || strings.HasPrefix(name, "@std/") }
+
+// userName makes sure the name of a user file can never pass for a standard
+// one (a local "@std/x.tsv" or a file called "<prelude:x>"): such names get a
+// "./" prefix. Std-ness is decided by where a source was loaded from, and the
+// name checks above then cannot be spoofed.
+func userName(name string) string {
+	if isStdFile(name) {
+		return "./" + name
+	}
+	return name
+}

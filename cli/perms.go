@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -75,6 +76,10 @@ type resolved struct {
 	manifest *compiler.Manifest
 	profile  string
 	all      bool
+	// keptAll lists the kinds a manifest "all": true still grants although a
+	// per-kind flag was given (the flag replaces only its own kind).
+	keptAll []string
+	protect []string
 }
 
 func (r *resolved) host(h *vm.Host) {
@@ -98,6 +103,7 @@ func resolvePerms(dir string, f *permFlags, defProfile string) (*resolved, error
 			return nil, err
 		}
 		r.manifest = proj.Manifest
+		r.protect = protectedFiles(dir, proj)
 	}
 	profile := f.profile
 	if profile == "" && r.manifest.HasProfile(defProfile) {
@@ -114,6 +120,7 @@ func resolvePerms(dir string, f *permFlags, defProfile string) (*resolved, error
 	if r.all {
 		r.perms = vm.Permissions{Read: []string{""}, Write: []string{""}, Env: []string{""}, Net: []string{""}}
 	}
+	manifestAll := r.all
 	for class, scopes := range f.scopes {
 		r.all = false
 		switch class {
@@ -128,12 +135,77 @@ func resolvePerms(dir string, f *permFlags, defProfile string) (*resolved, error
 			set(&r.perms, class, &empty)
 		}
 	}
+	if manifestAll && len(f.scopes) > 0 && !f.all {
+		for _, c := range permClasses {
+			if _, flagged := f.scopes[c]; !flagged {
+				r.keptAll = append(r.keptAll, c)
+			}
+		}
+		if len(r.keptAll) > 0 {
+			fmt.Fprintf(os.Stderr, "warning: %s grants \"all\": a --allow-* flag replaces only its own kind, the manifest still grants %s\n", r.manifest.Path(), strings.Join(r.keptAll, ", "))
+		}
+	}
 	if f.all {
 		r.all = true
 		r.perms = vm.AllowAll()
 		r.imp = compiler.ImportPolicy{}
 	}
+	r.perms.DenyWrite = r.protect
 	return r, nil
+}
+
+// protectedFiles are the project files no program may write, whatever it was
+// granted: its manifest, config and tsv.sum (found above, or the ones a
+// program could create next to the entry), so it cannot widen its own next run.
+func protectedFiles(dir string, proj *compiler.Project) []string {
+	var dirs []string
+	if abs, err := filepath.Abs(dir); err == nil {
+		dirs = append(dirs, abs)
+	}
+	if proj.Manifest != nil {
+		dirs = append(dirs, proj.Manifest.Dir)
+	}
+	if proj.Config != nil {
+		dirs = append(dirs, proj.Config.Dir)
+	}
+	var out []string
+	for _, d := range dirs {
+		for _, n := range []string{"tsv.package.json", "tsv.config.json", "tsv.sum"} {
+			if p := filepath.Join(d, n); !contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// grows reports whether next grants something old did not.
+func grows(old, next *resolved) bool {
+	for _, c := range permClasses {
+		if old.perms.All || contains(grantOf(old.perms, c), "") {
+			continue
+		}
+		if next.perms.All || contains(grantOf(next.perms, c), "") {
+			return true
+		}
+		for _, g := range grantOf(next.perms, c) {
+			if !contains(grantOf(old.perms, c), g) {
+				return true
+			}
+		}
+	}
+	if !old.imp.Restrict {
+		return false
+	}
+	if !next.imp.Restrict {
+		return true
+	}
+	for _, h := range next.imp.Hosts {
+		if !contains(old.imp.Hosts, h) {
+			return true
+		}
+	}
+	return false
 }
 
 func contains(l []string, s string) bool {
@@ -198,6 +270,9 @@ func (r *resolved) show() string {
 		prof = "none"
 	}
 	fmt.Fprintf(&b, "profile: %s\n", prof)
+	if len(r.keptAll) > 0 {
+		fmt.Fprintf(&b, "warning: the manifest grants \"all\"; the flags replaced only their own kinds, so it still grants: %s\n", strings.Join(r.keptAll, ", "))
+	}
 	for _, c := range permClasses {
 		g := "all"
 		if !r.perms.All {

@@ -210,11 +210,14 @@ func newLoader(abs string, read ReadFunc) (*loader, error) {
 
 // parse reads one file of the package ctx; ctx is nil for the standard library.
 func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
+	if ctx != nil {
+		name = userName(name)
+	}
 	f, err := Parse(source, name)
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Key: key, Name: name, File: f, Std: isStdFile(name), ctx: ctx}
+	m := &Module{Key: key, Name: name, File: f, Std: ctx == nil, ctx: ctx}
 	if !m.Std {
 		m.Dir = filepath.Dir(key)
 		m.Pkg = m.Dir
@@ -312,7 +315,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		}
 		return l.load(from, abs, spec, errAt)
 	}
-	if cfg := from.ctx.cfg; cfg != nil {
+	if cfg := from.ctx.cfg; cfg != nil && !strings.HasPrefix(spec, "tsv:") && !strings.HasPrefix(spec, "node:") {
 		rule, star, err := cfg.aliasMatch(spec)
 		if err != nil {
 			return nil, errAt("%v", err)

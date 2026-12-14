@@ -659,9 +659,11 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 	switch {
 	case to.IsUnion():
 		for _, m := range to.Members() {
+			undo := snapshot(seen)
 			if assignableIn(from, m, seen) {
 				return true
 			}
+			undo() // a failed branch must not leave its assumptions behind
 		}
 		return false
 	case from.IsLiteral():
@@ -713,6 +715,23 @@ func equivalentIn(a, b Type, seen map[typePair]bool) bool {
 	return a == b || (assignableIn(a, b, seen) && assignableIn(b, a, seen))
 }
 
+// snapshot returns a function that drops every pair added to seen since: the
+// coinductive assumptions of a failed attempt must not count as proofs for
+// the next one.
+func snapshot(seen map[typePair]bool) func() {
+	before := make(map[typePair]bool, len(seen))
+	for k := range seen {
+		before[k] = true
+	}
+	return func() {
+		for k := range seen {
+			if !before[k] {
+				delete(seen, k)
+			}
+		}
+	}
+}
+
 // structural reports whether from has every member of the structural type
 // to. A mutable member must have an equivalent type and stay mutable, since
 // it may be written through either type; a readonly one may be narrower. A
@@ -726,9 +745,10 @@ func structural(from, to Type, seen map[typePair]bool) bool {
 	if seen[key] {
 		return true
 	}
+	undo := snapshot(seen)
 	seen[key] = true
 	if structuralMismatch(from, to, seen) != "" {
-		delete(seen, key)
+		undo()
 		return false
 	}
 	return true

@@ -1324,3 +1324,20 @@ A security audit found net/http CVEs in Go 1.22.2 (CVE-2025-22871 bare-LF chunk 
 | Dependencies | quic-go v0.66.0 (`http3.RoundTripper` is now `http3.Transport`), qpack v0.6.0, x/crypto v0.54.0, x/net v0.56.0. `x/exp`, `x/mod`, `x/tools` and the test-only modules left the graph. The authorized list in AGENTS.md is updated. |
 | SQLite linking | Go 1.24+ rejects `#cgo LDFLAGS: -l:libsqlite3.so.0`. The binding now uses `dlopen`/`dlsym` (`-ldl`): hand-declared function pointers resolved once, small C shims, so the Go side is unchanged. The authorizer, defensive mode and limits are untouched. A missing library or symbol is an error at `TDBC.connect` (`TDBC_NO_DRIVER`), not a binary that will not start. `sqlite.Available` became a function: true only if the library loaded. |
 | Regression | `TestServeRejectsBareLFChunkExtension` sends a bare-LF chunk extension over raw TCP and requires a refusal, so a toolchain downgrade is caught. |
+
+## Security P0-A (2026-12-14)
+
+Findings of the security audit, decided by the owner.
+
+| Question | Decision |
+|---|---|
+| Manifest search | `tsv.package.json` and `tsv.config.json` keep governing a project automatically, but the upward search stops at the first `.git` or at `$HOME`. A manifest in `/`, the temp directory, a world-writable directory or file, or (Unix) owned by someone but the user or root is an error naming the file and the reason, not silently ignored. No ownership check outside Unix. |
+| Untrusted projects | A project's own manifest grants what it lists. `tsv permissions show`/`check` first; warning box in `docs/tooling/permissions.mdx`. |
+| Protected files | `Permissions.DenyWrite` (a field added in `vm/host.go`, checked first in `CheckPath`, even with `All`): the project's `tsv.package.json`, `tsv.config.json`, `tsv.sum`. `envFiles` are not protected (they are data inside the project and cannot widen permissions). Hard links are out of scope. |
+| `tsv dev` | When a manifest change would grow any grant, the running grants stay and a message asks to restart `tsv dev`; shrinking applies. |
+| `envFiles` | Relative and confined to the manifest's directory, symlinks compared by real path; error at `tsv.package.json:line:col`. |
+| Flags and `all` | The per-kind precedence stays; a manifest `all` plus a per-kind flag prints a warning, and `permissions show` lists the kinds still granted. |
+| Aliases | A pattern starting with `tsv:` or `node:` is a config error; those specifiers resolve to the stdlib before aliases. |
+| `@std/` | Stdlib privileges follow the loader (`Module.Std` only for the embedded stdlib/prelude), and a user file whose display name would start with `@std/` or `<prelude:` is shown as `./@std/...`, so name comparisons (`@std/di.tsv`...) cannot be spoofed. |
+| `tsv debug --port` | Loopback only; random 128-bit token printed on stderr and required in a first `authenticate` request; first line must be `Content-Length`; the command line's program and `--allow-*` always win over `launch`. Stdio (VS Code) is unchanged and has no token. |
+| Union soundness | `seen` assumptions added during a failed union-branch attempt or a failed `structural` proof are rolled back, so only pairs of successful proofs persist. Recursive interfaces are still accepted (positive tests). |

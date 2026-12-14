@@ -252,11 +252,7 @@ func manifestEnvFiles(entry string) ([]string, error) {
 	if err != nil || proj.Manifest == nil {
 		return nil, err
 	}
-	var out []string
-	for _, f := range proj.Manifest.TSV.EnvFiles {
-		out = append(out, filepath.Join(proj.Manifest.Dir, f))
-	}
-	return out, nil
+	return proj.Manifest.EnvFilePaths()
 }
 
 func cmdBuild(args []string) error {
@@ -382,9 +378,9 @@ func cmdDebug(args []string) error {
 		}
 		return debugger.RunREPL(cfg, os.Stdin, os.Stdout)
 	case port != "":
-		return debugger.ListenAndServe("127.0.0.1:"+port, cfg.Path, os.Stderr)
+		return debugger.ListenAndServe("127.0.0.1:"+port, cfg, os.Stderr)
 	}
 	srv := debugger.NewServer(os.Stdin, os.Stdout)
-	srv.Program = cfg.Path
+	srv.Program, srv.Perms = cfg.Path, cfg.Perms
 	return srv.Serve()
 }

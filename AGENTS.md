@@ -144,6 +144,7 @@ Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases
 - `fs`, `process.env`, escrita e rede exigem `--allow-read`, `--allow-write`, `--allow-env`, `--allow-net` (com escopo opcional) ou `--allow-all`. **Todo** native de E/S passa por `Host.CheckPath`/`Host.CheckEnv`/`Host.CheckNet` em `vm/host.go`; não crie outro caminho de acesso à máquina.
 - `Uint8Array`/`Buffer` guardam os bytes num `*Bytes` do host (`vm/bytes.go`) rastreado pelo GC; `readFileSync(path)` devolve `Buffer` e `readFileSync(path, enc)` uma `string` (o checker escolhe o irmão `nome$text` pelo número de argumentos). Sinais (`process.on`) entram pela fila de conclusões (`Machine.Signal`); testes injetam sinais, nunca enviam sinais reais, exceto um e2e.
 - Imports da stdlib usam o prefixo `tsv:` (`import { readFileSync } from "tsv:fs"`). Toda biblioteca nova da stdlib é importada como `tsv:nome`; `node:` só existe por compatibilidade, para os módulos que o Node tem.
+- O `tsv.package.json`/`tsv.config.json` é procurado subindo só até o primeiro `.git` ou `$HOME`; recusa (com erro) o de `/`, do tmp, gravável por todos ou de outro dono. O programa nunca escreve o `tsv.package.json`, `tsv.config.json` e `tsv.sum` do próprio projeto (`Permissions.DenyWrite`); `envFiles` ficam dentro da pasta do manifesto. `tsv debug --port` exige token.
 - Módulos da stdlib vivem em `stdlib/modules/*.tsv` e declaram seus natives com `native "Chave" function f(...): T;`.
 
 ## O que NÃO fazer

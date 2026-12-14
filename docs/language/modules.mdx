@@ -175,7 +175,11 @@ ou `~/.cache/tsv/pkg`, somente leitura. O código remoto é compilado do fonte; 
 
 ### Resolução
 
-Ordem: caminho relativo, alias, biblioteca padrão, pacote remoto (de `vendor/` quando existe,
+Aliases **não** podem cobrir `tsv:` nem `node:`: um padrão que começa assim é erro em
+`tsv.config.json:linha:coluna`, e esses imports sempre vão para a biblioteca padrão. Uma pasta local
+`@std/` é um diretório comum, sem privilégio algum da biblioteca padrão.
+
+Ordem: `tsv:`/`node:` (biblioteca padrão), caminho relativo, alias, biblioteca padrão pelo nome, pacote remoto (de `vendor/` quando existe,
 senão do cache).
 
 ### Diferenças do TS `paths` e dos módulos do Go

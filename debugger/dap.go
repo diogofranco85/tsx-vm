@@ -2,6 +2,9 @@ package debugger
 
 import (
 	"bufio"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,10 +36,21 @@ type Server struct {
 	pending map[string][]*vm.Breakpoint
 	launch  launchArgs
 	// Program is the file `tsv debug file.tsv` names; launch may override it.
-	Program  string
-	started  bool
-	done     chan struct{} // closed once the exited event went out
-	doneOnce sync.Once
+	Program string
+	// Perms are the --allow-* flags of the command line. They always win:
+	// launch cannot raise them (its "allow" counts only when the command line
+	// gave none and the connection is stdio, whose peer is whoever started us).
+	Perms []string
+	// Token, when set, must arrive first in an "authenticate" request: the TCP
+	// mode, where any local process could otherwise connect.
+	Token      string
+	authed     bool
+	authFailed bool
+	first      bool // the first header line was read
+	onAuth     func()
+	started    bool
+	done       chan struct{} // closed once the exited event went out
+	doneOnce   sync.Once
 }
 
 type request struct {
@@ -80,22 +94,46 @@ func NewServer(in io.Reader, out io.Writer) *Server {
 		pending: map[string][]*vm.Breakpoint{}, done: make(chan struct{})}
 }
 
-// ListenAndServe accepts one connection on addr and serves it.
-func ListenAndServe(addr, program string, log io.Writer) error {
+// errAuth ends a connection whose first request was not a valid token.
+var errAuth = errors.New("authentication failed")
+
+// ListenAndServe serves DAP over TCP on a loopback address. It prints a random
+// token on log; a connection must send it first ({"command": "authenticate",
+// "arguments": {"token": "..."}}) or it is closed and the next one is awaited.
+func ListenAndServe(addr string, cfg Config, log io.Writer) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("tsv debug: %q is not a loopback address", addr)
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(raw[:])
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	fmt.Fprintf(log, "tsv debug: listening on %s\n", l.Addr())
-	c, err := l.Accept()
-	if err != nil {
-		return err
+	fmt.Fprintf(log, "tsv debug: listening on %s\ntsv debug: token %s (send it first: authenticate request with arguments {\"token\": ...})\n", l.Addr(), token)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return err
+		}
+		srv := NewServer(c, c)
+		srv.Program, srv.Perms, srv.Token = cfg.Path, cfg.Perms, token
+		c.SetReadDeadline(time.Now().Add(30 * time.Second))
+		srv.onAuth = func() { c.SetReadDeadline(time.Time{}) }
+		err = srv.Serve()
+		c.Close()
+		if srv.authed {
+			return err
+		}
 	}
-	defer c.Close()
-	srv := NewServer(c, c)
-	srv.Program = program
-	return srv.Serve()
 }
 
 // Serve handles requests until the client disconnects or the input ends.
@@ -121,6 +159,9 @@ func (s *Server) Serve() error {
 			continue
 		}
 		if quit := s.handle(req); quit {
+			if s.authFailed {
+				return errAuth
+			}
 			return nil
 		}
 	}
@@ -139,6 +180,13 @@ func (s *Server) read() ([]byte, error) {
 			return nil, err
 		}
 		line = strings.TrimRight(line, "\r\n")
+		if !s.first {
+			// Anything else (an HTTP request, say) is not a DAP client.
+			if !strings.HasPrefix(line, "Content-Length:") {
+				return nil, errors.New("not a DAP client: the first line must be a Content-Length header")
+			}
+			s.first = true
+		}
 		if line == "" {
 			break
 		}
@@ -264,6 +312,23 @@ func (s *Server) args(req request, into any) error {
 
 // handle runs one request; it reports whether the connection is over.
 func (s *Server) handle(req request) (quit bool) {
+	if s.Token != "" && !s.authed {
+		var a struct {
+			Token string `json:"token"`
+		}
+		s.args(req, &a)
+		if req.Command != "authenticate" || subtle.ConstantTimeCompare([]byte(a.Token), []byte(s.Token)) != 1 {
+			s.respond(req, nil, errors.New("authenticate first with the token tsv debug printed"))
+			s.authFailed = true
+			return true
+		}
+		s.authed = true
+		if s.onAuth != nil {
+			s.onAuth()
+		}
+		s.respond(req, nil, nil)
+		return false
+	}
 	switch req.Command {
 	case "initialize":
 		s.respond(req, map[string]any{
@@ -403,8 +468,12 @@ func (s *Server) launchProgram(req request) {
 		s.respond(req, nil, err)
 		return
 	}
-	if s.launch.Program == "" {
+	// The command line's program and permissions win over the client's.
+	if s.Program != "" {
 		s.launch.Program = s.Program
+	}
+	if len(s.Perms) > 0 || s.Token != "" {
+		s.launch.Allow = s.Perms
 	}
 	if s.launch.Program == "" {
 		s.respond(req, nil, errors.New("launch needs a \"program\": the .tsv file to debug"))

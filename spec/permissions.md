@@ -32,6 +32,22 @@ In `tsv.package.json`, under `"tsv"`:
 Relative `read`/`write` scopes resolve against the manifest's directory. Unknown keys,
 wrong types and malformed `net` scopes are diagnostics `tsv.package.json:line:col`.
 
+## Where the manifest is looked for (Security P0-A)
+
+`tsv.package.json` and `tsv.config.json` are searched upward from the entry file's directory,
+but the search stops at the first directory holding a `.git` or at `$HOME`, whichever comes
+first. A file found is refused, with an error naming it and the reason (never silently
+ignored), when its directory is the filesystem root or the temp directory, when it or its
+directory is writable by everyone, or (Unix) when its owner is neither the current user nor
+root. No file at all is not an error. A project's own manifest grants what it lists: run
+untrusted projects after `tsv permissions show`/`check`.
+
+Whatever the grants (even `all`), a program may not write `tsv.package.json`, `tsv.config.json` or
+`tsv.sum` of its project (`Permissions.DenyWrite`, checked by `Host.CheckPath`; also the ones it
+could create next to the entry file). `envFiles` must be relative and stay inside the manifest's
+directory, also through symlinks (`tsv.package.json:line:col`). `tsv dev` keeps the permissions it
+started with when a recomputation after a manifest change would grow them, and says to restart.
+
 ## Precedence
 
 1. base `permissions`;
@@ -39,7 +55,8 @@ wrong types and malformed `net` scopes are diagnostics `tsv.package.json:line:co
    `dev` for `tsv dev` when declared (no default profile otherwise). Profiles **add**
    (union) to the base. An unknown explicit profile is an error;
 3. the command line overrides **per kind**: a flag replaces that kind's grant entirely;
-   `--allow-all` grants everything.
+   `--allow-all` grants everything. When the manifest grants `all` and a per-kind flag is given,
+   the other kinds stay granted: a warning on stderr says so and `show` prints it.
 
 `import`: with no `import` key remote imports of manifest dependencies are allowed.
 A list restricts to those prefixes; `[]` denies all. A denied import is a compile
