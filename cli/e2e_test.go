@@ -379,7 +379,7 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v10  entry=<module>  globals=0",
+		"TSX-VM bytecode v11  entry=<module>  globals=0",
 		"function <module>/0",
 		"constants:",
 		"function fib/1",

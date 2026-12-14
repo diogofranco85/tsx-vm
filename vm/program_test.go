@@ -19,7 +19,7 @@ func TestDisassembleShape(t *testing.T) {
 	out := p.Disassemble()
 
 	for _, want := range []string{
-		"TSX-VM bytecode v10  entry=<module>  globals=0",
+		"TSX-VM bytecode v11  entry=<module>  globals=0",
 		"constants:",
 		`#0   number 10`,
 		`#1   string "fib("`,

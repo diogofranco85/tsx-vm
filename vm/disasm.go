@@ -153,6 +153,13 @@ func (p *Program) Disassemble() string {
 		sb.WriteString("\n")
 		p.disassembleCode(&sb, f)
 
+		if len(f.LocalTypes) == int(f.LocalCount) && len(f.LocalTypes) > 0 || f.Result != 0 {
+			var ps []string
+			for i := 0; i < int(f.ParamCount) && i < len(f.LocalTypes); i++ {
+				ps = append(ps, p.vtString(f.LocalTypes[i]))
+			}
+			fmt.Fprintf(&sb, "  declares: (%s) => %s\n", strings.Join(ps, ", "), p.vtString(f.Result))
+		}
 		for _, lv := range f.Locals {
 			fmt.Fprintf(&sb, "  local %s: %s  slot=%d  [%04d,%04d)\n", lv.Name, lv.Type, lv.Slot, lv.Start, lv.End)
 		}

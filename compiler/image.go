@@ -114,8 +114,15 @@ func (g *gen) seed(prior *vm.Image) {
 		g.pool[poolKeyOf(c)] = i
 	}
 	g.natives = append(g.natives, p.Natives...)
-	for i, n := range p.Natives {
-		g.nativePool[fmt.Sprintf("%s/%d", n.Name, n.ArgCount)] = i
+	g.vtypes = append([]vm.VTNode(nil), p.VTypes...)
+	g.vtIdx = map[string]uint32{}
+	for i, n := range g.vtypes {
+		if i > 0 {
+			g.vtIdx[vtKey(n)] = uint32(i)
+		}
+	}
+	for i, n := range g.natives {
+		g.nativePool[nativeKey(n.Name, int(n.ArgCount), n.Params, n.Result)] = i
 	}
 	g.prog.Files = append([]string(nil), p.Files...)
 	g.types = append([]vm.TypeInfo(nil), p.Types...)

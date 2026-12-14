@@ -331,5 +331,42 @@ implementa (hoje, até a 10), se cada tabela de `switch` tem chaves crescentes, 
 herança sem ciclo, vtable), se cada opcode de objeto nomeia um tipo do kind certo e um slot
 que existe, e se as capturas de cada `MAKE_CLOSURE` existem (um `CALL` nunca mira uma função
 com upvalues). Por isso o loop do interpretador não faz checagem de limites.
-Profundidade de pilha e consistência de tipos **não** são verificadas, porque o compilador é
-o único produtor de bytecode.
+
+## Declarações de tipo e verificador (versão 11)
+
+A versão 11 acrescenta uma seção no fim do arquivo com os tipos que o compilador provou: uma
+tabela de descritores (number, string, array de T, objeto de um tipo, função, união, Promise,
+célula...) e, apontando para ela, o tipo de cada local, global, campo e upvalue, o resultado de
+cada função, a assinatura de cada método e de cada nativo, e três dicas (`ARRAY_LIT`,
+`PROMISE_NEW`, `GEN_YIELD`). Nenhum opcode mudou e o interpretador não lê a seção; `tsv disasm`
+mostra `declares: (params) => resultado` em cada função.
+
+Com ela, `vm.Verify` prova o programa antes de rodar, no estilo do verificador da JVM:
+
+- **estrutura**: tudo o que o loader confere, mais nenhum código "cai" além do fim da função;
+- **pilha**: uma interpretação abstrata sobre o grafo de fluxo (com lista de trabalho, sem
+  recursão no host) calcula a altura da pilha em cada instrução. Ela é igual em todas as
+  arestas que chegam, nunca negativa, nunca acima de `maxStack`, e vale 1 na entrada de um
+  handler;
+- **tipos**: cada slot da pilha e cada local tem um tipo abstrato (ou a união dos tipos de dois
+  caminhos que se encontram). Todo opcode tipado recebe operandos do tipo certo, um campo
+  existe na classe (ou superclasse) com o tipo declarado, uma chamada passa argumentos que
+  casam com os parâmetros e empilha o resultado declarado, e um `RET_VAL` casa com o resultado.
+
+Uma falha diz função, deslocamento e opcode:
+`verify: function "foo" at 0x1a (ADD_NUM): operand 2 is string, expected number`.
+
+Quando roda: sempre que o programa vem de um `.tsvc` (`tsv run x.tsvc`; `disasm` pula);
+programas compilados na hora vêm do compilador confiável e não passam por ele, a menos que se
+peça com `tsv run --verify` ou `TSV_VERIFY=1`. O custo é linear, cerca de 0,5 ms por KB de
+código: 37 ms no maior exemplo (`http_app.tsv`, 71 KB), 8 ms em `examples/interpreter`.
+
+<Warning>
+  Uma união é aceita quando **algum** membro serve ao opcode, porque a linguagem estreita a
+  união com um teste (`typeof x === "number"`) que o bytecode não repete; o membro que não serve
+  cai nas leituras tipadas do interpretador, que viram um `TypeError`, nunca um acesso errado.
+  A assinatura de um nativo é a que a imagem declara (o host confere nome e número de
+  argumentos), e a conformidade de um valor a uma visão estrutural é checada em execução pela
+  itable. Detalhes e a tabela de suposições do interpretador em `spec/bytecode.md`,
+  "Verification".
+</Warning>

@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 10. Little-endian. Signed integers are two's complement.
+Version 11. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -29,6 +29,7 @@ TypeTable          (classes, interfaces and object shapes)
 FunctionTable
 NativeTable        (imported native signatures)
 ClassMetaTable     (constructor parameter types, decorator sites and providers; versions 6 and 7)
+TypeDeclarations   (descriptors and the declared types the verifier checks; version 11)
 ```
 
 Sections are fixed in this order. A reader can skip a section it does not
@@ -39,7 +40,7 @@ understand only by length, so every table is length-prefixed.
 | Field       | Type | Value                                      |
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
-| version     | u16  | `10`                                       |
+| version     | u16  | `11`                                       |
 | flags       | u16  | bit 0: debug info present (line columns and the locals table, version 9); others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
 | globals     | vec  | `str` name of each module-level variable   |
@@ -807,7 +808,7 @@ bytecode rejected by the loader are not catchable.
 
 Before any code runs, the loader checks:
 
-- the magic number and version (versions before 10 are refused with a "rebuild" message);
+- the magic number and version (versions before 11 are refused with a "rebuild" message);
 - the SHA-256 trailer (see "Checksum trailer"), before the body is parsed;
 - every opcode is known and its immediates fit in the code array;
 - every constant, type, field slot, vtable slot, function and native index is
@@ -840,16 +841,14 @@ Before any code runs, the loader checks:
 - every `CALL` passes exactly the callee's `paramCount` arguments.
 
 This is why the interpreter loop performs no bounds checks of its own. Stack
-depth and type consistency are **not** verified, because the compiler is the
-only producer; a full verifier is listed in `spec/bytecode.md` as optional and
-would be needed before running untrusted bytecode.
+depth and type consistency are proved by the verifier below.
 
 ## Disassembler
 
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v10  entry=<module>  globals=1
+TSX-VM bytecode v11  entry=<module>  globals=1
 checksum sha256:<64 hex digits>   (only when the program was loaded from a .tsvc)
 
 files:
@@ -1137,3 +1136,124 @@ content gives a different checksum.
 **Limit:** an unkeyed SHA-256 catches corruption and casual edits. It is not
 authentication: whoever edits the file can recompute the hash. A keyed
 signature (HMAC or ed25519) would be a separate stage.
+
+## Type declarations (version 11)
+
+Version 11 appends one section after the class metadata table: the types the
+compiler proved, so a verifier can check them again. No opcode changed and the
+interpreter never reads the section.
+
+```
+TypeDeclarations = vec<VTNode>            ; entry 0 is reserved: "no value" (void)
+                   vec<u32> globals       ; declared type of each global
+                   per type: vec<u32> fields, vec<u32> methods   ; field types, method signatures
+                   per function: vec<u32> locals, u32 result, vec<u32> upvalues, vec<Hint>
+                   per native:   vec<u32> params, u32 result
+VTNode           = u8 kind, u32 type, u32 elem, vec<u32> list
+Hint             = u32 pc, u32 type
+```
+
+A `vec` is empty (no declarations, which the verifier refuses) or exactly as long as the
+table it describes. A descriptor refers only to earlier descriptors, so the table is a
+forest of finite trees. Kinds: `0` any, `1` null, `2` number, `3` i32, `4` i64, `5` boolean,
+`6` string, `7` bigint, `8` array (`elem`), `9` object (`type`: a type table index, `0` any
+object), `10` function (`list` parameters, `elem` result, `0` for void), `11` union (`list`,
+two or more members, none void, any or a union), `12` Promise (`elem`, `0` for
+`Promise<void>`), `13` cell (`elem`), `14` bytes, `15` generator.
+
+- `locals` has one type per local slot, parameters first (a parameter is slot `i`). A variable
+  that lives in a cell is declared `cell<T>`; its parameter type is `T`. A scratch slot the
+  compiler could not type is *any*; the verifier tracks what is stored in it.
+- `result` is what `RET_VAL` returns, `0` when the function returns nothing. Calling an async
+  function pushes a `Promise` of it.
+- `upvalue` types are the type of the captured variable, wrapped in `cell` when the
+  descriptor's `cell` flag is set.
+- A method signature is a function descriptor without the receiver; a view's methods have one
+  too.
+- A native entry is one call-site shape: the table now holds one entry per name, arity **and**
+  signature. `$any` and the library's placeholders are *any*.
+- A hint types what the opcode alone cannot: the array `ARRAY_LIT`/`NEW_ARRAY` creates (every
+  element must fit its element type), the Promise of `PROMISE_NEW`, the value `GEN_YIELD` receives.
+
+`tsv disasm` prints `declares: (params) => result` under each function.
+
+## Verification
+
+`vm.Verify(p)` proves a program before it runs. It runs on every image loaded from a `.tsvc`
+(`tsv run x.tsvc`, `tsv test`, any consumer of `Unmarshal` through the CLI; `disasm` skips it),
+and on a program compiled in memory only when asked: `tsv run --verify`, or `TSV_VERIFY=1` in
+the environment of the compiler, which the self-check test and CI use. Programs compiled in
+memory (`tsv run x.tsv`, the REPL, `tsv dev`, the tests) come from the trusted compiler and
+skip it to keep startup fast. Cost: 37 ms for `examples/http_app.tsv` (71 KB of code, the
+largest example), 8 ms for `examples/interpreter`, 0.1 ms for `bench/numeric.tsv`: about
+0.5 ms per KB of code, linear.
+
+An error names the function, the offset and the opcode:
+`verify: function "foo" at 0x1a (ADD_NUM): operand 2 is string, expected number`.
+
+**Structure** (the loader's checks, repeated): known opcodes and whole immediates; every
+constant, global, function, native, type, field, vtable and view slot in range; jump and switch
+targets on instruction boundaries; local, upvalue and capture indices in range; handler ranges
+non-empty, on boundaries, nested innermost first, targets on boundaries; no execution falls
+off the end of a function.
+
+**Stack**: a worklist abstract interpretation over the control-flow graph (iterative, never
+recursive on the host stack). At every instruction the height is known and equal along every
+incoming edge (a mismatch is reported at the second edge), never negative, never above
+`maxStack`. A handler entry has exactly one value (the error); the locals it sees are the join
+of the locals before every instruction its range covers. `RET` needs a function that returns
+nothing, `RET_VAL` one that returns a value that fits `result`; a call's effect on the stack comes
+from the callee's declared result, a closure's or method's declared signature, or the native's.
+
+**Types.** The abstract type of every stack slot and local is a descriptor, or a union of
+them, the least upper bound at a join: void, any, null, number, i32, i64, boolean, string,
+bigint, bytes, generator, array of T, object of a type index, function, Promise of T, cell of T.
+Rules:
+
+- constants, comparisons, arithmetic, conversions, `NOT`, `CONCAT_STR`, `TO_STR`, switches and
+  jumps take operands of exactly their kind, and push their result kind;
+- `STORE_*` of a local, upvalue or global, `STORE_CELL`, `SET_FIELD`, `SET_PROP`, `ARRAY_SET`,
+  `ARRAY_PUSH`, and every call argument must fit the declared type; `ARRAY_GET`, `LOAD_CELL`,
+  `AWAIT`, field reads and calls push the declared type;
+- `GET_FIELD`/`SET_FIELD` need a receiver whose class is, extends or is extended by the
+  instruction's class (the downcast after `instanceof`), or any object for a view or shape,
+  and the field at that slot of that type; `INVOKE_VIRTUAL`/`INVOKE_INTERFACE` check the
+  receiver and the arguments against the method's signature;
+- `MAKE_CLOSURE` checks every capture against the upvalue's declared type, and a captured cell
+  must be a cell; `CALL_CLOSURE` and `SPAWN` need a function type whose arity matches
+  and whose members agree on whether they return a value.
+
+**Unions are checked by membership.** The language narrows a union with a test the bytecode does
+not repeat (`typeof x === "number"` and then `ADD_NUM`), so an operand that is a union is
+accepted when at least one member has the required kind (*any* fits every kind); a value that
+is not a union must match exactly. A member that does not fit reaches the interpreter's
+checked readers, which trap with a `TypeError`. The verifier therefore proves "no definite
+type error and a sound stack", not "no `TypeError` trap can happen".
+
+**What the interpreter assumes, and where it is proved.**
+
+| Assumption | Proved by |
+|---|---|
+| a decoded opcode, immediate or jump table is whole | structure |
+| constant, global, function, native, type, field, vtable and view slot indices are in range | structure |
+| `LOAD_LOCAL`/`STORE_LOCAL`/`NEW_CELL` slot and upvalue indices are in range | structure |
+| a jump lands on an instruction; the code never runs past its end | structure, no fall-off |
+| the operand stack never underflows into the caller's window and fits `maxStack` | stack heights |
+| `RET` and `RET_VAL` leave the caller what its call expects | result declarations, `RET` only in void functions |
+| a call passes `paramCount` arguments, a native its declared `argCount` | structure and declared signatures |
+| a typed opcode (`asNum`, `asStr`, `asArr`, `asObj`...) gets its kind | kind rules above; union members that do not fit trap (`kindMismatch` becomes a `TypeError`) rather than reach a wrong read |
+| `GET_FIELD slot` has a field at that slot | the receiver rule; the interpreter also checks `slot < len(Fields)` of the actual object |
+| compact `number[]` opcodes touch only compact arrays | not needed: every array opcode dispatches on the array's own representation and traps a non-number store |
+| `unsafe` pointer casts in `vm/value.go` | not needed: a `Value`'s kind is read from its pointee's header, every `asX` checks it first, and a scalar points at a static sentinel, so no bytecode can forge one |
+| generators and closures: upvalue indices | structure; `GEN_YIELD` only in a generator body |
+| `$any` natives | declared *any*; only library code can write `$any` (the checker refuses it elsewhere) |
+
+**Not proved (read before linking third-party code, stage 39b).** (1) A native's signature is
+what the image declares; the host checks the name and the argument count at load, not the
+types, and checks each value with the native's own readers. (2) Class conformance of a value
+passed where a structural type (a view) is expected is checked at run time by the itable
+(`an object of type A does not have the members of I`). (3) A union's non-matching members
+trap instead of being rejected, as above. (4) Declared field and parameter types are trusted
+as declarations; the verifier proves the code obeys them, not that they are the types the
+source wrote. (5) Exhaustive `match` and non-void functions end with an unreachable `HALT`
+(then `RET`) the checker proved never runs.

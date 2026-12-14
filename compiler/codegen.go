@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"os"
 	"sort"
 
 	"github.com/diogofranco85/tsx-vm/vm"
@@ -57,12 +58,21 @@ func compile(f *File, info *Info, prior *vm.Image) (*vm.Program, *gen, error) {
 	g.prog.Functions = g.place(outs)
 	g.prog.Entry = g.fnIdx(info.FuncIndex[ModuleName])
 	g.metadata()
+	g.finishTypes()
 	g.prog.Constants = g.constants
 	g.prog.Types = g.types
 	g.prog.Natives = g.natives
 	g.prog.Flags = vm.FlagDebugInfo
 	if err := g.keepTypes(); err != nil {
 		return nil, nil, err
+	}
+	// TSV_VERIFY=1 (or `tsv run --verify`) proves the output before anything
+	// runs; the test suite sets it, so every program a test compiles is
+	// verified.
+	if os.Getenv("TSV_VERIFY") != "" && prior == nil { // a `tsv dev` rebuild mixes in the running image, which a restart then replaces
+		if err := vm.Verify(g.prog); err != nil {
+			return nil, nil, err
+		}
 	}
 	return g.prog, g, nil
 }
@@ -100,6 +110,12 @@ type gen struct {
 	prior          *vm.Image
 	typeIdx        map[Type]int
 	fileIdx        map[int]uint32
+	// Verifier declarations (codegen_vt.go): the descriptor table and, for
+	// the function being generated, its hints and declared locals.
+	vtypes   []vm.VTNode
+	vtIdx    map[string]uint32
+	hints    []vm.Hint
+	declared map[int]*symbol
 
 	// per-function emit state
 	code     []byte
@@ -314,6 +330,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	g.finallies = nil
 	g.handlers = nil
 	g.scopes, g.started, g.vars = nil, map[*symbol]int{}, nil
+	g.hints, g.declared = nil, map[int]*symbol{}
 
 	g.mark(fn.Pos)
 	if err := g.enterScope(fn); err != nil {
@@ -338,8 +355,13 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 			// Falling off the end of a generator whose R is null returns null.
 			g.emit(vm.OpPushNull)
 			g.emit(vm.OpRetVal)
-		} else {
+		} else if g.voidFn {
 			g.emit(vm.OpRet)
+		} else {
+			// The checker proved every path returns, so this is never
+			// reached; HALT, unlike RET, leaves nothing a caller would miss.
+			g.emit(vm.OpHalt)
+			g.emit(vm.OpRet) // dead; keeps every function ending in a return
 		}
 	}
 
@@ -352,8 +374,9 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 	var ups []vm.Upvalue
 	for _, c := range g.info.Captures[fn] {
 		ups = append(ups, vm.Upvalue{FromLocal: c.FromLocal, Index: uint16(c.Index), Cell: c.Cell(),
-			Name: c.sym.Name, Type: c.sym.Type.String()})
+			Name: c.sym.Name, Type: c.sym.Type.String(), VT: g.cellOf(g.vtValue(c.sym.Type), c.Cell())})
 	}
+	sig := g.info.Sigs[g.info.FuncOf[fn]]
 	return &vm.Function{
 		Name:       fn.Name,
 		ParamCount: uint16(len(fn.Params)),
@@ -367,6 +390,9 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		Lines:      g.lines,
 		LocalNames: g.info.LocalNames[fn],
 		Locals:     g.localsTable(),
+		LocalTypes: g.localTypes(fn, sig, locals),
+		Result:     g.vt(bodyResult(fn, sig.Result)),
+		Hints:      g.hints,
 	}, nil
 }
 
@@ -397,6 +423,9 @@ func (g *gen) enterScope(n Node) error {
 	g.scopes = append(g.scopes, syms)
 	for _, sym := range syms {
 		g.started[sym] = len(g.code)
+		if !sym.Global {
+			g.declared[sym.Slot] = sym
+		}
 	}
 	for _, sym := range syms {
 		if !sym.isCell() {
@@ -464,6 +493,7 @@ func (g *gen) renewCells(n Node) {
 		if !sym.isCell() {
 			continue
 		}
+		g.declared[sym.Slot] = sym
 		ref := Ref{Slot: sym.Slot, sym: sym}
 		g.load(ref)
 		g.emitU16(vm.OpNewCell, sym.Slot)
@@ -876,6 +906,7 @@ func (g *gen) value(e Expr) error {
 			return err
 		}
 		g.mark(x.Pos)
+		g.hint(g.vtValue(g.info.Types[x]))
 		g.emit(vm.OpGenYield)
 		return nil
 
@@ -936,6 +967,7 @@ func (g *gen) value(e Expr) error {
 	case *FuncLit:
 		self := g.info.SelfRefs[x]
 		if self.isCell() {
+			g.declared[self.Slot] = self
 			g.emitU16(vm.OpNewCell, self.Slot)
 		}
 		g.emitU32(vm.OpMakeClosure, g.info.FuncValues[x])
@@ -1094,13 +1126,30 @@ func (g *gen) lowered(e Expr, l *Lowering) error {
 	case l.IsCall:
 		g.emitCall(vm.OpCall, l.Func, n)
 	case l.Native != "":
-		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n, l.Async), n)
+		params := make([]uint32, 0, n)
+		for _, op := range l.Operands {
+			params = append(params, g.vtValue(g.info.Types[op]))
+		}
+		if l.Schema != TypeInvalid {
+			params = append(params, g.vtValue(TypeString))
+		}
+		result := g.vt(g.info.Types[e])
+		if len(l.Ops) > 0 {
+			result = g.vtTop() // the ops that follow convert what the native returns
+		}
+		g.emitCall(vm.OpCallNative, g.nativeIndex(l.Native, n, l.Async, params, result), n)
 	case l.Await:
 		g.emitU8(vm.OpAwait, vm.AwaitSettle)
 	case l.Resume:
 		g.emitU8(vm.OpGenResume, l.ResumeMode)
 	}
+	if l.CastTo != TypeInvalid && l.CastTo != 0 {
+		g.emitU32(vm.OpCast, g.typeIndex(l.CastTo))
+	}
 	for _, op := range l.Ops {
+		if op == vm.OpPromiseNew {
+			g.hint(g.vtValue(g.info.Types[e]))
+		}
 		g.emit(op)
 	}
 	g.pop(n)
@@ -1152,6 +1201,7 @@ func (g *gen) arrayLit(x *ArrayLit) error {
 	} else {
 		elem = elem.Elem()
 	}
+	g.hint(g.vtValue(g.info.Types[x]))
 	g.code = append(g.code, byte(vm.OpArrayLit), arrayRepr(elem))
 	g.code = binary.LittleEndian.AppendUint32(g.code, uint32(len(x.Elems)))
 	g.pop(len(x.Elems))
@@ -1400,7 +1450,7 @@ func (g *gen) assign(x *Assign, keep bool) error {
 // native for a Uint8Array.
 func (g *gen) getElement(ix *Index) {
 	if isBytes(g.info.Types[ix.Object]) {
-		g.emitCall(vm.OpCallNative, g.nativeIndex("Bytes.get", 2, false), 2)
+		g.emitCall(vm.OpCallNative, g.nativeIndex("Bytes.get", 2, false, []uint32{g.vtValue(g.info.Types[ix.Object]), g.vtValue(TypeNumber)}, g.vtValue(TypeNumber)), 2)
 	} else {
 		g.emit(vm.OpArrayGet)
 	}
@@ -1419,7 +1469,7 @@ func (g *gen) setElement(ix *Index, keep bool) error {
 		g.store(saved)
 	}
 	if isBytes(g.info.Types[ix.Object]) {
-		g.emitCall(vm.OpCallNative, g.nativeIndex("Bytes.set", 3, false), 3)
+		g.emitCall(vm.OpCallNative, g.nativeIndex("Bytes.set", 3, false, []uint32{g.vtValue(g.info.Types[ix.Object]), g.vtValue(TypeNumber), g.vtValue(TypeNumber)}, 0), 3)
 	} else {
 		g.emit(vm.OpArraySet)
 	}
@@ -1643,13 +1693,13 @@ func (g *gen) closureCall(x *Call) error {
 
 // nativeIndex interns a native reference, keyed by name and arity because a
 // variadic builtin like console.log is a distinct entry per call shape.
-func (g *gen) nativeIndex(name string, argc int, async bool) int {
-	key := fmt.Sprintf("%s/%d", name, argc)
+func (g *gen) nativeIndex(name string, argc int, async bool, params []uint32, result uint32) int {
+	key := nativeKey(name, argc, params, result)
 	if idx, ok := g.nativePool[key]; ok {
 		return idx
 	}
 	idx := len(g.natives)
-	g.natives = append(g.natives, vm.NativeRef{Name: name, ArgCount: uint8(argc), IsAsync: async})
+	g.natives = append(g.natives, vm.NativeRef{Name: name, ArgCount: uint8(argc), IsAsync: async, Params: params, Result: result})
 	g.nativePool[key] = idx
 	return idx
 }

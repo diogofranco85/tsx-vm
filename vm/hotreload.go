@@ -93,7 +93,7 @@ func plan(old, next *Image, appendOnly bool) (*Delta, error) {
 		}
 	}
 	for i, n := range op.Natives {
-		if n != np.Natives[i] {
+		if n.Name != np.Natives[i].Name || n.ArgCount != np.Natives[i].ArgCount || n.IsAsync != np.Natives[i].IsAsync {
 			return nil, restartf("the native table changed layout")
 		}
 	}
@@ -265,13 +265,27 @@ func sameType(old, next *Image, i int) error {
 		}
 	}
 	if len(why) == 0 && (a.SuperIndex != b.SuperIndex || !reflect.DeepEqual(a.Interfaces, b.Interfaces) ||
-		a.VTableSize != b.VTableSize || !reflect.DeepEqual(a.Fields, b.Fields) || !sameSlots(a.Methods, b.Methods)) {
+		a.VTableSize != b.VTableSize || !sameFields(a.Fields, b.Fields) || !sameSlots(a.Methods, b.Methods)) {
 		why = append(why, "its layout or which method each slot runs")
 	}
 	if len(why) > 0 {
 		return restartf("%s %s changed %s", what, a.Name, strings.Join(why, " and "))
 	}
 	return nil
+}
+
+// sameFields compares layouts: the declared types (version 11) are numbered
+// per compilation and say nothing the interpreter reads.
+func sameFields(a, b []Field) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].Slot != b[i].Slot || a[i].Repr != b[i].Repr {
+			return false
+		}
+	}
+	return true
 }
 
 func sameSlots(a, b []Method) bool {

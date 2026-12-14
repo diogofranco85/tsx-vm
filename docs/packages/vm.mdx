@@ -28,6 +28,22 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 | `(*Machine).Run() error` | executa a fibra principal e depois o laço de eventos, até não restar fibra, timer nem operação do host |
 | `(*Machine).SetClock(c)`, `SetStepBudget(n)` | relógio e orçamento de passos; os testes usam `NewVirtualClock()` |
 
+## Verificar
+
+```go
+prog, _ := vm.Unmarshal(data)
+if err := vm.Verify(prog); err != nil { // prova pilha, tipos declarados e índices
+    return err
+}
+```
+
+`Unmarshal` só valida a estrutura. `Verify` prova que o código é seguro para o interpretador
+(que não checa limites nem alturas de pilha): estrutura, altura da pilha em cada instrução,
+tipos dos operandos, campos, chamadas, nativos, retornos e handlers (`spec/bytecode.md`,
+"Verification"). O `tsv run x.tsvc` sempre chama `Verify`; programas compilados na hora só com
+`tsv run --verify` ou `TSV_VERIFY=1`. Custo linear, cerca de 0,5 ms por KB de código. Um
+`.tsvc` de versão anterior à 11 é recusado: não tem as declarações de tipo.
+
 ## Programa
 
 | Tipo | Conteúdo |

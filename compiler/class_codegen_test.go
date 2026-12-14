@@ -100,7 +100,7 @@ func TestStructuralAccessGoesThroughViews(t *testing.T) {
 		function f(i: I): number { i.x = 2; return i.x + i.m() }
 		class C { constructor(public x: number) {} m(): number { return this.x } }
 		console.log(f(new C(1)), f({ x: 1, m: () => 3 }))`)
-	if got := code(t, p, "f"); got != "LOAD_LOCAL PUSH_CONST SET_PROP LOAD_LOCAL GET_PROP LOAD_LOCAL INVOKE_INTERFACE ADD_NUM RET_VAL RET" {
+	if got := code(t, p, "f"); got != "LOAD_LOCAL PUSH_CONST SET_PROP LOAD_LOCAL GET_PROP LOAD_LOCAL INVOKE_INTERFACE ADD_NUM RET_VAL HALT RET" {
 		t.Errorf("f = %s", got)
 	}
 	text := p.Disassemble()
@@ -133,7 +133,7 @@ func TestInstanceofCastAndToString(t *testing.T) {
 	p := buildOK(t, `class A { toString(): string { return "a" } }
 		class B extends A {}
 		function f(x: A): string { return x instanceof B ? `+"`${x}`"+` : String(x as B) }`)
-	if got := code(t, p, "f"); got != "LOAD_LOCAL IS_TYPE JUMP_IF_FALSE LOAD_LOCAL CALL JUMP LOAD_LOCAL CAST CALL RET_VAL RET" {
+	if got := code(t, p, "f"); got != "LOAD_LOCAL IS_TYPE JUMP_IF_FALSE LOAD_LOCAL CALL JUMP LOAD_LOCAL CAST CALL RET_VAL HALT RET" {
 		t.Errorf("f = %s", got)
 	}
 }

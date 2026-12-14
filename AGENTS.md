@@ -30,7 +30,7 @@ make examples                   # roda todos os programas de examples/
 make bench                      # tempo, CPU e memória de bench/*.tsv no tsv, Node, Python e Go
 make docs                       # documentação Mintlify em http://localhost:3000
 ./bin/tsv build <arquivo.tsv>   # gera .tsvc
-./bin/tsv run <arquivo.tsv>     # compila e executa
+./bin/tsv run <arquivo.tsv>     # compila e executa (--verify prova o bytecode antes; um .tsvc é sempre verificado)
 ./bin/tsv run --gc-stats --max-memory <bytes> <arquivo.tsv>  # estatísticas do GC / limite de memória
 ./bin/tsv run --env-file=.env --allow-env app.tsv   # carrega um .env antes do programa (repetível; o ambiente do processo vence)
 ./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
@@ -44,7 +44,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv dev [flags] arquivo.tsv   # roda e recarrega a cada mudança (spec/hotreload.md)
 ./bin/tsv fix [--check] [--bare] [caminho...]  # troca imports node: por tsv: (spec/fix.md)
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
-./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion (spec/lsp.md)
+./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion, signature help, docs `/** */` (spec/lsp.md)
 ./bin/tsv repl [--allow-...]    # REPL numa VM persistente; .help, .type <expr>, .exit (spec/repl.md)
 ```
 Rode a suíte com timeout (`go test ./... -timeout 120s`): um laço infinito num teste
@@ -68,6 +68,7 @@ esgota a memória e derruba a sessão.
 - Fonte da verdade: `/spec/bytecode.md`. **Qualquer mudança em opcodes ou no formato do arquivo exige atualizar a spec, o serializador, o disassembler e os testes no mesmo commit.**
 - Header com magic number e versão; constant pool; tabela de funções (params, locals, pilha máxima, código, tabela offset→linha); tabela de tipos/classes; tabela de handlers de exceção.
 - Todo programa deve poder ser inspecionado com o `disasm`.
+- Todo `.tsvc` carregado de arquivo passa por `vm.Verify` (pilha, tipos declarados, índices) antes de rodar; mudança de opcode ou de declaração de tipo atualiza o verificador e `compiler/codegen_vt.go` junto. O teste `TestEveryCompiledProgramVerifies` verifica tudo que o compilador gera.
 - O `.tsvc` termina com um trailer SHA-256 (bytecode v10) verificado no carregamento; detecta corrupção e edições casuais, **não** é autenticação (`spec/bytecode.md`).
 ## Stdlib
 - Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`. Fora da API do JS, `tdbc` (acesso a bancos de dados, driver SQLite nativo).
@@ -133,7 +134,7 @@ esgota a memória e derruba a sessão.
 36. Transporte HTTP: HTTP/1.1, HTTP/2, HTTP/3, TLS e arquivos estáticos. *(concluída: `serve({ tls, protocols, h2c })`, `request.httpVersion`, `fetch(url, { tls: { ca } })`, `serveStatic`; `vm/http_transport.go`, `vm/http3.go`, `vm/http_static.go`, `stdlib/modules/http_core.tsv`, dependência quic-go, `docs/stdlib/http.mdx`, sem mudança de bytecode)*
 37. Roteador `http` sobre `serve` (`import { http } from "tsv:http"`): métodos (`get`, `post`, `put`, `patch`, `delete`, `query`...), grupos, middleware, `onError`, ciclo de vida (`onRequest`/`onResponse`/`onNotFound`), cookies, `prefix`, `static`, `listen`, `ctx.params` tipado pelo literal da rota e restrições `:id(\d+)` num subconjunto de regex em TSX-VM. *(concluída: `stdlib/modules/http.tsv` (roteador), `http_core.tsv` (transporte, `tsv:http/core`), `regex.tsv` (`tsv:regex`, NFA linear), `compiler/check_route.go` (`$route`, `$cat`, `$params`, `routeParams<R>`), `examples/http_app.tsv`, `examples/http_app.test.tsv`, `docs/stdlib/http.mdx`, sem mudança de bytecode)*
 38. (futuro) Decorators estilo Lombok/Spring.
-39. Bibliotecas compiladas (`.tsvl`): distribuir um pacote sem o fonte. 39a verificador de bytecode na VM; 39b formato `.tsvl`, `tsv build --lib`, declarações num `.d.tsv` em texto (como o `.d.ts`, com a documentação `/** */`, conferido contra o bytecode no link) para o LSP (hover, completion, signature help), genéricos numa forma intermediária tipada e link num único `.tsvc`; 39c assinatura ed25519 opcional com chaves confiáveis no manifesto, `tsv get` e `tsv.sum`. Decisões em `spec/decisions.md`.
+39. Bibliotecas compiladas (`.tsvl`): distribuir um pacote sem o fonte. 39a verificador de bytecode na VM; 39b formato `.tsvl`, `tsv build --lib`, declarações num `.d.tsv` em texto (como o `.d.ts`, com a documentação `/** */`, conferido contra o bytecode no link) para o LSP (hover, completion, signature help), genéricos numa forma intermediária tipada e link num único `.tsvc`; 39c assinatura ed25519 opcional com chaves confiáveis no manifesto, `tsv get` e `tsv.sum`. Decisões em `spec/decisions.md`. (39a concluída: verificador de bytecode `vm/verify.go`, `verify_flow.go`, `verify_func.go`, `verify_lattice.go`, `vm/vtype.go`, declarações de tipo no bytecode v11, `compiler/codegen_vt.go`, `tsv run --verify`/`TSV_VERIFY=1`, `spec/bytecode.md` "Verification")
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).

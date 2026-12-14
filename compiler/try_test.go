@@ -185,7 +185,7 @@ function n(): void {
   }
 }`)
 	f := fnNamed(t, p, "f")
-	if got := strings.Join(mnemonics(f), " "); got != "CALL RET_VAL END_TRY JUMP STORE_LOCAL PUSH_CONST RET_VAL RET" {
+	if got := strings.Join(mnemonics(f), " "); got != "CALL RET_VAL END_TRY JUMP STORE_LOCAL PUSH_CONST RET_VAL HALT RET" {
 		t.Errorf("try/catch: %s", got)
 	}
 	if len(f.Handlers) != 1 || f.Handlers[0].StartPC != 0 || f.Handlers[0].TypeIndex != 0 {

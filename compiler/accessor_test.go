@@ -112,7 +112,7 @@ func TestAccessorCodegen(t *testing.T) {
 		class Q extends S { override get a(): number { return 1 } }
 		class R extends Q { override get a(): number { return 2 } }
 		function f(s: S): number { return s.a }`)
-	if got := code(t, p, "f"); got != "LOAD_LOCAL INVOKE_VIRTUAL RET_VAL RET" {
+	if got := code(t, p, "f"); got != "LOAD_LOCAL INVOKE_VIRTUAL RET_VAL HALT RET" {
 		t.Errorf("f = %s", got)
 	}
 	if !strings.Contains(p.Disassemble(), "get$a") {

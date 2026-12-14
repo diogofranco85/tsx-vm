@@ -236,7 +236,11 @@ func (c *checker) castCall(call *Call) (Type, error) {
 	if _, err := c.expr(call.Args[0]); err != nil {
 		return TypeInvalid, err
 	}
-	c.lower(call, &Lowering{Operands: call.Args})
+	l := &Lowering{Operands: call.Args}
+	if t.IsClass() {
+		l.CastTo = t.NonNull()
+	}
+	c.lower(call, l)
 	return t, nil
 }
 

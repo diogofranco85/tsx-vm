@@ -26,6 +26,7 @@ usage:
       --env-file=<file>             load a .env file before the program runs (repeatable;
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
+      --verify                      prove the compiled program with the bytecode verifier before running it
       --virtual-clock               timers fire in due order without real waiting
       --allow-import[=host,...]     remote module hosts (see docs/tooling/permissions.mdx)
       --permission-profile=<name>   add a profile of tsv.package.json "permissions"; flags override the manifest
@@ -129,6 +130,10 @@ func load(path string, opts ...compiler.BuildOptions) (*vm.Program, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// An image from a file is not trusted: prove it before it runs.
+	if err := vm.Verify(p); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	return p, nil
 }
 
@@ -138,6 +143,7 @@ func cmdRun(args []string) error {
 	host := &vm.Host{}
 	var pf permFlags
 	var file string
+	var verify bool
 	var rest, envFiles []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -161,6 +167,8 @@ func cmdRun(args []string) error {
 			return errors.New("--env-file needs a file: --env-file=<file>")
 		}
 		switch a {
+		case "--verify":
+			verify = true
 		case "--gc-stats":
 			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
 		case "--virtual-clock":
@@ -192,6 +200,11 @@ func cmdRun(args []string) error {
 	p, err := load(file, rp.build())
 	if err != nil {
 		return err
+	}
+	if verify {
+		if err := vm.Verify(p); err != nil {
+			return err
+		}
 	}
 	host.Args = append([]string{file}, rest...)
 	if len(envFiles) == 0 && !strings.HasSuffix(file, ".tsvc") {
@@ -303,7 +316,20 @@ func cmdDisasm(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc>")
 	}
-	p, err := load(args[0])
+	var p *vm.Program
+	var err error
+	if strings.HasSuffix(args[0], ".tsvc") {
+		// Reading an image must work on one the verifier would refuse.
+		var data []byte
+		if data, err = os.ReadFile(args[0]); err == nil {
+			p, err = vm.Unmarshal(data)
+		}
+		if err != nil && data != nil {
+			err = fmt.Errorf("%s: %w", args[0], err)
+		}
+	} else {
+		p, err = load(args[0])
+	}
 	if err != nil {
 		return err
 	}

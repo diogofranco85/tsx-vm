@@ -37,7 +37,7 @@ func (g *gen) typeIndex(t Type) int {
 			info.Interfaces = append(info.Interfaces, uint32(g.typeIndex(it)))
 		}
 		for _, f := range k.fields {
-			info.Fields = append(info.Fields, vm.Field{Name: f.name, Slot: uint16(f.slot), Repr: vm.Repr(repr(f.typ))})
+			info.Fields = append(info.Fields, vm.Field{Name: f.name, Slot: uint16(f.slot), Repr: vm.Repr(repr(f.typ)), VT: g.vtValue(f.typ)})
 		}
 		for _, f := range k.fields {
 			sigs = append(sigs, f.name+": "+f.typ.String())
@@ -48,7 +48,7 @@ func (g *gen) typeIndex(t Type) int {
 			if mi.fn != nil {
 				fn = g.fnIdx(g.info.FuncOf[mi.fn])
 			}
-			info.Methods = append(info.Methods, vm.Method{Name: mi.name, Slot: uint16(mi.slot), FuncIndex: uint32(fn)})
+			info.Methods = append(info.Methods, vm.Method{Name: mi.name, Slot: uint16(mi.slot), FuncIndex: uint32(fn), Sig: g.methodSig(mi.typ)})
 		}
 		info.VTableSize = uint16(len(k.vtable))
 	} else {
@@ -66,9 +66,9 @@ func (g *gen) typeIndex(t Type) int {
 		for _, m := range t.obj().members {
 			sigs = append(sigs, m.Name+": "+m.Type.String())
 			if m.Method {
-				info.Methods = append(info.Methods, vm.Method{Name: m.Name, Slot: uint16(len(info.Methods))})
+				info.Methods = append(info.Methods, vm.Method{Name: m.Name, Slot: uint16(len(info.Methods)), Sig: g.methodSig(m.Type)})
 			} else {
-				info.Fields = append(info.Fields, vm.Field{Name: m.Name, Slot: uint16(len(info.Fields)), Repr: vm.Repr(repr(m.Type))})
+				info.Fields = append(info.Fields, vm.Field{Name: m.Name, Slot: uint16(len(info.Fields)), Repr: vm.Repr(repr(m.Type)), VT: g.vtValue(m.Type)})
 			}
 		}
 		info.VTableSize = uint16(len(info.Methods))

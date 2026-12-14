@@ -62,6 +62,9 @@ type Lowering struct {
 	Schema Type
 	// Rows makes Schema a database row descriptor (rowSchema<T>()).
 	Rows bool
+	// CastTo makes the lowered `cast<C>(x)` of a class a checked CAST, so the
+	// verifier sees a typed result and a wrong class traps instead of lying.
+	CastTo Type
 }
 
 func fn(native string, result Type, params ...Type) libFunc {

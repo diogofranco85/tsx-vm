@@ -1285,3 +1285,31 @@ DLL); `tsv disasm` still reads it, and the docs must say so.
 
 Split: 39a verifier; 39b the `.tsvl` format, `tsv build --lib`, declarations, generic IR and linking
 into one `.tsvc`; 39c signatures and distribution with `tsv get` and `tsv.sum`.
+
+## LSP doc comments (taken without consultation)
+
+Prerequisite of stage 39 ("Editor support"). No bytecode change; the language is unchanged.
+
+| Question | Decision |
+|---|---|
+| Which comments | Only `/** ... */` (not `/*`, `/***` or `//`). It documents the declaration that follows it with only whitespace and other comments between; with several, the nearest wins. A comment separated by code is not attached. Decorators and modifiers (`export`, `static`, `async`, `native "k"`...) may sit between. |
+| Storage | By the position of the declaration's name, in an unexported map of `File` (`compiler/jsdoc.go`). No AST node changes, so the formatter, codegen and bytecode cannot depend on it. |
+| Tags | `@param`, `@returns`/`@return`, `@throws`, `@see`, `@example` (kept as code, fenced as `tsv` unless it has its own fence), `@deprecated [reason]`; any other tag is kept verbatim. `{type}` in `@param`/`@returns` is dropped: types come from the signature. |
+| Inheritance | A method or property without a comment shows the one of the member it overrides or implements (base classes, then interfaces, transitively). |
+| Signature help | Triggers `(` and `,`; one signature per call (the language has no overloads). The text up to the cursor is closed with the missing brackets so an unfinished call still parses. |
+| Deprecation | A use of a `@deprecated` symbol is a Hint (severity 4) with `DiagnosticTag.Deprecated`; completion items carry `CompletionItemTag.Deprecated`. They are not errors: `tsv build` and `tsv run` never see them. Tags are always sent; clients that do not know them ignore them. |
+| Stdlib | The most used APIs of `tsv:http`, `events`, `di`, `tdbc`, `crypto`, `fs`, `path` and `process` got `/** */` (existing `//` notes were converted, not dropped). The comments shift the line numbers of the stdlib in the line tables of programs that import those modules, so their `.tsvc` differ from before in line tables only. |
+
+## Stage 39a (taken without consultation)
+
+The verifier (`vm/verify*.go`, `vm.Verify`) and bytecode **v11**.
+
+| Question | Decision |
+|---|---|
+| Type information | A new trailing section of declared types (`spec/bytecode.md`, "Type declarations"): descriptors, local, field, global, upvalue, method and native signatures, three hint kinds. The smallest addition that lets the stack height and the operand types be proved; closures, interfaces and natives have no static callee, so their result arity needed it too. The interpreter ignores it. |
+| Unions | Checked by membership, not by narrowing: one member of the right kind is enough, the interpreter's checked readers trap the rest. Re-deriving the checker's flow typing in the verifier, or emitting a narrowing instruction at every narrowed read, would have been a redesign and a slower interpreter. |
+| Natives | The signature is image-declared per call site (the native table has one entry per name, arity and signature); the host does not hold typed signatures for its natives. 39b must decide whether library natives are checked against a host table. |
+| `cast<T>` | A class target now emits a checked `CAST` (was no code), so the verifier sees a typed value and a wrong class traps. Other targets stay unchecked and are typed by their declaration. |
+| Unreachable returns | A non-void function ends with `HALT` then `RET` (was `RET`), and the failure path of an exhaustive `match` ends in `HALT`, so no path leaves a missing value on the stack. |
+| When it runs | Always for a `.tsvc` from a file; for in-memory programs only with `tsv run --verify` or `TSV_VERIFY=1` (set in CI by the self-check test). About 0.5 ms per KB of code. |
+| `tsv dev` | Rebuilds that reuse the running image's tables are not verified; the restart builds are. |

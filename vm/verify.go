@@ -90,9 +90,9 @@ func (i instruction) u8(at int) byte    { return i.Immed[at] }
 // an instruction boundary, and malformed handler ranges. This is why the
 // interpreter performs no bounds checks of its own.
 //
-// Stack depth and operand types are deliberately not verified: the compiler is
-// the only producer. A full verifier is required before running untrusted
-// bytecode, and is noted as optional in spec/bytecode.md.
+// Stack depth and operand types are the job of Verify (verify_flow.go), which
+// runs on every image loaded from a file and, under TSV_VERIFY or `tsv run
+// --verify`, on what the compiler produces.
 func (p *Program) validate() error {
 	if len(p.Functions[p.Entry].Upvalues) > 0 {
 		return fmt.Errorf("entry function %q has upvalues", p.Functions[p.Entry].Name)

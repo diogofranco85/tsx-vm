@@ -58,7 +58,7 @@ func TestFinalMethodIsDirect(t *testing.T) {
 	p := buildOK(t, `class A { final m(): number { return 1 } }
 		class B extends A {}
 		function f(a: A): number { return a.m() }`)
-	if got := code(t, p, "f"); got != "LOAD_LOCAL CALL RET_VAL RET" {
+	if got := code(t, p, "f"); got != "LOAD_LOCAL CALL RET_VAL HALT RET" {
 		t.Errorf("f = %s", got)
 	}
 }
@@ -114,7 +114,7 @@ func TestOverriddenMethodIsVirtual(t *testing.T) {
 	p := buildOK(t, `class A { m(): number { return 1 } }
 		class B extends A { override m(): number { return 2 } }
 		function f(a: A): number { return a.m() }`)
-	if got := code(t, p, "f"); got != "LOAD_LOCAL INVOKE_VIRTUAL RET_VAL RET" {
+	if got := code(t, p, "f"); got != "LOAD_LOCAL INVOKE_VIRTUAL RET_VAL HALT RET" {
 		t.Errorf("f = %s", got)
 	}
 }

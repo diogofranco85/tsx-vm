@@ -58,6 +58,11 @@ func (g *gen) match(x *Match) error {
 		for _, at := range fails {
 			g.patch(at)
 		}
+		if i == len(x.Arms)-1 && len(fails) > 0 && plan.Result != TypeVoid {
+			// Exhaustive, so this is never reached; it gives the failure
+			// jumps a target that leaves no value expected on the stack.
+			g.emit(vm.OpHalt)
+		}
 	}
 	for _, at := range ends {
 		g.patch(at)

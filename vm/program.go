@@ -57,6 +57,9 @@ type Upvalue struct {
 	// upvalue is and its static type. Debug info (version 9): empty in a
 	// release image.
 	Name, Type string
+	// VT is the declared type of the captured variable (version 11), the
+	// value a cell holds when Cell is set.
+	VT uint32
 }
 
 // Handler is one exception handler: the protected range, where to resume, and
@@ -78,6 +81,9 @@ type Field struct {
 	Name string
 	Slot uint16
 	Repr Repr
+	// VT is the declared type of the field, an index into Program.VTypes
+	// (version 11); 0 in a program without declarations.
+	VT uint32
 }
 
 // Method is one vtable slot. FuncIndex 0 means abstract.
@@ -85,6 +91,9 @@ type Method struct {
 	Name      string
 	Slot      uint16
 	FuncIndex uint32
+	// Sig is the method's type without its receiver, a closure descriptor
+	// of Program.VTypes (version 11).
+	Sig uint32
 }
 
 // TypeKind distinguishes a class, an interface and an object shape.
@@ -137,6 +146,22 @@ type Function struct {
 	LocalNames []string
 	// Locals is the debug locals table: empty in a release image.
 	Locals []LocalVar
+	// LocalTypes declares the type of each local slot, parameters first
+	// (version 11): for a slot that a cell replaces, the type of the
+	// variable it holds. Result is what RET_VAL returns (0 for a function
+	// that returns nothing); an async function's caller gets a Promise of it.
+	LocalTypes []uint32
+	Result     uint32
+	// Hints types the instructions whose result the opcode alone does not
+	// give: NEW_ARRAY, ARRAY_LIT and PROMISE_NEW (version 11). Sorted by PC.
+	Hints []Hint
+}
+
+// Hint says what type the instruction at PC produces, an index into
+// Program.VTypes.
+type Hint struct {
+	PC uint32
+	VT uint32
 }
 
 // LineAt returns the source line for a program counter, using the last entry
@@ -170,6 +195,10 @@ type NativeRef struct {
 	Name     string
 	ArgCount uint8
 	IsAsync  bool
+	// Params and Result are the signature this call site relies on (version
+	// 11); Result 0 means the native pushes nothing.
+	Params []uint32
+	Result uint32
 }
 
 // Program is a loaded bytecode module.
@@ -189,6 +218,11 @@ type Program struct {
 	Types     []TypeInfo
 	Functions []*Function
 	Natives   []NativeRef
+	// VTypes is the type descriptor table (version 11) that every other
+	// declaration indexes; entry 0 is "no value". GlobalTypes declares each
+	// global.
+	VTypes      []VTNode
+	GlobalTypes []uint32
 	// Classes is the metadata table (version 6, extended in 7): one entry per class with its
 	// constructor parameter types and decorator sites.
 	Classes []ClassMeta
@@ -500,6 +534,8 @@ func (p *Program) Marshal() ([]byte, error) {
 		}
 	}
 
+	p.writeTypeInfo(w)
+
 	sum := sha256.Sum256(w.b)
 	return append(w.b, sum[:]...), nil
 }
@@ -658,7 +694,7 @@ func Unmarshal(data []byte) (*Program, error) {
 	if version != Version {
 		// v1 used int/float with different division semantics, and v2 has no
 		// global count, so reinterpreting either would change results.
-		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d: rebuild the program with this tsv (versions before 10 have no checksum)", version, Version)
+		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d: rebuild the program with this tsv (versions before 11 have no type declarations)", version, Version)
 	}
 
 	// The trailer is the SHA-256 of every byte before it. It is checked before
@@ -719,6 +755,9 @@ func Unmarshal(data []byte) (*Program, error) {
 		return nil, err
 	}
 	if p.Classes, err = readClasses(r); err != nil {
+		return nil, err
+	}
+	if err := p.readTypeInfo(r); err != nil {
 		return nil, err
 	}
 
