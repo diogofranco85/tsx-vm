@@ -5,8 +5,10 @@ export const sep = "/"
 
 export const delimiter = ":"
 
+/** Whether the path starts at the root. */
 export function isAbsolute(p: string): boolean { return p.startsWith("/") }
 
+/** Resolves `.` and `..` segments and repeated separators. */
 export function normalize(p: string): string {
   if (p === "") { return "." }
   const abs = isAbsolute(p)
@@ -30,6 +32,11 @@ export function normalize(p: string): string {
   return out
 }
 
+/**
+ * Joins the parts with `/` and normalizes the result.
+ * @example
+ * join("a", "b/../c") // "a/c"
+ */
 export function join(...parts: string[]): string {
   const kept: string[] = []
   for (const p of parts) { if (p !== "") { kept.push(p) } }
@@ -37,6 +44,7 @@ export function join(...parts: string[]): string {
   return normalize(kept.join("/"))
 }
 
+/** Resolves the parts to an absolute path, from the current directory. */
 export function resolve(...parts: string[]): string {
   let out = ""
   for (let i = parts.length - 1; i >= 0 && !isAbsolute(out); i--) {
@@ -54,6 +62,7 @@ function trimSlashes(p: string): string {
   return p.slice(0, end)
 }
 
+/** The directory part of a path. */
 export function dirname(p: string): string {
   if (p === "") { return "." }
   const t = trimSlashes(p)
@@ -63,6 +72,7 @@ export function dirname(p: string): string {
   return trimSlashes(t.slice(0, i))
 }
 
+/** The last segment of a path, without `ext` when given. */
 export function basename(p: string, ext?: string): string {
   const t = trimSlashes(p)
   if (t === "/") { return "" }
@@ -73,6 +83,7 @@ export function basename(p: string, ext?: string): string {
   return base
 }
 
+/** The extension of the last segment, with its dot. */
 export function extname(p: string): string {
   const base = basename(p)
   const i = base.lastIndexOf(".")
@@ -80,6 +91,7 @@ export function extname(p: string): string {
   return base.slice(i)
 }
 
+/** The relative path from `from` to `to`. */
 export function relative(from: string, to: string): string {
   const a = resolve(from).split("/").filter(s => s !== "")
   const b = resolve(to).split("/").filter(s => s !== "")

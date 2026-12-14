@@ -24,7 +24,10 @@ The extension starts `tsv lsp` when a `.tsv` file opens (activation `onLanguage:
 connects its answers to VS Code: diagnostics (syntax and type errors with their exact
 range), hover (types and signatures), go to definition (across modules, aliases and
 remote packages already in the cache or `vendor/`), completion (names in scope, members
-after `.`, keywords) and the outline. Unsaved buffers are what is checked; nothing is
+after `.`, keywords), signature help (`(` and `,`, with the active parameter) and the outline.
+Documentation comments (`/** ... */`, with `@param`, `@returns`, `@example`, `@deprecated`)
+show in hover, completion and signature help; a deprecated symbol is struck through in
+completion and a use of it is crossed out in the editor. Unsaved buffers are what is checked; nothing is
 downloaded. The binary is found as for the debugger, or with the `tsv.path` setting.
 
 If `tsv` cannot be started, a warning says so and highlighting, snippets and the

@@ -38,24 +38,35 @@ export final class Stats {
   isDirectory(): boolean { return this.dir }
 }
 
+/**
+ * Reads a file as bytes; `readFileSync(path, "utf8")` returns a string. Needs `--allow-read`.
+ * @param path file to read
+ * @returns a `Buffer`
+ */
 export function readFileSync(path: string): Buffer { return Buffer.wrap(fsReadFile(path)) }
 
 export function readFileSync$text(path: string, encoding: string): string { return Buffer.wrap(fsReadFile(path)).toString(encoding) }
 
+/** Writes a file, replacing it. Needs `--allow-write`. */
 export function writeFileSync(path: string, data: string | Uint8Array): void { fsWriteFile(path, data) }
 
+/** Appends to a file, creating it. Needs `--allow-write`. */
 export function appendFileSync(path: string, data: string | Uint8Array): void { fsAppendFile(path, data) }
 
+/** Whether the path exists. Needs `--allow-read`. */
 export function existsSync(path: string): boolean { return fsExists(path) }
 
+/** Creates a directory; `{ recursive: true }` creates the parents too. Needs `--allow-write`. */
 export function mkdirSync(path: string, options?: { recursive?: boolean }): void {
   let recursive = false
   if (options !== null) { recursive = options.recursive ?? false }
   fsMkdir(path, recursive)
 }
 
+/** Lists the names in a directory. Needs `--allow-read`. */
 export function readdirSync(path: string): string[] { return fsReaddir(path) }
 
+/** Removes a file or directory. Needs `--allow-write`. */
 export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void {
   let recursive = false
   let force = false
@@ -70,6 +81,7 @@ export function rmSync(path: string, options?: { recursive?: boolean; force?: bo
   }
 }
 
+/** Size, modification time and kind of a path. Needs `--allow-read`. */
 export function statSync(path: string): Stats {
   const s = fsStat(path)
   return new Stats(s[0], s[1], s[2] === 1, s[3] === 1)

@@ -210,7 +210,8 @@ func (s *Server) handle(msg *message) (any, *respError) {
 		s.initialized = true
 		return initializeResult{
 			Capabilities: serverCapabilities{TextDocumentSync: 1, HoverProvider: true, DefinitionProvider: true,
-				DocumentSymbolProvider: true, CompletionProvider: completionOptions{TriggerCharacters: []string{"."}}},
+				DocumentSymbolProvider: true, CompletionProvider: completionOptions{TriggerCharacters: []string{"."}},
+				SignatureHelpProvider: completionOptions{TriggerCharacters: []string{"(", ","}}},
 			ServerInfo: serverInfo{Name: "tsv lsp", Version: "0.1.0"},
 		}, nil
 	case "initialized", "$/cancelRequest", "$/setTrace", "workspace/didChangeConfiguration", "workspace/didChangeWatchedFiles":
@@ -244,6 +245,8 @@ func (s *Server) handle(msg *message) (any, *respError) {
 		return s.hover(msg.Params)
 	case "textDocument/definition":
 		return s.definition(msg.Params)
+	case "textDocument/signatureHelp":
+		return s.signatureHelp(msg.Params)
 	case "textDocument/completion":
 		return s.completion(msg.Params)
 	case "textDocument/documentSymbol":
@@ -357,6 +360,10 @@ func (s *Server) publish(uri string) {
 		diags = append(diags, diagnostic{Severity: 1, Source: "tsv", Message: dg.Message,
 			Range: toRange(d.text, dg.Line, dg.Col, dg.Line, dg.EndCol)})
 	}
+	for _, dp := range a.Deprecations() {
+		diags = append(diags, diagnostic{Severity: 4, Source: "tsv", Message: dp.Message, Tags: []int{2},
+			Range: toRange(d.text, dp.Line, dp.Col, dp.Line, dp.EndCol)})
+	}
 	s.published[uri] = true
 	v := d.version
 	s.notify("textDocument/publishDiagnostics", publishDiagnosticsParams{URI: uri, Version: &v, Diagnostics: diags})
@@ -469,7 +476,11 @@ func (s *Server) hover(raw json.RawMessage) (any, *respError) {
 		return nil, nil
 	}
 	r := toRange(d.text, h.Line, h.Col, h.Line, h.EndCol)
-	return hover{Contents: markupContent{Kind: "markdown", Value: "```tsv\n" + h.Text + "\n```"}, Range: &r}, nil
+	text := "```tsv\n" + h.Text + "\n```"
+	if h.Doc != "" {
+		text += "\n\n---\n\n" + h.Doc
+	}
+	return hover{Contents: markupContent{Kind: "markdown", Value: text}, Range: &r}, nil
 }
 
 func (s *Server) definition(raw json.RawMessage) (any, *respError) {
@@ -510,9 +521,44 @@ func (s *Server) completion(raw json.RawMessage) (any, *respError) {
 		if kind == 0 {
 			kind = 1
 		}
-		out.Items = append(out.Items, completionItem{Label: c.Label, Kind: kind, Detail: c.Detail})
+		it := completionItem{Label: c.Label, Kind: kind, Detail: c.Detail}
+		if c.Doc != "" {
+			it.Documentation = &markupContent{Kind: "markdown", Value: c.Doc}
+		}
+		if c.Deprecated {
+			it.Tags = []int{1}
+		}
+		out.Items = append(out.Items, it)
 	}
 	return out, nil
+}
+
+func (s *Server) signatureHelp(raw json.RawMessage) (any, *respError) {
+	p, err := decode[positionParams](raw)
+	if err != nil {
+		return nil, err
+	}
+	d := s.docs[p.TextDocument.URI]
+	if d == nil {
+		return nil, &respError{codeInvalidParams, "the document is not open: " + p.TextDocument.URI}
+	}
+	line, col := runeCol(d.text, p.Position)
+	info, ok := compiler.SignatureHelp(d.path, d.text, line, col, s.read, s.Build)
+	if !ok {
+		return nil, nil
+	}
+	sig := signatureInformation{Label: info.Label, Parameters: []parameterInformation{}, ActiveParameter: info.Active}
+	if info.Doc != "" {
+		sig.Documentation = &markupContent{Kind: "markdown", Value: info.Doc}
+	}
+	for _, pi := range info.Params {
+		x := parameterInformation{Label: pi.Label}
+		if pi.Doc != "" {
+			x.Documentation = &markupContent{Kind: "markdown", Value: pi.Doc}
+		}
+		sig.Parameters = append(sig.Parameters, x)
+	}
+	return signatureHelp{Signatures: []signatureInformation{sig}, ActiveParameter: info.Active}, nil
 }
 
 func (s *Server) symbols(raw json.RawMessage) (any, *respError) {

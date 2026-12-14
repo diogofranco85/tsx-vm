@@ -128,7 +128,9 @@ export final class Scope {
     try { return await p } finally { await this.dispose() }
   }
 
-  // dispose destroys what the scope created, newest first, and forgets it.
+  /**
+   * dispose destroys what the scope created, newest first, and forgets it.
+   */
   async dispose(): Promise<void> {
     if (!this.open) { return }
     this.open = false
@@ -488,6 +490,12 @@ export final class Container {
     return e
   }
 
+  /**
+   * Registers a provider for `token`.
+   * @param token a `Token<T>` or a string name
+   * @param provider how to build the value (`useClass`, `useFactory`, `useValue`, `useToken`)
+   * @param options lifecycle, name, tags, lazy, eager
+   */
   register<T>(token: Token<T> | string, provider: Provider<T>, options?: RegisterOptions): void {
     const t = tokenOf<T>(token)
     this.add<T>(t.key, t.label, provider, options, true)
@@ -495,10 +503,12 @@ export final class Container {
     if (n !== null) { this.add<T>("n:" + n, JSON.stringify(n), { useToken: t }, { lifecycle: "transient" }, true) }
   }
 
+  /** Registers a provider whose value is built once and shared. */
   registerSingleton<T>(token: Token<T> | string, provider: Provider<T>): void {
     this.register<T>(token, provider, { lifecycle: "singleton" })
   }
 
+  /** Registers a value that already exists. */
   registerInstance<T>(token: Token<T> | string, value: T): void {
     this.register<T>(token, { useValue: value }, { lifecycle: "singleton" })
   }
@@ -512,15 +522,19 @@ export final class Container {
     return p !== null && p.has(key)
   }
 
-  // override replaces what is registered for token, here and in this
-  // container only, so a test can put a fake in place.
+  /**
+   * override replaces what is registered for token, here and in this
+   * container only, so a test can put a fake in place.
+   */
   override<T>(token: Token<T> | string, provider: Provider<T>): void {
     const t = tokenOf<T>(token)
     this.entries.set(t.key, [])
     this.add<T>(t.key, t.label, provider, { lifecycle: "singleton" }, true)
   }
 
-  // swap is override that returns the function that puts back what was there.
+  /**
+   * swap is override that returns the function that puts back what was there.
+   */
   swap<T>(token: Token<T> | string, provider: Provider<T>): () => void {
     const t = tokenOf<T>(token)
     const before = this.entries.get(t.key)
@@ -668,11 +682,19 @@ export final class Container {
     return out
   }
 
+  /**
+   * Builds (or fetches) the value registered for `token`; throws `DiError` when it is missing or the graph has a cycle.
+   * @param token a `Token<T>` or a string name
+   * @returns the value
+   * @example
+   * const mailer = container.resolve<Mailer>("mailer")
+   */
   resolve<T>(token: Token<T> | string): T {
     this.checkOpen()
     return new Resolver(this, new Trail(), "").get<T>(token)
   }
 
+  /** Resolves every registration of `token`, in registration order. */
   resolveAll<T>(token: Token<T>): T[] {
     this.checkOpen()
     return this.fetchAll<T>(token, new Trail())
@@ -695,6 +717,7 @@ export final class Container {
     if (s.isAsync()) { await s.warm(this.ownerOf(s), trail) }
   }
 
+  /** Like `resolve`, for providers with async initializers (`@init`). */
   async resolveAsync<T>(token: Token<T> | string): Promise<T> {
     this.checkOpen()
     const t = tokenOf<T>(token)
@@ -756,6 +779,7 @@ export final class Container {
   }
 }
 
+/** The default container. */
 export const container: Container = new Container()
 
 abstract class EmitterSlot {}
@@ -826,20 +850,26 @@ export interface InjectableOptions {
 const Marker = new MetadataKey<string>("di:lifecycle")
 const Param = new MetadataKey<string>("di:inject")
 
-// The decorators only record what they were written with; the compiler reads
-// the same arguments from the source to build the providers table.
+/**
+ * The decorators only record what they were written with; the compiler reads
+ * the same arguments from the source to build the providers table.
+ * @param options lifecycle, `implements`, name, tags, lazy, eager
+ */
 export function injectable(options?: InjectableOptions): (ctx: ClassDecorator) => void {
   return (ctx: ClassDecorator): void => { ctx.metadata.set(Marker, "transient") }
 }
 
+/** Decorator: like `@injectable`, with one shared instance. */
 export function singleton(options?: InjectableOptions): (ctx: ClassDecorator) => void {
   return (ctx: ClassDecorator): void => { ctx.metadata.set(Marker, "singleton") }
 }
 
+/** Decorator: one instance per scope named `scopeName`. */
 export function scoped(scopeName: string, options?: InjectableOptions): (ctx: ClassDecorator) => void {
   return (ctx: ClassDecorator): void => { ctx.metadata.set(Marker, "scoped:" + scopeName) }
 }
 
+/** Parameter decorator: injects the registration of `token` (a `Token` or a name) instead of the type. */
 export function inject(token: TokenKey | string): (ctx: ParameterDecorator) => void {
   return (ctx: ParameterDecorator): void => { ctx.metadata.set(Param, typeof token === "string" ? "n:" + token : token.key) }
 }

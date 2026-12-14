@@ -60,6 +60,14 @@ class Waiter extends Listener {
   }
 }
 
+/**
+ * A typed event emitter: `Events` maps each event name to the type of its listener.
+ * @example
+ * interface Events { greet: (name: string) => void }
+ * const em = new EventEmitter<Events>()
+ * em.on("greet", (name) => console.log(name))
+ * em.emit("greet", "ana")
+ */
 export class EventEmitter<Events> {
   private table: Map<string, Listener[]> = new Map<string, Listener[]>()
   private max: number = 10
@@ -91,6 +99,10 @@ export class EventEmitter<Events> {
     this.table.set(name, list.slice(0, i).concat(list.slice(i + 1)))
   }
 
+  /**
+   * Adds a listener for `name`.
+   * @returns the emitter, to chain calls
+   */
   on<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
     this.insert(name, new Typed<Events[K]>(listener, false), false)
     return this
@@ -100,6 +112,7 @@ export class EventEmitter<Events> {
     return this.on(name, listener)
   }
 
+  /** Adds a listener that runs once and is removed. */
   once<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
     this.insert(name, new Typed<Events[K]>(listener, true), false)
     return this
@@ -115,7 +128,9 @@ export class EventEmitter<Events> {
     return this
   }
 
-  // off removes the last-added registration of listener, compared by identity.
+  /**
+   * off removes the last-added registration of listener, compared by identity.
+   */
   off<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
     const list = this.table.get(name)
     if (list === null) { return this }
@@ -134,6 +149,7 @@ export class EventEmitter<Events> {
     return this.off(name, listener)
   }
 
+  /** Removes every listener of `name`, or of all events when omitted. */
   removeAllListeners(name?: keyof Events): EventEmitter<Events> {
     if (name === null) { this.table.clear() } else { this.table.delete(name) }
     return this
@@ -164,6 +180,7 @@ export class EventEmitter<Events> {
     return true
   }
 
+  /** The number of listeners of `name`. */
   listenerCount(name: keyof Events): number {
     const list = this.table.get(name)
     return list === null ? 0 : list.length
@@ -194,9 +211,12 @@ export class EventEmitter<Events> {
   rawDrop(name: string, l: Listener): void { this.drop(name, l) }
   rawAdd(name: string, l: Listener, prepend: boolean): void { this.insert(name, l, prepend) }
 
-  // subscribe registers every @OnEvent method of obj (a class instance) that
-  // belongs to this emitter's event map and returns the function that removes
-  // exactly those listeners. A `once` handler that already ran is gone anyway.
+  /**
+   * subscribe registers every @OnEvent method of obj (a class instance) that
+   * belongs to this emitter's event map and returns the function that removes
+   * exactly those listeners. A `once` handler that already ran is gone anyway.
+   * @returns a function that removes them
+   */
   subscribe<T>(obj: T): () => void {
     const mine = typeIndex<Events>()
     const ids: number[] = []
@@ -247,10 +267,18 @@ export interface OnEventOptions {
   prepend?: boolean
 }
 
-// OnEvent decorates a method: `@OnEvent<AppEvents>("user.created")`. The
-// compiler checks the name and the method's signature against AppEvents and
-// rewrites the decorator into onEventBind; this body only runs where that
-// could not happen.
+/**
+ * OnEvent decorates a method: `@OnEvent<AppEvents>("user.created")`. The
+ * compiler checks the name and the method's signature against AppEvents and
+ * rewrites the decorator into onEventBind; this body only runs where that
+ * could not happen.
+ * @param name the event name, checked against the event map
+ * @example
+ * class Mailer {
+ *   @OnEvent("user.created")
+ *   welcome(user: User): void { }
+ * }
+ */
 export function OnEvent<Events, K extends keyof Events>(name: K, options?: OnEventOptions): (ctx: MethodDecorator) => void {
   return (ctx: MethodDecorator): void => { throw new Error("@OnEvent can only decorate a method of a class") }
 }
@@ -286,8 +314,10 @@ export function onEventBind<Events, K extends keyof Events, C>(name: K, options:
   }
 }
 
-// once resolves with the arguments of the next `name` event, and rejects with
-// the error of an "error" event that comes first.
+/**
+ * once resolves with the arguments of the next `name` event, and rejects with
+ * the error of an "error" event that comes first.
+ */
 export function once<Events, K extends keyof Events>(emitter: EventEmitter<Events>, name: K): Promise<Parameters<Events[K]>> {
   return new Promise<Parameters<Events[K]>>((resolve, reject) => {
     const key: string = name

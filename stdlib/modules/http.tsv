@@ -331,15 +331,22 @@ export final class Ctx<P> {
     this.params = params
   }
 
-  // url is the parsed request URL; query its search parameters.
+  /**
+   * url is the parsed request URL; query its search parameters.
+   */
   get url(): URL { return this.s.url }
 
+  /** The search parameters of the request URL. */
   get query(): URLSearchParams { return this.s.url.searchParams }
 
-  // param reads a path parameter by name, untyped: null when the route has no
-  // such parameter (or an optional one was left out).
+  /**
+   * param reads a path parameter by name, untyped: null when the route has no
+   * such parameter (or an optional one was left out).
+   * @param name the parameter name
+   */
   param(name: string): string | null { return this.s.caps.get(name) }
 
+  /** The cookies of the request. */
   get cookies(): Cookies {
     const j = this.s.jar ?? new Cookies(this.s.req.headers.get("cookie"))
     this.s.jar = j
@@ -355,20 +362,29 @@ export final class Ctx<P> {
     return cast<SlotBox<T>>(e).value
   }
 
-  // setCookie queues a Set-Cookie header (one per cookie, never combined);
-  // setting the same name, path and domain again replaces the earlier one.
+  /**
+   * setCookie queues a Set-Cookie header (one per cookie, never combined);
+   * setting the same name, path and domain again replaces the earlier one.
+   * @param name cookie name
+   * @param value cookie value
+   * @param opts path, domain, maxAge, secure, httpOnly, sameSite...
+   */
   setCookie(name: string, value: string, opts?: CookieOptions): void {
     this.queue(name, serializeCookie(name, value, opts), opts)
   }
 
-  // setSignedCookie stores value.signature (HMAC-SHA256 under secret); read it
-  // back with ctx.cookies.getSigned(name, secret).
+  /**
+   * setSignedCookie stores value.signature (HMAC-SHA256 under secret); read it
+   * back with ctx.cookies.getSigned(name, secret).
+   */
   setSignedCookie(name: string, value: string, secret: string, opts?: CookieOptions): void {
     checkCookieValue(value)
     this.setCookie(name, value + "." + sign(name, value, secret), opts)
   }
 
-  // deleteCookie expires a cookie; path and domain must match the ones it was set with.
+  /**
+   * deleteCookie expires a cookie; path and domain must match the ones it was set with.
+   */
   deleteCookie(name: string, opts?: CookieOptions): void {
     const o: CookieOptions = {
       path: opts === null ? null : opts.path, domain: opts === null ? null : opts.domain,
@@ -384,14 +400,30 @@ export final class Ctx<P> {
     if (at >= 0) { this.s.setCookies[at] = line } else { this.s.cookieKeys.push(key); this.s.setCookies.push(line) }
   }
 
+  /**
+   * Answers with `data` serialized as JSON (`application/json`).
+   * @param init status and headers
+   */
   json<T>(data: T, init?: ResponseInit): Response { return respond(JSON.stringify(data), init, "application/json") }
 
+  /**
+   * Answers with a plain text body.
+   * @param init status and headers
+   */
   text(body: string, init?: ResponseInit): Response { return respond(body, init, "text/plain;charset=UTF-8") }
 
+  /**
+   * Answers with an HTML body.
+   * @param init status and headers
+   */
   html(body: string, init?: ResponseInit): Response { return respond(body, init, "text/html;charset=UTF-8") }
 
-  // redirect answers with a Location header (a path or an absolute URL);
-  // status is 302 unless it is 301, 303, 307 or 308.
+  /**
+   * redirect answers with a Location header (a path or an absolute URL);
+   * status is 302 unless it is 301, 303, 307 or 308.
+   * @param url a path or an absolute URL
+   * @param status 301, 302, 303, 307 or 308
+   */
   redirect(url: string, status?: number): Response {
     const code = status ?? 302
     if (code !== 301 && code !== 302 && code !== 303 && code !== 307 && code !== 308) {
@@ -771,49 +803,109 @@ export class Router<P> {
     return full === "" ? "/" : full
   }
 
+  /**
+   * Registers a handler for GET requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   * @example
+   * app.get("/users/:id", (ctx) => ctx.json({ id: ctx.params.id }))
+   */
   get<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("GET", route, handler)
     return this
   }
 
+  /**
+   * Registers a handler for POST requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   post<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("POST", route, handler)
     return this
   }
 
+  /**
+   * Registers a handler for PUT requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   put<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("PUT", route, handler)
     return this
   }
 
+  /**
+   * Registers a handler for DELETE requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   delete<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("DELETE", route, handler)
     return this
   }
 
+  /**
+   * Registers a handler for PATCH requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   patch<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("PATCH", route, handler)
     return this
   }
 
-  // query is the HTTP QUERY method: a safe request that carries a body.
+  /**
+   * query is the HTTP QUERY method: a safe request that carries a body.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   query<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("QUERY", route, handler)
     return this
   }
 
+  /**
+   * Registers a handler for HEAD requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   head<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("HEAD", route, handler)
     return this
   }
 
+  /**
+   * Registers a handler for OPTIONS requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
   options<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("OPTIONS", route, handler)
     return this
   }
 
-  // all registers the handler for GET, POST, PUT, DELETE, PATCH and QUERY
-  // (not HEAD, which falls back to GET, nor OPTIONS, which answers Allow).
+  /**
+   * all registers the handler for GET, POST, PUT, DELETE, PATCH and QUERY
+   * (not HEAD, which falls back to GET, nor OPTIONS, which answers Allow).
+   * @param route the path pattern
+   * @param handler receives the typed `Ctx`
+   */
   all<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
     this.add<R, H>("GET", route, handler)
     this.add<R, H>("POST", route, handler)
@@ -824,21 +916,40 @@ export class Router<P> {
     return this
   }
 
-  // use adds a middleware to this scope: every route of the router or group
-  // and of its child groups goes through it, outermost scope first.
+  /**
+   * use adds a middleware to this scope: every route of the router or group
+   * and of its child groups goes through it, outermost scope first.
+   * @param mw `(ctx, next) => Response`; call `await next()` to continue
+   * @example
+   * app.use(async (ctx, next) => {
+   *   const res = await next()
+   *   return res
+   * })
+   */
   use(mw: Middleware): Router<P> {
     this.scope.mws.push(mw)
     return this
   }
 
-  // onError sets the error handler of this scope, which child groups inherit.
+  /**
+   * onError sets the error handler of this scope, which child groups inherit.
+   * @param handler turns a thrown `Error` into a `Response`
+   */
   onError(handler: ErrorHandler): Router<P> {
     this.scope.onErr = handler
     return this
   }
 
-  // group runs f with a router whose routes share prefix. The prefix may hold
-  // parameters (/orgs/:org), which the routes inside see in ctx.params.
+  /**
+   * group runs f with a router whose routes share prefix. The prefix may hold
+   * parameters (/orgs/:org), which the routes inside see in ctx.params.
+   * @param prefix the shared path prefix, starting with `/`
+   * @param f registers the routes of the group
+   * @example
+   * app.group("/api", (g) => {
+   *   g.get("/ping", (ctx) => ctx.text("pong"))
+   * })
+   */
   group<Q extends $route>(prefix: Q, f: (g: Router<$cat<P, Q>>) => void): Router<P> {
     const p: string = prefix
     if (!p.startsWith("/")) { fail(p, "a group prefix must start with \"/\"") }
@@ -847,9 +958,14 @@ export class Router<P> {
     return this
   }
 
-  // static serves the files of root under the URL prefix (GET and HEAD). A
-  // path no mount finds is a 404 (after the routes); other methods under the
-  // prefix are 405 with Allow: GET, HEAD.
+  /**
+   * static serves the files of root under the URL prefix (GET and HEAD). A
+   * path no mount finds is a 404 (after the routes); other methods under the
+   * prefix are 405 with Allow: GET, HEAD.
+   * @param prefix URL prefix, such as `/assets`; no parameters allowed
+   * @param root directory to serve (needs `--allow-read`)
+   * @param options cache and index options
+   */
   static(prefix: string, root: string, options?: StaticOptions): Router<P> {
     if (!prefix.startsWith("/") || prefix.includes(":") || prefix.includes("*")) {
       throw new Error("invalid static prefix \"" + prefix + "\": it must start with \"/\" and cannot hold parameters")
@@ -1054,9 +1170,15 @@ export final class App extends Router<""> {
     return defaultError(err)
   }
 
-  // listen serves the router with serve(): everything ServeOptions takes
-  // (port, hostname, tls, protocols, h2c). Routes added later apply to the
-  // next request.
+  /**
+   * listen serves the router with serve(): everything ServeOptions takes
+   * (port, hostname, tls, protocols, h2c). Routes added later apply to the
+   * next request.
+   * @returns the running `Server`
+   * @example
+   * http.get("/", (ctx) => ctx.text("hello"))
+   * http.listen({ port: 3000 })
+   */
   listen(options?: ServeOptions): Server {
     if (this.core.server !== null) { throw new Error("http.listen: this router is already listening") }
     const server = serve<Promise<Response>>(options, (req: Request): Promise<Response> => this.handle(req))
@@ -1064,7 +1186,9 @@ export final class App extends Router<""> {
     return server
   }
 
-  // close stops the server started by listen and waits for the requests in flight.
+  /**
+   * close stops the server started by listen and waits for the requests in flight.
+   */
   async close(): Promise<void> {
     const s = this.core.server
     if (s === null) { return }
@@ -1080,5 +1204,11 @@ function stripBody(res: Response): Response {
   return new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers })
 }
 
-// http is the default router; http.create() makes another one.
+/**
+ * http is the default router; http.create() makes another one.
+ * @example
+ * import { http } from "tsv:http"
+ * http.get("/", (ctx) => ctx.text("hi"))
+ * http.listen({ port: 3000 })
+ */
 export const http: App = new App()

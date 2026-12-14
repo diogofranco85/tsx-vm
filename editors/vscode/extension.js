@@ -1,5 +1,5 @@
 // The extension entry point: starts `tsv lsp` and connects it to VS Code's
-// diagnostics, hover, definition, completion and outline. The debugger does not
+// diagnostics, hover, definition, completion, signature help and outline. The debugger does not
 // go through here (adapter.js); this file only runs inside VS Code. No npm
 // dependency: the protocol client is lspclient.js.
 "use strict";
@@ -29,7 +29,9 @@ function activate(context) {
       diagnostics.set(
         uri,
         params.diagnostics.map((d) => {
-          const x = new vscode.Diagnostic(toRange(d.range), d.message, vscode.DiagnosticSeverity.Error);
+          // LSP severities 1..4 are Error, Warning, Information, Hint; VS Code counts them the other way
+          const x = new vscode.Diagnostic(toRange(d.range), d.message, d.severity ? d.severity - 1 : vscode.DiagnosticSeverity.Error);
+          if ((d.tags || []).includes(2)) x.tags = [vscode.DiagnosticTag.Deprecated];
           x.source = d.source || "tsv";
           return x;
         })
@@ -93,11 +95,34 @@ function activate(context) {
           return r.items.map((it) => {
             const c = new vscode.CompletionItem(it.label, it.kind - 1);
             c.detail = it.detail;
+            if (it.documentation) c.documentation = new vscode.MarkdownString(it.documentation.value || it.documentation);
+            if ((it.tags || []).includes(1)) c.tags = [vscode.CompletionItemTag.Deprecated];
             return c;
           });
         },
       },
       "."
+    ),
+    vscode.languages.registerSignatureHelpProvider(
+      sel,
+      {
+        async provideSignatureHelp(doc, pos) {
+          const r = await ask("textDocument/signatureHelp", doc, pos);
+          if (!r || !r.signatures || r.signatures.length === 0) return null;
+          const md = (m) => (m ? new vscode.MarkdownString(m.value || m) : undefined);
+          const h = new vscode.SignatureHelp();
+          h.signatures = r.signatures.map((s) => {
+            const x = new vscode.SignatureInformation(s.label, md(s.documentation));
+            x.parameters = (s.parameters || []).map((p) => new vscode.ParameterInformation(p.label, md(p.documentation)));
+            return x;
+          });
+          h.activeSignature = r.activeSignature || 0;
+          h.activeParameter = r.activeParameter || 0;
+          return h;
+        },
+      },
+      "(",
+      ","
     ),
     vscode.languages.registerDocumentSymbolProvider(sel, {
       async provideDocumentSymbols(doc) {

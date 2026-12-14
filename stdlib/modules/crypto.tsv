@@ -84,20 +84,29 @@ export final class Hmac {
   }
 }
 
+/**
+ * Starts a hash (`sha1`, `sha256`, `sha512`, `md5`, `blake2b`...).
+ * @example
+ * const hex = createHash("sha256").update("abc").digest().toString("hex")
+ */
 export function createHash(algorithm: string): Hash {
   cryptoHash(algorithm, new Uint8Array(0)) // an unsupported algorithm fails here, as in Node
   return new Hash(algorithm)
 }
 
+/** Starts an HMAC with `key`. */
 export function createHmac(algorithm: string, key: string | Uint8Array): Hmac {
   cryptoHash(algorithm, new Uint8Array(0))
   return new Hmac(algorithm, bytesOfData(key, null))
 }
 
+/** Cryptographically secure random bytes. */
 export function randomBytes(size: number): Buffer { return Buffer.wrap(cryptoRandomBytes(size)) }
 
+/** A random version 4 UUID. */
 export function randomUUID(): string { return cryptoUuid() }
 
+/** A random integer in `[min, max)`. */
 export function randomInt(min: number, max: number): number { return cryptoRandomInt(min, max) }
 
 export function getRandomValues(array: Uint8Array): Uint8Array {
@@ -105,10 +114,14 @@ export function getRandomValues(array: Uint8Array): Uint8Array {
   return array
 }
 
+/** Compares two buffers in constant time. */
 export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean { return cryptoTimingSafeEqual(a, b) }
 
-// hashPassword returns a PHC string: $argon2id$v=19$m=19456,t=2,p=1$salt$hash,
-// with the salt and the hash in base64 without padding.
+/**
+ * hashPassword returns a PHC string: $argon2id$v=19$m=19456,t=2,p=1$salt$hash,
+ * with the salt and the hash in base64 without padding.
+ * @returns a PHC string: `$argon2id$v=19$m=...,t=...,p=...$salt$hash`
+ */
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(ARGON_SALT)
   const key = Buffer.wrap(await cryptoArgon2id(Buffer.from(password), salt, ARGON_TIME, ARGON_MEMORY, ARGON_THREADS, ARGON_KEY))
@@ -158,8 +171,12 @@ async function derive(password: string, salt: Buffer, time: number, memory: numb
   }
 }
 
-// verifyPassword checks a password against a PHC Argon2id string. It throws
-// an Error for a hash it cannot parse, and compares in constant time.
+/**
+ * verifyPassword checks a password against a PHC Argon2id string. It throws
+ * an Error for a hash it cannot parse, and compares in constant time.
+ * @returns whether the password matches
+ * @throws Error for a hash it cannot parse
+ */
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
   const parts = hash.split("$")
   if (parts.length !== 6 || parts[0] !== "" || parts[1] !== "argon2id") { throw malformed("not an argon2id PHC string") }
@@ -177,19 +194,29 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
   return timingSafeEqual(await derive(password, salt, time, memory, threads, want.length), want)
 }
 
-// Snowflake (stage 29) makes 64-bit ids in the Twitter layout: 41 bits of
-// milliseconds since `epoch`, 10 bits of `machineId`, 12 bits of sequence.
-// The clock is logical: when the sequence of a millisecond runs out, or the
-// wall clock steps back by up to maxBackwardMs, the generator carries on from
-// the last timestamp, so ids never repeat and never decrease, and next()
-// stays synchronous. A larger step back throws.
+/**
+ * Snowflake (stage 29) makes 64-bit ids in the Twitter layout: 41 bits of
+ * milliseconds since `epoch`, 10 bits of `machineId`, 12 bits of sequence.
+ * The clock is logical: when the sequence of a millisecond runs out, or the
+ * wall clock steps back by up to maxBackwardMs, the generator carries on from
+ * the last timestamp, so ids never repeat and never decrease, and next()
+ * stays synchronous. A larger step back throws.
+ * @example
+ * const ids = new Snowflake(1)
+ * const id: bigint = ids.next()
+ */
 export final class Snowflake {
   static readonly maxBackwardMs: number = 5000
   private last: number = -1
   private seq: number = 0
   private readonly clock: () => number
 
-  // clock defaults to Date.now; tests pass their own.
+  /**
+   * clock defaults to Date.now; tests pass their own.
+   * @param machineId integer from 0 to 1023, unique per process
+   * @param epoch start of the id clock, in ms since 1970
+   * @param clock replaces `Date.now`; tests pass their own
+   */
   constructor(readonly machineId: number = 0, readonly epoch: number = 1577836800000, clock: (() => number) | null = null) {
     this.clock = clock ?? ((): number => Date.now())
     if (!Number.isInteger(machineId) || machineId < 0 || machineId > 1023) {
@@ -200,6 +227,7 @@ export final class Snowflake {
     }
   }
 
+  /** The next id; throws if the clock moved back more than `maxBackwardMs` or the epoch is in the future. */
   next(): bigint {
     let ts = Math.floor(this.clock()) - this.epoch
     if (ts < 0) { throw new RangeError(`Snowflake epoch ${this.epoch} is in the future`) }

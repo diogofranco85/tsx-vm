@@ -1755,6 +1755,9 @@ type File struct {
 	Exports []ExportSpec
 	// Stars are the `export * from` re-exports.
 	Stars []*ModuleRef
+	// docs holds the `/** */` comments by the position of the name they
+	// document (jsdoc.go); only the language server reads it.
+	docs map[[2]int]string
 }
 
 // ModuleRef is a string path naming another module.

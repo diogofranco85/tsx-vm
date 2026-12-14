@@ -91,12 +91,15 @@ func Parse(source, file string) (*File, error) {
 // parseWithAngles parses like Parse and also returns the token indices of
 // every type-list '<' and '>', which the formatter needs.
 func parseWithAngles(source, file string) (*File, map[int]bool, error) {
-	toks, err := Tokenize(source, file)
+	toks, comments, err := tokenize(source, file)
 	if err != nil {
 		return nil, nil, err
 	}
 	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file)}
 	f, err := p.parseFile()
+	if f != nil {
+		f.docs = docComments(toks, comments)
+	}
 	return f, p.angles, err
 }
 

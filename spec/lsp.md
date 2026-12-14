@@ -26,6 +26,7 @@ answered in order.
 | `hoverProvider` | markdown block with the declaration or the type |
 | `definitionProvider` | one `Location`, across modules |
 | `completionProvider` | trigger `.` |
+| `signatureHelpProvider` | triggers `(` and `,` |
 | `documentSymbolProvider` | hierarchical `DocumentSymbol[]` |
 
 Positions are LSP's: 0-based lines, characters in **UTF-16 code units**. The
@@ -91,6 +92,30 @@ module's first line.
   parameter or a local is offered only inside its block), imports, the names the
   standard library makes global, `console`, `Math` and the like, and the keywords.
 - a prefix filters. The items carry a kind and, for declarations, the signature.
+
+## Documentation comments
+
+A `/** ... */` comment that precedes a declaration documents it (rules in `spec/decisions.md`,
+"LSP doc comments"): functions, classes, interfaces, aliases, enums and their members, class
+members, interface members, top-level `const`/`let` and `native` declarations. It is parsed into a
+summary and tags (`@param`, `@returns`, `@throws`, `@see`, `@example`, `@deprecated`, others
+verbatim) with the ` * ` gutter removed, and rendered as markdown.
+
+- **Hover**: the signature block, a rule, then the rendered documentation.
+- **Completion**: each item has `detail` (the signature) and `documentation` (markdown); a
+  `@deprecated` item has `tags: [1]`. Members after `.` and the symbols of the standard library
+  carry them too.
+- **Inheritance**: a member without its own comment shows the one it overrides or implements.
+- **Deprecation**: a use of a `@deprecated` symbol is a diagnostic of severity 4 (Hint) with tag 2
+  (Deprecated). It is never an error.
+
+## Signature help
+
+`textDocument/signatureHelp` answers for the innermost call whose argument list holds the cursor
+(function, method, `new`): one signature, its parameters with their `@param` text, and
+`activeParameter` from the commas before the cursor. A call being typed need not parse. It works
+across modules, aliases, remote packages and the standard library. Anything that is not a call
+answers `null`.
 
 ## Outline
 

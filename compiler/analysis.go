@@ -443,7 +443,9 @@ func (a *Analysis) startsAt(line, col int) (Token, bool) {
 
 // Hover is the text to show for the position, as markdown, and the token's range.
 type Hover struct {
-	Text              string
+	Text string
+	// Doc is the markdown of the declaration's `/** */` comment, if any.
+	Doc               string
 	Line, Col, EndCol int
 }
 
@@ -459,6 +461,7 @@ func (a *Analysis) Hover(line, col int) (h Hover, ok bool) {
 	h = Hover{Line: t.Line, Col: t.Col, EndCol: t.Col + utf8.RuneCountInString(t.Text)}
 	if d, found := a.declAt(t); found {
 		h.Text = a.signature(d, false)
+		h.Doc, _ = a.docText(d)
 		return h, h.Text != ""
 	}
 	if text := a.exprText(t); text != "" {
@@ -696,6 +699,12 @@ func (a *Analysis) typeMember(t Type, name string) (declInfo, bool) {
 		if mi := k.method(name); mi != nil && mi.fn != nil {
 			return declInfo{Name: name, Kind: "method", Pos: mi.fn.NamePos, Node: mi.fn, Mod: a.moduleOf(mi.fn.Pos)}, true
 		}
+		// a generic method is instantiated on use, so it is not in the vtable
+		for c := k; c != nil; c = c.base {
+			if gm := c.gmethods[name]; gm != nil && gm.Fn != nil {
+				return declInfo{Name: name, Kind: "method", Pos: gm.NamePos, Node: gm, Mod: a.moduleOf(gm.NamePos)}, true
+			}
+		}
 	}
 	if o.name != "" {
 		if d, ok := a.resolveName(a.entry, o.name, 0); ok {
@@ -869,6 +878,21 @@ func propText(p *PropSig) string {
 
 // funcSig prints `prefix name<T>(a: A, b?: B): R`, with the checked types when known.
 func (a *Analysis) funcSig(prefix string, fn *FuncDecl) string {
+	ps, res := a.funcParts(fn)
+	out := prefix
+	if fn.Async {
+		out += "async "
+	}
+	out += fn.Name + typeParams(fn.TypeParams) + "(" + strings.Join(ps, ", ") + ")"
+	if res != "" {
+		out += ": " + res
+	}
+	return out
+}
+
+// funcParts is the written parameters of fn (no receiver) and its result, with
+// the checked types when known.
+func (a *Analysis) funcParts(fn *FuncDecl) (ps []string, res string) {
 	var sig *Signature
 	if a.Info != nil {
 		if i, ok := a.Info.FuncOf[fn]; ok && i < len(a.Info.Sigs) {
@@ -878,7 +902,6 @@ func (a *Analysis) funcSig(prefix string, fn *FuncDecl) string {
 	// A method of a generic instance (`Box<string>.get`) is written with the
 	// type parameters; the checker's signature has them substituted.
 	instance := strings.Contains(fn.Name, "<")
-	var ps []string
 	for i, p := range fn.Params {
 		if p.Name == "this" {
 			continue
@@ -905,7 +928,6 @@ func (a *Analysis) funcSig(prefix string, fn *FuncDecl) string {
 		}
 		ps = append(ps, s)
 	}
-	res := ""
 	switch {
 	case instance && sig != nil && sig.Result != TypeInvalid:
 		res = sig.Result.String()
@@ -917,15 +939,7 @@ func (a *Analysis) funcSig(prefix string, fn *FuncDecl) string {
 	if fn.Async && res != "" && !strings.HasPrefix(res, "Promise<") && sig != nil && sig.Result.IsPromise() {
 		res = sig.Result.String()
 	}
-	out := prefix
-	if fn.Async {
-		out += "async "
-	}
-	out += fn.Name + typeParams(fn.TypeParams) + "(" + strings.Join(ps, ", ") + ")"
-	if res != "" {
-		out += ": " + res
-	}
-	return out
+	return ps, res
 }
 
 func (a *Analysis) classSig(c *ClassDecl) string {
@@ -1075,6 +1089,23 @@ func (a *Analysis) Symbols() []Symbol {
 // Completion is one suggestion.
 type Completion struct {
 	Label, Kind, Detail string
+	// Doc is the markdown of the declaration's `/** */` comment.
+	Doc        string
+	Deprecated bool
+}
+
+// described is a completion for the declaration d.
+func (a *Analysis) described(label, kind string, d declInfo, detail string) Completion {
+	doc, dep := a.docText(d)
+	return Completion{Label: label, Kind: kind, Detail: detail, Doc: doc, Deprecated: dep}
+}
+
+// resolved is a completion for a name of module m, with what its declaration says.
+func (a *Analysis) resolved(label, kind string, m *Module, name string) Completion {
+	if d, ok := a.resolveName(m, name, 0); ok {
+		return a.described(label, kind, d, a.shortSig(d))
+	}
+	return Completion{Label: label, Kind: kind}
 }
 
 // keywordList is every keyword the lexer knows, for completion.
@@ -1177,7 +1208,12 @@ func completeMembers(path, source string, line, dot int, prefix string, read Rea
 // membersOf lists what `value.` offers for a value of type t.
 func (a *Analysis) membersOf(t Type) []Completion {
 	var out []Completion
-	add := func(label, kind, detail string) { out = append(out, Completion{label, kind, detail}) }
+	add := func(label, kind, detail string) {
+		out = append(out, Completion{Label: label, Kind: kind, Detail: detail})
+	}
+	addDoc := func(label, kind, detail string, pos Pos, mod *Module) {
+		out = append(out, a.described(label, kind, declInfo{Name: label, Kind: kind, Pos: pos, Mod: mod}, detail))
+	}
 	nn := t.NonNull()
 	switch {
 	case nn.IsClass() || nn.IsObject():
@@ -1189,13 +1225,17 @@ func (a *Analysis) membersOf(t Type) []Completion {
 					continue
 				}
 				seen[f.name] = true
-				add(f.name, "property", f.typ.String())
+				addDoc(f.name, "property", f.typ.String(), f.pos, a.moduleOf(f.pos))
 			}
 			for _, m := range k.vtable {
 				if m.accessor != "" {
 					if m.access != "private" && !seen[m.prop] {
 						seen[m.prop] = true
-						add(m.prop, "property", accessorType(m).String())
+						if m.fn != nil {
+							addDoc(m.prop, "property", accessorType(m).String(), m.fn.NamePos, a.moduleOf(m.fn.NamePos))
+						} else {
+							add(m.prop, "property", accessorType(m).String())
+						}
 					}
 					continue
 				}
@@ -1203,7 +1243,19 @@ func (a *Analysis) membersOf(t Type) []Completion {
 					continue
 				}
 				seen[m.name] = true
-				add(m.name, "method", m.typ.String())
+				if m.fn != nil {
+					addDoc(m.name, "method", m.typ.String(), m.fn.NamePos, a.moduleOf(m.fn.NamePos))
+				} else {
+					add(m.name, "method", m.typ.String())
+				}
+			}
+		}
+		var idecl *InterfaceDecl
+		var imod *Module
+		if o.name != "" {
+			if d, ok := a.resolveName(a.entry, o.name, 0); ok {
+				idecl, _ = d.Node.(*InterfaceDecl)
+				imod = d.Mod
 			}
 		}
 		for _, m := range o.members {
@@ -1216,6 +1268,11 @@ func (a *Analysis) membersOf(t Type) []Completion {
 				kind = "method"
 			}
 			add(m.Name, kind, m.Type.String())
+			if idecl != nil {
+				if doc := a.ifaceDoc(imod, idecl, m.Name, 0); doc != nil {
+					out[len(out)-1].Doc, out[len(out)-1].Deprecated = doc.Markdown(), doc.Deprecated
+				}
+			}
 		}
 	case nn == TypeString:
 		add("length", "property", "number")
@@ -1250,7 +1307,8 @@ func (a *Analysis) moduleMembers(m *Module) []Completion {
 		if d, ok := a.resolveName(m.exports[n].mod, m.exports[n].name, 0); ok {
 			kind = d.Kind
 		}
-		out = append(out, Completion{n, kind, ""})
+		out = append(out, a.resolved(n, kind, m.exports[n].mod, m.exports[n].name))
+		out[len(out)-1].Kind = kind
 	}
 	return out
 }
@@ -1280,38 +1338,38 @@ func completeScope(path, source string, line, col int, prefix string, read ReadF
 			if d.Kind == "property" || d.Kind == "method" || d.Kind == "constructor" {
 				continue
 			}
-			add(Completion{d.Name, d.Kind, a.signature(d, false)})
+			add(a.described(d.Name, d.Kind, d, a.signature(d, false)))
 		}
 		for _, im := range a.File.Imports {
 			for _, s := range im.Names {
-				add(Completion{s.Alias, "import", ""})
+				add(a.resolved(s.Alias, "import", a.entry, s.Alias))
 			}
 			if im.Namespace != "" {
-				add(Completion{im.Namespace, "namespace", ""})
+				add(Completion{Label: im.Namespace, Kind: "namespace"})
 			}
 			if im.Default != "" {
-				add(Completion{im.Default, "import", ""})
+				add(a.resolved(im.Default, "import", a.entry, im.Default))
 			}
 		}
 		if a.entry != nil {
 			for _, m := range a.entry.implicit {
 				for _, n := range sortedKeys(m.exports) {
-					add(Completion{n, "std", ""})
+					add(a.resolved(n, "std", m.exports[n].mod, m.exports[n].name))
 				}
 			}
 		}
 	}
 	for _, n := range sortedKeys(namespaces) {
-		add(Completion{n, "namespace", ""})
+		add(Completion{Label: n, Kind: "namespace"})
 	}
 	for _, n := range sortedKeys(globalFuncs) {
-		add(Completion{n, "function", ""})
+		add(Completion{Label: n, Kind: "function"})
 	}
 	for _, n := range sortedKeys(timerFuncs) {
-		add(Completion{n, "function", ""})
+		add(Completion{Label: n, Kind: "function"})
 	}
 	for _, k := range keywordList() {
-		add(Completion{k, "keyword", ""})
+		add(Completion{Label: k, Kind: "keyword"})
 	}
 	return out
 }

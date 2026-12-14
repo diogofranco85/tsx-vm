@@ -424,6 +424,7 @@ export final class Statement {
     for (const r of rows) { yield r }
   }
 
+  /** Closes the connection. */
   async close(): Promise<void> {
     if (!this.open) { return }
     this.open = false
@@ -529,9 +530,13 @@ export final class Connection {
     }, (n: null): number => -1)
   }
 
-  // exec runs exactly one statement, with optional parameters, and returns the
-  // rows it changed. SQL with more than one statement is a TdbcError
-  // (TDBC_MULTIPLE_STATEMENTS), so an injected "; drop table ..." never runs.
+  /**
+   * exec runs exactly one statement, with optional parameters, and returns the
+   * rows it changed. SQL with more than one statement is a TdbcError
+   * (TDBC_MULTIPLE_STATEMENTS), so an injected "; drop table ..." never runs.
+   * @param query SQL text or a `sql` template
+   * @param params positional (`?`) or named values
+   */
   async exec(query: string | SqlQuery, params?: Params): Promise<number> {
     const st = await this.prepare(query)
     try {
@@ -541,9 +546,11 @@ export final class Connection {
     }
   }
 
-  // execScript runs a script of several statements and returns the rows it
-  // changed. It takes no parameters: use it only for fixed scripts such as
-  // migrations, NEVER with SQL built from input (spec/tdbc.md, SQL injection).
+  /**
+   * execScript runs a script of several statements and returns the rows it
+   * changed. It takes no parameters: use it only for fixed scripts such as
+   * migrations, NEVER with SQL built from input (spec/tdbc.md, SQL injection).
+   */
   async execScript(text: string): Promise<number> {
     this.live()
     return await this.timed<number>("execScript", text, null, async (): Promise<number> => {
@@ -555,6 +562,10 @@ export final class Connection {
     }, (n: number): number => n)
   }
 
+  /**
+   * Prepares a statement to run many times; close it when done.
+   * @returns the `Statement`
+   */
   async prepare(q: string | SqlQuery): Promise<Statement> {
     this.live()
     const text = textOf(q)
@@ -569,7 +580,10 @@ export final class Connection {
     }, (st: Statement): number => -1)
   }
 
-  // run prepares, runs and closes a statement.
+  /**
+   * run prepares, runs and closes a statement.
+   * @returns the rows changed and the last insert id
+   */
   async run(query: string | SqlQuery, params?: Params): Promise<RunResult> {
     const st = await this.prepare(query)
     try {
@@ -579,6 +593,13 @@ export final class Connection {
     }
   }
 
+  /**
+   * Runs a query and returns every row as an object of type `T`.
+   * @param query SQL text or a `sql` template
+   * @param params positional or named values
+   * @example
+   * const users = await db.query<User>("select * from users where age > ?", [18])
+   */
   async query<T>(query: string | SqlQuery, params?: Params): Promise<T[]> {
     const st = await this.prepare(query)
     try {
@@ -588,6 +609,7 @@ export final class Connection {
     }
   }
 
+  /** Runs a query and returns its first row, or `null`. */
   async queryOne<T>(query: string | SqlQuery, params?: Params): Promise<T | null> {
     const st = await this.prepare(query)
     try {
@@ -597,6 +619,7 @@ export final class Connection {
     }
   }
 
+  /** Runs a query and returns `Row` objects with typed getters (`str`, `num`, `date`...). */
   async rows(query: string | SqlQuery, params?: Params): Promise<Row[]> {
     const st = await this.prepare(query)
     try {
@@ -610,6 +633,7 @@ export final class Connection {
 
   inTransaction(): boolean { return this.st.depth > 0 }
 
+  /** Starts a transaction (a savepoint when one is open). */
   async beginTransaction(): Promise<void> {
     this.live()
     if (this.st.depth === 0) {
@@ -621,6 +645,7 @@ export final class Connection {
     this.st.depth++
   }
 
+  /** Commits the current transaction or releases the savepoint. */
   async commit(): Promise<void> {
     this.live()
     if (this.st.depth === 0) { throw new TdbcError("there is no transaction to commit", "TDBC_ERROR") }
@@ -633,6 +658,7 @@ export final class Connection {
     this.st.depth--
   }
 
+  /** Rolls back the current transaction or savepoint. */
   async rollBack(): Promise<void> {
     this.live()
     if (this.st.depth === 0) { throw new TdbcError("there is no transaction to roll back", "TDBC_ERROR") }
@@ -646,8 +672,15 @@ export final class Connection {
     this.st.depth--
   }
 
-  // transaction runs fn and commits, or rolls back when it throws and throws
-  // again. Inside another transaction it is a savepoint.
+  /**
+   * transaction runs fn and commits, or rolls back when it throws and throws
+   * again. Inside another transaction it is a savepoint.
+   * @param fn receives the connection of the transaction
+   * @example
+   * await db.transaction(async (tx) => {
+   *   await tx.exec("insert into t values (?)", [1])
+   * })
+   */
   async transaction(fn: (tx: Connection) => Promise<void>): Promise<void> {
     await this.transactionOf<null>(async (tx: Connection): Promise<null> => {
       await fn(tx)
@@ -655,15 +688,17 @@ export final class Connection {
     })
   }
 
-  // transactionOf is transaction for a callback that returns a value. The
-  // checker does not infer R from an async arrow, so it is written out:
-  // `db.transactionOf<number>(async (tx) => { ...; return 1 })`.
-  //
-  // A call made while another transaction() of this connection is running
-  // waits for it to finish, so two concurrent calls run one after the other.
-  // The exception is a call made from inside the running transaction's own
-  // callback (through the `tx` it was given), which cannot wait for itself: it
-  // is a savepoint. Plain queries from other fibers are not held back.
+  /**
+   * transactionOf is transaction for a callback that returns a value. The
+   * checker does not infer R from an async arrow, so it is written out:
+   * `db.transactionOf<number>(async (tx) => { ...; return 1 })`.
+   *
+   * A call made while another transaction() of this connection is running
+   * waits for it to finish, so two concurrent calls run one after the other.
+   * The exception is a call made from inside the running transaction's own
+   * callback (through the `tx` it was given), which cannot wait for itself: it
+   * is a savepoint. Plain queries from other fibers are not held back.
+   */
   async transactionOf<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
     if (this.scoped) { return await this.runTransaction<R>(fn) }
     const before = this.st.txTail
@@ -709,9 +744,17 @@ function errorText(e: Error): string {
 
 const drivers: Map<string, Driver> = new Map<string, Driver>()
 
+/**
+ * Entry point of the database API: register drivers and connect by DSN.
+ * @example
+ * const db = await TDBC.connect("sqlite::memory:")
+ * const rows = await db.query<{ id: number }>("select 1 as id")
+ */
 export final class TDBC {
-  // registerDriver makes the driver answer to the DSNs that start with its
-  // name: `name:` or `name://`.
+  /**
+   * registerDriver makes the driver answer to the DSNs that start with its
+   * name: `name:` or `name://`.
+   */
   static registerDriver(driver: Driver): void {
     drivers.set(driver.name, driver)
   }
@@ -722,6 +765,13 @@ export final class TDBC {
     return out
   }
 
+  /**
+   * Opens a connection.
+   * @param dsn `driver:...`, such as `sqlite:./app.db`
+   * @param options timeouts, logger, clock
+   * @returns the `Connection`
+   * @throws TdbcError when the DSN has no registered driver
+   */
   static async connect(dsn: string, options?: ConnectOptions): Promise<Connection> {
     const colon = dsn.indexOf(":")
     if (colon <= 0) { throw new TdbcError("the DSN " + JSON.stringify(dsn) + " has no driver; write it as driver:..., like sqlite:./app.db", "TDBC_ERROR") }

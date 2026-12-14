@@ -90,6 +90,7 @@ type diagnostic struct {
 	Severity int      `json:"severity"`
 	Source   string   `json:"source"`
 	Message  string   `json:"message"`
+	Tags     []int    `json:"tags,omitempty"` // 2: deprecated
 }
 
 type publishDiagnosticsParams struct {
@@ -109,9 +110,29 @@ type hover struct {
 }
 
 type completionItem struct {
-	Label  string `json:"label"`
-	Kind   int    `json:"kind"`
-	Detail string `json:"detail,omitempty"`
+	Label         string         `json:"label"`
+	Kind          int            `json:"kind"`
+	Detail        string         `json:"detail,omitempty"`
+	Documentation *markupContent `json:"documentation,omitempty"`
+	Tags          []int          `json:"tags,omitempty"` // 1: deprecated
+}
+
+type signatureHelp struct {
+	Signatures      []signatureInformation `json:"signatures"`
+	ActiveSignature int                    `json:"activeSignature"`
+	ActiveParameter int                    `json:"activeParameter"`
+}
+
+type signatureInformation struct {
+	Label           string                 `json:"label"`
+	Documentation   *markupContent         `json:"documentation,omitempty"`
+	Parameters      []parameterInformation `json:"parameters"`
+	ActiveParameter int                    `json:"activeParameter"`
+}
+
+type parameterInformation struct {
+	Label         string         `json:"label"`
+	Documentation *markupContent `json:"documentation,omitempty"`
 }
 
 type completionList struct {
@@ -144,6 +165,7 @@ type serverCapabilities struct {
 	DefinitionProvider     bool              `json:"definitionProvider"`
 	DocumentSymbolProvider bool              `json:"documentSymbolProvider"`
 	CompletionProvider     completionOptions `json:"completionProvider"`
+	SignatureHelpProvider  completionOptions `json:"signatureHelpProvider"`
 }
 
 type completionOptions struct {
