@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -1203,5 +1204,12 @@ false
 `
 	if got := runOK(t, "run", "examples/onevent.tsv"); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	out := runOK(t, "--version")
+	if !regexp.MustCompile(`^tsv \S+ \(commit \S+, built .+, go\S+ \w+/\w+\)\n$`).MatchString(out) {
+		t.Fatalf("tsv --version printed %q", out)
 	}
 }

@@ -9,6 +9,22 @@ O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador 
 make build    # gera bin/tsv
 ```
 
+## `tsv --version`
+
+```bash
+tsv --version        # também: tsv -v, tsv version
+```
+
+```text
+tsv 0.1.0 (commit 9481395, built 2026-12-14T14:42:41Z, go1.22.2 linux/amd64)
+```
+
+A versão vem do arquivo `VERSION` na raiz do repositório e a data é a do build (UTC); as duas
+entram no binário por `make build` (`-ldflags -X`). O commit vem do carimbo que o Go grava no
+binário, com `-dirty` quando havia mudanças não commitadas. Um `go build` direto mostra `dev` e a
+data do commit; `go run` mostra `dev`, `commit unknown` e `built unknown`. Para lançar uma versão
+nova, altere `VERSION` e faça o build.
+
 ## `tsv test`
 
 ```bash

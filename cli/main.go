@@ -59,6 +59,7 @@ usage:
   tsv vendor                       copy every dependency into ./vendor
   tsv mod why <module>             print the chain of requirements that needs a module
   tsv mod graph                    print the requirement graph
+  tsv --version                    print the version, commit and build date
 
 Source files use the .tsv extension; bytecode uses .tsvc.`
 
@@ -106,6 +107,9 @@ func run(args []string) error {
 		return cmdVendor(args[1:])
 	case "mod":
 		return cmdMod(args[1:])
+	case "-v", "--version", "version":
+		fmt.Println(versionLine())
+		return nil
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil

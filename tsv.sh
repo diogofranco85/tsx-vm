@@ -52,8 +52,12 @@ hr() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 cmd_build_toolchain() {
   hr "building the toolchain"
   mkdir -p "$(dirname "$BIN")"
-  "$GO" build -trimpath -ldflags="-s -w" -o "$BIN" ./cli
+  local ver date
+  ver="$(cat VERSION)"
+  date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "$GO" build -trimpath -ldflags="-s -w -X main.version=$ver -X main.buildDate=$date" -o "$BIN" ./cli
   printf 'compiler + VM -> %s (%s)\n' "$BIN" "$(du -h "$BIN" | cut -f1)"
+  "$BIN" --version
 }
 
 # tsv runs the CLI. It uses bin/tsv when it is already built and newer than the

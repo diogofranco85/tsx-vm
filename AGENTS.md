@@ -22,6 +22,7 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
  
 ## Comandos
 ```
+./bin/tsv --version            # versão (arquivo VERSION), commit e data do build
 make build                      # compila bin/tsv (compilador + VM); precisa de cgo e libsqlite3.so.0 (ou -tags nosqlite)
 make test                       # go test ./...
 make check                      # gofmt + go vet + testes
