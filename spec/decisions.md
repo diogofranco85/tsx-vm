@@ -1280,6 +1280,7 @@ DLL); `tsv disasm` still reads it, and the docs must say so.
 |---|---|
 | Generic exports | Shipped as a **typed intermediate form** (no comments, no local names); the consumer's compiler monomorphizes them for its own types, as Rust does with its metadata. |
 | Trust in third-party bytecode | A **bytecode verifier** in the VM (types, stack heights, jumps, constant and function indices, handler ranges) runs on every linked library, so a tampered `.tsvl` never runs; plus an **optional ed25519 signature**, with trusted keys listed in `tsv.package.json`. |
+| Editor support | A `.tsvl` carries everything the LSP needs, so a compiled package works in the editor like a source one: every export's declaration (types, signatures, members, overloads, generics with bounds, decorators that affect typing) **and its documentation comments** (`/** ... */`, kept verbatim with `@param`/`@returns`/`@example`/`@deprecated`). Hover, completion (with the doc) and signature help read them; go to definition opens a generated read-only declaration view (`.d.tsv`-style) of the package. As a prerequisite, the LSP learns to show doc comments for source code too, which it does not do today. |
 
 Split: 39a verifier; 39b the `.tsvl` format, `tsv build --lib`, declarations, generic IR and linking
 into one `.tsvc`; 39c signatures and distribution with `tsv get` and `tsv.sum`.
