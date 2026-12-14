@@ -1270,3 +1270,16 @@ Stage 37. The owner fixed the API (module-level `http`, `create()`, methods incl
 | Static | `static(prefix, root, options)` strips the prefix and calls `serveStatic`; routes win over mounts; missing file continues to 404 (`onNotFound`); other methods under a mount that no route claims: 405 `Allow: GET, HEAD`; the directory redirect keeps the prefix |
 | `listen` | one per router (a second throws); `close()` also resets it; no signal handling |
 | Limits | no body size limit, compression, timeouts, WebSocket; no `route(method)`; hooks cannot see typed params |
+
+## Stage 39: compiled libraries (`.tsvl`), decided by the owner on 2026-12-14
+
+Goal: ship a package without its source. Bytecode only makes reading harder (as a `.jar` or a .NET
+DLL); `tsv disasm` still reads it, and the docs must say so.
+
+| Question | Decision |
+|---|---|
+| Generic exports | Shipped as a **typed intermediate form** (no comments, no local names); the consumer's compiler monomorphizes them for its own types, as Rust does with its metadata. |
+| Trust in third-party bytecode | A **bytecode verifier** in the VM (types, stack heights, jumps, constant and function indices, handler ranges) runs on every linked library, so a tampered `.tsvl` never runs; plus an **optional ed25519 signature**, with trusted keys listed in `tsv.package.json`. |
+
+Split: 39a verifier; 39b the `.tsvl` format, `tsv build --lib`, declarations, generic IR and linking
+into one `.tsvc`; 39c signatures and distribution with `tsv get` and `tsv.sum`.
