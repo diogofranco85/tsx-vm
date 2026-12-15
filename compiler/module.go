@@ -91,7 +91,7 @@ type exportEntry struct {
 // the `tsv:` or `node:` prefix, to the embedded module that provides them.
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
-	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
+	"buffer": "bytes", "crypto": "crypto", "url": "url", "querystring": "querystring", "dotenv": "dotenv", "logger": "logger",
 	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter",
 	"events": "events", "test": "test", "test/di": "test_di", "test/http": "test_http",
 	"regex": "regex", "tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
@@ -101,7 +101,7 @@ var stdSpecifiers = map[string]string{
 // `node:` may name. `tsv:` is canonical for every module (spec/types.md §13).
 var nodeModules = map[string]bool{
 	"fs": true, "fs/promises": true, "path": true, "process": true, "buffer": true,
-	"crypto": true, "url": true, "net": true, "http": true, "events": true,
+	"crypto": true, "url": true, "querystring": true, "net": true, "http": true, "events": true,
 }
 
 // stdSpec resolves an import specifier to a standard module. ok is false when
@@ -129,7 +129,7 @@ func stdSpec(spec string) (name string, ok bool, err error) {
 	return name, ok, nil
 }
 
-var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
+var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:querystring, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
 
 // stdModuleKey is the key of an embedded standard-library module.
 func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }
