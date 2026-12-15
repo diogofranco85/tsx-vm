@@ -40,7 +40,7 @@ func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
 		{"import in a block", map[string]string{"m.tsv": "if (true) {\n  import { a } from \"./l.tsv\"\n}\n"},
 			"m.tsv:2:3: 'import' is only allowed at the top level of a file"},
 		{"remote path", map[string]string{"m.tsv": "import { a } from \"https://x.dev/a.tsv\"\n"},
-			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite)"},
+			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:querystring, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite)"},
 		{"type used as a value", map[string]string{"m.tsv": "import { T } from \"./l.tsv\"\nconst x = T\n", "l.tsv": "export interface T { a: number }\n"},
 			"m.tsv:2:11: undefined variable \"T\""},
 		// Two `export *` providing the same name are ambiguous, as in ES/TS.

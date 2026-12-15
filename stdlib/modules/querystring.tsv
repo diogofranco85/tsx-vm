@@ -99,9 +99,9 @@ export function parse(str: string, sep: string = "&", eq: string = "=", options?
   if (str.length === 0) { return out }
   const s = sep.length === 0 ? "&" : sep
   const e = eq.length === 0 ? "=" : eq
-  let max = options !== null && options.maxKeys !== null ? options.maxKeys : 1000
+  let max = options === null ? 1000 : options.maxKeys ?? 1000
   if (max < 0 || max !== max) { max = 1000 }
-  const dec = options !== null && options.decodeURIComponent !== null ? options.decodeURIComponent : null
+  const dec = options === null ? null : options.decodeURIComponent
   let n = 0
   for (const part of str.split(s)) {
     if (part.length === 0) { continue }
@@ -142,14 +142,22 @@ function primitive(v: QueryValue): string {
  * are written as "".
  */
 export function stringify(obj: Map<string, QueryValue | QueryValue[]>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
-  const enc = options !== null && options.encodeURIComponent !== null ? options.encodeURIComponent : escape
+  const enc = options === null ? escape : options.encodeURIComponent ?? escape
   const parts: string[] = []
   for (const [k, v] of obj) {
     const ks = enc(k) + eq
-    if (Array.isArray(v)) {
-      for (const x of v) { parts.push(ks + enc(primitive(x))) }
-    } else {
+    if (v === null) {
+      parts.push(ks + enc(""))
+    } else if (typeof v === "string") {
+      parts.push(ks + enc(v))
+    } else if (typeof v === "number") {
       parts.push(ks + enc(primitive(v)))
+    } else if (typeof v === "boolean") {
+      parts.push(ks + enc(primitive(v)))
+    } else if (typeof v === "bigint") {
+      parts.push(ks + enc(primitive(v)))
+    } else {
+      for (const x of v) { parts.push(ks + enc(primitive(x))) }
     }
   }
   return parts.join(sep)

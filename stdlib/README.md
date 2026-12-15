@@ -104,6 +104,7 @@ passes `Host.CheckEnv`.
 | `crypto.tsv`, `webcrypto.tsv` | TSX-VM over `Crypto.*`; Argon2 on a goroutine |
 | `tdbc.tsv`, `tdbc_core.tsv`, `tdbc_sqlite.tsv` | TDBC (spec/tdbc.md): the driver-agnostic API in TSX-VM (`Tdbc.*`), and the SQLite driver over `Db.*` (cgo, one goroutine per connection) |
 | `url.tsv` (`URL`, `URLSearchParams`) | TSX-VM over `Url.parse` |
+| `querystring.tsv` (`parse`, `stringify`, `escape`, `unescape`) | TSX-VM, no natives |
 | `di.tsv` (container, tokens, scopes, `@injectable` and friends) | TSX-VM over `Meta.providerNums`, `Meta.providerStrs`, `Meta.typeName`, `Fiber.getContext` and `Fiber.setContext` |
 | `test.tsv`, `test_http.tsv`, `test_di.tsv` (the test API, `testClient`, DI isolation; see `spec/testing.md`) | TSX-VM over `Tdbc.isMap`, `Tdbc.map`, `Tdbc.now`, `Test.args`, `Test.close`, `Test.compare`, `Test.contains`, `Test.equal`, `Test.event`, `Test.exit`, `Test.faults`, `Test.inspect`, `Test.isA`, `Test.length`, `Test.same`, `Test.show`, `Test.spawn`, `Test.tag`, `Test.typeName` and `Test.wall` |
 | `decorators.tsv` (decorator contexts, `MetadataKey`, `metadataOf`, `TypeRef`) | TSX-VM over `Meta.className`, `Meta.superOf`, `Meta.refNames` and `Meta.refShape` |

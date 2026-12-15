@@ -98,6 +98,7 @@
               "stdlib/bytes",
               "stdlib/crypto",
               "stdlib/url",
+              "stdlib/querystring",
               "stdlib/net",
               "stdlib/http",
               "stdlib/tdbc",
