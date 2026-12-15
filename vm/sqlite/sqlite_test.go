@@ -27,12 +27,12 @@ func TestRoundTripAllKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := ins.Run([]Cell{{Kind: Int, I: 1 << 60}, {Kind: Float, F: 1.5}, {Kind: Text, S: ""}, {Kind: Blob, B: []byte{0, 1, 2}}, {}}, nil)
+	r, err := ins.Run([]Cell{{Kind: Int, I: 1 << 60}, {Kind: Float, F: 1.5}, {Kind: Text, S: ""}, {Kind: Blob, B: []byte{0, 1, 2}}, {}}, nil, 0)
 	if err != nil || r.Changes != 1 || r.LastID != 1 {
 		t.Fatalf("insert: %+v %v", r, err)
 	}
 	sel, _ := db.Prepare("select * from t")
-	r, err = sel.Run(nil, nil)
+	r, err = sel.Run(nil, nil, 0)
 	if err != nil || len(r.Rows) != 1 {
 		t.Fatalf("select: %+v %v", r, err)
 	}
@@ -49,13 +49,13 @@ func TestNamedAndCountErrors(t *testing.T) {
 	db := mustOpen(t)
 	db.Exec("create table t (a, b)")
 	st, _ := db.Prepare("insert into t values (:a, :b)")
-	if _, err := st.Run([]Cell{{Kind: Int, I: 1}, {Kind: Int, I: 2}}, []string{":a", "b"}); err != nil {
+	if _, err := st.Run([]Cell{{Kind: Int, I: 1}, {Kind: Int, I: 2}}, []string{":a", "b"}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Run([]Cell{{Kind: Int, I: 1}}, []string{"zzz"}); err == nil {
+	if _, err := st.Run([]Cell{{Kind: Int, I: 1}}, []string{"zzz"}, 0); err == nil {
 		t.Fatal("an unknown name must fail")
 	}
-	if _, err := st.Run([]Cell{{Kind: Int, I: 1}}, nil); err == nil {
+	if _, err := st.Run([]Cell{{Kind: Int, I: 1}}, nil, 0); err == nil {
 		t.Fatal("a wrong count must fail")
 	}
 }
@@ -120,7 +120,7 @@ func TestClosedAndScripts(t *testing.T) {
 	}
 	st.Close()
 	st.Close()
-	if _, err := st.Run(nil, nil); err == nil {
+	if _, err := st.Run(nil, nil, 0); err == nil {
 		t.Fatal("a closed statement must fail")
 	}
 	db.Close()
@@ -170,15 +170,15 @@ func TestRunChangesIsADeltaAndTrailingCommentsAreAccepted(t *testing.T) {
 	if ins == nil {
 		t.Fatal("a trailing comment must be accepted")
 	}
-	if r, err := ins.Run(nil, nil); err != nil || r.Changes != 1 {
+	if r, err := ins.Run(nil, nil, 0); err != nil || r.Changes != 1 {
 		t.Fatalf("insert: %+v %v", r, err)
 	}
 	ddl, _ := db.Prepare("create table u (b)")
-	if r, err := ddl.Run(nil, nil); err != nil || r.Changes != 0 {
+	if r, err := ddl.Run(nil, nil, 0); err != nil || r.Changes != 0 {
 		t.Fatalf("a DDL statement must report 0 changes, got %+v %v", r, err)
 	}
 	pr, _ := db.Prepare("pragma user_version=2")
-	if r, err := pr.Run(nil, nil); err != nil || r.Changes != 0 {
+	if r, err := pr.Run(nil, nil, 0); err != nil || r.Changes != 0 {
 		t.Fatalf("a pragma must report 0 changes, got %+v %v", r, err)
 	}
 	if _, err := db.Prepare("select 1; select 2 -- x"); err == nil {

@@ -292,6 +292,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 			Access:     map[Expr]*Access{},
 			Bound:      map[*Member]*Bound{},
 			Shapes:     map[*ObjectLit]Type{},
+			Spreads:    map[*ObjectLit]*spreadPlan{},
 			InstanceOf: map[*Binary]Type{},
 			Casts:      map[*AsExpr]Type{},
 			ToStrings:  map[Expr]*Call{},
@@ -325,6 +326,12 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	for _, m := range mods {
 		m.env = newEnv(m)
 		c.envs[fileID(m.Name)] = m.env
+		for _, n := range m.alias {
+			c.envs[fileID(n)] = m.env
+		}
+		if m.Lib != nil {
+			c.info.Libs = append(c.info.Libs, LibUse{ID: m.Name, Lib: m.Lib})
+		}
 		c.info.UsesAsync = c.info.UsesAsync || m.File.UsesAsync
 	}
 	c.stdEnv = newEnv(&Module{Name: "<std>", Std: true})
@@ -612,7 +619,7 @@ func (c *checker) qualifiedValue(m *Member, name string) (Type, error) {
 		idx := c.info.FuncOf[fn]
 		c.info.FuncValues[m] = idx
 		sig := c.info.Sigs[idx]
-		return FuncOf(sig.Params, sig.Result), nil
+		return sig.Func(), nil
 	}
 	if _, ok := c.classes[name]; ok {
 		return TypeInvalid, c.errAt(m.NamePos, "class %q cannot be used as a value; create an instance with 'new'", name)

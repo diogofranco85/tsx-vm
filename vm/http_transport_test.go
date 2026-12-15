@@ -328,3 +328,25 @@ func TestRouterOverTLSHTTP2AndQuery(t *testing.T) {
 		}
 	}
 }
+
+// CVE-2025-22871: before Go 1.23.8/1.24.2 net/http accepted a bare LF after a
+// chunk extension, which lets a proxy and the server disagree about where a
+// request ends (request smuggling). The server must refuse it. This catches a
+// toolchain downgrade.
+func TestServeRejectsBareLFChunkExtension(t *testing.T) {
+	src := `import { serve } from "tsv:http"
+const s = serve({ port: 0 }, async (req: Request): Promise<Response> => new Response("ok:" + (await req.text())))
+console.log("PORT", s.port)
+await s.finished
+`
+	port, _, _, _ := startServe(t, src, vm.Options{})
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), netDeadline)
+	must(t, err)
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(netDeadline))
+	fmt.Fprint(c, "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;x\nhello\r\n0\r\n\r\n")
+	got, _ := io.ReadAll(c) // a refused request gets a 400 or a closed connection
+	if strings.HasPrefix(string(got), "HTTP/1.1 200") || strings.Contains(string(got), "ok:hello") {
+		t.Errorf("bare-LF chunk extension accepted: %q", got)
+	}
+}

@@ -216,7 +216,36 @@ com tipo de contexto, cada elemento e cada item espalhado precisam caber nele. O
 sempre um array, nunca uma tupla: espalhar dentro de um tipo tupla é erro. Espalhar um valor
 não iterável, ou `T | null`, é erro de compilação:
 `cannot spread number: only arrays, tuples, strings and iterables can be spread`. Spread em
-chamadas (`f(...xs)`) e em objetos (`{ ...o }`) continua sem suporte.
+chamadas (`f(...xs)`) só vale num parâmetro rest.
+
+## Spread em objetos
+
+`{ ...o }` copia os campos de `o` para um objeto novo; as entradas seguintes vencem as
+anteriores, e tudo é avaliado da esquerda para a direita (cada operando uma vez).
+
+```ts
+interface Options { host: string; port: number; tls?: boolean }
+const padrao: Options = { host: "localhost", port: 80 }
+const custom: Options = { ...padrao, port: 8080, tls: true }
+const ponto = { ...{ x: 1, y: 2 }, y: 20, z: 3 }   // { x: number; y: number; z: number }
+```
+
+- **Só os campos do tipo estático.** O resultado tem exatamente o tipo que o compilador vê: se
+  `o` é uma `interface` de dois campos, o objeto tem esses dois, mesmo que o valor real tenha
+  mais (diferença do JS). De uma instância de classe vêm só os campos públicos: sem métodos,
+  getters, `private`/`protected` ou `static`.
+- **Resultado simples.** É um objeto anônimo e mutável (`readonly` não passa adiante). Com tipo
+  de contexto (`const c: Options = { ...padrao }`) o literal precisa ter exatamente os campos
+  conhecidos; o que o spread traz a mais é descartado e só as propriedades escritas à mão
+  entram na checagem de propriedade excedente.
+- **`T | null`.** `{ ...maybe }` aceita `null` (não copia nada) e os campos que vêm dele ficam
+  opcionais no resultado, a não ser que uma entrada posterior os defina. Um campo opcional
+  espalhado (`port?: number`) só sobrescreve quando não é `null`; o tipo do campo vira
+  `anterior | posterior`.
+- **Erros.** Espalhar `number`, `string`, array ou `Map`/`Set` (classes da biblioteca) é erro,
+  assim como uma união de tipos objeto (estreite antes) e uma propriedade escrita antes de um
+  spread que sempre a sobrescreve (`{ x: 0, ...p }` com `p.x` obrigatório). `{ ... } as const`
+  com spread não é aceito. Em funções genéricas o spread é checado em cada instanciação.
 
 ## Tuplas
 
@@ -274,6 +303,9 @@ console.log(1 + 1n)
 ```
 
 A divisão trunca em direção a zero. Dividir por `0n` e usar um expoente negativo são traps.
+`**` e `*` recusam um resultado de mais de 2^24 bits (2 MiB) com
+`RangeError: Maximum BigInt size exceeded`, e respeitam `--max-memory` antes de calcular
+(o Node aceita até 2^30 bits; o cálculo em Go puro não pode ser interrompido).
 Não existe `+` unário para bigint (no JS, `+1n` lança erro), e `++`/`--` só valem para
 `number`, `i32` e `i64`.
 

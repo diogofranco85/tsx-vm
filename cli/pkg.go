@@ -11,25 +11,86 @@ import (
 // The package commands work on the project in the current directory (or the
 // nearest tsv.package.json above it).
 
-func cmdGet(args []string) error {
-	const use = "usage: tsv get <module>[@<version>]   e.g. tsv get github.com/user/repo@v1.2.3"
-	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-		return errors.New(use)
+func cmdAdd(args []string) error {
+	if len(args) == 0 {
+		return cmdInstall(nil)
 	}
-	mod, ver, _ := strings.Cut(args[0], "@")
-	got, err := compiler.Get(".", mod, ver)
-	if err != nil {
-		return err
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			return errors.New("usage: tsv add <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3")
+		}
 	}
-	fmt.Println("added", got)
+	for _, a := range args {
+		mod, ver, _ := strings.Cut(a, "@")
+		got, err := compiler.Add(".", mod, ver)
+		if err != nil {
+			return err
+		}
+		fmt.Println("added", got)
+	}
 	return nil
 }
 
-func cmdTidy(args []string) error {
-	if len(args) != 0 {
-		return errors.New("usage: tsv tidy")
+// cmdInstall is `tsv install`: with modules it is `tsv add`, without it
+// downloads what the manifest lists.
+func cmdInstall(args []string) error {
+	frozen := false
+	var mods []string
+	for _, a := range args {
+		if a == "--frozen" {
+			frozen = true
+		} else {
+			mods = append(mods, a)
+		}
 	}
-	added, removed, err := compiler.Tidy(".")
+	if len(mods) > 0 {
+		if frozen {
+			return errors.New("usage: tsv install [--frozen]   (--frozen takes no modules; use tsv add)")
+		}
+		return cmdAdd(mods)
+	}
+	got, err := compiler.Install(".", frozen)
+	if err != nil {
+		return err
+	}
+	for _, m := range got {
+		fmt.Println("installed", m)
+	}
+	return nil
+}
+
+func cmdRemove(args []string) error {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: tsv remove <module> ...")
+	}
+	if err := compiler.Remove(".", args); err != nil {
+		return err
+	}
+	for _, m := range args {
+		fmt.Println("removed", m)
+	}
+	return nil
+}
+
+func cmdUpdate(args []string) error {
+	if len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: tsv update [<module> ...]")
+	}
+	got, err := compiler.UpdateDeps(".", args)
+	if err != nil {
+		return err
+	}
+	for _, l := range got {
+		fmt.Println("updated", l)
+	}
+	return nil
+}
+
+func cmdPrune(args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: tsv prune")
+	}
+	added, removed, err := compiler.Prune(".")
 	if err != nil {
 		return err
 	}
@@ -56,25 +117,31 @@ func cmdVendor(args []string) error {
 	return nil
 }
 
-func cmdMod(args []string) error {
-	const use = "usage: tsv mod why <module> | tsv mod graph"
-	switch {
-	case len(args) == 2 && args[0] == "why":
-		chain, err := compiler.Why(".", args[1])
-		if err != nil {
-			return err
-		}
-		fmt.Println(strings.Join(chain, "\n"))
-		return nil
-	case len(args) == 1 && args[0] == "graph":
-		lines, err := compiler.Graph(".")
-		if err != nil {
-			return err
-		}
-		for _, l := range lines {
-			fmt.Println(l)
-		}
-		return nil
+func cmdWhy(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: tsv why <module>")
 	}
-	return errors.New(use)
+	chain, err := compiler.Why(".", args[0])
+	if err != nil {
+		return err
+	}
+	fmt.Println(strings.Join(chain, "\n"))
+	return nil
 }
+
+func cmdList(args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: tsv list")
+	}
+	lines, err := compiler.Graph(".")
+	if err != nil {
+		return err
+	}
+	for _, l := range lines {
+		fmt.Println(l)
+	}
+	return nil
+}
+
+// renamed maps the old Go-style commands to the ones that replaced them.
+var renamed = map[string]string{"get": "tsv add", "tidy": "tsv prune", "mod": "tsv why or tsv list"}

@@ -104,7 +104,11 @@ b.emit("dado", "oi")
 b.emit("fim")
 ```
 
-Um `string` comum no lugar de `K` é erro (não dá para provar que é uma chave). Cada `K` distinto é
+Um `string` comum no lugar de `K` é erro (não dá para provar que é uma chave). Nos métodos da
+biblioteca padrão (`EventEmitter.on/once/off/emit`, `process.on`...), `K` também precisa ser **um único
+literal**: uma união (`em.on<"a" | "b">(...)` ou uma variável do tipo `"a" | "b"`) é recusada com
+`type parameter "K" of method "on" must be a single key of Events`, porque o ouvinte de uma chave seria aceito
+para a outra. Cada `K` distinto é
 uma instância monomorfizada própria, e em tempo de execução `nome` é uma `string`.
 
 Parâmetros rest: `function f(a: number, ...xs: number[])` junta os argumentos finais num array;
@@ -121,6 +125,8 @@ parâmetros de um tipo de função. Detalhes em `spec/types.md`, seção 19.
   (`a generic function must be declared at top level`).
 - Classes genéricas não declaram membros `static`.
 - Métodos genéricos não são virtuais, nem abstratos, nem aparecem em interfaces.
+- Um tipo que cresce exponencialmente ao expandir aliases e genéricos (`type P<T> = [T, T]` aplicado 20
+  vezes são 2^20 folhas) é recusado: `type is too large to expand (more than 100000 nodes ...)`.
 - Instanciação recursiva é erro:
 
 ```text

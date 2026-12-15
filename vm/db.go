@@ -3,8 +3,10 @@ package vm
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
+	"os"
 	"strings"
 	"sync"
 
@@ -31,6 +33,8 @@ type dbConn struct {
 	closing bool
 	done    chan struct{}
 	owner   Value
+	// maxResult bounds the bytes of one result (0: no bound).
+	maxResult int
 }
 
 type dbStmt struct {
@@ -105,8 +109,16 @@ func (c *dbConn) loop() {
 		c.queue[0] = nil
 		c.queue = c.queue[1:]
 		c.mu.Unlock()
-		job()
+		runJob(job)
 	}
+}
+
+// runJob runs one job of the connection's goroutine. Jobs that answer a
+// promise are guarded by doneFn.guard; this is the last line for the ones
+// that do not (closing), so no panic ends the process.
+func runJob(job func()) {
+	defer func() { _ = recover() }()
+	job()
 }
 
 // submit queues a job; it never blocks the scheduler.
@@ -217,6 +229,81 @@ func dbResultSize(r *sqlite.Result) int {
 	return n
 }
 
+// checkSidecars is the write gate for the files SQLite creates next to the
+// database (-journal, -wal, -shm): a read-write open needs write permission on
+// all three, so a grant of the one file does not leak writes to its neighbours.
+// A read-only open of a database in WAL mode also needs it for -wal and -shm
+// (reading a WAL database creates them), so with only a read grant it is
+// refused instead of writing outside the grant.
+func (m *Machine) checkSidecars(path string, ro bool) error {
+	suffixes := []string{"-journal", "-wal", "-shm"}
+	if ro {
+		if !walFile(path) {
+			return nil
+		}
+		suffixes = suffixes[1:]
+	}
+	for _, sfx := range suffixes {
+		if err := m.host.CheckPath(true, path+sfx); err != nil {
+			return err // PermissionDenied naming the sidecar, e.g. write access to "app.db-wal" denied
+		}
+	}
+	return nil
+}
+
+// walFile reports whether the file starts as a SQLite database in WAL mode
+// (bytes 18 and 19 of the header are 2).
+func walFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var h [20]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		return false
+	}
+	return string(h[:15]) == "SQLite format 3" && h[18] == 2 && h[19] == 2
+}
+
+// defaultMaxResult is maxResultSize when the connection does not say.
+const defaultMaxResult = 256 << 20
+
+// resultBudget turns the maxResultSize option (0: default, Infinity: none)
+// into bytes, 0 meaning no bound.
+func resultBudget(n float64) int {
+	switch {
+	case math.IsInf(n, 1):
+		return 0
+	case n <= 0:
+		return defaultMaxResult
+	case n >= 1<<53:
+		return 1 << 53
+	}
+	return int(n)
+}
+
+// resultRoom is the byte budget of the next result: the connection's bound,
+// cut to what --max-memory leaves, so the rows stop being built early.
+func (m *Machine) resultRoom(bound int) (int, error) {
+	h := m.heap
+	if h.limit == 0 {
+		return bound, nil
+	}
+	room := h.limit - h.live - h.since
+	if room < h.limit/2 {
+		m.collect()
+		room = h.limit - h.live - h.since
+	}
+	if room <= 0 {
+		return 0, rangeError("out of memory")
+	}
+	if bound == 0 || room < bound {
+		return room, nil
+	}
+	return bound, nil
+}
+
 func (m *Machine) dbResult(v Value) (*sqlite.Result, error) {
 	r := m.db.results[int(asNum(v))]
 	if r == nil {
@@ -246,10 +333,11 @@ func init() {
 		// open(path, readOnly) resolves to the connection's id. The file is
 		// file access: it goes through the one gate, Host.CheckPath.
 		"Db.open": func(m *Machine, a []Value) (Value, error) {
-			if !sqlite.Available {
+			if !sqlite.Available() {
 				return Null, dbError(sqlite.ErrUnavailable)
 			}
 			path, ro := asStr(a[0]), asBool(a[1])
+			maxResult := resultBudget(asNum(a[2]))
 			if path != ":memory:" {
 				if err := m.host.CheckPath(false, path); err != nil {
 					return Null, err
@@ -260,12 +348,16 @@ func init() {
 					}
 				}
 				path = realPath(m.host.resolvePath(path))
+				if err := m.checkSidecars(path, ro); err != nil {
+					return Null, err
+				}
 			}
 			p, done := m.beginAsyncWith(false)
 			id := m.db.id()
 			c := startConn()
+			c.maxResult = maxResult
 			m.db.conns[id] = c
-			c.submit(func() {
+			c.submit(done.guard(func() {
 				db, err := sqlite.Open(path, ro)
 				if err == nil {
 					c.setDB(db)
@@ -278,17 +370,8 @@ func init() {
 					}
 					return Num(float64(id)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
-		},
-		// hold(id, owner) makes the Connection object a root until close.
-		"Db.hold": func(m *Machine, a []Value) (Value, error) {
-			c, err := m.dbConn(a[0])
-			if err != nil {
-				return Null, err
-			}
-			c.owner = a[1]
-			return Null, nil
 		},
 		"Db.exec": func(m *Machine, a []Value) (Value, error) {
 			c, err := m.dbConn(a[0])
@@ -297,7 +380,7 @@ func init() {
 			}
 			sql := asStr(a[1])
 			p, done := m.beginAsyncWith(false)
-			c.submit(func() {
+			c.submit(done.guard(func() {
 				n, err := c.exec(sql)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
@@ -305,7 +388,7 @@ func init() {
 					}
 					return Num(float64(n)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
 		},
 		"Db.prepare": func(m *Machine, a []Value) (Value, error) {
@@ -315,7 +398,7 @@ func init() {
 			}
 			sql, cid := asStr(a[1]), int(asNum(a[0]))
 			p, done := m.beginAsyncWith(false)
-			c.submit(func() {
+			c.submit(done.guard(func() {
 				var st *sqlite.Stmt
 				var err error
 				if c.db == nil {
@@ -334,7 +417,7 @@ func init() {
 					m.db.stmts[id] = &dbStmt{conn: c, st: st}
 					return Num(float64(id)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
 		},
 		// run(stmt, params, names) executes the statement and resolves to the
@@ -359,9 +442,13 @@ func init() {
 					return Null, dbFail("TDBC_PARAM", "every named parameter needs a value")
 				}
 			}
+			budget, err := m.resultRoom(s.conn.maxResult)
+			if err != nil {
+				return Null, err
+			}
 			p, done := m.beginAsyncWith(false)
-			s.conn.submit(func() {
-				res, err := s.st.Run(cells, names)
+			s.conn.submit(done.guard(func() {
+				res, err := s.st.Run(cells, names, budget)
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
 						return Null, dbError(err)
@@ -373,16 +460,8 @@ func init() {
 					m.db.results[id] = res
 					return Num(float64(id)), nil
 				})
-			})
+			}))
 			return Ref(p), nil
-		},
-		"Db.stmtClose": func(m *Machine, a []Value) (Value, error) {
-			id := int(asNum(a[0]))
-			if s := m.db.stmts[id]; s != nil {
-				delete(m.db.stmts, id)
-				s.conn.submit(s.st.Close)
-			}
-			return Null, nil
 		},
 		// close(id) finalizes the statements, closes the file and resolves
 		// once the connection's goroutine is gone.
@@ -400,10 +479,10 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(false)
 			c.shut()
-			go func() {
+			done.run(func() {
 				<-c.done
 				done(func(*Machine) (Value, error) { return Null, nil })
-			}()
+			})
 			return Ref(p), nil
 		},
 	}, true)
@@ -504,8 +583,11 @@ func (m *Machine) uint8Array(b []byte) Value {
 		return m.bytesValue(b) // the program has no Uint8Array: nothing can read it
 	}
 	o := m.newObj(cls)
+	if len(o.Fields) == 0 {
+		return m.bytesValue(b) // a class of that name with no layout: nothing can read it
+	}
 	o.Fields[0] = m.bytesValue(b)
-	o.Fields[fieldSlot(cls, "length")] = Num(float64(len(b)))
+	setField(o, "length", Num(float64(len(b))))
 	return Ref(o)
 }
 
@@ -557,6 +639,9 @@ func init() {
 			if !ok {
 				var err error
 				if sch, err = parseSchema(key); err != nil {
+					return Null, err
+				}
+				if err = sch.check(m); err != nil {
 					return Null, err
 				}
 				sch.markDB()
@@ -622,4 +707,31 @@ func (t *jsonSchema) validateRow(n *jsonNode, i int) string {
 		}
 	}
 	return ""
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// hold(id, owner) makes the Connection object a root until close.
+		"Db.hold": func(m *Machine, a []Value) (Value, error) {
+			c, err := m.dbConn(a[0])
+			if err != nil {
+				return Null, err
+			}
+			c.owner = a[1]
+			return Null, nil
+		},
+	}, false)
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		"Db.stmtClose": func(m *Machine, a []Value) (Value, error) {
+			id := int(asNum(a[0]))
+			if s := m.db.stmts[id]; s != nil {
+				delete(m.db.stmts, id)
+				s.conn.submit(s.st.Close)
+			}
+			return Null, nil
+		},
+	}, false)
 }

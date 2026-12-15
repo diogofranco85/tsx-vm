@@ -5,13 +5,17 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/diogofranco85/tsx-vm/vm"
 )
 
 // Remote packages (stage 17): module paths, versions, the git download, the
@@ -21,6 +25,7 @@ var (
 	semverRe = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 	hashRe   = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
 	segRe    = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+	tldRe    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 )
 
 // knownHosts need no configuration: their modules are host/owner/repo.
@@ -38,6 +43,17 @@ func validModule(mod string) error {
 	}
 	if !ok {
 		return errorf("%q is not a module path; expected host/owner/repo, as in github.com/user/repo", mod)
+	}
+	// The host is a name, never an address: an IP literal (in any spelling the
+	// system resolver accepts) or localhost would point a download at the
+	// machine or its network.
+	labels := strings.Split(segs[0], ".")
+	local := false
+	for _, l := range labels {
+		local = local || strings.EqualFold(l, "localhost")
+	}
+	if tld := labels[len(labels)-1]; !tldRe.MatchString(tld) || local || net.ParseIP(segs[0]) != nil {
+		return errorf("%q is not a module path: the host %q must be a domain name, not an address or localhost", mod, segs[0])
 	}
 	if contains(knownHosts, segs[0]) && len(segs) != 3 {
 		return errorf("%q is not a module path: on %s a module is host/owner/repo", mod, segs[0])
@@ -58,10 +74,11 @@ func remoteLike(spec string) bool {
 	return ok && rest != "" && strings.Contains(host, ".") && !strings.HasSuffix(host, ".tsv")
 }
 
-// cmpVersion orders two semver tags (commit hashes are never compared).
-// ponytail: pre-release identifiers compare as plain strings, not field by
-// field as semver.org says; exact for the common v1.2.3-rc.1 style, upgrade
-// when two pre-releases like -rc.2 and -rc.10 must be told apart.
+// cmpVersion orders two semver tags (commit hashes are never compared) by
+// semver.org's precedence: a pre-release is lower than its release, and its
+// dot-separated identifiers compare numerically when both are numbers, as text
+// otherwise, a number being lower than text and a shorter list lower than a
+// longer one with the same start (v1.0.0-rc.2 < v1.0.0-rc.10).
 func cmpVersion(a, b string) int {
 	x, y := semverRe.FindStringSubmatch(a), semverRe.FindStringSubmatch(b)
 	for i := 1; i <= 3; i++ {
@@ -79,7 +96,39 @@ func cmpVersion(a, b string) int {
 	case y[4] == "":
 		return -1
 	}
-	return strings.Compare(x[4], y[4])
+	xs, ys := strings.Split(x[4][1:], "."), strings.Split(y[4][1:], ".")
+	for i := 0; i < len(xs) && i < len(ys); i++ {
+		if c := cmpIdent(xs[i], ys[i]); c != 0 {
+			return c
+		}
+	}
+	return len(xs) - len(ys)
+}
+
+func cmpIdent(a, b string) int {
+	an, bn := isDigits(a), isDigits(b)
+	switch {
+	case an && bn:
+		a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0") // longer number is larger
+		if len(a) != len(b) {
+			return len(a) - len(b)
+		}
+		return strings.Compare(a, b)
+	case an:
+		return -1
+	case bn:
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func isDigits(s string) bool {
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // cacheRoot is the global cache of downloaded packages.
@@ -100,11 +149,14 @@ func cacheRoot() (string, error) {
 // CacheDir is the global package cache, which `tsv test` never searches.
 func CacheDir() (string, error) { return cacheRoot() }
 
-// gitURL is where a module is cloned from. TSV_GIT_REWRITE=prefix=replacement
-// maps a module prefix to another location (a local directory in the tests);
-// it is a testing hook, not a user feature.
+// gitRewrite is "prefix=replacement": it maps a module prefix to another
+// location (a local directory). Only the tests set it; it is not read from the
+// environment, so a hostile environment cannot redirect a download.
+var gitRewrite string
+
+// gitURL is where a module is cloned from.
 func gitURL(mod string) string {
-	if rw := os.Getenv("TSV_GIT_REWRITE"); rw != "" {
+	if rw := gitRewrite; rw != "" {
 		if prefix, repl, ok := strings.Cut(rw, "="); ok && strings.HasPrefix(mod, prefix) {
 			return repl + strings.TrimPrefix(mod, prefix)
 		}
@@ -199,6 +251,8 @@ func download(mod, ver, dest string) error {
 
 // dirHash is the h1: hash of the tree under dir, as Go computes its dirhash:
 // the SHA-256 of the sorted lines "<sha256 of the file>  <mod>@<ver>/<path>".
+// When the tree ships signed libraries it is followed by " signer:<ids>", the
+// sorted key ids, so a change of signer shows in the tsv.sum diff.
 func dirHash(mod, ver, dir string) (string, error) {
 	var names []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -222,19 +276,31 @@ func dirHash(mod, ver, dir string) (string, error) {
 	}
 	sort.Strings(names)
 	total := sha256.New()
+	var signers []string
 	for _, n := range names {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(n)))
 		if err != nil {
 			return "", err
 		}
 		fmt.Fprintf(total, "%x  %s@%s/%s\n", sha256.Sum256(data), mod, ver, n)
+		if strings.HasSuffix(n, LibSuffix) {
+			// A malformed library is refused when it is imported; here it just has no signer.
+			if lib, err := vm.UnmarshalLibrary(data); err == nil && lib.KeyID != "" && !slices.Contains(signers, lib.KeyID) {
+				signers = append(signers, lib.KeyID)
+			}
+		}
 	}
-	return "h1:" + base64.StdEncoding.EncodeToString(total.Sum(nil)), nil
+	h := "h1:" + base64.StdEncoding.EncodeToString(total.Sum(nil))
+	if len(signers) > 0 {
+		sort.Strings(signers)
+		h += " signer:" + strings.Join(signers, ",")
+	}
+	return h, nil
 }
 
 // latestVersion is the highest semver tag of the module's repository.
 func latestVersion(mod string) (string, error) {
-	out, err := git("", "ls-remote", "--tags", "--refs", gitURL(mod))
+	out, err := git("", "ls-remote", "--tags", "--refs", "--", gitURL(mod))
 	if err != nil {
 		return "", errorf("cannot list the versions of %s: %v", mod, err)
 	}
@@ -246,7 +312,7 @@ func latestVersion(mod string) (string, error) {
 		}
 	}
 	if best == "" {
-		return "", errorf("%s has no semver tag; pin one explicitly with tsv get %s@<version>", mod, mod)
+		return "", errorf("%s has no semver tag; pin one explicitly with tsv add %s@<version>", mod, mod)
 	}
 	return best, nil
 }

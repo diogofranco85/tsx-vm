@@ -44,6 +44,8 @@ usage:
   tsv build [--debug|--release] <file.tsv> [-o out]
                                    compile to bytecode (.tsvc); --release drops columns and the
                                    locals table, --debug (the default) keeps them
+  tsv build --lib [--sign <keyfile>] <file.tsv> [-o out.tsvl]
+  tsv keygen <name>                write <name>.key (private, 0600) and print the public key
   tsv debug [flags] <file.tsv>     debug a program: a DAP server on stdio (VS Code), or with
       --port <n>                    listen on a TCP port instead
       --repl                        a command line debugger on stdin (see docs/tooling/debug.mdx)
@@ -54,11 +56,16 @@ usage:
                                    definition, completion, outline (see docs/tooling/lsp.mdx)
   tsv repl [--allow-...] [--permission-profile=<name>]
                                    an interactive session on one persistent VM (see docs/tooling/repl.mdx)
-  tsv get <module>[@<version>]     add or update a remote package in tsv.package.json and tsv.sum
-  tsv tidy                         add the packages the code imports, drop the unused, rewrite tsv.sum
+  tsv add <module>[@<version>] ... add (or move) remote packages in tsv.package.json and tsv.sum
+                                   (aliases: install, i; no version = latest tag)
+  tsv install [--frozen]           download every dependency, write tsv.sum; --frozen fails if it
+                                   would change (alias: i)
+  tsv remove <module> ...          drop dependencies from the manifest and tsv.sum (rm, uninstall, un)
+  tsv update [module ...]          move dependencies to their latest tag (up)
+  tsv prune                        add the packages the code imports, drop the unused, rewrite tsv.sum
   tsv vendor                       copy every dependency into ./vendor
-  tsv mod why <module>             print the chain of requirements that needs a module
-  tsv mod graph                    print the requirement graph
+  tsv why <module>                 print the chain of requirements that needs a module
+  tsv list                         print the requirement graph (ls)
   tsv --version                    print the version, commit and build date
 
 Source files use the .tsv extension; bytecode uses .tsvc.`
@@ -99,14 +106,28 @@ func run(args []string) error {
 		return cmdLSP(args[1:])
 	case "repl":
 		return cmdRepl(args[1:])
-	case "get":
-		return cmdGet(args[1:])
-	case "tidy":
-		return cmdTidy(args[1:])
+	case "keygen":
+		return cmdKeygen(args[1:])
+	case "add":
+		return cmdAdd(args[1:])
+	case "install", "i":
+		return cmdInstall(args[1:])
+	case "remove", "rm", "uninstall", "un":
+		return cmdRemove(args[1:])
+	case "update", "up":
+		return cmdUpdate(args[1:])
+	case "prune":
+		return cmdPrune(args[1:])
 	case "vendor":
 		return cmdVendor(args[1:])
-	case "mod":
-		return cmdMod(args[1:])
+	case "why":
+		return cmdWhy(args[1:])
+	case "list", "ls":
+		return cmdList(args[1:])
+	case "get", "tidy", "mod":
+		fmt.Fprintf(os.Stderr, "tsv %s was renamed: use %s\n", args[0], renamed[args[0]])
+		os.Exit(2)
+		return nil
 	case "-v", "--version", "version":
 		fmt.Println(versionLine())
 		return nil
@@ -252,17 +273,14 @@ func manifestEnvFiles(entry string) ([]string, error) {
 	if err != nil || proj.Manifest == nil {
 		return nil, err
 	}
-	var out []string
-	for _, f := range proj.Manifest.TSV.EnvFiles {
-		out = append(out, filepath.Join(proj.Manifest.Dir, f))
-	}
-	return out, nil
+	return proj.Manifest.EnvFilePaths()
 }
 
 func cmdBuild(args []string) error {
 	var src, out string
 	var pf permFlags
-	release := false
+	release, lib := false, false
+	signKey := ""
 	for i := 0; i < len(args); i++ {
 		if ok, err := pf.take(args[i]); err != nil {
 			return err
@@ -270,6 +288,14 @@ func cmdBuild(args []string) error {
 			continue
 		}
 		switch args[i] {
+		case "--lib":
+			lib = true
+		case "--sign":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--sign needs a key file (see tsv keygen)")
+			}
+			signKey = args[i+1]
+			i++
 		case "--release":
 			release = true
 		case "--debug":
@@ -282,21 +308,26 @@ func cmdBuild(args []string) error {
 			i++
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
+				return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
+		return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl]")
 	}
-	if out == "" {
-		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
-	}
-
 	rp, err := resolvePerms(entryDir(src), &pf, "")
 	if err != nil {
 		return err
+	}
+	if signKey != "" && !lib {
+		return fmt.Errorf("--sign only applies to --lib")
+	}
+	if lib {
+		return buildLib(src, out, signKey, rp.build())
+	}
+	if out == "" {
+		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
 	}
 	p, err := load(src, rp.build())
 	if err != nil {
@@ -316,9 +347,65 @@ func cmdBuild(args []string) error {
 	return nil
 }
 
+// buildLib is `tsv build --lib`: the library's .tsvl and the .d.tsv next to
+// it, checked the way a consumer would link them.
+func buildLib(src, out, signKey string, opts compiler.BuildOptions) error {
+	r, err := compiler.BuildLibrary(src, opts)
+	if err != nil {
+		return err
+	}
+	if out == "" {
+		out = filepath.Join(filepath.Dir(src), r.Name+compiler.LibSuffix)
+	}
+	tsvl, dtsv, err := compiler.WriteLibrary(r, out)
+	if err != nil {
+		return err
+	}
+	if err := compiler.CheckLibrary(tsvl); err != nil {
+		os.Remove(tsvl)
+		os.Remove(dtsv)
+		return fmt.Errorf("the library does not link against its own declarations: %w", err)
+	}
+	fmt.Printf("wrote %s and %s\n", tsvl, dtsv)
+	if signKey != "" {
+		id, err := compiler.SignLibrary(tsvl, signKey)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("signed with key %s\n", id)
+	}
+	return nil
+}
+
+// cmdKeygen writes a private key and prints the public key for tsv.trustedKeys.
+func cmdKeygen(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: tsv keygen <name>   (writes <name>.key)")
+	}
+	path := args[0] + ".key"
+	pub, err := compiler.GenerateKey(path)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("wrote the private key %s (keep it secret, never commit it)\npublic key: %s\nkey id:     %s\nadd the public key to \"trustedKeys\" in the tsv.package.json of whoever uses your library\n", path, compiler.KeyString(pub), vm.KeyID(pub))
+	return nil
+}
+
 func cmdDisasm(args []string) error {
 	if len(args) != 1 {
-		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc>")
+		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc|file.tsvl>")
+	}
+	if strings.HasSuffix(args[0], compiler.LibSuffix) {
+		data, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		lib, err := vm.UnmarshalLibrary(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", args[0], err)
+		}
+		fmt.Print(lib.Disassemble())
+		return nil
 	}
 	var p *vm.Program
 	var err error
@@ -382,9 +469,9 @@ func cmdDebug(args []string) error {
 		}
 		return debugger.RunREPL(cfg, os.Stdin, os.Stdout)
 	case port != "":
-		return debugger.ListenAndServe("127.0.0.1:"+port, cfg.Path, os.Stderr)
+		return debugger.ListenAndServe("127.0.0.1:"+port, cfg, os.Stderr)
 	}
 	srv := debugger.NewServer(os.Stdin, os.Stdout)
-	srv.Program = cfg.Path
+	srv.Program, srv.Perms = cfg.Path, cfg.Perms
 	return srv.Serve()
 }

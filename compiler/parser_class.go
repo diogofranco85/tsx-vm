@@ -141,6 +141,7 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 				return nil, p.errorAt(name, "a method cannot be 'readonly'")
 			}
 			open := p.advance()
+			p.restOK = true
 			params, err := p.params(true)
 			if err != nil {
 				return nil, err
@@ -155,6 +156,7 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 			fnType := &TypeNode{Pos: posOf(open), IsFunc: true, Result: result}
 			for _, prm := range params {
 				fnType.Params = append(fnType.Params, prm.Type)
+				fnType.Rest = prm.Rest
 			}
 			sig.Type, sig.Method = fnType, true
 		} else {
@@ -230,6 +232,9 @@ func (p *parser) accessorSig(sig *PropSig, accessor string, name Token, out *[]*
 
 func (p *parser) classDecl() (*ClassDecl, error) {
 	d := &ClassDecl{Pos: posOf(p.peek()), Decorators: p.decs}
+	if p.decl {
+		d.Linked = p.file
+	}
 	p.decs = nil
 	if p.peek().Kind == TokIdent {
 		d.Abstract = p.advance().Str == "abstract"
@@ -352,7 +357,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 			return p.errorAt(name, "a class may have only one constructor")
 		}
 		p.advance()
-		p.methodParams = true
+		p.methodParams, p.restOK = true, true
 		params, err := p.paramList(true, true)
 		p.methodParams = false
 		if err != nil {
@@ -360,12 +365,16 @@ func (p *parser) classMember(d *ClassDecl) error {
 		}
 		ctor := &FuncDecl{Pos: posOf(name), Name: "constructor", NamePos: posOf(name), Params: params,
 			Result: &TypeNode{Pos: posOf(name), Name: "void"}, Method: true}
-		if !p.at(PuncLBrace) {
+		if p.decl && !p.at(PuncLBrace) {
+			if _, err := p.externBody(ctor); err != nil {
+				return err
+			}
+		} else if !p.at(PuncLBrace) {
 			return p.errorAt(p.peek(), "expected '{' to open the constructor body, found %s", describe(p.peek()))
-		}
-		if ctor.Body, err = p.block(); err != nil {
+		} else if ctor.Body, err = p.block(); err != nil {
 			return err
 		}
+		bindParams(ctor)
 		d.Ctor = ctor
 		return nil
 	}
@@ -473,6 +482,10 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		if err := p.endStmt(); err != nil {
 			return err
 		}
+	} else if p.decl && !p.at(PuncLBrace) {
+		if _, err := p.externBody(fn); err != nil {
+			return err
+		}
 	} else {
 		if !p.at(PuncLBrace) {
 			return p.errorAt(p.peek(), "expected '{' to open the method body, found %s", describe(p.peek()))
@@ -480,6 +493,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		if fn.Body, err = p.block(); err != nil {
 			return err
 		}
+		bindParams(fn)
 	}
 	m.Fn = fn
 	if len(tparams) > 0 {
@@ -566,7 +580,16 @@ func (p *parser) objectLit() (Expr, error) {
 			return nil, newError(p.file, open.Line, open.Col, "unterminated object literal, missing '}'")
 		}
 		if p.at(PuncEllipsis) {
-			return nil, p.errorAt(p.peek(), "spread syntax '...' is not supported yet")
+			dots := p.advance()
+			e, err := p.expression()
+			if err != nil {
+				return nil, err
+			}
+			lit.Props = append(lit.Props, ObjProp{NamePos: posOf(dots), Value: e, Spread: true})
+			if !p.accept(PuncComma) && !p.at(PuncRBrace) {
+				return nil, p.errorAt(p.peek(), "expected ',' or '}' in the object literal, found %s", describe(p.peek()))
+			}
+			continue
 		}
 		name, err := p.keyName()
 		if err != nil {
@@ -683,7 +706,7 @@ func (p *parser) switchStmt() (Stmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			c.Body = append(c.Body, s)
+			c.Body = append(c.Body, p.take(s)...)
 		}
 		sw.Cases = append(sw.Cases, c)
 	}

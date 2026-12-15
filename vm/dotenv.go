@@ -96,6 +96,12 @@ func unescapeDouble(s string) string {
 	return sb.String()
 }
 
+// Limits of variable expansion in an env file.
+const (
+	maxDotenvValue = 1 << 20
+	maxDotenvTotal = 16 << 20
+)
+
 // ExpandDotenv substitutes the variables of pairs and returns each variable's
 // own expanded value, in order. lookup reads the target environment. A
 // reference `${X}` sees the file's X when override is set or the environment
@@ -109,6 +115,7 @@ func ExpandDotenv(pairs []EnvPair, lookup func(string) (string, bool), override 
 		byKey[p.Key] = p
 	}
 	done := map[string]string{}
+	total := 0
 	var own func(key string, chain []string) (string, error)
 	ref := func(name string, chain []string) (string, bool, error) {
 		env, inEnv := lookup(name)
@@ -158,8 +165,13 @@ func ExpandDotenv(pairs []EnvPair, lookup func(string) (string, bool), override 
 				v = dflt
 			}
 			sb.WriteString(v)
+			// ${A}${A} nested n times is 2^n: cap each value and the total.
+			if sb.Len() > maxDotenvValue || total+sb.Len() > maxDotenvTotal {
+				return "", plainError(KindError, "env file: the expanded value of %s is too large (limit %d bytes per value, %d in all)", key, maxDotenvValue, maxDotenvTotal)
+			}
 		}
 		done[key] = sb.String()
+		total += len(done[key])
 		return done[key], nil
 	}
 	out := make([]EnvPair, len(pairs))

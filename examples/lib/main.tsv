@@ -1,0 +1,16 @@
+// Uses the compiled library geometry.tsvl (built from geometry.tsv).
+import { Circle, Point, Style, circlesBuilt, distance, later, maxBy } from "./geometry.tsvl"
+
+const origin: Point = { x: 0, y: 0 }
+console.log("distance:", distance(origin, { x: 3, y: 4 }))
+
+const c = new Circle(2)
+console.log("area:", c.area().toFixed(3), "size:", c.size, "unit:", Circle.unit().size)
+console.log("built:", circlesBuilt())
+
+const words = ["fig", "banana", "kiwi"]
+console.log("longest:", maxBy<string>(words, (w) => w.length))
+console.log("empty:", maxBy<number>([], (n) => n))
+console.log("style:", Style.Dashed)
+
+later(21).then((v) => console.log("later:", v))

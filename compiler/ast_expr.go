@@ -11,6 +11,9 @@ type BlockExpr struct {
 	Pos   Pos
 	Block *Block
 	Value Expr
+	// Void allows a void value: the block binds the destructured parameters
+	// of an arrow whose body is an expression.
+	Void bool
 }
 
 // Pipe is the Hack-style `left |> right`: right is evaluated with `%`, the

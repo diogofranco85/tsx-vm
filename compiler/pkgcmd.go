@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The package commands (tsv get, tidy, vendor, mod why, mod graph). They
+// The package commands (tsv add, install, remove, update, prune, vendor, why, list). They
 // share the resolver's remoteSet, so they verify and hash exactly as a build.
 
 // openManifest loads the manifest governing dir; with create, a missing one is
@@ -21,12 +21,15 @@ func openManifest(dir string, create bool) (*remoteSet, error) {
 	}
 	if p.Manifest == nil {
 		if !create {
-			return nil, errorf("no tsv.package.json found in %s or above; run `tsv get <module>@<version>` to create one", dir)
+			return nil, errorf("no tsv.package.json found in %s or above; run `tsv add <module>@<version>` to create one", dir)
 		}
 		abs, _ := filepath.Abs(dir)
 		p.Manifest = &Manifest{File: manifestFile, Dir: abs}
 	}
 	r := newRemoteSet(p.Manifest, true)
+	if p.Manifest.Perms != nil {
+		r.imports = p.Manifest.Perms.Base.ImportPolicy()
+	}
 	return r, nil
 }
 
@@ -55,11 +58,11 @@ func (r *remoteSet) finish() error {
 	return r.saveManifest()
 }
 
-// Get adds or updates the dependency mod in the manifest governing dir
+// Add adds or updates the dependency mod in the manifest governing dir
 // (creating one in dir when there is none), downloads it and records its
 // checksum. An empty version means the latest semver tag. It returns the
 // module@version that was written.
-func Get(dir, mod, ver string) (string, error) {
+func Add(dir, mod, ver string) (string, error) {
 	if err := validModule(mod); err != nil {
 		return "", err
 	}
@@ -84,6 +87,95 @@ func Get(dir, mod, ver string) (string, error) {
 		return "", err
 	}
 	return mod + "@" + ver, nil
+}
+
+// Install downloads every module of the graph into the cache (or checks
+// vendor/ when it exists) and records what tsv.sum lacks, leaving the manifest
+// alone. With frozen it changes nothing: a missing or stale tsv.sum line is an
+// error. It returns the modules of the graph.
+func Install(dir string, frozen bool) ([]string, error) {
+	r, err := openManifest(dir, false)
+	if err != nil {
+		return nil, err
+	}
+	r.learn = !frozen
+	g, err := r.graph()
+	if err != nil {
+		return nil, err
+	}
+	if err := r.ensure(); err != nil {
+		return nil, err
+	}
+	var out []string
+	keep := map[string]bool{}
+	for _, n := range g.nodes {
+		if _, err := r.tree(n); err != nil {
+			return nil, err
+		}
+		keep[n.mod+" "+n.ver] = true
+		out = append(out, n.String())
+	}
+	if frozen {
+		for k := range r.sum {
+			if !keep[k] {
+				return nil, errorf("tsv.sum lists %s, which the project no longer requires; run `tsv install` to rewrite it", k)
+			}
+		}
+		return out, nil
+	}
+	r.retain(g)
+	return out, r.writeSum()
+}
+
+// Remove deletes the direct dependencies mods from the manifest and rewrites
+// tsv.sum.
+func Remove(dir string, mods []string) error {
+	r, err := openManifest(dir, false)
+	if err != nil {
+		return err
+	}
+	r.vendor = "" // see Add
+	for _, m := range mods {
+		if _, ok := r.root.TSV.Dependencies[m]; !ok {
+			return errorf("%s is not a dependency in %s", m, manifestFile)
+		}
+		delete(r.root.TSV.Dependencies, m)
+	}
+	return r.finish()
+}
+
+// UpdateDeps moves the direct dependencies mods (all of them when empty) to their
+// latest semver tag and returns "module old -> new" lines for the ones that
+// changed.
+func UpdateDeps(dir string, mods []string) ([]string, error) {
+	r, err := openManifest(dir, false)
+	if err != nil {
+		return nil, err
+	}
+	r.vendor = "" // see Add
+	deps := r.root.TSV.Dependencies
+	if len(mods) == 0 {
+		for m := range deps {
+			mods = append(mods, m)
+		}
+		sort.Strings(mods)
+	}
+	var out []string
+	for _, m := range mods {
+		old, ok := deps[m]
+		if !ok {
+			return nil, errorf("%s is not a dependency in %s", m, manifestFile)
+		}
+		ver, err := latestVersion(m)
+		if err != nil {
+			return nil, err
+		}
+		if ver != old {
+			deps[m] = ver
+			out = append(out, m+" "+old+" -> "+ver)
+		}
+	}
+	return out, r.finish()
 }
 
 // importedModules lists the remote import specifiers of every .tsv file under
@@ -132,15 +224,15 @@ func importedModules(root string) ([]string, error) {
 	return out, err
 }
 
-// Tidy makes the manifest list exactly the remote modules the project's files
+// Prune makes the manifest list exactly the remote modules the project's files
 // import (adding the latest tag of a missing one, removing unused ones) and
 // rewrites tsv.sum. It returns the modules added and removed.
-func Tidy(dir string) (added, removed []string, err error) {
+func Prune(dir string) (added, removed []string, err error) {
 	r, err := openManifest(dir, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	r.vendor = "" // see Get
+	r.vendor = "" // see Add
 	specs, err := importedModules(r.root.Dir)
 	if err != nil {
 		return nil, nil, err
@@ -301,7 +393,7 @@ func Why(dir, mod string) ([]string, error) {
 	return nil, errorf("%s is not required by this project", mod)
 }
 
-// Graph returns the requirement graph as "from to" lines; the project is
+// Graph (tsv list) returns the requirement graph as "from to" lines; the project is
 // called by its manifest name ("." when it has none).
 func Graph(dir string) ([]string, error) {
 	r, err := openManifest(dir, false)

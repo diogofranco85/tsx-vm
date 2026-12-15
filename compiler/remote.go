@@ -2,9 +2,11 @@ package compiler
 
 import (
 	"bufio"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -25,11 +27,14 @@ type graph struct {
 
 type remoteSet struct {
 	root *Manifest // the project's manifest; nil when there is none
-	// learn records the hash of a tree that tsv.sum does not list yet (tsv get
-	// and tsv tidy); a build leaves it false and treats that as an error.
+	// learn records the hash of a tree that tsv.sum does not list yet (tsv add
+	// and tsv install); a build leaves it false and treats that as an error.
 	learn bool
 	// offline: never download a missing tree (the language server).
 	offline bool
+	// imports is the `import` permission: it gates every node of the graph
+	// before anything is downloaded, not only the modules a program imports.
+	imports ImportPolicy
 	sum     map[string]string // "module version" -> h1:...
 	loaded  bool
 	dirty   bool
@@ -71,10 +76,10 @@ func (r *remoteSet) ensure() error {
 			continue
 		}
 		fields := strings.Fields(sc.Text())
-		if len(fields) != 3 || !strings.HasPrefix(fields[2], "h1:") {
-			return newError("tsv.sum", line, 1, "malformed line: expected \"<module> <version> h1:<hash>\"")
+		if len(fields) < 3 || len(fields) > 4 || !strings.HasPrefix(fields[2], "h1:") || len(fields) == 4 && !strings.HasPrefix(fields[3], "signer:") {
+			return newError("tsv.sum", line, 1, "malformed line: expected \"<module> <version> h1:<hash> [signer:<key ids>]\"")
 		}
-		r.sum[fields[0]+" "+fields[1]] = fields[2]
+		r.sum[fields[0]+" "+fields[1]] = strings.Join(fields[2:], " ")
 	}
 	return sc.Err()
 }
@@ -124,18 +129,41 @@ func (r *remoteSet) tree(n node) (string, error) {
 	key := n.mod + " " + n.ver
 	want, listed := r.sum[key]
 	if !listed && !r.learn {
-		return "", errorf("%s is not in tsv.sum; run `tsv get %s` or `tsv tidy` to record it", n, n)
+		return "", errorf("%s is not in tsv.sum; run `tsv add %s` or `tsv install` to record it", n, n)
 	}
 	dir, err := r.location(n)
 	if err != nil {
 		return "", err
+	}
+	if !listed && r.learn && r.vendor == "" && !r.offline {
+		// First pin: whatever the cache holds under this name is not evidence,
+		// so the tree is downloaded afresh, hashed there, and only then put in
+		// the cache's place.
+		fresh := dir + ".pin-" + strconv.Itoa(os.Getpid())
+		if err := os.RemoveAll(fresh); err != nil {
+			return "", err
+		}
+		defer removeTree(fresh)
+		if err := download(n.mod, n.ver, fresh); err != nil {
+			return "", err
+		}
+		got, err := dirHash(n.mod, n.ver, fresh)
+		if err != nil {
+			return "", err
+		}
+		if err := replaceTree(fresh, dir); err != nil {
+			return "", err
+		}
+		r.sum[key], r.dirty = got, true
+		r.trees[n] = dir
+		return dir, nil
 	}
 	if _, err := os.Stat(dir); err != nil {
 		if r.vendor != "" {
 			return "", errorf("vendor/ has no copy of %s; run `tsv vendor`", n)
 		}
 		if r.offline {
-			return "", errorf("%s is not in the cache; run `tsv get` (the language server never downloads)", n)
+			return "", errorf("%s is not in the cache; run `tsv install` (the language server never downloads)", n)
 		}
 		if err := download(n.mod, n.ver, dir); err != nil {
 			return "", err
@@ -149,10 +177,44 @@ func (r *remoteSet) tree(n node) (string, error) {
 	case !listed:
 		r.sum[key], r.dirty = got, true
 	case got != want:
-		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache or vendor/ is stale, delete that copy and run `tsv get` again", n, want, got, dir)
+		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache or vendor/ is stale, delete that copy and run `tsv install` again", n, want, got, dir)
 	}
 	r.trees[n] = dir
 	return dir, nil
+}
+
+// removeTree deletes a downloaded tree, which is read-only.
+func removeTree(dir string) {
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			os.Chmod(p, 0o755)
+		}
+		return nil
+	})
+	os.RemoveAll(dir)
+}
+
+// replaceTree puts the tree at src in place of dst: the old one is renamed
+// away first, so dst is never a mix of two trees.
+func replaceTree(src, dst string) error {
+	old := ""
+	if _, err := os.Lstat(dst); err == nil {
+		old = dst + ".old-" + strconv.Itoa(os.Getpid())
+		removeTree(old)
+		if err := os.Rename(dst, old); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(src, dst); err != nil {
+		if old != "" {
+			os.Rename(old, dst)
+		}
+		return err
+	}
+	if old != "" {
+		removeTree(old)
+	}
+	return nil
 }
 
 // manifest is the tsv.package.json of the tree of n, nil when it has none.
@@ -215,6 +277,10 @@ func (r *remoteSet) walk(g *graph) error {
 			continue
 		}
 		seen[n] = true
+		if !r.imports.Allows(n.mod) {
+			host, _, _ := strings.Cut(n.mod, "/")
+			return errorf("the dependency %s is not allowed by the `import` permission; run with --allow-import=%s or list %q in permissions.import of tsv.package.json", n, host, host)
+		}
 		g.nodes = append(g.nodes, n)
 		versions[n.mod] = append(versions[n.mod], n.ver)
 		m, err := r.manifest(n)

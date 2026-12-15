@@ -231,6 +231,8 @@ func TestDIGraphErrorsAtCompileTime(t *testing.T) {
 		{"injectAll type", `interface P { n(): string }
 @injectable() class A { constructor(@injectAll(P) public x: P) {} }`,
 			"p.tsv:4:58: parameter x of A must be typed P[] to take @injectAll(P), found P"},
+		{"rest constructor", `@injectable() class A { constructor(...xs: string[]) {} }`,
+			"p.tsv:3:40: the constructor of A cannot take a rest parameter: the container resolves each parameter as a dependency"},
 		{"primitive without inject", `@injectable() class A { constructor(public port: number) {} }`,
 			"p.tsv:3:44: cannot inject parameter port of A of type number: only a class or an interface is resolved by its type; name it with @inject(\"name\")"},
 	}

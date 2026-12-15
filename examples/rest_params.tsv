@@ -1,0 +1,34 @@
+// Rest parameters in arrows, function types and constructors.
+const sum = (...xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+console.log(sum(), sum(1), sum(1, 2, 3))
+
+type Tag = (label: string, ...xs: number[]) => string
+const tag: Tag = (label, ...xs) => `${label}:${xs.length}`
+const more = [4, 5]
+console.log(tag("a"), tag("b", 1, 2), tag("c", ...more))
+
+// a declared function fits the same type
+function count(...xs: number[]): number {
+  return xs.length
+}
+const c: (...xs: number[]) => number = count
+console.log(c(), c(1, 2))
+
+// a tuple rest takes exactly its elements
+const pair: (...p: [number, string]) => string = (...p) => `${p[1]}${p[0]}`
+console.log(pair(7, "z"))
+
+// constructors: the subclass without a constructor passes the rest on
+class Bag {
+  items: string[]
+  constructor(public id: number, ...xs: string[]) {
+    this.items = xs
+  }
+}
+class NamedBag extends Bag {}
+class Tagged extends Bag {
+  constructor(...ys: string[]) {
+    super(9, ...ys, "!")
+  }
+}
+console.log(new Bag(1, "a", "b").items.length, new NamedBag(2, "x").items.length, new Tagged("p").items.join(""))

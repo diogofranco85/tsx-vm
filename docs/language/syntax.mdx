@@ -24,6 +24,10 @@ const limite = 10              // const não pode ser reatribuída
 Toda variável precisa de inicializador, porque não existe `undefined` para usar como valor
 padrão. `var` não existe.
 
+Os nomes também podem vir de um padrão: `const [a, b] = par`, `const { x, y: yy } = p`
+([Desestruturação](/language/destructuring)). Com padrão, a declaração é uma só por `let`/`const`
+(`const [a] = xs, b = 1` não é aceito).
+
 ## Literais numéricos
 
 Todo literal numérico é `number` (float64). `1` e `1.0` são o mesmo valor.
@@ -139,6 +143,20 @@ if (x > 2) { console.log(x) }
 Uma expressão incompleta continua na linha seguinte: `let x = 1 +` e `2` na próxima linha
 formam `1 + 2`. O cabeçalho do `for` mantém seus próprios `;`.
 
+## Limite de aninhamento
+
+O parser aceita até **1000 níveis** de aninhamento de expressões, instruções e tipos (parênteses,
+colchetes, chaves, chamadas, operadores prefixados, `Array<Array<...>>`). Passar disso é um erro
+normal com arquivo, linha e coluna:
+
+```text
+m.tsv:1:1010: nesting is too deep: more than 1000 levels of expressions, statements or types
+```
+
+O limite existe porque o verificador de tipos, o gerador de código e o formatador percorrem a árvore
+recursivamente: um arquivo hostil de 100 mil `(` derrubava o processo (e o `tsv lsp`). Cadeias à
+esquerda (`1 + 1 + ... + 1`) não aninham o parser e não contam. Código real nunca chega perto.
+
 ## Palavras reservadas e construções recusadas
 
 Algumas palavras não viram identificadores. O compilador explica por quê, em vez de
@@ -153,8 +171,6 @@ reclamar de uma "variável indefinida":
 | `eval` | `'eval' is not available; there is no runtime compiler` |
 | `==` | `use '===' instead of '=='; TSX-VM has no loose equality` |
 | `import()` dinâmico | `dynamic import is not supported; use a static 'import' at the top of the file` |
-| spread em objetos (`{ ...o }`) | `spread syntax '...' is not supported yet` |
-| desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` |
 
 `class`, `new`, `this`, `enum`, `interface`, `switch`, `case`, `default`, `typeof`,
 `instanceof` e `extends` são aceitos desde a etapa 9 e são palavras reservadas: não servem de

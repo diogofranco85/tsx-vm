@@ -14,7 +14,7 @@ import (
 // needSqlite skips a test of a build without the driver.
 func needSqlite(t *testing.T) {
 	t.Helper()
-	if !sqlite.Available {
+	if !sqlite.Available() {
 		t.Skip("built without the sqlite driver")
 	}
 }
@@ -229,7 +229,7 @@ func TestTdbcFileURIsDoNotEscapeTheGrant(t *testing.T) {
 func TestTdbcDebugOutput(t *testing.T) {
 	needSqlite(t)
 	src := `import { TDBC } from "tsv:tdbc"
-const db = await TDBC.connect("sqlite::memory:", { debug: true })
+const db = await TDBC.connect("sqlite::memory:", { debug: true, logParams: true })
 await db.execScript("create table u (name text unique)")
 await db.exec("insert into u values (?)", ["ana"])
 try { await db.exec("insert into u values (?)", ["ana"]) } catch (e) {}

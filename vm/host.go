@@ -27,6 +27,10 @@ type Permissions struct {
 	// Net holds host[:port] scopes (stage 16b); see CheckNet.
 	Net []string
 	All bool
+	// DenyWrite lists files the program may never write, whatever it was
+	// granted (even All): the project's own manifest, config and tsv.sum, so
+	// a program cannot widen the permissions of its next run.
+	DenyWrite []string
 }
 
 // AllowAll grants everything, as --allow-all does.
@@ -172,10 +176,17 @@ func (h *Host) CheckPath(write bool, path string) error {
 	if write {
 		grants, kind, flag = h.Perms.Write, "write", "--allow-write"
 	}
+	abs := realPath(h.resolvePath(path))
+	if write {
+		for _, d := range h.Perms.DenyWrite {
+			if scope := realPath(h.resolvePath(d)); abs != "" && scope != "" && within(abs, scope) {
+				return &kindError{kind: PermissionDenied, plain: true, msg: fmt.Sprintf("write access to %q denied: it is a protected project file", path)}
+			}
+		}
+	}
 	if h.Perms.All {
 		return nil
 	}
-	abs := realPath(h.resolvePath(path))
 	for _, g := range grants {
 		if g == "" {
 			return nil

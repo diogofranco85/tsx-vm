@@ -49,7 +49,9 @@ que torna o tipo recursivo expressível): `JsonArray` tem `items`, `get(i)` e `s
 
 Escreve os números, strings e escapes como o JS. O terceiro argumento é um número de
 espaços ou uma string. Um objeto sai com os campos na ordem do layout, campos que guardam
-funções são omitidos, `NaN` e infinitos viram `null`, e `bigint` lança `TypeError`. Não há
+funções são omitidos, `NaN` e infinitos viram `null`, e `bigint` lança `TypeError`. Uma estrutura
+circular lança `TypeError`, e um aninhamento de mais de 10000 níveis lança
+`RangeError: maximum nesting depth exceeded`. Não há
 `replacer`: o segundo argumento precisa ser `null`.
 
 ## Diferenças do JavaScript

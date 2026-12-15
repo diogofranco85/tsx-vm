@@ -117,5 +117,5 @@ func fmtFile(path string, check bool) (bool, error) {
 	if check {
 		return true, nil
 	}
-	return true, os.WriteFile(path, []byte(text), 0o644)
+	return true, writeAtomic(path, text)
 }

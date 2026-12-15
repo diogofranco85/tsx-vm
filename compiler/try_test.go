@@ -27,13 +27,11 @@ func TestTupleTypesParse(t *testing.T) {
 
 func TestNotSupportedYetMessages(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"const o = { ...p }", "a.tsv:1:13: spread syntax '...' is not supported yet"},
-		{"const [a, b] = xs", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
-		{"const { x } = o", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
-		{"function f([a]: number[]): void {}", "a.tsv:1:12: destructuring is not supported yet; take the value as one parameter"},
+		{"try { f() } catch ({ message }) { }", "a.tsv:1:20: destructuring is not supported yet; bind the error to a name"},
+		{"for (let [a] = xs; ;) { }", "a.tsv:1:10: destructuring is not supported in the initializer of a 'for' loop; declare each variable on its own"},
 		{"function f(...xs: number[], y: number): void {}", "a.tsv:1:29: a rest parameter must be the last parameter"},
 		{"function f(...xs?: number[]): void {}", "a.tsv:1:15: a rest parameter cannot be optional or have a default value"},
-		{"const g = (...xs: number[]) => 1", "a.tsv:1:12: expected an expression, found '...'"},
+		{"const g = (...xs: number[], y: number) => 1", "a.tsv:1:12: expected an expression, found '...'"},
 		{"function f(): void { const g = <T>(x: T) => x }", "a.tsv:1:32: a generic arrow function must be a top-level const with a return type, e.g. 'const id = <T>(x: T): T => x'"},
 		{"let p: [...number[]] = x", "a.tsv:1:9: rest elements in tuple types are not supported yet"},
 		{"try { f() }", "a.tsv:1:12: 'try' needs a 'catch' or a 'finally' clause, found end of file"},

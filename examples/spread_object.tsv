@@ -1,0 +1,60 @@
+// Spread in object literals: { ...o } copies the fields of o's static type; later entries win.
+interface Point {
+  x: number
+  y: number
+}
+
+interface Options {
+  host: string
+  port: number
+  tls?: boolean
+}
+
+class User {
+  id: number = 1
+  name: string = "ana"
+  private secret: string = "hidden"
+  greet(): string {
+    return "hi " + this.name
+  }
+}
+
+let calls = 0
+function next(): number {
+  calls++
+  return calls
+}
+
+const p: Point = { x: 1, y: 2 }
+const q = { ...p, y: 20, z: 3 }
+console.log(q.x, q.y, q.z)
+
+const defaults: Options = { host: "localhost", port: 80 }
+const custom: Options = { ...defaults, port: 8080, tls: true }
+console.log(custom.host, custom.port, custom.tls)
+
+// a later optional field keeps the earlier value when it is null
+const partial: { port?: number } = {}
+const merged = { ...defaults, ...partial }
+console.log(merged.port)
+
+// a nullable source copies nothing when null
+function maybe(on: boolean): Point | null {
+  return on ? { x: 7, y: 8 } : null
+}
+const a = { x: 0, y: 0, ...maybe(true) }
+const b = { x: 0, y: 0, ...maybe(false) }
+console.log(a.x, a.y, b.x, b.y)
+
+// only public fields of a class instance are copied
+const u = { ...new User() }
+console.log(u.id, u.name)
+
+// each spread operand is evaluated once, left to right
+const c = { n: next(), ...{ m: next() }, k: next() }
+console.log(c.n, c.m, c.k, calls)
+
+// a spread result is a fresh object
+const copy = { ...p }
+copy.x = 99
+console.log(p.x, copy.x)

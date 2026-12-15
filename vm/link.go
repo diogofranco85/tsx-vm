@@ -1,0 +1,678 @@
+package vm
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Linking a compiled library into a program (stage 39b, spec/bytecode.md
+// "Compiled libraries"). The compiler generated the consumer from the
+// library's .d.tsv, so every declared function, method and class is a stub:
+// a Function or TypeInfo whose Stub names the library. Link appends the
+// library's tables to the program's with every index rewritten, puts each
+// exported function's code into its stub's slot (so the calls the consumer
+// already emitted stay valid) and checks every declaration against what it
+// found. The result is one program; Verify then proves the whole of it.
+
+// InitStub is the name of the stub of a library's own top-level code: the
+// compiler appends `declare function $init(): void; $init();` to the
+// library's declarations.
+const InitStub = "$init"
+
+// LinkError is a declaration of the library's .d.tsv that the bytecode does
+// not match: the compiler reports it at the declaration (Name is the function,
+// `Class.method` or class).
+type LinkError struct {
+	Name  string
+	Class bool
+	Msg   string
+}
+
+func (e *LinkError) Error() string { return e.Msg }
+
+// linker holds the index maps from the library's tables to the program's.
+type linker struct {
+	dst, lib *Program
+	id       string
+	files    []uint32
+	consts   []uint32
+	types    []uint32
+	vts      []uint32
+	funcs    []uint32
+	globals  []uint32
+	natives  []uint32
+	fresh    []bool // lib type -> appended, not matched or merged into an existing one
+	stubbed  []bool // lib type -> the stub of an exported class
+	vtIdx    map[string]uint32
+}
+
+// Link merges lib into p; id is the Stub every declaration of lib carries.
+func (p *Program) Link(lib *Library, id string) error {
+	l := &linker{dst: p, lib: lib.Prog, id: id}
+	if err := l.run(lib); err != nil {
+		if _, ok := err.(*LinkError); ok {
+			return err
+		}
+		return fmt.Errorf("linking library %s: %w", lib.Name, err)
+	}
+	return nil
+}
+
+func (l *linker) run(lib *Library) error {
+	l.mapFiles()
+	l.mapConsts()
+	if err := l.mapTypes(lib); err != nil {
+		return err
+	}
+	l.mapVTypes()
+	if err := l.fixTypes(); err != nil {
+		return err
+	}
+	if err := l.mapFuncs(lib); err != nil {
+		return err
+	}
+	l.mapGlobals()
+	if err := l.mapNatives(); err != nil {
+		return err
+	}
+	if err := l.copyFuncs(); err != nil {
+		return err
+	}
+	l.copyMeta()
+	return nil
+}
+
+func (l *linker) mapFiles() {
+	at := map[string]uint32{}
+	for i, f := range l.dst.Files {
+		if _, dup := at[f]; !dup {
+			at[f] = uint32(i)
+		}
+	}
+	l.files = make([]uint32, len(l.lib.Files))
+	for i, f := range l.lib.Files {
+		if i == 0 {
+			continue
+		}
+		j, ok := at[f]
+		if !ok {
+			j = uint32(len(l.dst.Files))
+			l.dst.Files = append(l.dst.Files, f)
+			at[f] = j
+		}
+		l.files[i] = j
+	}
+}
+
+func constKey(c Constant) string {
+	switch c.Kind {
+	case ConstNumber:
+		return fmt.Sprintf("n%x", math.Float64bits(c.Num))
+	case ConstI32:
+		return "i" + strconv.Itoa(int(c.I32))
+	case ConstI64:
+		return "l" + strconv.FormatInt(c.I64, 10)
+	}
+	return fmt.Sprintf("%d%s", c.Kind, c.Str)
+}
+
+func (l *linker) mapConsts() {
+	at := map[string]uint32{}
+	for i, c := range l.dst.Constants {
+		if _, dup := at[constKey(c)]; !dup {
+			at[constKey(c)] = uint32(i)
+		}
+	}
+	l.consts = make([]uint32, len(l.lib.Constants))
+	for i, c := range l.lib.Constants {
+		j, ok := at[constKey(c)]
+		if !ok {
+			j = uint32(len(l.dst.Constants))
+			l.dst.Constants = append(l.dst.Constants, c)
+			at[constKey(c)] = j
+		}
+		l.consts[i] = j
+	}
+}
+
+// stdFile reports whether a source file name is the standard library's.
+func stdFile(name string) bool {
+	return strings.HasPrefix(name, "@std/") || strings.HasPrefix(name, "<prelude:")
+}
+
+// shape is what two entries of the type table must share to be one type:
+// layout, not behaviour.
+func shape(t TypeInfo) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d/%d/%d/%d", t.Kind, len(t.Interfaces), t.VTableSize, len(t.Fields))
+	for _, f := range t.Fields {
+		fmt.Fprintf(&b, ",%s:%d", f.Name, f.Slot)
+	}
+	for _, m := range t.Methods {
+		fmt.Fprintf(&b, ";%s:%d", m.Name, m.Slot)
+	}
+	return b.String()
+}
+
+// mapTypes decides, for each library type, which entry of the program it is:
+// the stub of an exported class, an existing standard-library class or view
+// of the same name and layout (an Error thrown by the library must be the
+// Error a `catch` of the consumer names), or a new entry.
+func (l *linker) mapTypes(lib *Library) error {
+	exported := map[string]uint32{}
+	for _, c := range lib.Classes {
+		exported[c.Name] = c.Index
+	}
+	stubs := map[uint32]uint32{} // lib type -> stub type
+	for j, t := range l.dst.Types {
+		if j == 0 || t.Stub != l.id {
+			continue
+		}
+		i, ok := exported[t.Name]
+		if !ok {
+			return &LinkError{Name: t.Name, Class: true, Msg: fmt.Sprintf("the library does not export the class %q", t.Name)}
+		}
+		stubs[i] = uint32(j)
+	}
+	have := map[string]uint32{}
+	for j, t := range l.dst.Types {
+		if j > 0 && t.Stub == "" && l.shared(l.dst, t) {
+			have[l.fingerprint(l.dst, t)] = uint32(j)
+		}
+	}
+	l.types = make([]uint32, len(l.lib.Types))
+	l.fresh = make([]bool, len(l.lib.Types))
+	l.stubbed = make([]bool, len(l.lib.Types))
+	for i := 1; i < len(l.lib.Types); i++ {
+		t := l.lib.Types[i]
+		if j, ok := stubs[uint32(i)]; ok {
+			st := l.dst.Types[j]
+			if shape(st) != shape(t) {
+				return &LinkError{Name: t.Name, Class: true, Msg: fmt.Sprintf("class %s: the declaration does not match the bytecode (declared %s, compiled %s)", t.Name, shape(st), shape(t))}
+			}
+			l.types[i], l.stubbed[i] = j, true
+			continue
+		}
+		key := ""
+		if l.shared(l.lib, t) {
+			key = l.fingerprint(l.lib, t)
+			if j, ok := have[key]; ok {
+				l.types[i] = j
+				continue
+			}
+		}
+		l.types[i] = uint32(len(l.dst.Types))
+		l.fresh[i] = true
+		l.dst.Types = append(l.dst.Types, t)
+		if key != "" {
+			have[key] = l.types[i]
+		}
+	}
+	return nil
+}
+
+// shared reports whether t may be merged with an equal type of the other
+// program: standard-library classes (an Error thrown by the library must be
+// the Error a `catch` of the consumer names) and the structural views and
+// shapes, which have no identity.
+func (l *linker) shared(p *Program, t TypeInfo) bool {
+	if t.Kind != TypeClass {
+		return true
+	}
+	// A prelude class (Error...) has no file; a user class always has one.
+	return t.File == 0 || (int(t.File) < len(p.Files) && stdFile(p.Files[t.File]))
+}
+
+// fingerprint is what two types must share to be one: kind, name, layout and
+// the text of every member's type.
+func (l *linker) fingerprint(p *Program, t TypeInfo) string {
+	var b strings.Builder
+	b.WriteString(shape(t))
+	b.WriteString("|" + t.Name)
+	for _, f := range t.Fields {
+		b.WriteString("," + p.describeVT(f.VT))
+	}
+	for _, m := range t.Methods {
+		b.WriteString(";" + p.describeVT(m.Sig))
+	}
+	if int(t.SuperIndex) < len(p.Types) && t.SuperIndex != 0 {
+		b.WriteString("^" + p.Types[t.SuperIndex].Name)
+	}
+	return b.String()
+}
+
+// vtKey identifies a descriptor of the program's table.
+func vtKey(n VTNode) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d/%d/%d", n.Kind, n.Type, n.Elem)
+	for _, c := range n.List {
+		b.WriteByte(',')
+		b.WriteString(strconv.Itoa(int(c)))
+	}
+	return b.String()
+}
+
+func (l *linker) mapVTypes() {
+	if len(l.dst.VTypes) == 0 {
+		l.dst.VTypes = []VTNode{{}}
+	}
+	l.vtIdx = map[string]uint32{}
+	for i, n := range l.dst.VTypes {
+		if i > 0 {
+			if _, dup := l.vtIdx[vtKey(n)]; !dup {
+				l.vtIdx[vtKey(n)] = uint32(i)
+			}
+		}
+	}
+	l.vts = make([]uint32, len(l.lib.VTypes))
+	for i, n := range l.lib.VTypes {
+		if i == 0 {
+			continue
+		}
+		m := VTNode{Kind: n.Kind, Elem: l.vts[n.Elem]}
+		if n.Kind == VTObject && n.Type != 0 {
+			m.Type = l.types[n.Type]
+		}
+		for _, c := range n.List {
+			m.List = append(m.List, l.vts[c])
+		}
+		if n.Kind == VTUnion { // the compiler lists a union's members by index
+			sort.Slice(m.List, func(a, b int) bool { return m.List[a] < m.List[b] })
+		}
+		k := vtKey(m)
+		j, ok := l.vtIdx[k]
+		if !ok {
+			j = uint32(len(l.dst.VTypes))
+			l.dst.VTypes = append(l.dst.VTypes, m)
+			l.vtIdx[k] = j
+		}
+		l.vts[i] = j
+	}
+}
+
+func (l *linker) vt(i uint32) uint32 {
+	if int(i) >= len(l.vts) {
+		return i
+	}
+	return l.vts[i]
+}
+
+// fixTypes rewrites the indices inside the appended types and compares the
+// fields of every matched class with its declaration.
+func (l *linker) fixTypes() error {
+	for i := 1; i < len(l.lib.Types); i++ {
+		t := l.lib.Types[i]
+		j := l.types[i]
+		if !l.fresh[i] {
+			if l.stubbed[i] {
+				if err := l.sameLayout(l.dst.Types[j], t); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		out := &l.dst.Types[j]
+		out.SuperIndex = l.types[t.SuperIndex]
+		out.Interfaces = make([]uint32, len(t.Interfaces))
+		for k, x := range t.Interfaces {
+			out.Interfaces[k] = l.types[x]
+		}
+		out.Fields = append([]Field(nil), t.Fields...)
+		for k := range out.Fields {
+			out.Fields[k].VT = l.vt(out.Fields[k].VT)
+		}
+		out.Methods = append([]Method(nil), t.Methods...)
+		out.File = l.files[t.File]
+		// FuncIndex and Sig follow once the function map exists.
+	}
+	return nil
+}
+
+// sameLayout checks the declared class against the compiled one: the same
+// base, interfaces and field types.
+func (l *linker) sameLayout(have, lib TypeInfo) error {
+	if have.SuperIndex != l.types[lib.SuperIndex] {
+		return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: the declaration extends a different class than the bytecode", lib.Name)}
+	}
+	for k, f := range lib.Fields {
+		if f.Repr != have.Fields[k].Repr {
+			return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: field %q is declared with a different kind of type than the bytecode's", lib.Name, f.Name)}
+		}
+		if got := l.vt(f.VT); got != have.Fields[k].VT {
+			return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: field %q is declared as %s but compiled as %s", lib.Name, f.Name,
+				l.dst.describeVT(have.Fields[k].VT), l.dst.describeVT(got))}
+		}
+	}
+	for k, m := range lib.Methods {
+		if got := l.vt(m.Sig); got != have.Methods[k].Sig {
+			return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: method %q is declared as %s but compiled as %s", lib.Name, m.Name,
+				l.dst.describeVT(have.Methods[k].Sig), l.dst.describeVT(got))}
+		}
+	}
+	return nil
+}
+
+// describeVT renders a descriptor for a diagnostic.
+func (p *Program) describeVT(i uint32) string {
+	if i == 0 {
+		return "void"
+	}
+	var walk func(i uint32, depth int) string
+	walk = func(i uint32, depth int) string {
+		if i == 0 {
+			return "void"
+		}
+		if int(i) >= len(p.VTypes) || depth > 6 {
+			return "?"
+		}
+		n := p.VTypes[i]
+		switch n.Kind {
+		case VTObject:
+			if n.Type != 0 && int(n.Type) < len(p.Types) {
+				return p.Types[n.Type].Name
+			}
+		case VTArray:
+			return walk(n.Elem, depth+1) + "[]"
+		case VTPromise:
+			return "Promise<" + walk(n.Elem, depth+1) + ">"
+		case VTClosure:
+			ps := make([]string, len(n.List))
+			for k, c := range n.List {
+				ps[k] = walk(c, depth+1)
+			}
+			return "(" + strings.Join(ps, ", ") + ") => " + walk(n.Elem, depth+1)
+		case VTUnion:
+			ms := make([]string, len(n.List))
+			for k, c := range n.List {
+				ms[k] = walk(c, depth+1)
+			}
+			return strings.Join(ms, " | ")
+		}
+		return vtKindNames[n.Kind]
+	}
+	return walk(i, 0)
+}
+
+// mapFuncs decides each library function's slot: the stub it implements, or
+// a new one.
+func (l *linker) mapFuncs(lib *Library) error {
+	exported := map[string]uint32{}
+	for _, f := range lib.Funcs {
+		exported[f.Name] = f.Index
+	}
+	exported[InitStub] = uint32(l.lib.Entry)
+	l.funcs = make([]uint32, len(l.lib.Functions))
+	taken := map[uint32]bool{}
+	for k, f := range l.dst.Functions {
+		if f.Stub != l.id {
+			continue
+		}
+		i, ok := exported[f.Name]
+		if !ok {
+			return &LinkError{Name: f.Name, Msg: fmt.Sprintf("the library does not export %q", f.Name)}
+		}
+		if taken[i] {
+			return &LinkError{Name: f.Name, Msg: fmt.Sprintf("%q is declared twice", f.Name)}
+		}
+		taken[i] = true
+		l.funcs[i] = uint32(k)
+	}
+	next := uint32(len(l.dst.Functions))
+	for i := range l.lib.Functions {
+		if !taken[uint32(i)] {
+			l.funcs[i] = next
+			next++
+		}
+	}
+	// Method tables of the appended types can be finished now.
+	for i := 1; i < len(l.lib.Types); i++ {
+		if !l.fresh[i] {
+			continue
+		}
+		out := &l.dst.Types[l.types[i]]
+		for k := range out.Methods {
+			if out.Methods[k].FuncIndex != 0 {
+				out.Methods[k].FuncIndex = l.funcs[out.Methods[k].FuncIndex]
+			}
+			out.Methods[k].Sig = l.vt(out.Methods[k].Sig)
+		}
+	}
+	return nil
+}
+
+func (l *linker) mapGlobals() {
+	at := map[string]uint32{}
+	for i, g := range l.dst.Globals {
+		at[g] = uint32(i)
+	}
+	l.globals = make([]uint32, len(l.lib.Globals))
+	for i, g := range l.lib.Globals {
+		if j, ok := at[g]; ok && stdFile(g) {
+			l.globals[i] = j
+			continue
+		}
+		l.globals[i] = uint32(len(l.dst.Globals))
+		l.dst.Globals = append(l.dst.Globals, g)
+		l.dst.GlobalTypes = append(l.dst.GlobalTypes, l.vt(l.lib.GlobalTypes[i]))
+	}
+}
+
+func (l *linker) mapNatives() error {
+	at := map[string]uint32{}
+	key := func(n NativeRef) string {
+		return fmt.Sprintf("%s/%d/%t/%v/%d", n.Name, n.ArgCount, n.IsAsync, n.Params, n.Result)
+	}
+	for i, n := range l.dst.Natives {
+		at[key(n)] = uint32(i)
+	}
+	l.natives = make([]uint32, len(l.lib.Natives))
+	for i, n := range l.lib.Natives {
+		if _, ok := builtinNatives[n.Name]; !ok {
+			return fmt.Errorf("the library calls the native %q, which this VM does not provide", n.Name)
+		}
+		m := n
+		m.Params = make([]uint32, len(n.Params))
+		for k, x := range n.Params {
+			m.Params[k] = l.vt(x)
+		}
+		m.Result = l.vt(n.Result)
+		if err := l.dst.checkNativeRef(m); err != nil {
+			return fmt.Errorf("the library's native call: %w", err)
+		}
+		j, ok := at[key(m)]
+		if !ok {
+			j = uint32(len(l.dst.Natives))
+			l.dst.Natives = append(l.dst.Natives, m)
+			at[key(m)] = j
+		}
+		l.natives[i] = j
+	}
+	return nil
+}
+
+// copyFuncs places every library function: in its stub's slot, or appended.
+func (l *linker) copyFuncs() error {
+	nfuncs := len(l.dst.Functions)
+	for _, j := range l.funcs {
+		if int(j)+1 > nfuncs {
+			nfuncs = int(j) + 1
+		}
+	}
+	out := make([]*Function, nfuncs)
+	copy(out, l.dst.Functions)
+	for i, f := range l.lib.Functions {
+		j := l.funcs[i]
+		g, err := l.function(f)
+		if err != nil {
+			return fmt.Errorf("function %q: %w", f.Name, err)
+		}
+		if stub := out[j]; stub != nil && stub.Stub == l.id {
+			if err := l.sameSignature(stub, g); err != nil {
+				return err
+			}
+		}
+		out[j] = g
+	}
+	l.dst.Functions = out
+	return nil
+}
+
+// sameSignature compares a stub (its declaration) with the compiled function
+// that replaces it.
+func (l *linker) sameSignature(stub, g *Function) error {
+	same := stub.ParamCount == g.ParamCount && stub.Async == g.Async && stub.Gen == g.Gen && stub.Result == g.Result
+	for i := 0; same && i < int(stub.ParamCount); i++ {
+		same = i < len(stub.LocalTypes) && i < len(g.LocalTypes) && stub.LocalTypes[i] == g.LocalTypes[i]
+	}
+	if same {
+		return nil
+	}
+	return &LinkError{Name: stub.Name, Msg: fmt.Sprintf("%q is declared %s but the bytecode is %s", stub.Name,
+		l.dst.signatureText(stub), l.dst.signatureText(g))}
+}
+
+func (p *Program) signatureText(f *Function) string {
+	ps := make([]string, f.ParamCount)
+	for i := range ps {
+		ps[i] = "?"
+		if i < len(f.LocalTypes) {
+			ps[i] = p.describeVT(f.LocalTypes[i])
+		}
+	}
+	r := p.describeVT(f.Result)
+	if f.Async {
+		r = "Promise<" + r + ">"
+	}
+	return "(" + strings.Join(ps, ", ") + ") => " + r
+}
+
+// function copies f with every index rewritten.
+func (l *linker) function(f *Function) (*Function, error) {
+	g := *f
+	g.expect = nil
+	g.Stub = ""
+	g.Code = append([]byte(nil), f.Code...)
+	for pc := 0; pc < len(g.Code); {
+		ins, err := decode(g.Code, pc)
+		if err != nil {
+			return nil, err
+		}
+		if err := l.operands(g.Code, ins); err != nil {
+			return nil, err
+		}
+		pc += ins.Size
+	}
+	g.Handlers = append([]Handler(nil), f.Handlers...)
+	for i, h := range g.Handlers {
+		if h.TypeIndex != 0 {
+			g.Handlers[i].TypeIndex = l.types[h.TypeIndex]
+		}
+	}
+	g.Lines = append([]Line(nil), f.Lines...)
+	for i := range g.Lines {
+		g.Lines[i].File = l.files[g.Lines[i].File]
+	}
+	g.Upvalues = append([]Upvalue(nil), f.Upvalues...)
+	for i := range g.Upvalues {
+		g.Upvalues[i].VT = l.vt(g.Upvalues[i].VT)
+	}
+	g.LocalTypes = make([]uint32, len(f.LocalTypes))
+	for i, t := range f.LocalTypes {
+		g.LocalTypes[i] = l.vt(t)
+	}
+	g.Result = l.vt(f.Result)
+	g.Hints = append([]Hint(nil), f.Hints...)
+	for i := range g.Hints {
+		g.Hints[i].VT = l.vt(g.Hints[i].VT)
+	}
+	return &g, nil
+}
+
+// operands rewrites, in code, the indices the instruction carries.
+func (l *linker) operands(code []byte, ins instruction) error {
+	at := ins.PC + 1
+	put := func(off int, table []uint32) error {
+		old := binary.LittleEndian.Uint32(code[at+off:])
+		if int(old) >= len(table) {
+			return fmt.Errorf("%s at offset %d has the index %d out of range", ins.Op.Name(), ins.PC, old)
+		}
+		binary.LittleEndian.PutUint32(code[at+off:], table[old])
+		return nil
+	}
+	switch ins.Op {
+	case OpPushConst:
+		return put(0, l.consts)
+	case OpLoadGlobal, OpStoreGlobal:
+		return put(0, l.globals)
+	case OpCall, OpMakeClosure:
+		return put(0, l.funcs)
+	case OpCallNative:
+		return put(0, l.natives)
+	case OpNew, OpIsType, OpCast, OpGetField, OpSetField, OpGetProp, OpSetProp, OpInvokeVirtual, OpInvokeInterface:
+		return put(0, l.types)
+	case OpSwitchStr:
+		for k := range ins.Table {
+			off := 4 + k*8
+			old := binary.LittleEndian.Uint32(code[at+off:])
+			if int(old) >= len(l.consts) {
+				return fmt.Errorf("SWITCH_STR at offset %d has the constant %d out of range", ins.PC, old)
+			}
+			binary.LittleEndian.PutUint32(code[at+off:], l.consts[old])
+		}
+	}
+	return nil
+}
+
+// copyMeta carries the class metadata (constructor parameters, decorator
+// sites, providers) of the classes the library adds.
+func (l *linker) copyMeta() {
+	ref := func(t TypeRefInfo) TypeRefInfo {
+		var walk func(t TypeRefInfo) TypeRefInfo
+		walk = func(t TypeRefInfo) TypeRefInfo {
+			if t.Class != 0 && int(t.Class) < len(l.types) {
+				t.Class = l.types[t.Class]
+			}
+			args := make([]TypeRefInfo, len(t.Args))
+			for i, a := range t.Args {
+				args[i] = walk(a)
+			}
+			t.Args = args
+			return t
+		}
+		return walk(t)
+	}
+	for _, m := range l.lib.Classes {
+		if int(m.Type) >= len(l.fresh) || !l.fresh[m.Type] {
+			continue
+		}
+		n := ClassMeta{Type: l.types[m.Type]}
+		for _, c := range m.Ctor {
+			n.Ctor = append(n.Ctor, CtorParam{Name: c.Name, Type: ref(c.Type)})
+		}
+		for _, s := range m.Sites {
+			s.File = l.files[s.File]
+			n.Sites = append(n.Sites, s)
+		}
+		if pi := m.Provider; pi != nil {
+			q := *pi
+			q.Provides = nil
+			for _, x := range pi.Provides {
+				q.Provides = append(q.Provides, l.types[x])
+			}
+			q.Deps = nil
+			for _, d := range pi.Deps {
+				if d.Type != 0 {
+					d.Type = l.types[d.Type]
+				}
+				q.Deps = append(q.Deps, d)
+			}
+			n.Provider = &q
+		}
+		l.dst.Classes = append(l.dst.Classes, n)
+	}
+	l.dst.metaIdx = nil
+}

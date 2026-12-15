@@ -17,7 +17,7 @@ Modules: `tdbc` (what a program imports: the core plus the SQLite driver, regist
 | Call | Result |
 |---|---|
 | `TDBC.connect(dsn, options?)` | `Promise<Connection>`, dispatching on the scheme before the first `:` |
-| `TDBC.registerDriver(driver)` / `TDBC.drivers()` | register by `driver.name`; list the names |
+| `TDBC.registerDriver(driver, { replace? })` / `TDBC.drivers()` | register by `driver.name` (a taken name, `sqlite` included, throws unless `replace: true`); list the names |
 | `db.exec(sql, params?)` | `Promise<number>`: exactly one statement, rows changed; more than one is `TDBC_MULTIPLE_STATEMENTS` |
 | `db.execScript(sql)` | `Promise<number>`: a multi-statement script, no parameters; fixed scripts only, never built from input |
 | `db.prepare(sql)` | `Promise<Statement>`: exactly one statement |
@@ -112,8 +112,12 @@ DSN: `sqlite:PATH`, `sqlite::memory:`, with `?mode=ro` (read only) or `?mode=rw`
 which creates a missing file). A read-only open never creates the file. `ConnectOptions.readOnly`
 is the same as `mode=ro`.
 
-- **Build.** cgo against the system `libsqlite3.so.0`, no Go module and no header: `vm/sqlite`
-  declares the prototypes it uses and links `-l:libsqlite3.so.0` (`ponytail:` in the code). The
+- **Build.** cgo, no Go module and no header, and **no link-time dependency on SQLite**: `vm/sqlite`
+  declares the prototypes it uses as function pointers and resolves them once with
+  `dlopen`/`dlsym` (`libsqlite3.so.0`, then `libsqlite3.so`; `libsqlite3.dylib` on macOS), linking
+  only `-ldl` (`ponytail:` in the code). If the library or a symbol is missing, the binary still
+  starts and `sqlite:` throws `TdbcError` (`TDBC_NO_DRIVER`, "sqlite driver unavailable: ...");
+  `sqlite.Available()` is the same check. The
   tag `nosqlite`, or `CGO_ENABLED=0`, builds without it; `sqlite:` then throws `TdbcError`
   (`TDBC_NO_DRIVER`, "this tsv was built without the sqlite driver").
 - **Threads.** A SQLite connection is not thread-safe. Each connection owns one goroutine and a
@@ -139,8 +143,11 @@ is the same as `mode=ro`.
   `<cwd>/file:x` before it gets there, and `Open` refuses any path that still starts with `file:`.
 - **Side files.** SQLite creates `-journal`, `-wal` and `-shm` next to the database, and a
   temporary file in the system temp directory when it spills. The write grant must therefore
-  cover the database's **directory** (`--allow-write=./data`), not only the file; a grant of one
-  file works for `:memory:` and read-only use only.
+  cover the database's **directory** (`--allow-write=./data`), not only the file. `Db.open` enforces
+  it (Security P2): a read-write open calls `CheckPath` for write on `<db>-journal`, `-wal` and
+  `-shm`; a read-only open of a database whose header says WAL (bytes 18-19 are 2) needs write on
+  `-wal` and `-shm` too (reading a WAL database creates them), else it is refused. A grant of one
+  file works for `:memory:` and for read-only use of a non-WAL database.
 - **Busy.** `busy_timeout` is 5000 ms. Pragmas such as `foreign_keys` or `journal_mode` are the
   program's to set with `exec`.
 
@@ -148,14 +155,17 @@ is the same as `mode=ro`.
 
 Opening `sqlite:./app.db` calls `Host.CheckPath(false, path)` and, unless `mode=ro`,
 `Host.CheckPath(true, path)`: the one gate, on the path after symlinks resolve. `:memory:` needs
-nothing. `vm.NativePermission("Db.open")` is `write`, an upper bound for `tsv permissions check`.
+nothing. `vm.NativePermissions("Db.open")` is `read` and `write`, an upper bound for `tsv permissions check`.
 Manifest: `permissions.read` and `permissions.write` (docs/tooling/permissions.mdx).
 
 ## 7. Memory
 
 A result set is fetched whole (`ponytail:` in `tdbc_core.tsv`); `iterate` streams from memory. The
-set is checked against `--max-memory` when it arrives (`RangeError: out of memory`), but not while
-SQLite builds it on the goroutine: bound a large query with `limit`.
+set is built under a byte budget (Security P2): `Stmt.Run(params, names, maxBytes)` adds `RowBytes`
+(32 bytes per cell plus text and blob lengths) per row and stops with `TDBC_TOO_LARGE` past the budget,
+which is the smaller of the connection's `maxResultSize` (default 256 MiB, `Infinity` for none) and
+`--max-memory` minus the live heap. The result that arrives is still checked with `fitsErr`. Bound a
+large query with `limit` anyway.
 
 ## 8. Transactions and concurrency
 
@@ -197,7 +207,7 @@ the values, so a value never becomes SQL. Concatenating input into the text is t
 
 ## 11. Query logging
 
-`ConnectOptions` takes `debug`, `logger: QueryLogger`, `logParams` (default true) and `clock`
+`ConnectOptions` takes `debug`, `logger: QueryLogger`, `logParams` (default **false** since Security P2; `true` shows the values) and `clock`
 (ms, default the host clock, `Tdbc.now`). Logging lives in `tdbc/core`, so every driver has it.
 
 - `interface QueryLogger { log(entry: QueryLogEntry): void }`; `QueryLogEntry { kind, sql, params,

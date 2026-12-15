@@ -1,7 +1,7 @@
 # Prefer whatever Go is on PATH; tsv.sh has the full search logic.
 GO ?= go
 
-# Never download a toolchain: go.mod targets 1.21 and any newer Go works.
+# Never download a toolchain: go.mod targets 1.26 (quic-go's floor) and any newer Go works.
 export GOTOOLCHAIN = local
 
 BIN = bin/tsv

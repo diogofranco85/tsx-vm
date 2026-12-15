@@ -97,7 +97,7 @@ func init() {
 			if err := m.host.CheckPath(op.write, asStr(a[0])); err != nil {
 				return Null, err
 			}
-			v, err := op.do(m.host, a, op.data(a))
+			v, err := op.do(m.host, asStr(a[0]), op.flagOf(a), op.data(a))
 			if err != nil {
 				return Null, fsError(err, op.syscall, asStr(a[0]))
 			}
@@ -107,21 +107,22 @@ func init() {
 			if err := m.host.CheckPath(op.write, asStr(a[0])); err != nil {
 				return Null, err
 			}
-			data := op.data(a)
+			host, path, flag, data := m.host, asStr(a[0]), op.flagOf(a), op.data(a)
 			p, done := m.beginAsync()
-			host, path := m.host, asStr(a[0])
-			a = append([]Value(nil), a...) // a aliases the VM stack
-			go func() {
-				v, err := op.do(host, a, data)
+			done.run(func() {
+				v, err := op.do(host, path, flag, data)
 				if err != nil {
 					err = fsError(err, op.syscall, path)
 				}
 				done(v, err)
-			}()
+			})
 			return Ref(p), nil
 		}}, true)
 	}
 }
+
+// flagOf reads the boolean argument of an operation that has one.
+func (op fsOp) flagOf(a []Value) bool { return op.flag && asBool(a[1]) }
 
 func platformName() string {
 	if runtime.GOOS == "windows" {
@@ -141,19 +142,23 @@ type fsOp struct {
 	// before any host goroutine sees it.
 	hasData bool
 	syscall string
-	do      func(h *Host, a []Value, data []byte) (any, error)
+	// flag marks an operation whose second argument is a boolean (mkdir
+	// and rm: recursive). Every argument is decoded on the VM's turn, so the
+	// host goroutine sees only Go values.
+	flag bool
+	do   func(h *Host, path string, flag bool, data []byte) (any, error)
 }
 
 var fsOps = map[string]fsOp{
-	"readFile": {syscall: "open", do: func(h *Host, a []Value, data []byte) (any, error) {
-		b, err := os.ReadFile(h.resolvePath(asStr(a[0])))
+	"readFile": {syscall: "open", do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		b, err := os.ReadFile(h.resolvePath(path))
 		return b, err
 	}},
-	"writeFile": {write: true, void: true, syscall: "open", hasData: true, do: func(h *Host, a []Value, data []byte) (any, error) {
-		return nil, os.WriteFile(h.resolvePath(asStr(a[0])), data, 0o644)
+	"writeFile": {write: true, void: true, syscall: "open", hasData: true, do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		return nil, os.WriteFile(h.resolvePath(path), data, 0o644)
 	}},
-	"appendFile": {write: true, void: true, syscall: "open", hasData: true, do: func(h *Host, a []Value, data []byte) (any, error) {
-		f, err := os.OpenFile(h.resolvePath(asStr(a[0])), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	"appendFile": {write: true, void: true, syscall: "open", hasData: true, do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		f, err := os.OpenFile(h.resolvePath(path), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
 			return nil, err
 		}
@@ -163,35 +168,35 @@ var fsOps = map[string]fsOp{
 		}
 		return nil, err
 	}},
-	"exists": {syscall: "access", do: func(h *Host, a []Value, data []byte) (any, error) {
-		_, err := os.Stat(h.resolvePath(asStr(a[0])))
+	"exists": {syscall: "access", do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		_, err := os.Stat(h.resolvePath(path))
 		return err == nil, nil
 	}},
-	"mkdir": {write: true, void: true, syscall: "mkdir", do: func(h *Host, a []Value, data []byte) (any, error) {
-		p := h.resolvePath(asStr(a[0]))
-		if asBool(a[1]) {
+	"mkdir": {write: true, void: true, flag: true, syscall: "mkdir", do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		p := h.resolvePath(path)
+		if flag {
 			return nil, os.MkdirAll(p, 0o755)
 		}
 		return nil, os.Mkdir(p, 0o755)
 	}},
-	"readdir": {syscall: "scandir", do: func(h *Host, a []Value, data []byte) (any, error) {
-		ents, err := os.ReadDir(h.resolvePath(asStr(a[0])))
+	"readdir": {syscall: "scandir", do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		ents, err := os.ReadDir(h.resolvePath(path))
 		names := make([]string, len(ents))
 		for i, e := range ents {
 			names[i] = e.Name()
 		}
 		return names, err
 	}},
-	"rm": {write: true, void: true, syscall: "rm", do: func(h *Host, a []Value, data []byte) (any, error) {
-		p := h.resolvePath(asStr(a[0]))
-		if asBool(a[1]) {
+	"rm": {write: true, void: true, flag: true, syscall: "rm", do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		p := h.resolvePath(path)
+		if flag {
 			return nil, os.RemoveAll(p)
 		}
 		return nil, os.Remove(p)
 	}},
 	// stat answers [size, mtimeMs, isFile, isDirectory].
-	"stat": {syscall: "stat", do: func(h *Host, a []Value, data []byte) (any, error) {
-		st, err := os.Stat(h.resolvePath(asStr(a[0])))
+	"stat": {syscall: "stat", do: func(h *Host, path string, flag bool, data []byte) (any, error) {
+		st, err := os.Stat(h.resolvePath(path))
 		if err != nil {
 			return nil, err
 		}

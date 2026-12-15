@@ -8,6 +8,8 @@ async function call(app: App, method: string, path: string): Promise<[number, st
   return [res.status, await res.text()]
 }
 
+const KEY = "0123456789abcdef0123456789abcdef"
+
 function boom(msg: string): Response { throw new Error(msg) }
 
 describe("methods", () => {
@@ -182,21 +184,106 @@ describe("cookies", () => {
       c.setCookie("b", "2", { path: "/x" })
       c.setCookie("a", "3")
       c.deleteCookie("old")
-      c.setSignedCookie("s", "val", "k")
+      c.setSignedCookie("s", "val", KEY)
       return c.text("ok")
     })
     const res = await app.handle(new Request("http://t/c"))
     const lines = res.headers.getSetCookie()
     expect(lines.length).toBe(4)
-    expect(lines[0]).toBe("a=3")
-    expect(lines[1]).toBe("b=2; Path=/x")
-    expect(lines[2]).toBe("old=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT")
-    const signed = lines[3].slice(2)
+    // Security P2: httpOnly, SameSite=Lax and Path=/ by default (no Secure over plain http).
+    expect(lines[0]).toBe("a=3; Path=/; HttpOnly; SameSite=Lax")
+    expect(lines[1]).toBe("b=2; Path=/x; HttpOnly; SameSite=Lax")
+    expect(lines[2]).toBe("old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax")
+    const signed = lines[3].split(";")[0].slice(2)
     const jar = new Cookies("s=" + signed)
-    expect(jar.getSigned("s", "k")).toBe("val")
-    expect(jar.getSigned("s", "other")).toBeNull()
-    expect(new Cookies("s=" + signed + "x").getSigned("s", "k")).toBeNull()
-    expect(new Cookies("t=" + signed).getSigned("t", "k")).toBeNull()
+    expect(jar.getSigned("s", KEY)).toBe("val")
+    expect(jar.getSigned("s", KEY + "other")).toBeNull()
+    expect(new Cookies("s=" + signed + "x").getSigned("s", KEY)).toBeNull()
+    expect(new Cookies("t=" + signed).getSigned("t", KEY)).toBeNull()
+  })
+
+  test("a weak signing secret is refused", async () => {
+    const app = http.create()
+    app.get("/c", (c) => { c.setSignedCookie("s", "v", "short"); return c.text("no") })
+    expect(() => { new Cookies("s=v.x").getSigned("s", "") }).toThrow("at least 32 bytes")
+    expect((await call(app, "GET", "/c"))[0]).toBe(500)
+  })
+
+  test("cookie defaults over TLS and explicit overrides", async () => {
+    const app = http.create()
+    app.get("/c", (c) => {
+      c.setCookie("a", "1")
+      c.setCookie("b", "2", { httpOnly: false, sameSite: "Strict", path: "/p", secure: false })
+      return c.text("ok")
+    })
+    const res = await app.handle(new Request("https://t/c"))
+    const lines = res.headers.getSetCookie()
+    expect(lines[0]).toBe("a=1; Path=/; HttpOnly; Secure; SameSite=Lax")
+    expect(lines[1]).toBe("b=2; Path=/p; SameSite=Strict")
+  })
+})
+
+describe("security headers and automatic answers (P2)", () => {
+  test("default headers, HSTS only over TLS, a handler's header wins", async () => {
+    const app = http.create()
+    app.get("/a", (c) => c.text("a"))
+    const own: [string, string][] = [["x-frame-options", "SAMEORIGIN"]]
+    app.get("/b", (c) => c.text("b", { headers: own }))
+    const r = await app.handle(new Request("http://t/a"))
+    expect(r.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(r.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin")
+    expect(r.headers.get("x-frame-options")).toBe("DENY")
+    expect(r.headers.get("strict-transport-security")).toBeNull()
+    expect(r.headers.get("content-security-policy")).toBeNull()
+    expect((await app.handle(new Request("https://t/a"))).headers.get("strict-transport-security")).toBe("max-age=15552000")
+    expect((await app.handle(new Request("http://t/b"))).headers.get("x-frame-options")).toBe("SAMEORIGIN")
+    expect((await app.handle(new Request("http://t/zzz"))).headers.get("x-frame-options")).toBe("DENY")
+  })
+
+  test("securityHeaders: false and an object", async () => {
+    const off = http.create({ securityHeaders: false })
+    off.get("/a", (c) => c.text("a"))
+    const r = await off.handle(new Request("https://t/a"))
+    expect(r.headers.get("x-content-type-options")).toBeNull()
+    expect(r.headers.get("strict-transport-security")).toBeNull()
+    const custom = http.create({ securityHeaders: { xFrameOptions: false, contentSecurityPolicy: "default-src 'self'", referrerPolicy: "no-referrer" } })
+    custom.get("/a", (c) => c.text("a"))
+    const c = await custom.handle(new Request("https://t/a"))
+    expect(c.headers.get("x-frame-options")).toBeNull()
+    expect(c.headers.get("content-security-policy")).toBe("default-src 'self'")
+    expect(c.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(c.headers.get("x-content-type-options")).toBe("nosniff")
+    expect(c.headers.get("strict-transport-security")).toBe("max-age=15552000")
+  })
+
+  test("OPTIONS and 405 run the scope's middleware", async () => {
+    const app = http.create()
+    app.group("/admin", (g) => {
+      g.use(async (c, next) => {
+        if (c.req.headers.get("authorization") === null) { return c.text("denied", { status: 401 }) }
+        return await next()
+      })
+      g.get("/users", (c) => c.text("secret"))
+    })
+    const auth: [string, string][] = [["authorization", "x"]]
+    for (const m of ["OPTIONS", "POST"]) {
+      const r = await app.handle(new Request("http://t/admin/users", { method: m, body: m === "POST" ? "x" : null }))
+      expect(r.status).toBe(401)
+      expect(r.headers.get("allow")).toBeNull()
+    }
+    const ok = await app.handle(new Request("http://t/admin/users", { method: "OPTIONS", headers: auth }))
+    expect(ok.status).toBe(204)
+    expect(ok.headers.get("allow")).toBe("GET, HEAD, OPTIONS")
+    const no = await app.handle(new Request("http://t/admin/users", { method: "DELETE", headers: auth }))
+    expect(no.status).toBe(405)
+  })
+
+  test("a regex route parameter on a 64 KiB segment stays bounded", async () => {
+    const app = http.create()
+    app.get("/u/:id(\\d+)", (c) => c.text(c.params.id))
+    const long = "9".repeat(65536)
+    expect((await call(app, "GET", "/u/" + long))[1].length).toBe(65536)
+    expect((await call(app, "GET", "/u/" + long + "x"))[0]).toBe(404)
   })
 })
 

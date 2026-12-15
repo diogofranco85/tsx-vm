@@ -60,6 +60,7 @@
               "language/syntax",
               "language/types",
               "language/operators",
+              "language/destructuring",
               "language/control-flow",
               "language/functions",
               "language/closures",

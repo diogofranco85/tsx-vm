@@ -65,6 +65,11 @@ var mutators = map[string]bool{
 func (c *checker) asConst(x *AsExpr) (Type, error) {
 	switch lit := x.Expr.(type) {
 	case *ObjectLit:
+		for _, p := range lit.Props {
+			if p.Spread {
+				return TypeInvalid, c.errAt(p.NamePos, "'as const' cannot be applied to an object literal with a spread; annotate the type instead")
+			}
+		}
 		t, err := c.expr(lit)
 		if err != nil {
 			return TypeInvalid, err

@@ -1,0 +1,161 @@
+// querystring (Node's `querystring`), written in TSX-VM with no natives.
+//
+// TSX-VM has no index signatures, so parse returns a Map<string, string |
+// string[]> in insertion order and stringify takes the same shape (the same
+// choice as dotenv.parse). Escaping works on the UTF-8 bytes of the string,
+// so there are no lone surrogates and escape never throws (Node throws
+// URIError for them).
+//
+// ponytail: stringify takes a Map only (not URLSearchParams, whose own
+// toString is the WHATWG form); add a union parameter if it is ever needed.
+
+/** A parsed query: one string, or an array when the key repeats. */
+export type ParsedUrlQuery = Map<string, string | string[]>
+
+/** A scalar that stringify writes; null becomes the empty string. */
+export type QueryValue = string | number | boolean | bigint | null
+
+/** Options of parse. `maxKeys` limits the pairs read (default 1000, 0 is unlimited). */
+export interface ParseOptions {
+  maxKeys?: number
+  decodeURIComponent?: (s: string) => string
+}
+
+/** Options of stringify. */
+export interface StringifyOptions {
+  encodeURIComponent?: (s: string) => string
+}
+
+const HEX = "0123456789ABCDEF"
+
+// unreserved: A-Z a-z 0-9 - _ . ! ~ * ' ( ), the set of encodeURIComponent.
+function keep(b: number): boolean {
+  return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+    b === 45 || b === 95 || b === 46 || b === 33 || b === 126 || b === 42 || b === 39 || b === 40 || b === 41
+}
+
+/** Percent-encodes `str` as UTF-8, leaving A-Z a-z 0-9 - _ . ! ~ * ' ( ) as they are. */
+export function escape(str: string): string {
+  const bytes = Buffer.from(str)
+  const out: number[] = []
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i]
+    if (keep(b)) {
+      out.push(b)
+    } else {
+      out.push(37)
+      out.push(HEX.charCodeAt(Math.floor(b / 16)))
+      out.push(HEX.charCodeAt(b % 16))
+    }
+  }
+  return Buffer.from(out).toString("latin1")
+}
+
+function hexVal(b: number): number {
+  if (b >= 48 && b <= 57) { return b - 48 }
+  if (b >= 65 && b <= 70) { return b - 55 }
+  if (b >= 97 && b <= 102) { return b - 87 }
+  return -1
+}
+
+/** Decodes `%XX` sequences as UTF-8; a malformed sequence is kept as it is. */
+export function unescape(str: string): string {
+  if (str.indexOf("%") < 0) { return str }
+  const bytes = Buffer.from(str)
+  const out: number[] = []
+  let i = 0
+  while (i < bytes.length) {
+    if (bytes[i] === 37 && i + 2 < bytes.length) {
+      const h = hexVal(bytes[i + 1])
+      const l = hexVal(bytes[i + 2])
+      if (h >= 0 && l >= 0) {
+        out.push(h * 16 + l)
+        i += 3
+        continue
+      }
+    }
+    out.push(bytes[i])
+    i++
+  }
+  return Buffer.from(out).toString()
+}
+
+function decodeWith(s: string, f: ((s: string) => string) | null): string {
+  if (f === null) { return unescape(s) }
+  try { return f(s) } catch (e) { return unescape(s) }
+}
+
+function decodePart(s: string, f: ((s: string) => string) | null): string {
+  return decodeWith(s.indexOf("+") < 0 ? s : s.replaceAll("+", " "), f)
+}
+
+/**
+ * Parses a query string into a Map in insertion order. A repeated key holds an
+ * array; a key without `eq` has the value "". `+` is a space. Reads at most
+ * `options.maxKeys` pairs (default 1000; 0 is unlimited).
+ */
+export function parse(str: string, sep: string = "&", eq: string = "=", options?: ParseOptions): ParsedUrlQuery {
+  const out = new Map<string, string | string[]>()
+  if (str.length === 0) { return out }
+  const s = sep.length === 0 ? "&" : sep
+  const e = eq.length === 0 ? "=" : eq
+  let max = options !== null && options.maxKeys !== null ? options.maxKeys : 1000
+  if (max < 0 || max !== max) { max = 1000 }
+  const dec = options !== null && options.decodeURIComponent !== null ? options.decodeURIComponent : null
+  let n = 0
+  for (const part of str.split(s)) {
+    if (part.length === 0) { continue }
+    const at = part.indexOf(e)
+    const k = decodePart(at < 0 ? part : part.slice(0, at), dec)
+    const v = at < 0 ? "" : decodePart(part.slice(at + e.length), dec)
+    const old = out.get(k)
+    if (old === null) {
+      out.set(k, v)
+    } else if (typeof old === "string") {
+      out.set(k, [old, v])
+    } else {
+      old.push(v)
+    }
+    n++
+    if (max > 0 && n >= max) { break }
+  }
+  return out
+}
+
+/** Alias of parse. */
+export function decode(str: string, sep: string = "&", eq: string = "=", options?: ParseOptions): ParsedUrlQuery {
+  return parse(str, sep, eq, options)
+}
+
+// Node writes strings, finite numbers, bigints and booleans; the rest is "".
+function primitive(v: QueryValue): string {
+  if (typeof v === "string") { return v }
+  if (typeof v === "number") { return isFinite(v) ? String(v) : "" }
+  if (typeof v === "bigint") { return String(v) }
+  if (typeof v === "boolean") { return v ? "true" : "false" }
+  return ""
+}
+
+/**
+ * Builds a query string from a Map. An array value repeats the key (an empty
+ * array writes nothing); numbers must be finite, null and non-finite numbers
+ * are written as "".
+ */
+export function stringify(obj: Map<string, QueryValue | QueryValue[]>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
+  const enc = options !== null && options.encodeURIComponent !== null ? options.encodeURIComponent : escape
+  const parts: string[] = []
+  for (const [k, v] of obj) {
+    const ks = enc(k) + eq
+    if (Array.isArray(v)) {
+      for (const x of v) { parts.push(ks + enc(primitive(x))) }
+    } else {
+      parts.push(ks + enc(primitive(v)))
+    }
+  }
+  return parts.join(sep)
+}
+
+/** Alias of stringify. */
+export function encode(obj: Map<string, QueryValue | QueryValue[]>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
+  return stringify(obj, sep, eq, options)
+}

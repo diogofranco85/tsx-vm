@@ -243,6 +243,12 @@ func (c *checker) bindParams(params []TypeParam, given []Type, what string, at P
 		if err != nil {
 			return nil, nil, err
 		}
+		// A union of keys would pick Events[K] as the union of the listeners'
+		// types, and a listener for one key would be accepted for another.
+		if p.Extends.Keyof != nil && isStdFile(fileName(p.Extends.Pos.File)) && full[i].NonNull().IsUnion() && assignable(full[i], bound) {
+			return nil, nil, c.errAt(at, "type parameter %q of %s must be a single key of %s, found the union %s; call it once per key",
+				p.Name, what, p.Extends.Keyof, full[i])
+		}
 		if p.Extends.Keyof != nil && !assignable(full[i], bound) && full[i].every(func(t Type) bool { return t == TypeString }) {
 			return nil, nil, c.errAt(at, "type parameter %q of %s must be a string literal that is a key of %s (%s); a value of type string cannot be proved to be one",
 				p.Name, what, p.Extends.Keyof, bound)
@@ -680,7 +686,7 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 	}
 	if !m.Static {
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
-		sig = Signature{Name: name, Params: append([]Type{owner.typ}, sig.Params...), Result: sig.Result}
+		sig = Signature{Name: name, Params: append([]Type{owner.typ}, sig.Params...), Result: sig.Result, Rest: sig.Rest}
 	}
 	sig.Name = name
 	idx := c.register(fn, sig)
@@ -941,7 +947,7 @@ func (in *inferer) contextFor(n *TypeNode, lit *FuncLit, what string) (Type, err
 			return TypeInvalid, err
 		}
 	}
-	return FuncOf(params, result), nil
+	return funcOf(params, result, n.Rest), nil
 }
 
 // contextSensitive reports a function literal with an unannotated parameter,

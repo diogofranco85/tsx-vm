@@ -35,6 +35,10 @@ type Module struct {
 	// Std marks an embedded standard-library module or prelude chunk.
 	Std  bool
 	File *File
+	// libPath is the .tsvl a compiled library was read from; sigChecked
+	// is set once its signature passed the manifest's policy.
+	libPath    string
+	sigChecked bool
 	// deps are the modules this one imports, in import order, followed by
 	// the implicit standard-library modules it mentions.
 	deps []*Module
@@ -49,6 +53,13 @@ type Module struct {
 	state   int // 1 visiting, 2 done
 	// ctx is the package the file belongs to: its aliases and its manifest.
 	ctx *pkgCtx
+	// Lib is the compiled library this module stands for (a .tsvl): its File
+	// is the library's declarations, and the linker puts the library's
+	// bytecode in place of them (stage 39b).
+	Lib *vm.Library
+	// alias are other file names whose positions belong to this module (the
+	// text of a library's generic bodies).
+	alias []string
 }
 
 // pkgCtx is what a file's imports are resolved against: the project's
@@ -80,7 +91,7 @@ type exportEntry struct {
 // the `tsv:` or `node:` prefix, to the embedded module that provides them.
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
-	"buffer": "bytes", "crypto": "crypto", "url": "url", "dotenv": "dotenv", "logger": "logger",
+	"buffer": "bytes", "crypto": "crypto", "url": "url", "querystring": "querystring", "dotenv": "dotenv", "logger": "logger",
 	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter",
 	"events": "events", "test": "test", "test/di": "test_di", "test/http": "test_http",
 	"regex": "regex", "tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
@@ -90,7 +101,7 @@ var stdSpecifiers = map[string]string{
 // `node:` may name. `tsv:` is canonical for every module (spec/types.md §13).
 var nodeModules = map[string]bool{
 	"fs": true, "fs/promises": true, "path": true, "process": true, "buffer": true,
-	"crypto": true, "url": true, "net": true, "http": true, "events": true,
+	"crypto": true, "url": true, "querystring": true, "net": true, "http": true, "events": true,
 }
 
 // stdSpec resolves an import specifier to a standard module. ok is false when
@@ -118,7 +129,7 @@ func stdSpec(spec string) (name string, ok bool, err error) {
 	return name, ok, nil
 }
 
-var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
+var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:querystring, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
 
 // stdModuleKey is the key of an embedded standard-library module.
 func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }
@@ -127,6 +138,7 @@ func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }
 type ReadFunc func(path string) ([]byte, error)
 
 type loader struct {
+	noSig bool // BuildOptions.SkipSignatures
 	read  ReadFunc
 	entry string // display root: the directory of the entry file
 	mods  map[string]*Module
@@ -176,7 +188,9 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 	if o := firstOpts(opts); o.Import != nil {
 		l.imports = *o.Import
 	}
+	l.noSig = firstOpts(opts).SkipSignatures
 	l.remote.offline = firstOpts(opts).Offline
+	l.remote.imports = l.imports
 	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
 	if err != nil {
 		return nil, err
@@ -210,16 +224,34 @@ func newLoader(abs string, read ReadFunc) (*loader, error) {
 
 // parse reads one file of the package ctx; ctx is nil for the standard library.
 func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
+	if ctx != nil {
+		name = userName(name)
+		if strings.HasSuffix(key, LibSuffix) {
+			return l.parseLib(key, name, source, ctx)
+		}
+	}
 	f, err := Parse(source, name)
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Key: key, Name: name, File: f, Std: isStdFile(name), ctx: ctx}
+	m := &Module{Key: key, Name: name, File: f, Std: ctx == nil, ctx: ctx}
 	if !m.Std {
 		m.Dir = filepath.Dir(key)
-		m.Pkg = m.Dir
-		if ctx != nil && (ctx.remote != nil || ctx.man != nil) && within(ctx.root, m.Dir) {
-			m.Pkg = ctx.root
+		// The `internal` rule follows the file's real directory: a symlink in
+		// another directory must not move an internal export out of its own.
+		real := m.Dir
+		if r, err := filepath.EvalSymlinks(key); err == nil {
+			real = filepath.Dir(r)
+		}
+		m.Pkg = real
+		if ctx != nil && (ctx.remote != nil || ctx.man != nil) {
+			root := ctx.root
+			if r, err := filepath.EvalSymlinks(root); err == nil {
+				root = r
+			}
+			if within(root, real) {
+				m.Pkg = ctx.root
+			}
 		}
 	}
 	l.mods[key] = m
@@ -237,11 +269,22 @@ func (l *loader) visit(m *Module) error {
 		if err != nil {
 			return err
 		}
+		if dep.Lib != nil && !dep.sigChecked && !l.noSig {
+			if err := l.checkSignature(dep.Lib, dep.libPath); err != nil {
+				return newError(m.Name, d.Ref.Pos.Line, d.Ref.Pos.Col, "%v", err)
+			}
+			dep.sigChecked = true
+		}
 		m.imports = append(m.imports, resolvedImport{decl: d, target: dep})
 		m.deps = append(m.deps, dep)
 	}
 	if err := l.implicitStd(m); err != nil {
 		return err
+	}
+	if m.Lib != nil {
+		if err := l.libStd(m); err != nil {
+			return err
+		}
 	}
 	for _, dep := range m.deps {
 		switch dep.state {
@@ -303,7 +346,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		return nil, errAt("a standard module can only import other standard modules")
 	}
 	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
-		if !strings.HasSuffix(spec, ".tsv") {
+		if !strings.HasSuffix(spec, ".tsv") && !strings.HasSuffix(spec, LibSuffix) {
 			return nil, errAt("import path %q must end with \".tsv\"; did you mean %q?", spec, spec+".tsv")
 		}
 		abs := filepath.Join(from.Dir, filepath.FromSlash(spec))
@@ -312,7 +355,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		}
 		return l.load(from, abs, spec, errAt)
 	}
-	if cfg := from.ctx.cfg; cfg != nil {
+	if cfg := from.ctx.cfg; cfg != nil && !strings.HasPrefix(spec, "tsv:") && !strings.HasPrefix(spec, "node:") {
 		rule, star, err := cfg.aliasMatch(spec)
 		if err != nil {
 			return nil, errAt("%v", err)
@@ -336,7 +379,7 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 // entryFile is the file a path names: itself when it ends in ".tsv", else
 // the index.tsv of the directory it names.
 func entryFile(path string) string {
-	if strings.HasSuffix(path, ".tsv") {
+	if strings.HasSuffix(path, ".tsv") || strings.HasSuffix(path, LibSuffix) {
 		return path
 	}
 	return filepath.Join(path, "index.tsv")
@@ -348,7 +391,7 @@ func (l *loader) load(from *Module, abs, spec string, errAt func(string, ...any)
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
-	src, err := l.read(abs)
+	src, abs, err := l.readModule(abs)
 	if err != nil {
 		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(from.ctx, abs))
 	}
@@ -391,8 +434,11 @@ func (l *loader) viaAlias(from *Module, r *aliasRule, star, spec string, errAt f
 		if m, ok := l.mods[abs]; ok {
 			return m, nil
 		}
-		if src, err := l.read(abs); err == nil {
-			return l.parse(abs, l.nameOf(from.ctx, abs), string(src), from.ctx)
+		if src, found, err := l.readModule(abs); err == nil {
+			if m, ok := l.mods[found]; ok {
+				return m, nil
+			}
+			return l.parse(found, l.nameOf(from.ctx, found), string(src), from.ctx)
 		}
 		tried = append(tried, l.nameOf(from.ctx, abs))
 	}
@@ -430,7 +476,7 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 		if from.ctx.man == nil {
 			where = "a tsv.package.json (there is none)"
 		}
-		return nil, errAt("package %q is not listed in %s; run `tsv get %s@<version>`", spec, where, guess)
+		return nil, errAt("package %q is not listed in %s; run `tsv add %s@<version>`", spec, where, guess)
 	}
 	if err := l.allowImport(from, mod); err != nil {
 		return nil, errAt("%v", err)
@@ -452,9 +498,12 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
-	src, err := l.read(abs)
+	src, abs, err := l.readModule(abs)
 	if err != nil {
 		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(ctx, abs))
+	}
+	if m, ok := l.mods[abs]; ok {
+		return m, nil
 	}
 	return l.parse(abs, l.nameOf(ctx, abs), string(src), ctx)
 }
@@ -581,7 +630,7 @@ func declared(f *File) map[string]bool {
 		out[d.Name] = true
 	}
 	for _, s := range f.Stmts {
-		if v, ok := s.(*VarDecl); ok {
+		if v, ok := s.(*VarDecl); ok && !isHidden(v.Name) {
 			out[v.Name] = true
 		}
 	}

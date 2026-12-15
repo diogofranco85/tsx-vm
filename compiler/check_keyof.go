@@ -103,7 +103,15 @@ func (c *checker) resolveParameters(tn *TypeNode) (Type, error) {
 	if !f.IsFunc() || f.IsNullable() {
 		return TypeInvalid, c.errAt(tn.Args[0].Pos, "'Parameters' needs a function type, found %s", f)
 	}
-	return TupleOf(f.Params()), nil
+	if !f.IsRestFunc() {
+		return TupleOf(f.Params()), nil
+	}
+	ps := f.Params()
+	last := ps[len(ps)-1]
+	if !last.IsTuple() {
+		return TypeInvalid, c.errAt(tn.Args[0].Pos, "'Parameters' of %s is not a tuple: its rest parameter takes any number of arguments", f)
+	}
+	return TupleOf(append(append([]Type{}, ps[:len(ps)-1]...), last.TupleElems()...)), nil
 }
 
 // Rest parameters (stage 34a): `function f(a: A, ...rest: R)` with R an array
@@ -127,16 +135,31 @@ func (c *checker) packRest(call *Call, params []Param, callee string) error {
 	if n == 0 || !params[n-1].Rest {
 		return nil
 	}
-	if call.Names != nil {
-		return c.errAt(call.NamePos[firstNamed(call.Names)], "named arguments cannot be used with %s, which has a rest parameter", callee)
+	return c.packRestN(call, n, callee)
+}
+
+// packRestN packs the call's arguments for a callee of n parameters, the last
+// of them a rest parameter: a declared function, or a value of a rest function
+// type.
+func (c *checker) packRestN(call *Call, n int, callee string) error {
+	args, err := c.packRestArgs(call.Pos, call.Args, call.Names, call.NamePos, n, callee)
+	if err != nil {
+		return err
 	}
-	if len(call.Args) < n-1 {
-		return c.errAt(call.Pos, "%s expects at least %d argument(s), found %d", callee, n-1, len(call.Args))
-	}
-	rest := &ArrayLit{Pos: call.Pos, Elems: append([]Expr{}, call.Args[n-1:]...)}
-	c.restLits[rest] = restInfo{callee: callee, fixed: n - 1}
-	call.Args = append(call.Args[:n-1:n-1], rest)
+	call.Args = args
 	return nil
+}
+
+func (c *checker) packRestArgs(at Pos, args []Expr, names []string, namePos []Pos, n int, callee string) ([]Expr, error) {
+	if names != nil {
+		return nil, c.errAt(namePos[firstNamed(names)], "named arguments cannot be used with %s, which has a rest parameter", callee)
+	}
+	if len(args) < n-1 {
+		return nil, c.errAt(at, "%s expects at least %d argument(s), found %d", callee, n-1, len(args))
+	}
+	rest := &ArrayLit{Pos: at, Elems: append([]Expr{}, args[n-1:]...)}
+	c.restLits[rest] = restInfo{callee: callee, fixed: n - 1}
+	return append(args[:n-1:n-1], rest), nil
 }
 
 // restType checks the type a rest parameter was declared with.

@@ -32,20 +32,24 @@ type Config struct {
 	rules []aliasRule
 }
 
-// Manifest is a parsed tsv.package.json (strict JSON: `tsv get` and
-// `tsv tidy` rewrite it, which would drop comments).
+// Manifest is a parsed tsv.package.json (strict JSON: `tsv add` and
+// `tsv prune` rewrite it, which would drop comments).
 type Manifest struct {
 	Name    string `json:"name,omitempty"`
 	Version string `json:"version,omitempty"`
 	TSV     struct {
 		Dependencies map[string]string `json:"dependencies,omitempty"`
 		EnvFiles     []string          `json:"envFiles,omitempty"`
-		// Permissions is kept raw so `tsv get` and `tidy` rewrite it intact;
+		// Permissions is kept raw so `tsv add` and `prune` rewrite it intact;
 		// Perms is its parsed form (stage 26a).
 		Permissions json.RawMessage `json:"permissions,omitempty"`
 		// AutoImport is kept raw like Permissions; Auto is its parsed form
 		// (stage 35), only for the root project.
 		AutoImport json.RawMessage `json:"autoImport,omitempty"`
+		// TrustedKeys and RequireSigned: signatures of compiled libraries
+		// (stage 39c). Only the root project's count.
+		TrustedKeys   []string `json:"trustedKeys,omitempty"`
+		RequireSigned bool     `json:"requireSigned,omitempty"`
 	} `json:"tsv"`
 	Perms *ManifestPerms `json:"-"`
 	Auto  *AutoImport    `json:"-"`
@@ -67,12 +71,20 @@ func FindProject(dir string) (*Project, error) {
 		return nil, err
 	}
 	p := &Project{}
-	if path := findUp(dir, configFile); path != "" {
+	path, err := findUp(dir, configFile)
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
 		if p.Config, err = loadConfig(path, shown(path, dir)); err != nil {
 			return nil, err
 		}
 	}
-	if path := findUp(dir, manifestFile); path != "" {
+	path, err = findUp(dir, manifestFile)
+	if err != nil {
+		return nil, err
+	}
+	if path != "" {
 		if p.Manifest, err = loadManifest(path, shown(path, dir)); err != nil {
 			return nil, err
 		}
@@ -80,18 +92,64 @@ func FindProject(dir string) (*Project, error) {
 	return p, nil
 }
 
-// findUp returns the path of the first file called name in dir or above.
-func findUp(dir, name string) string {
+// findUp returns the path of the first file called name in dir or above. The
+// search is bounded: it stops at the first directory that holds a .git (a
+// repository root) or at $HOME, whichever comes first, so a file planted in a
+// parent such as /tmp never governs a project below it. A file it finds that
+// is not trustworthy (see untrusted) is an error, not silently ignored.
+func findUp(dir, name string) (string, error) {
+	home := homeDir()
 	for {
-		if st, err := os.Stat(filepath.Join(dir, name)); err == nil && st.Mode().IsRegular() {
-			return filepath.Join(dir, name)
+		path := filepath.Join(dir, name)
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
+			if why := untrusted(dir, path); why != "" {
+				return "", errorf("%s: refusing to use it: %s", path, why)
+			}
+			return path, nil
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return "", nil
+		}
+		if home != "" && dir == home {
+			return "", nil
 		}
 		up := filepath.Dir(dir)
 		if up == dir {
-			return ""
+			return "", nil
 		}
 		dir = up
 	}
+}
+
+func homeDir() string {
+	h, err := os.UserHomeDir()
+	if err != nil || h == "" {
+		return ""
+	}
+	return filepath.Clean(h)
+}
+
+// untrusted says why a project file (and the directory holding it) may not
+// govern a program: the filesystem root, the temp directory, anything
+// writable by everyone, or (on Unix) anything the current user does not own.
+func untrusted(dir, path string) string {
+	if filepath.Dir(dir) == dir {
+		return "it is in the filesystem root"
+	}
+	if t := filepath.Clean(os.TempDir()); dir == t {
+		return "it is in the shared temporary directory " + t
+	}
+	for _, p := range []string{dir, path} {
+		if st, err := os.Stat(p); err == nil {
+			if st.Mode().Perm()&0o002 != 0 {
+				return p + " is writable by everyone"
+			}
+			if !ownedByMe(st) {
+				return p + " is not owned by the current user"
+			}
+		}
+	}
+	return ""
 }
 
 func shown(path, from string) string {
@@ -159,6 +217,9 @@ func loadConfig(path, name string) (*Config, error) {
 
 func newAliasRule(pattern string, targets []string, base, root string) (aliasRule, error) {
 	r := aliasRule{pattern: pattern}
+	if strings.HasPrefix(pattern, "tsv:") || strings.HasPrefix(pattern, "node:") {
+		return r, errorf("alias %q: \"tsv:\" and \"node:\" specifiers belong to the standard library and cannot be aliased", pattern)
+	}
 	switch strings.Count(pattern, "*") {
 	case 0:
 	case 1:
@@ -238,7 +299,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 			return nil, keyErr(file, src, "tsv", "\"tsv\" must be an object")
 		}
 	}
-	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions", "autoImport"}, "\"tsv\""); err != nil {
+	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions", "autoImport", "trustedKeys", "requireSigned"}, "\"tsv\""); err != nil {
 		return nil, err
 	}
 	m := &Manifest{File: file, Dir: filepath.Dir(path)}
@@ -251,6 +312,11 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 		}
 		if !validVersion(ver) {
 			return nil, keyErr(file, src, mod, "version %q of %s must be an exact semver tag (v1.2.3) or a commit hash", ver, mod)
+		}
+	}
+	for _, k := range m.TSV.TrustedKeys {
+		if _, err := parsePublicKey(k); err != nil {
+			return nil, keyErr(file, src, k, "trustedKeys: %s", err)
 		}
 	}
 	if perms && len(m.TSV.Permissions) > 0 {
@@ -271,9 +337,56 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 func ProjectFiles(dir string) []string {
 	var out []string
 	for _, name := range []string{configFile, manifestFile} {
-		if path := findUp(dir, name); path != "" {
+		if path, _ := findUp(dir, name); path != "" {
 			out = append(out, path)
 		}
 	}
 	return out
+}
+
+// EnvFilePaths are the "envFiles" of the manifest as absolute paths. They are
+// confined to the manifest's directory: an absolute path, or one that leaves
+// it (also through symlinks), is an error at its position in tsv.package.json,
+// since reading it would bypass --allow-read.
+func (m *Manifest) EnvFilePaths() ([]string, error) {
+	src := ""
+	if data, err := os.ReadFile(filepath.Join(m.Dir, manifestFile)); err == nil {
+		src = string(data)
+	}
+	root, err := filepath.EvalSymlinks(m.Dir)
+	if err != nil {
+		root = m.Dir
+	}
+	var out []string
+	for _, f := range m.TSV.EnvFiles {
+		fail := func(why string) error {
+			line, col := lineCol(src, keyOffset(src, f))
+			return newError(m.File, line, col, "envFiles: %q %s; env files must stay inside the project directory", f, why)
+		}
+		if filepath.IsAbs(f) || filepath.VolumeName(f) != "" {
+			return nil, fail("is an absolute path")
+		}
+		p := filepath.Join(m.Dir, filepath.FromSlash(f))
+		if !within(m.Dir, p) {
+			return nil, fail("leaves the project directory")
+		}
+		// The real path of the file, or of its nearest existing parent.
+		real, probe := "", p
+		for {
+			if r, err := filepath.EvalSymlinks(probe); err == nil {
+				real = filepath.Join(r, strings.TrimPrefix(p, probe))
+				break
+			}
+			up := filepath.Dir(probe)
+			if up == probe {
+				break
+			}
+			probe = up
+		}
+		if real != "" && !within(root, real) {
+			return nil, fail("resolves through a symlink outside the project directory")
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }

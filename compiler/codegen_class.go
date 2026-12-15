@@ -29,6 +29,7 @@ func (g *gen) typeIndex(t Type) int {
 		info.Kind = vm.TypeClass
 		if k.decl != nil {
 			info.File, info.Line = g.fileIndex(k.decl.Pos.File), uint32(k.decl.Pos.Line)
+			info.Stub = k.decl.Linked
 		}
 		if k.base != nil {
 			info.SuperIndex = uint32(g.typeIndex(k.base.typ))
@@ -331,6 +332,9 @@ func (g *gen) newExpr(x *NewExpr) error {
 // objectLit allocates the literal's shape and stores each entry, in source
 // order. An omitted optional property stays null.
 func (g *gen) objectLit(x *ObjectLit) error {
+	if plan := g.info.Spreads[x]; plan != nil {
+		return g.objSpreadLit(x, plan)
+	}
 	shape := g.info.Shapes[x]
 	g.emitU32(vm.OpNew, g.typeIndex(shape))
 	g.push(1)

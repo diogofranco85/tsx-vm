@@ -339,6 +339,10 @@ http.group("/orgs/:org", (g) => {
   só no corpo quando o status é menor que 500). Se o `onError` **também lança**, o servidor loga e
   responde 500: nunca cai.
 - O erro de um middleware vai para o `onError` do escopo **daquele** middleware.
+- As respostas automáticas **`OPTIONS`** (204 com `Allow`) e **405** passam pela cadeia de
+  middleware do escopo da rota encontrada (a primeira que casa o caminho com outro método), com a
+  resposta automática como passo mais interno. Assim a autenticação e o CORS de um grupo também
+  valem para elas, e um `OPTIONS` sem credenciais não revela que a rota protegida existe.
 
 ### Ciclo de vida da requisição
 
@@ -390,6 +394,11 @@ tiradas; nomes inválidos são ignorados). `setCookie(nome, valor, opções)` ac
 | `httpOnly`, `secure` | `HttpOnly`, `Secure` |
 | `sameSite` | `"Strict"`, `"Lax"` ou `"None"`; **`"None"` exige `secure: true`** |
 
+**Padrões seguros de `ctx.setCookie`** (e de `setSignedCookie`/`deleteCookie`): `httpOnly: true`,
+`sameSite: "Lax"`, `path: "/"` e `secure: true` quando a requisição chegou por TLS (`https`, `h2`, `h3`).
+O que você passar vence, `false` incluído (`{ httpOnly: false }` tira o atributo). `serializeCookie`,
+de baixo nível, não aplica padrão nenhum.
+
 A validação é estrita e lança `TypeError`: o nome é um *token* RFC 6265; o valor só aceita os
 *cookie-octets* (sem espaço, `;`, `,`, `"`, `\`, controles, CR/LF ou não ASCII), o que impede injeção
 de atributos ou de cabeçalhos; `__Secure-` exige `secure` e `__Host-` exige `secure`, `path: "/"` e
@@ -397,7 +406,28 @@ nenhum `domain`. **Codificação:** a biblioteca não codifica sozinha; para tex
 `encodeCookieValue(texto)` (percent-encoding do UTF-8, `%` incluído) e `decodeCookieValue(valor)`
 (`null` se malformado). `setSignedCookie(nome, valor, segredo)` grava `valor.assinatura` (HMAC-SHA256 do
 nome e do valor, base64url) e `ctx.cookies.getSigned(nome, segredo)` devolve o valor só se a assinatura
-confere (comparação em tempo constante), senão `null`. O segredo e a política de expiração são seus.
+confere (comparação em tempo constante), senão `null`. **O segredo precisa ter ao menos 32 bytes
+(UTF-8)**; um menor lança `TypeError` (também em `getSigned`). Gere um uma vez e guarde-o fora do
+código: `randomBytes(32).toString("base64url")` (de `tsv:crypto`). A assinatura **não expira**: ponha um
+carimbo de tempo no valor e confira-o ao ler, se precisar de validade.
+
+### Cabeçalhos de segurança
+
+Toda resposta do roteador (também 404, 405 e as de erro) leva, quando o handler ou um `onResponse` não
+os definiu: `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin` e
+`X-Frame-Options: DENY`; sobre TLS, também `Strict-Transport-Security: max-age=15552000`.
+**Não há `Content-Security-Policy` por padrão** (ela quebra scripts inline); peça uma na opção
+`securityHeaders`:
+
+```typescript
+const app = http.create({
+  securityHeaders: { contentSecurityPolicy: "default-src 'self'", xFrameOptions: "SAMEORIGIN", referrerPolicy: false },
+})
+http.create({ securityHeaders: false }) // nenhum cabeçalho automático
+```
+
+Cada campo (`xContentTypeOptions`, `referrerPolicy`, `xFrameOptions`, `strictTransportSecurity`,
+`contentSecurityPolicy`) é uma `string` ou `false` (tira aquele). `serve` puro não toca em cabeçalhos.
 
 ### Prefixo global e arquivos estáticos
 
@@ -509,8 +539,8 @@ Com TLS e HTTP/2: `app.listen({ port: 8443, tls: { cert: { path: "cert.pem" }, k
 
 ### Limites do roteador
 
-Sem compressão, sem limite de tamanho do corpo além de `--max-memory`, sem WebSocket, sem timeouts por
-rota, sem captura nos grupos das restrições, sem `ctx.params` tipado para rotas que não são literais
+Sem compressão, sem limite de corpo ou timeout por rota (os do servidor são as opções de
+[`serve`](#limites-e-timeouts)), sem WebSocket, sem captura nos grupos das restrições, sem `ctx.params` tipado para rotas que não são literais
 e sem retorno de `string` ou de objeto direto no handler (só `Response`).
 
 ## Headers
@@ -614,8 +644,15 @@ fetch(url: string | URL | Request, init?: RequestInit): Promise<Response>
 ```
 
 `init`: `method`, `headers`, `body` (`string` ou `Uint8Array`), `redirect` (`"follow"`, o
-padrão, `"manual"` ou `"error"`) e `tls: { ca }` (veja [abaixo](#fetch-e-certificados)). Até 20 redirecionamentos são seguidos; `res.redirected` e
+padrão, `"manual"` ou `"error"`), `maxResponseSize` e `tls: { ca }` (veja [abaixo](#fetch-e-certificados)). Até 20 redirecionamentos são seguidos; `res.redirected` e
 `res.url` dizem o que aconteceu. Só `http:` e `https:`.
+
+**Limites da resposta.** `text()`, `json()` e `bytes()` leem no máximo `maxResponseSize` bytes (padrão
+**64 MiB**; `Infinity` tira o limite): um corpo maior lança `NetError` com `code` `"EMSGSIZE"`
+(`EMSGSIZE: the response body exceeds maxResponseSize (N bytes)`), como `maxBodySize` do servidor. A leitura
+por pedaços (`for await (const c of res.body)`) não tem esse limite. **`fetch` não descomprime
+sozinho**: não envia `Accept-Encoding` e entrega o corpo como veio (um `Content-Encoding: gzip` de
+200 KB não vira 200 MB sem você pedir). Um programa que quer gzip envia o cabeçalho e descomprime.
 
 Um erro de rede rejeita com `FetchError`, uma subclasse de `TypeError` cuja mensagem é `fetch
 failed` e cuja `cause` (uma `string`) diz o motivo. Uma permissão negada rejeita com
@@ -653,7 +690,8 @@ serve(options: ServeOptions | null, handler: (req: Request) => Response | Promis
 ```
 
 `options`: `port` (`0`, o padrão, deixa o sistema escolher), `hostname` (padrão `127.0.0.1`) e, para
-[TLS e protocolos](#protocolos-e-tls), `tls`, `protocols` e `h2c`.
+[TLS e protocolos](#protocolos-e-tls), `tls`, `protocols` e `h2c`; para [limites e timeouts](#limites-e-timeouts), `maxBodySize`,
+`maxHeaderSize`, `headersTimeout`, `idleTimeout` e `bodyTimeout`.
 O servidor já está ouvindo quando `serve` volta (um endereço negado ou ocupado lança ali). Cada
 requisição roda **num fiber próprio**, então um handler lento não segura os outros.
 
@@ -666,6 +704,30 @@ requisição roda **num fiber próprio**, então um handler lento não segura os
 Um handler que lança dá **500** com o corpo genérico `Internal Server Error`, escreve o erro e o
 rastro em stderr e **não derruba** o servidor nem as outras requisições. O servidor mantém o
 programa vivo até ser fechado.
+
+### Limites e timeouts
+
+Defesa contra negação de serviço, valendo para HTTP/1.1, HTTP/2 e HTTP/3. As opções de `serve` valem
+também em `http.listen({...})`. Em todas, `Infinity` tira o limite.
+
+| Opção | Padrão | |
+|---|---|---|
+| `maxBodySize` | 10 MiB | bytes do corpo da requisição |
+| `maxHeaderSize` | 64 KiB | linha da requisição mais headers; acima disso, `431` |
+| `headersTimeout` | 10000 | ms para receber os headers; depois a conexão é cortada |
+| `idleTimeout` | 60000 | ms de uma conexão ociosa (keep-alive, HTTP/2, HTTP/3) |
+| `bodyTimeout` | 30000 | ms **sem progresso** esperando o próximo pedaço do corpo; um upload longo que anda não é cortado, um gotejar lento é |
+
+- Corpo acima de `maxBodySize`: se o `Content-Length` já excede, a resposta é `413 Payload Too Large`
+  e o handler nem roda. Se o corpo cresce além do limite (chunked), `req.text()`, `json()`, `bytes()` e
+  `read()` lançam `NetError` com `code` `"EMSGSIZE"` e a mensagem
+  `the request body exceeds maxBodySize (N bytes)`; sem tratamento, o servidor (e o roteador) responde `413`.
+- Corpo parado além de `bodyTimeout`: a leitura lança `NetError` com `code` `"ETIMEDOUT"` (o servidor
+  responde `500` se ninguém tratar).
+- Não há `WriteTimeout`: ele cortaria respostas em streaming.
+- HTTP/2 aceita 100 streams simultâneos por conexão; HTTP/3, 100 streams, com `maxHeaderSize` e `idleTimeout`.
+- `Host` com `/`, `?`, `#`, `@`, `\` ou espaço dá `400`. HTTP/1.0 sem `Host` usa o endereço local do
+  listener, então `req.url` nunca desloca o caminho para dentro do host.
 
 ### Desligamento com SIGTERM
 
@@ -767,7 +829,7 @@ casa**, para o chamador cair em outra rota. Só atende `GET` e `HEAD`; qualquer 
 
 | Opção | Padrão | |
 |---|---|---|
-| `index` | `true` | serve `index.html` de um diretório; sem a `/` final, responde `301` para a URL com `/`. `false`: diretório não existe. Nunca há listagem |
+| `index` | `true` | serve `index.html` de um diretório; sem a `/` final, responde `301` para a URL com `/` (montada com os segmentos não vazios: `//evil.com` vira `/evil.com/`, nunca um redirecionamento para outro site). `false`: diretório não existe. Nunca há listagem |
 | `dotfiles` | `false` | nomes que começam com `.` |
 | `cacheControl` | nenhum | valor do `Cache-Control` |
 
@@ -775,7 +837,8 @@ casa**, para o chamador cair em outra rota. Só atende `GET` e `HEAD`; qualquer 
   caminhos absolutos e links simbólicos que saem de `root` dão `null`.
 - `Content-Type` por extensão (html, css, js, mjs, json, txt, svg, png, jpg, gif, webp, ico, woff2, wasm,
   pdf, xml), `application/octet-stream` no resto; tipos de texto levam `charset=utf-8`.
-- `ETag` fraco (`W/"tamanho-mtime"`) e `Last-Modified`, com `304` para `If-None-Match` (que vence) e
+- `X-Content-Type-Options: nosniff` em toda resposta de arquivo.
+- `ETag` fraco (`W/"<hash curto>"`, um hash do tamanho e da data, que não os revela) e `Last-Modified`, com `304` para `If-None-Match` (que vence) e
   `If-Modified-Since`.
 - `Range` de uma faixa (`bytes=a-b`, `a-`, `-n`): `206` com `Content-Range`, `416` se não cabe; várias
   faixas ou uma faixa inválida dão o arquivo inteiro. `If-Range` vale. `Accept-Ranges: bytes`.
@@ -806,7 +869,7 @@ socket **UDP** na porta do listener: o mesmo `--allow-net` o cobre (a mensagem d
 Assim `tsv run servidor.tsv` já pode escutar em `127.0.0.1:8099`, servir `./public`, ler `./certs`
 e chamar `https://api.example.com` com `fetch`, sem flags. Veja
 [net: no tsv.package.json](/stdlib/net#no-tsv-package-json). Cada conexão, a de um redirecionamento inclusive, é conferida, e as variáveis
-de proxy do ambiente são ignoradas para que não contornem o portão.
+de proxy do ambiente são ignoradas para que não contornem o portão. Num redirecionamento para outra origem (esquema, host **ou porta**), `fetch` remove `Authorization`, `Cookie` e `Proxy-Authorization`.
 
 ## Diferenças em relação à Web, ao Deno e ao Node
 
@@ -821,4 +884,4 @@ de proxy do ambiente são ignoradas para que não contornem o portão.
   sem cookies nem cache.
 - O HTTP/3 usa QUIC por UDP (quic-go; fora da compilação com `-tags noquic`, onde `"h3"` dá um erro claro).
   O desligamento (`close()`) espera as requisições HTTP/3 em andamento.
-- O servidor não limita o tamanho do corpo de uma requisição além de `--max-memory`.
+- O servidor limita o corpo da requisição a 10 MiB e os headers a 64 KiB por padrão, e tem timeouts fixos (ver [limites e timeouts](#limites-e-timeouts)).

@@ -31,6 +31,17 @@ console.log(talvez?.(21))   // 42
 O tipo de retorno vai até onde um tipo vai, como no TS: `() => number | null` devolve um
 número anulável.
 
+Um tipo de função aceita um parâmetro rest no fim: `(nome: string, ...xs: number[]) => string`.
+Ele é um tipo à parte de `(nome: string, xs: number[]) => string`, e chamar um valor desse tipo
+junta os argumentos finais num array, como numa função declarada com rest:
+
+```typescript
+const soma = (...xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+const f: (...xs: number[]) => number = soma
+console.log(f(), f(1, 2, 3), f(...[4, 5]))
+// 0 6 9
+```
+
 <Warning>
   **Tipos de função são exatos.** Uma função só é atribuível a um tipo de função quando as
   assinaturas batem exatamente, sem parâmetros a mais ou a menos e sem variância:

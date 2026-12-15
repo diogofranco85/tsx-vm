@@ -143,9 +143,14 @@ func (m *Machine) genResume(g *Gen, mode byte, v Value) error {
 
 // genYield is GEN_YIELD: the top frame is the generator's; lift it off the
 // stack, keeping its window, and report done=false to the resumer.
-func (m *Machine) genYield() {
+func (m *Machine) genYield() error {
 	f := &m.calls[len(m.calls)-1]
 	g := f.gen
+	if g == nil {
+		// A generator body entered by anything but GEN_RESUME (a spawned or
+		// timer callback, a hand-built image) has no generator to yield to.
+		return m.trapKind(KindTypeError, "GEN_YIELD in %q, which is not running as a generator", f.fn.Name)
+	}
 	g.out = m.pop()
 	g.stack = append(g.stack[:0], m.stack[f.lbase:m.sp]...)
 	g.fr = *f
@@ -154,6 +159,7 @@ func (m *Machine) genYield() {
 	m.sp = f.ret
 	m.calls = m.calls[:len(m.calls)-1]
 	m.push(Bool(false))
+	return nil
 }
 
 // genReturned ends g's frame normally with v, leaving done=true.

@@ -80,6 +80,13 @@ func header(v Value) *gcHeader {
 type strBox struct {
 	gcHeader
 	s string
+	// UTF-16 index cache, filled on first use by ustrOf (the VM is
+	// single-threaded and strings are immutable, so it is safe):
+	// 0 unknown, 1 ASCII, 2 non-ASCII with units.
+	// ponytail: the units are not counted by --max-memory (strBox is outside
+	// the registry); they cost at most 2 bytes per code unit while the box lives.
+	state uint8
+	units []uint16
 }
 
 // bigBox is a bigint; it enters the heap registry like an array.
@@ -125,7 +132,7 @@ func Str(s string) Value {
 	if s == "" {
 		return Value{p: unsafe.Pointer(emptyStr)}
 	}
-	return Value{p: unsafe.Pointer(&strBox{gcHeader{kind: KindString}, s})}
+	return Value{p: unsafe.Pointer(&strBox{gcHeader: gcHeader{kind: KindString}, s: s})}
 }
 
 // Big wraps a bigint; a nil pointer is Null.
@@ -370,7 +377,8 @@ func Format(v Value) string {
 	case KindBigint:
 		return asBig(v).String()
 	case KindArray:
-		return joinArray(asArr(v), ",", nil)
+		s, _ := joinArray(asArr(v), ",") // ponytail: past the nesting or size bound String() keeps what was built; Array.join throws
+		return s
 	case KindObject:
 		return "[object Object]"
 	default:
@@ -395,28 +403,53 @@ func typeofKind(v Value) TypeofKind {
 	return TypeofObject
 }
 
+// maxJoinDepth bounds the nesting join and String() follow.
+const maxJoinDepth = 10000
+
 // joinArray is Array.prototype.join: null elements become "", nested arrays
 // join with ",", and an array reached again through itself contributes "" the
-// way JavaScript's cycle detection does.
-func joinArray(a *Array, sep string, path []*Array) string {
-	for _, p := range path {
-		if p == a {
-			return ""
-		}
+// way JavaScript's cycle detection does. It writes into one builder (nesting
+// is linear, not a copy per level), detects cycles with a set, and fails past
+// maxJoinDepth levels or maxStringUnits bytes.
+func joinArray(a *Array, sep string) (string, error) {
+	return joinLimit(a, sep, maxStringUnits, errStringLength)
+}
+
+// joinLimit is joinArray with its own size bound and the error to fail with.
+func joinLimit(a *Array, sep string, limit int, tooBig error) (string, error) {
+	var sb strings.Builder
+	err := joinInto(&sb, a, sep, map[*Array]struct{}{}, 0, limit, tooBig)
+	return sb.String(), err
+}
+
+func joinInto(sb *strings.Builder, a *Array, sep string, open map[*Array]struct{}, depth, limit int, tooBig error) error {
+	if _, cyc := open[a]; cyc {
+		return nil
 	}
-	path = append(path, a)
-	parts := make([]string, a.Len())
-	for i := range parts {
+	if depth > maxJoinDepth {
+		return rangeError("maximum nesting depth exceeded")
+	}
+	open[a] = struct{}{}
+	defer delete(open, a)
+	for i, n := 0, a.Len(); i < n; i++ {
+		if i > 0 {
+			sb.WriteString(sep)
+		}
 		e := a.At(i)
 		switch kindOf(e) {
 		case KindNull:
 		case KindArray:
-			parts[i] = joinArray(asArr(e), ",", path)
+			if err := joinInto(sb, asArr(e), ",", open, depth+1, limit, tooBig); err != nil {
+				return err
+			}
 		default:
-			parts[i] = Format(e)
+			sb.WriteString(Format(e))
+		}
+		if sb.Len() > limit {
+			return tooBig
 		}
 	}
-	return strings.Join(parts, sep)
+	return nil
 }
 
 // Inspect renders a value the way Node's console.log does: a top-level string
@@ -436,7 +469,28 @@ func Inspect(v Value) string {
 	return inspectNested(v, nil)
 }
 
+// maxInspectDepth is how many containers deep Inspect prints, as Node's
+// default `depth: 2`: a container nested deeper shows as [Object], [Array] or
+// [ClassName]. It also keeps the printer's recursion (and its cycle scan of
+// path) bounded on adversarial nesting.
+const maxInspectDepth = 2
+
 func inspectNested(v Value, path []Value) string {
+	if len(path) > maxInspectDepth {
+		switch kindOf(v) {
+		case KindArray:
+			if asArr(v).Len() > 0 {
+				return "[Array]"
+			}
+		case KindObject:
+			if x := asObj(v); !isError(x.Shape) && len(x.Fields) > 0 {
+				if x.Shape.Info.Kind == TypeClass {
+					return "[" + x.Shape.Info.Name + "]"
+				}
+				return "[Object]"
+			}
+		}
+	}
 	switch kindOf(v) {
 	case KindString:
 		return quoteJS(asStr(v))

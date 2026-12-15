@@ -46,6 +46,11 @@ test("a large step back throws", () => {
   expect(() => { g.next() }).toThrow("the clock moved back 9000 ms")
 })
 
+test("a NaN clock has its own error", () => {
+  const n = new Snowflake(0, epoch, (): number => NaN)
+  expect(() => { n.next() }).toThrow("not a finite number")
+})
+
 test("invalid arguments", () => {
   expect(() => { new Snowflake(1024) }).toThrow("machineId must be an integer from 0 to 1023")
   expect(() => { new Snowflake(-1) }).toThrow("machineId")

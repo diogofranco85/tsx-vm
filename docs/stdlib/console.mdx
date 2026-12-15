@@ -80,6 +80,14 @@ console.log(n)
 // No { prox: [Circular], valor: 1 }
 ```
 
+Como no Node (`depth: 2`), um objeto ou array não vazio aninhado em mais de dois níveis sai como
+`[Object]`, `[Array]` ou `[NomeDaClasse]`:
+
+```typescript
+console.log({ a: { b: { c: { d: 1 } } } })   // { a: { b: { c: [Object] } } }
+console.log([[[[1]]]])                       // [ [ [ [Array] ] ] ]
+```
+
 Um template ou `String(o)` não usa esse formato: chama `o.toString()`, que precisa estar
 declarado. Veja [Objetos e classes](/language/classes#impressao-templates-e-igualdade).
 

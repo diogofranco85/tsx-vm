@@ -540,7 +540,7 @@ since Node has the module).
 | unannotated field initializers such as `private m = new Map<K, V>()` | annotate the field: `private m: Map<K, V> = new Map<K, V>()` | field inference from generic `new`, not scheduled |
 | `while (this.queue.length > 0) { const x = this.queue.shift() ... }` | `shift()` is `T \| null`, so test it for null and return | by design (honest return types) |
 | `a ? "x" : n` with a string and a number | `String(n)` | by design (no implicit unions in `?:`); `const s: string \| number = b ? "x" : n` also works, and `?:` between two classes does infer a union (types.md §8): the asymmetry is intended |
-| destructuring, spread, rest parameters, labels, `&` types | not used | listed as "not supported yet" in `grammar.ebnf`; no stage is assigned |
+| labels, `&` types | not used | listed as "not supported yet" in `grammar.ebnf`; no stage is assigned (destructuring, spread and rest parameters exist: see their sections below) |
 | a function named `eval` | renamed `evaluate` | by design (`eval` is banned) |
 
 ## Stages not completed
@@ -1134,7 +1134,7 @@ No bytecode change. Code: `ClassMember.Accessor`/`Prop` in `compiler/ast.go`, `c
 
 Owner decisions (binding), then what was taken without consultation. Spec: `spec/tdbc.md`.
 
-1. **Driver build.** cgo against the system libsqlite3, with no new Go module (no mattn, no modernc). The binding is own code in `vm/sqlite`. The machine has `libsqlite3.so.0` but no `sqlite3.h` or `libsqlite3.so`, so the cgo preamble declares the prototypes and links `-l:libsqlite3.so.0` (a `ponytail:` note in the code). Build tag `nosqlite`, or `CGO_ENABLED=0`, builds without SQLite and `TDBC.connect("sqlite:...")` throws a clear `TdbcError`. The AGENTS.md dependency rule stands: there is no new Go module.
+1. **Driver build.** cgo against the system libsqlite3, with no new Go module (no mattn, no modernc). The binding is own code in `vm/sqlite`. The machine has `libsqlite3.so.0` but no `sqlite3.h` or `libsqlite3.so`, so the cgo preamble declares the prototypes (a `ponytail:` note in the code). Linking was first `-l:libsqlite3.so.0`; Go 1.24+ rejects that flag, so since the Go 1.27 upgrade the library is loaded with `dlopen` (see "Go 1.27 and quic-go upgrade"). Build tag `nosqlite`, or `CGO_ENABLED=0`, builds without SQLite and `TDBC.connect("sqlite:...")` throws a clear `TdbcError`. The AGENTS.md dependency rule stands: there is no new Go module.
 2. **API style.** PDO-like, typed, async (Promise-based). One goroutine per connection serializes its operations and answers through the completion queue; the VM heap is only touched on the scheduler's thread.
 3. **Rows.** `query<T>` validates every row against `T`, reusing the `JSON.parse<T>` validator. A generic `Row` (`str`, `num`, `bool`, `bigint`, `bytes`, `isNull`, `columns`, nullable readers) serves dynamic queries. No `any`.
 4. **Driver interface.** `Driver`, `DriverConnection`, `DriverStatement`; the high-level `Connection`, `Statement` and `Row` are written once in TSX-VM over it; drivers register with `TDBC.registerDriver`; `connect` dispatches on the DSN scheme. A fake driver in the tests proves it.
@@ -1308,8 +1308,223 @@ The verifier (`vm/verify*.go`, `vm.Verify`) and bytecode **v11**.
 |---|---|
 | Type information | A new trailing section of declared types (`spec/bytecode.md`, "Type declarations"): descriptors, local, field, global, upvalue, method and native signatures, three hint kinds. The smallest addition that lets the stack height and the operand types be proved; closures, interfaces and natives have no static callee, so their result arity needed it too. The interpreter ignores it. |
 | Unions | Checked by membership, not by narrowing: one member of the right kind is enough, the interpreter's checked readers trap the rest. Re-deriving the checker's flow typing in the verifier, or emitting a narrowing instruction at every narrowed read, would have been a redesign and a slower interpreter. |
-| Natives | The signature is image-declared per call site (the native table has one entry per name, arity and signature); the host does not hold typed signatures for its natives. 39b must decide whether library natives are checked against a host table. |
+| Natives | The signature is image-declared per call site (the native table has one entry per name, arity and signature); the host does not hold typed signatures for its natives. Decided in 39b (and in Security P1): a library's natives are checked against the host table. |
 | `cast<T>` | A class target now emits a checked `CAST` (was no code), so the verifier sees a typed value and a wrong class traps. Other targets stay unchecked and are typed by their declaration. |
 | Unreachable returns | A non-void function ends with `HALT` then `RET` (was `RET`), and the failure path of an exhaustive `match` ends in `HALT`, so no path leaves a missing value on the stack. |
 | When it runs | Always for a `.tsvc` from a file; for in-memory programs only with `tsv run --verify` or `TSV_VERIFY=1` (set in CI by the self-check test). About 0.5 ms per KB of code. |
 | `tsv dev` | Rebuilds that reuse the running image's tables are not verified; the restart builds are. |
+
+## Stage 39b (taken without consultation)
+
+`tsv build --lib`, the `.tsvl` and the `.d.tsv`, and linking into one `.tsvc`. No change to the bytecode
+(still v11) or to the `.tsvc` format; the `.tsvl` is a new container (`spec/bytecode.md`, "Compiled
+libraries"). Open questions for the owner are marked **ask**.
+
+| Question | Decision |
+|---|---|
+| The file | `.tsvl` = magic `TSVL`, version 1, the library's name, the standard modules its code links, the `.d.tsv` text, the generic IR text, two name tables (exported functions and classes to indices of the program) and the library's program as an embedded, complete `.tsvc` image (own header, validation and trailer), closed by a SHA-256 trailer of the whole file. The embedded image is read by the existing `Unmarshal`, so every structural check of the loader applies to a library too. `tsv disasm x.tsvl` prints the declarations, the IR and the disassembly. |
+| What is built | `tsv build --lib entry.tsv [-o x.tsvl]` compiles the entry and its files like a program, except that the top-level code of the standard modules is left out (the consumer runs its own), then writes `x.tsvl` and `x.d.tsv` next to each other and links the result into a probe program that imports every export, the way a consumer will: a library that does not link against its own declarations is not written. Local and upvalue names and columns are dropped (not needed by a stack trace). A library may import its own files (relative paths) and the standard library; another `.tsvl`, a remote package or an alias import is an error. The library's top-level code runs, once, where the consumer imports it, before the consumer's own. |
+| The `.d.tsv` | Written **by cutting the library's own source**, token by token, so a declaration is exactly what was written: `export declare function f(...): T;` (body replaced by `;`, parameter defaults and modifiers kept), `export declare class C { private x: T; constructor(...); m(): T; get p(): T; static s(): T; }` (every field and method **in source order, private ones included**: the consumer's field and vtable slots must equal the library's), interfaces, aliases and enums verbatim. Each declaration keeps its `/** */` comment; so does each class member. A field written `x = 0` gets the type the checker inferred. A class that has no constructor gets `constructor();`. Declarations the exports mention (a type, or, from a generic body, a helper function or class) are pulled in, not exported. The standard-library imports of the library files are repeated at the top. |
+| Not supported yet | Refused with `file:line:col` at build: exported variables, generic classes and generic methods, static fields, decorators and decorated members, traits, enums with data, `export ... from`, `export * from`, renamed exports (`as`), arrow-function generics (`const f = <T>(...) =>`), a subclass without a written constructor, two declarations of one name among the library's files. Each can be lifted later without changing the file format. |
+| Parsing the `.d.tsv` | The existing parser, in a mode chosen by the `.d.tsv` file name: `declare` before a declaration, and a function, method or constructor ending in `;` instead of a body. Such a function is `Extern`: the checker skips its body and the definite-assignment rule, codegen emits an empty body marked with the library as its `Stub`. The formatter needed no change (round trip covered by `compiler/testdata/fmt/declarations.d.tsv`). |
+| Generic IR | The IR is the **source text of each generic function with its comments removed and its local names replaced**, the same tokens the compiler already keeps to monomorphize (`FuncDecl.Toks`). It is not a checked AST. Reason: a serialized checked AST would duplicate the AST and the checker's type tables, and re-parsing the text is the path generics already use. The consumer parses the text, and gives the bodies to the generic declarations of the `.d.tsv` (which has them body-less); a body that uses something the library never declared is a compile error at build (`--lib` links a probe). A generic body can call the library's non-generic functions, which stay bytecode. Local names are renamed by a scope-aware pass over the parsed body (`compiler/library_rename.go`): every `let`/`const`, nested function and its parameters, `for`/`for of` and `catch` variables and `match` bindings become `$0`, `$1`... (a `{ x }` shorthand becomes `{ x: $3 }`, a `match` pattern `{ x }` becomes `{ x: $3 }`); hoisted nested functions see the whole block. **Kept:** the generic function's own parameter names (they are in the `.d.tsv`, and callers may use named arguments), module-level names, members, types, named-argument names (only declared functions accept them) and string contents. A consumer's error inside a generic body points at `<lib>.ir.tsv` and shows the opaque names. |
+| Linking | After the consumer is compiled, `Program.Link` (`vm/link.go`) appends the library's tables to the program's, rewriting every index (constants, globals, functions, natives, types, descriptors, files, handlers, hints, local and field types, jump-table keys of `SWITCH_STR`, class metadata). The consumer was compiled from the `.d.tsv`, so each declared function, method, constructor and class is a **stub** (a `Function`/`TypeInfo` with `Stub` set, never serialized): the library's code is put **in the stub's slot**, so every call the consumer emitted stays valid, and the class's `TypeInfo` is the stub's (the library's layout must equal the declared one). The library's own top-level code is the stub `$init`, called by a statement the loader adds to the `.d.tsv` module. A stub nothing implements (a `.d.tsv` imported alone) is an error. |
+| Declarations against bytecode | Every stub is compared with its function: parameter count, `async`, generator, every parameter type and the result, as verifier descriptors (so a class or a view is compared by identity, a union by members). A class is compared field by field (slot, kind, declared type), method by method (slot, signature), base class and interfaces. A mismatch is `lib.d.tsv:L:C: "add" is declared (number, number) => string but the bytecode is (number, number) => number`, at the declaration. Missing in the library: also an error at the declaration. |
+| Standard library inside a library | A library carries its own copies of the standard code it uses (`Map<string, number>` methods, `Error`...). The linker merges **standard classes and structural views** with the program's of the same name and layout (a `RangeError` thrown by a library is the one a `catch` of the consumer names; `instanceof` works), appends everything else, and maps **standard globals by name** to the program's (the library never runs the standard modules' own top-level code; the program does, and the library records which standard modules it needs, which the loader adds to the program). A user class of the library never merges (it has a file; a standard one has none or an `@std/` file). Limitation: merging looks at name, layout and the text of the member types, not at the type arguments' identity; a `Map<string, Foo>` of the library's `Foo` merges with a `Map<string, Foo>` of the program's own `Foo` only if their declarations read the same, and if they do not match the verifier refuses the program. |
+| Verification | `Program.Link` is followed, always (also for an in-memory `tsv run x.tsv`), by `vm.Verify` of the **whole linked program**: the library is third-party code and the verifier is what lets the interpreter skip checks. The library's own program went through `Unmarshal` first. |
+| Natives (the open question of 39a) | A library may only call natives the host has: every `NativeRef` is compared with `vm/native_sigs.go` (`checkNativeRef`), after the descriptors are remapped, and the linker refuses an unknown name or a signature that disagrees (`the library calls the native "Os.exec", which this VM does not provide`). A library cannot declare natives itself (`native` is parsed only in `@std/` files). |
+| Resolving imports | A path ending in `.tsvl` is a library, from a relative import (`./x.tsvl`) or an alias target; a directory import (alias, vendored or cached remote package) loads `index.tsv`, else `index.tsvl`. A bare `./x` is still an error. A `tsv.package.json` is not needed. Not done (39c): `tsv get` of a package that ships only a `.tsvl`, `tsv.sum` over both files, signatures. |
+| Editor | The `.d.tsv` is the module the checker sees, so hover, completion, signature help and diagnostics work as for source; docs come from its `/** */`. Go to definition opens `x.d.tsv` next to the `.tsvl` (a library in a directory without its `.d.tsv` still works, the position just has no file to open). |
+| `tsv dev`, `tsv repl` | Refuse a program that links a library (`not supported ... yet`): their seeded rebuilds assume every function comes from the compiler. |
+| Side fix | `orderClasses` listed a base class imported from another module again in its own `ordered` list, so a class extending an imported class that has constructor metadata repeated that class's `ClassMeta` and failed verification (`class metadata 1 repeats type N`). A base is now visited only inside its own file. |
+| Not protection | A `.tsvl` is bytecode: `tsv disasm` reads it, as a `.jar` or a .NET assembly is read by a decompiler. It makes reading harder; the owner's code is not secret. Stated in `docs/language/creating-packages.mdx`. |
+
+## Stage 39c (taken without consultation)
+
+Signatures and distribution of compiled libraries. The `.tsvl` container goes to **version 2**; the
+`.tsvc` format and the bytecode (v11) do not change. Open questions for the owner are marked **ask**.
+
+| Question | Decision |
+|---|---|
+| Embedded or detached | **Embedded**, in a new section of the `.tsvl` before the SHA-256 trailer: `u8 signed; if 1: str keyId, [64] ed25519 signature`. Reason: the file travels alone through `tsv get`, `vendor` and `tsv.sum` with no second file to forget or strip, and the `.d.tsv` text is already inside the `.tsvl`, so one signature covers the declarations, the generic IR and the bytecode. Version 1 files (never released) are refused with "rebuild the library". |
+| What is signed | `"TSVL-sig-v1\0"` followed by every byte of the file before the signature section (header, name, standard modules, declarations, IR, export tables, program image). The signature and the key id are not part of it; the trailer, which is not a signature, covers all. |
+| Disk `.d.tsv` | The compiler reads the declarations from the `.tsvl`, never from the `.d.tsv` next to it. That file only serves go to definition, so a `.d.tsv` on disk that differs from the embedded text is a compile error at the import (a tampered copy would mislead the editor). A missing one is fine. |
+| Keys | ed25519 from the Go standard library only. Public key text: `ed25519:<64 hex>`. Key id: the first 16 hex digits of the SHA-256 of the 32 public bytes. `tsv keygen <name>` writes `<name>.key` (`tsv-ed25519-private:<64 hex seed>`, mode 0600, refuses to overwrite) and prints the public key and the id; the private key is never in the manifest. `tsv build --lib --sign <keyfile>` refuses a key file readable by group or others (Unix), as ssh does. |
+| Trust | `tsv.package.json` of the **root project** (the one being built; a dependency's list is ignored, like its permissions): `"tsv": { "trustedKeys": ["ed25519:..."], "requireSigned": true }`. Both optional. One list for every library, not a mapping per package: the smallest design; a per-package mapping can be added without breaking it. |
+| Policy | Unsigned: loads, unless `requireSigned` is true. Signed with a key not in `trustedKeys`: compile error (also when the signature would be valid: an unknown signer is not trusted). Signed by a trusted key with a bad signature: compile error. All errors are reported at the import statement (`file:line:col`) and name the library and key id. `requireSigned` with an empty list refuses every library. The check runs for every `.tsvl` the program links, from a relative path, an alias or a remote package; the verifier of 39a still runs on top of it. |
+| `tsv disasm` | Prints `signed by key <id>` or `not signed`. It does not say whether the signature is valid: that needs a trusted key, which is the manifest's business. |
+| Distribution | Nothing new in `tsv get`: it fetches a git tree, `tsv.sum` hashes every regular file of it (`dirHash`), so a package that ships `index.tsvl` and `index.tsvl`'s `.d.tsv` is covered like source, and `tsv vendor` copies the tree. Resolution already falls back to `index.tsvl`. A test with a local git repository proves get, build, tsv.sum, vendor and tamper detection. |
+| Limits kept | A library still cannot import another `.tsvl` or a remote package (stage 39b, same reason: the link of nested libraries and their trust are not designed). The other 39b "not supported yet" items stay. |
+| Not protection | A signature says who published the bytes; it does not make them safe (the verifier and the permissions do that), and a trusted key that is stolen signs anything. No revocation, no expiry, no timestamps. Decided by the owner (2026-12-15): `tsv.sum` records the signers, as a fourth field `signer:<ids>` on the line of a tree with signed libraries (sorted key ids, part of the compared value), so a change of signer shows in the diff. |
+
+## Go 1.27 and quic-go upgrade (decided by the owner, 2026-12-14)
+
+A security audit found net/http CVEs in Go 1.22.2 (CVE-2025-22871 bare-LF chunk extension smuggling, CVE-2024-24791, CVE-2025-4673) and CVE-2024-53259 in quic-go v0.45.2.
+
+| Question | Decision |
+|---|---|
+| Toolchain | Built and tested with Go 1.27.5. `go.mod` says `go 1.26.0`, quic-go's floor; `GOTOOLCHAIN=local` stays, so Go 1.26+ must be installed. |
+| Dependencies | quic-go v0.66.0 (`http3.RoundTripper` is now `http3.Transport`), qpack v0.6.0, x/crypto v0.54.0, x/net v0.56.0. `x/exp`, `x/mod`, `x/tools` and the test-only modules left the graph. The authorized list in AGENTS.md is updated. |
+| SQLite linking | Go 1.24+ rejects `#cgo LDFLAGS: -l:libsqlite3.so.0`. The binding now uses `dlopen`/`dlsym` (`-ldl`): hand-declared function pointers resolved once, small C shims, so the Go side is unchanged. The authorizer, defensive mode and limits are untouched. A missing library or symbol is an error at `TDBC.connect` (`TDBC_NO_DRIVER`), not a binary that will not start. `sqlite.Available` became a function: true only if the library loaded. |
+| Regression | `TestServeRejectsBareLFChunkExtension` sends a bare-LF chunk extension over raw TCP and requires a refusal, so a toolchain downgrade is caught. |
+
+## Security P0-A (2026-12-14)
+
+Findings of the security audit, decided by the owner.
+
+| Question | Decision |
+|---|---|
+| Manifest search | `tsv.package.json` and `tsv.config.json` keep governing a project automatically, but the upward search stops at the first `.git` or at `$HOME`. A manifest in `/`, the temp directory, a world-writable directory or file, or (Unix) owned by someone but the user or root is an error naming the file and the reason, not silently ignored. No ownership check outside Unix. |
+| Untrusted projects | A project's own manifest grants what it lists. `tsv permissions show`/`check` first; warning box in `docs/tooling/permissions.mdx`. |
+| Protected files | `Permissions.DenyWrite` (a field added in `vm/host.go`, checked first in `CheckPath`, even with `All`): the project's `tsv.package.json`, `tsv.config.json`, `tsv.sum`. `envFiles` are not protected (they are data inside the project and cannot widen permissions). Hard links are out of scope. |
+| `tsv dev` | When a manifest change would grow any grant, the running grants stay and a message asks to restart `tsv dev`; shrinking applies. |
+| `envFiles` | Relative and confined to the manifest's directory, symlinks compared by real path; error at `tsv.package.json:line:col`. |
+| Flags and `all` | The per-kind precedence stays; a manifest `all` plus a per-kind flag prints a warning, and `permissions show` lists the kinds still granted. |
+| Aliases | A pattern starting with `tsv:` or `node:` is a config error; those specifiers resolve to the stdlib before aliases. |
+| `@std/` | Stdlib privileges follow the loader (`Module.Std` only for the embedded stdlib/prelude), and a user file whose display name would start with `@std/` or `<prelude:` is shown as `./@std/...`, so name comparisons (`@std/di.tsv`...) cannot be spoofed. |
+| `tsv debug --port` | Loopback only; random 128-bit token printed on stderr and required in a first `authenticate` request; first line must be `Content-Length`; the command line's program and `--allow-*` always win over `launch`. Stdio (VS Code) is unchanged and has no token. |
+| Union soundness | `seen` assumptions added during a failed union-branch attempt or a failed `structural` proof are rolled back, so only pairs of successful proofs persist. Recursive interfaces are still accepted (positive tests). |
+
+## Security P0-B (2026-12-14)
+
+HTTP denial of service and request routing, decided by the owner's audit.
+
+| Question | Decision |
+|---|---|
+| String indexing | `strBox` caches on first use whether the string is ASCII or its UTF-16 units (`ustrOf`), so `length`/`charCodeAt`/`s[i]`/`slice` are O(1) per call after one O(n) pass (were O(n) per call: 63 s for 60 KB of "é"). Strings are immutable and the VM is single-threaded, so the cache needs no lock. The cache (2 bytes per unit, non-ASCII only) is not counted by `--max-memory`, as `strBox` is outside the heap registry. |
+| Body limit | `serve({ maxBodySize })`, default 10 MiB, `Infinity` lifts it. Larger `Content-Length`: 413 before the handler. Growing chunked body: reads throw `NetError` code `EMSGSIZE`; `serve` and the router answer 413. |
+| Header limit and timeouts | `maxHeaderSize` 64 KiB (431), `headersTimeout` 10 s, `idleTimeout` 60 s, `bodyTimeout` 30 s without progress (per-read deadline via `http.ResponseController`; `ETIMEDOUT`). No `WriteTimeout` (streaming responses). HTTP/2: 100 streams, idle timeout; HTTP/3: 100 streams, `MaxHeaderBytes`, idle timeout. Options in ms. |
+| Host | A `Host` with `/ ? # @ \` or whitespace is a 400. HTTP/1.0 without `Host` uses the listener's local address, so the path cannot become the host. |
+| `JSON.parse` keys | Past 8 keys an object keeps a `map` of key to position: linear, last duplicate wins, first position kept. |
+| Static redirect | `Location` of the directory slash redirect is built from the non-empty path segments, never `//host`. |
+| `fetch` redirects | `Authorization`, `Cookie` and `Proxy-Authorization` are dropped when the scheme, host or port changes (and stay dropped for later hops). |
+
+## Security P1 (2026-12-14)
+
+Bytecode verifier and VM robustness, from the security audit; stage 39b links third-party
+bytecode, so a crafted `.tsvc` that passes `vm.Verify` must not desynchronize a frame, crash the
+host or hang the verifier. No bytecode format change (still v11): the native metadata lives on
+the host side.
+
+| Question | Decision |
+|---|---|
+| Native signatures | `vm/native_sigs.go` is the host's authoritative table (argument count range, variadic, returns a value, primitive parameter and result kinds), generated from the stdlib declarations by `go test ./vm -run TestNativeSigsMatchDeclarations -update-native-sigs` and checked against them and the registry on every run. `bindNatives` refuses an image whose `NativeRef` disagrees. Four void natives (`Db.hold`, `Db.stmtClose`, `Crypto.fillRandom`, `Test.tag`) were registered as returning a value, so every call leaked a `null` onto the operand stack; they now return nothing. Non-primitive parameter and result types are still the image's word (checked per value by the native). |
+| Method and interface calls | Method signature results are compared exactly with the function's (`Promise<R>` for async); overrides must keep arity and void-ness; an itable is built only for an implementation whose signature has the view's arity and void-ness (so a name collision between unrelated types is not a verifier error, it just is not a view). |
+| Closures through `any` | Kept: the lattice's *any* still fits a function-typed slot (forbidding it would reject the library's `$any` plumbing). The call is checked at run time instead: `Verify` stamps each `CALL_CLOSURE`/`INVOKE_*` with whether the site leaves a value and the interpreter checks the callee before entering it. Costs one slice load per such call and nothing in verified-free (in-memory, unverified) runs. |
+| Frame boundary | `RET`/`RET_VAL` trap if the frame holds fewer operands than its base; a Go `runtime.Error` anywhere in `exec` becomes an `InternalError` (not catchable by the program, stack trace, every fiber stops, exit status 1) and says it is a VM bug or a malicious image. |
+| Generators | The verifier refuses `CALL` of a generator body and a generator entry function; entering one through a closure traps at the call; `GEN_YIELD` with no generator traps. |
+| Verifier cost | Overlap is memoized per type pair with a 20 million comparison budget (`the program's type declarations make the verifier compare more than N type pairs`); all declarations are range-checked before cross-checks; `Unmarshal` validates the descriptor table; descriptor rendering visits at most 200 nodes. |
+| Host goroutines | Async natives decode every argument on the VM thread; every host goroutine and database job runs under a recover that rejects the promise with an internal error and delivers at most once; completion builders run under a recover too. |
+| JSON schemas | Validated (`jsonSchema.check`) before first use: kinds, element counts, shape in range and not an interface, every named field present; a class without the layout `Json`, `Date` or `Uint8Array` helpers expect is left alone instead of indexed. |
+| bigint | `**` and `*` refuse results over 2^24 bits (2 MiB) with `RangeError: Maximum BigInt size exceeded` and check `--max-memory` before computing; node allows 2^30 bits, this VM's pure Go arithmetic cannot be interrupted, so the cap is lower. |
+| `JSON.stringify` / inspect | Cycle detection by a set (O(1)), output written in place (no per-level copy), nesting capped at 10000 (`RangeError: maximum nesting depth exceeded`). `console.log` follows Node's depth 2: a container nested deeper prints `[Object]`, `[Array]` or `[ClassName]` (empty ones still print `[]`, `{}`). This changes the output of programs that print more than three levels. |
+| Other | `NUM_TO_I64` rejects 2^63; `AWAIT` only in async functions, generator bodies and the entry function; `JUMP` and `JUMP_IF_TRUE` honour `Options.Interrupt` backward once the step budget is spent, the verifier refuses every other backward conditional jump or switch, and a handler placed before the code that threw is checked when the scheduler resumes into it (a crafted loop without `YIELD` could not be interrupted; checking all jumps cost 70% on `bench/numeric.tsv`, checking these two costs nothing measurable); `tsv disasm` is covered by the loader's descriptor check. |
+| Not done | A host-side check of non-primitive native parameter and result types (needs the compiler's type lowering in the VM); preempting a crafted loop that is not interrupted still depends on `Options.Interrupt` (the CLI sets none, so `tsv run` of a hostile image can spin until killed). |
+
+## Security P2 (2026-12-14)
+
+Hardening findings (resource limits, defaults, supply chain, tooling) of the security audit. Where a
+decision changes what users see, it is marked **default change**. No bytecode change (still v11).
+
+### HTTP
+
+| Question | Decision |
+|---|---|
+| `fetch` gzip | `DisableCompression: true` on the transport: `fetch` no longer sends `Accept-Encoding` nor decodes. A program that wants gzip sends the header and decodes. (A 200 KB body no longer becomes 200 MB.) **Default change** |
+| `maxResponseSize` | `fetch(url, { maxResponseSize })`, default 64 MiB, `Infinity` lifts it. Bounds `bytes()`, `text()` and `json()` (not chunked `read()`): over it, `NetError` code `EMSGSIZE` ("the response body exceeds maxResponseSize (N bytes)"), like the server's `maxBodySize`. The body is cancelled. |
+| OPTIONS and 405 | Run through the middleware chain of the scope of the first route found on the path under another method (`RouteHit.allowScope`), with the automatic answer as the innermost step; a static mount's 405 goes through the mount's scope. Auth and CORS now apply to them. **Behavior change** |
+| Signed cookie secret | Shorter than 32 UTF-8 bytes: `TypeError` (in `setSignedCookie` and `getSigned`). Generate with `randomBytes(32).toString("base64url")`. No expiry (not cheap and compatible): documented, put a timestamp in the value. **Default change** |
+| Cookie defaults | `ctx.setCookie`, `setSignedCookie` and `deleteCookie` default `httpOnly: true`, `sameSite: "Lax"`, `path: "/"`, and `secure: true` when the request URL is `https:` (the scheme the server saw: TLS, h2 or h3); what the caller passes, `false` included, wins. `serializeCookie` (low level) has no defaults. `deleteCookie` applies the same defaults so it matches the cookie it deletes. **Default change** |
+| Static | `X-Content-Type-Options: nosniff` on every `serveStatic` response; the weak ETag is `W/"` + 16 hex digits of SHA-256 of `size-mtime` + `"` (deterministic across restarts, 304 behavior unchanged). |
+| Router security headers | `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, and `Strict-Transport-Security: max-age=15552000` only over TLS, added to every router response (after `onResponse` hooks) unless already set. No CSP by default. `http.create({ securityHeaders: false \| { xContentTypeOptions, referrerPolicy, xFrameOptions, strictTransportSecurity, contentSecurityPolicy } })`, each a string or `false`. Plain `serve` is untouched. **Default change** |
+| Huge regex segment | Verified, not changed: a 64 KiB path with `:id(\d+)` matches linearly (test `a regex route parameter on a 64 KiB segment stays bounded`). |
+
+### Resource limits
+
+| Question | Decision |
+|---|---|
+| Argon2 | `verifyPassword(password, hash, { maxMemory, maxTime, maxParallelism })` (the argument order stays password, hash): defaults 64 MiB (bytes), 10, 4; over them it rejects with `RangeError` before running. A semaphore of `min(GOMAXPROCS, 4)` bounds concurrent jobs (hash and verify) and the memory of the jobs in flight (`Machine.argonBytes`) is checked against `--max-memory` with `fitsErr` before starting. **Default change** for hashes made elsewhere with more than 64 MiB / 10 passes / 4 lanes |
+| TDBC results | `Stmt.Run(params, names, maxBytes)` stops building rows past the budget with `TDBC_TOO_LARGE`; budget = min(`maxResultSize` (connect option, default 256 MiB, `Infinity` none), `--max-memory` minus the live heap). **Default change** (a 300 MiB result used to work) |
+| Strings and buffers | `replace`/`replaceAll` bound the result size (`replaceSizeBound`, with `$&`, `` $` ``, `$'`) before building and fail with `invalid string length` or `out of memory`; `Buffer.byteLength` checks `fitsErr` and the latin1 encoder no longer builds `[]rune` and `[]uint16` (6x the input); dotenv expansion caps a value at 1 MiB and the file at 16 MiB (`env file: the expanded value of K is too large`); `joinArray` writes into one builder, detects cycles with a set, fails at depth 10000 (`maximum nesting depth exceeded`) or at 512 Mi units (or what `--max-memory` leaves in `Array.join`); `String(array)` keeps what it built past those bounds. |
+
+### Compiler
+
+| Question | Decision |
+|---|---|
+| Nesting | 1000 levels of expressions, statements and types (`parser.nest` in `assignment`, `statement`, `postfixType` and prefix operators): `nesting is too deep` with file:line:col; operator chains do not count (100000 terms check fine). |
+| Type size | `resolve` rejects a type of more than 100000 tree nodes (`type is too large to expand`); alias and generic instantiation of `[T, T]` 20 times used to take 4.6 s and 30 times over 50 s. |
+| `$any` | An expression of type `$any` (or holding it) in a non-std module is an error. `Resolves.value()`, `Buffer.wrap` and `adopt` stay in the library, unusable from a program. |
+| `K extends keyof` | In library declarations, a union for `K` is an error: one literal per call. |
+| `export internal` | Compared by the real directory (symlinks resolved). |
+
+### Packages and tooling
+
+| Question | Decision |
+|---|---|
+| First pin | `tsv get`/`tidy` of a module without a `tsv.sum` line always download into a temporary directory, hash it there and replace the cache entry (`replaceTree`: rename the old away, rename the new in); the cache is not evidence. Vendor and offline paths are unchanged. |
+| Import policy | `remoteSet.imports` is applied in `walk` to every node before its manifest is fetched; `tsv get`/`tidy` use the manifest's policy. Message: ``the dependency X@v is not allowed by the `import` permission``. |
+| Module hosts | IP literals (any `net.ParseIP` form), hosts whose last label is not alphabetic (`x.1`, `127.1`) and any `localhost` label are refused by `validModule`. |
+| `TSV_GIT_REWRITE` | No longer read from the environment: the package variable `gitRewrite`, set by tests only. `ls-remote` gets `--`. |
+| `tsv fmt` | Writes through a temp file and `rename` (`writeAtomic`, shared with `tsv fix`): permissions kept, a symlink is replaced by the file, its target untouched. |
+| VS Code | `tsv.path` has `"scope": "machine"`, and `extension.js` reads it with `inspect()` using only the user's global values (an `.vscode/settings.json` cannot choose the binary). The extension was rebuilt and reinstalled. |
+| `cmpVersion` | Semver.org precedence for pre-release identifiers (`rc.2` < `rc.10`). |
+
+### SQLite, TDBC and misc
+
+| Question | Decision |
+|---|---|
+| Side files | Read-write open: `CheckPath(write)` on `<db>-journal`, `-wal`, `-shm` (a grant of one file no longer opens a database for writing: `PermissionDenied` naming the side file). Read-only open of a WAL database (header bytes 18-19 = 2): the same for `-wal` and `-shm`, else refused (chosen over `immutable=1`, which would let a concurrent writer corrupt the read and needs a `file:` URI the binding refuses). Non-WAL read-only: unchanged. **Behavior change** |
+| `debug` logging | `logParams` defaults to **false** (`"?"` in the log); `setLogger(logger)` without the flag also hides values; a custom `logger` is also given `"?"` unless `logParams: true`. **Default change** (tests that read values pass `logParams: true`) |
+| `registerDriver` | Throws `TdbcError` for a taken name; `{ replace: true }` swaps on purpose. **Behavior change** |
+| `Process.cwd` | Left ungated, documented as information, no change. |
+| `tsv permissions check` | `vm.NativePermissions` lists every kind a native may need: `Http.serve`/`Http.fetch` are `net` and `read` (certificate and CA files), `Db.open` `read` and `write`; `NativePermission` is its first element. |
+| Snowflake | A non-finite clock is `RangeError: ... not a finite number of milliseconds`; a logical clock more than `maxBackwardMs` ahead because of throughput says "the id clock is N ms ahead of the clock", and only a clock that really went back says "moved back" (it did for both). `createHash("blake2b")` and `"blake2b512"` (512 bits, `x/crypto/blake2b`, already a dependency) are accepted; HMAC works with them. |
+| Not done | A cookie expiry (documented instead), preempting a native that is already running when `--max-memory` is hit by Argon2 itself (it is refused before it starts), and `immutable=1` for read-only WAL opens. |
+
+## Rest parameters in arrows, function types and constructors (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Where | Arrows, function expressions, function types (`(a: A, ...xs: T[]) => R`), constructors, and also interface/trait method signatures, as well as declared functions and methods. Same rules as before: last, array or tuple type, not optional, no default, no named arguments, no pattern. Untyped `(...xs) =>` takes its type from a rest function type in context |
+| Function types stay exact | a rest function type is a type of its own (a flag in the interned signature, printed `(...number[]) => R`). `(...xs: number[]) => R` is not the same as `(xs: number[]) => R`: neither is assignable to the other, and the rest element types must be equivalent. A declared rest function, method or arrow has the rest type. This changes what the stage 34a row said ("a normal array parameter in the function type"): a rest function used to be assignable to `(number[]) => R` |
+| Calls through a value | the checker packs the trailing arguments into an array literal, as for a declared rest function (`f(1, 2)`, `f(...xs)`); no opcode, no bytecode change (the runtime value is an ordinary closure taking the array) |
+| Constructors | `new C(...)` and `super(...)` pack the rest; a subclass with no constructor declares the same rest (a tuple rest is expanded into one parameter per element) and passes it on with a spread |
+| Parameter properties | `constructor(public ...xs: string[])` is an error |
+| DI | a rest parameter in the constructor of an `@injectable`/`@singleton`/`@scoped` class is an error: the container resolves each parameter as a dependency |
+| `Parameters<F>` | of a tuple-rest function type: the fixed parameters followed by the tuple elements; of an array-rest one: an error (no variadic tuple) |
+| Array-method callbacks | a rest function is refused as a callback (the helper passes elements, not a packed array) |
+| Bytecode | no change |
+
+## Package commands renamed (decided by the owner 2026-12-15)
+
+The commands follow npm/pnpm, not Go, because the language looks like TS/JS. Rows above that say `tsv get`, `tidy` or `mod` keep the old names as history. `tsv get`, `tidy` and `mod` print a one-line hint and exit 2.
+
+| Old | New |
+|---|---|
+| `tsv get <module>[@v]` | `tsv add <module>[@v] ...` (aliases `install <module>`, `i`); several modules |
+| (none) | `tsv install` / `i`: downloads the graph, writes `tsv.sum`, never touches the manifest; `--frozen` fails if `tsv.sum` would change |
+| (none) | `tsv remove` (`rm`, `uninstall`, `un`): drops direct dependencies and stale `tsv.sum` lines; error if not a dependency |
+| (none) | `tsv update [module...]` (`up`): latest semver tag for the given or all direct dependencies |
+| `tsv tidy` | `tsv prune` |
+| `tsv mod why` / `tsv mod graph` | `tsv why <module>` / `tsv list` (`ls`) |
+| `tsv vendor`, `tsv keygen` | unchanged |
+
+## Object spread (decided by the owner 2026-12-15)
+
+| Topic | Decision |
+|---|---|
+| What is copied | Only the fields of the operand's **static** type; the result has exactly the type the compiler sees. A class instance gives its public instance fields only (no methods, getters, private/protected, static), as TS's own-enumerable copy. A subtype's extra fields are not copied (difference from JS, documented). |
+| Nullable source | `T \| null` is accepted as in TS: null copies nothing, and the fields from it become optional in the result unless a later spread or property defines them. |
+| Typing | As TS: later entries win and the field takes the later type; an optional later field over an earlier one gives `earlier \| later`; left to right, each operand once. Result is a plain mutable object type (`readonly` dropped); with an expected object type the literal takes its members, excess check only for written properties. |
+| Taken without consultation (TS as guide) | A union of object types is an error ("narrow it first"; distributing needs runtime branching). Arrays, strings, numbers, enums, functions and library classes (`Map`, `Set`...) are errors. A written property overridden by a later always-present spread field is an error, as in TS. Interface method members are not copied. `as const` with a spread is an error. A generic `T` is checked per instantiation (monomorphization), not rejected up front. |
+| Bytecode | No change: `NEW` + per-field read and `SET_FIELD`; the operand goes in a scratch local. |
+
+## Destructuring (decided by the owner 2026-12-15)
+
+| Topic | Decision |
+|---|---|
+| Scope | Full, as in TS: array and tuple patterns, object patterns (`{ x, y: yy }`), defaults, rest (`[a, ...rest]`, `{ a, ...rest }`), nesting, holes (`[, b]`), in `let`/`const`, in the parameters of functions, arrows and methods (type on the whole pattern: `({ x, y }: Point) =>`), in `for (const [k, v] of map)` / `for (const { id } of list)` and in assignment expressions (`[a, b] = [b, a]`, `({ x } = p)`). |
+| Destructuring an array `T[]` | Each element binding has type `T \| null`, and a missing element (array shorter) gives `null`, **not** a RangeError. With a default (`[a = 0] = xs`) the binding is `T` and the default is used when the element is missing. `...rest` gives `T[]` (possibly empty). |
+| Destructuring a tuple | Exact element types; the arity is checked at compile time (a binding past the end is an error, as in TS). |
+| Taken without consultation (TS as guide) | An object pattern reads only the declared fields; an unknown key is an error with line and column. An optional field binds `T \| null`; a default on it gives `T` and applies when the field is absent (`null` at run time). **A default on a field that is not optional is an error**, also on a required `T \| null` field: `null` is a value there, not "absent", and the language has no `undefined`, so a default would silently diverge from TS's undefined-versus-null rule. A default on a tuple element is an error for the same reason (the element is always present). Object rest copies the remaining fields of the static type exactly like an object spread (class instances: public fields; library classes and non-objects are errors). The source may not be null, nullable or a union (narrow first). A class instance may be destructured: public fields are read, methods are read as bound closures (as `const f = obj.m`), `private`/`protected` fields are errors. Evaluation order is left to right, the source once, a default only when needed, and it sees the names bound before it. A nested array pattern needs a default (the element may be null). A literal source of an array pattern is typed as a tuple (so `[a, b] = [b, a]` keeps the types). Parameter patterns take no `?` or default of their own (a default must be a literal, which a pattern is not): give the fields defaults. `catch ({ message })` and a pattern in the initializer of a classic `for` stay refused with dedicated messages. |
+| Bytecode | No change: the parser lowers a pattern to a hidden `const` for the source and one declaration or assignment per name; the checker types each part (`PatGet`) and rewrites it to an index, a `.length` test, a field read, `??`, `slice` or an object spread, using scratch locals. The debug locals table, the outline and hover skip the hidden names (prefix `%`). |

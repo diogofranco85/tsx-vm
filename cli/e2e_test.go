@@ -639,6 +639,27 @@ func TestRunSpread(t *testing.T) {
 	}
 }
 
+func TestRunSpreadObject(t *testing.T) {
+	want := "1 20 3\nlocalhost 8080 true\n80\n7 8 0 0\n1 ana\n1 2 3 3\n1 99\n"
+	if got := runOK(t, "run", "--verify", "examples/spread_object.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunRestParams(t *testing.T) {
+	want := "0 1 6\na:0 b:2 c:2\n0 2\nz7\n2 1 p!\n"
+	if got := runOK(t, "run", "--verify", "examples/rest_params.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunDestructuring(t *testing.T) {
+	want := "ana 31\n10 20 null\n10 20 3\n1 [ 2, 3, 4 ] 2 4\n1 2 3\n1 2 origin\n1 { y: 2, label: null }\nbia { age: 41 }\n3 4 a\n7 1 1\n5 [ 2, 1 ]\n?\n1 1\n2 4\ntea 3\ncake 5\n3\n7\n2 1\n1 [ 8, 9 ]\n[ 1, 2 ]\n"
+	if got := runOK(t, "run", "--verify", "examples/destructuring.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestRunKeyof(t *testing.T) {
 	want := "emit greet 1\nemit add 2\nemit close 0\nclose\n[ 'greet', 'add', 'close' ]\na0 b3 c15\n"
 	if got := runOK(t, "run", "examples/keyof.tsv"); got != want {
@@ -670,7 +691,7 @@ query 200 "{\"q\":\"find me\"}"
 405 405 PUT, DELETE, PATCH, OPTIONS
 head 200 text/plain;charset=UTF-8 ""
 options 204 GET, HEAD, POST, OPTIONS
-cookies 200 seen abc ["a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax","b=2; Secure; SameSite=None","old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]
+cookies 200 seen abc ["a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax","b=2; Path=/; HttpOnly; Secure; SameSite=None","old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax"]
 cookie injection 500 "{\"error\":\"cookie value has an invalid character at 1; use encodeCookieValue() for arbitrary text\"}"
 redirect 301 /api/hello/redirected
 static 200 "static hello"

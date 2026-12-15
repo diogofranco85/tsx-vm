@@ -32,6 +32,24 @@ func newUstr(s string) ustr {
 	return ustr{s: s, units: utf16.Encode([]rune(s))}
 }
 
+// ustrOf indexes the string value v, caching the ASCII flag or the UTF-16
+// units on its box so that a loop of charCodeAt/[i] is O(1) per call.
+func ustrOf(v Value) ustr {
+	want(v, KindString)
+	b := (*strBox)(v.p)
+	if b.s == "" {
+		return ustr{} // the shared empty box must not be written
+	}
+	if b.state == 0 {
+		if isASCII(b.s) {
+			b.state = 1
+		} else {
+			b.units, b.state = utf16.Encode([]rune(b.s)), 2
+		}
+	}
+	return ustr{s: b.s, units: b.units}
+}
+
 func (u ustr) len() int {
 	if u.units == nil {
 		return len(u.s)
@@ -134,14 +152,14 @@ var stringNatives = map[string]NativeFunc{
 	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], false) },
 	"String.split":       strFn(strSplit),
 	"String.codePoints":  rawStrFn(strCodePoints),
-	"String.replace":     rawStrFn(func(s string, a []Value) Value { return Str(replace(s, asStr(a[0]), asStr(a[1]), false)) }),
-	"String.replaceAll":  rawStrFn(func(s string, a []Value) Value { return Str(replace(s, asStr(a[0]), asStr(a[1]), true)) }),
+	"String.replace":     func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, false) },
+	"String.replaceAll":  func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, true) },
 }
 
 // strFn adapts a method that needs UTF-16 indexing of its receiver.
 func strFn(f func(u ustr, rest []Value) (Value, error)) NativeFunc {
 	return func(_ *Machine, args []Value) (Value, error) {
-		return f(newUstr(asStr(args[0])), args[1:])
+		return f(ustrOf(args[0]), args[1:])
 	}
 }
 
@@ -297,6 +315,47 @@ func strSplit(u ustr, a []Value) (Value, error) {
 		elems[i] = Str(p)
 	}
 	return Ref(&Array{Elems: elems}), nil
+}
+
+// strReplace checks the size of the result before building it: a 30000 byte
+// string with 30000 matches of a 30000 byte replacement would be 900 MB.
+func strReplace(m *Machine, a []Value, all bool) (Value, error) {
+	s, pattern, repl := asStr(a[0]), asStr(a[1]), asStr(a[2])
+	if n := replaceSizeBound(s, pattern, repl, all); n > maxStringUnits {
+		return Null, errStringLength
+	} else if err := m.fitsErr(n); err != nil {
+		return Null, err
+	}
+	return Str(replace(s, pattern, repl, all)), nil
+}
+
+// replaceSizeBound is an upper bound, in bytes, of what replace builds.
+func replaceSizeBound(s, pattern, repl string, all bool) int {
+	matches := 1
+	if all {
+		if pattern == "" {
+			matches = utf8.RuneCountInString(s) + 1
+		} else {
+			matches = strings.Count(s, pattern)
+		}
+	}
+	per := len(repl)
+	for i := 0; i+1 < len(repl); i++ {
+		if repl[i] != '$' {
+			continue
+		}
+		switch repl[i+1] {
+		case '`', '\'':
+			per += len(s)
+		case '&':
+			per += len(pattern)
+		}
+		i++
+	}
+	if matches > 0 && per > (math.MaxInt/2-len(s))/matches {
+		return math.MaxInt / 2
+	}
+	return len(s) + matches*per
 }
 
 // replace implements String.prototype.replace and replaceAll with a string

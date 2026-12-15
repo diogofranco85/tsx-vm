@@ -61,9 +61,15 @@ export interface ConnectOptions {
   debug?: boolean
   // logger receives every operation instead.
   logger?: QueryLogger
-  // logParams (default true) false replaces every parameter value with "?",
-  // so passwords and tokens never reach the log.
+  // logParams: false shows "?" for every parameter value, so passwords and
+  // tokens never reach the log; true shows the values (a development aid).
+  // Default: false.
   logParams?: boolean
+  // maxResultSize bounds the bytes of one result (default 256 MiB, and what
+  // --max-memory leaves; Infinity lifts the first). A larger one stops early
+  // with a TdbcError, code TDBC_TOO_LARGE. SQLite only (the Postgres driver
+  // has its own limits).
+  maxResultSize?: number
   // clock is the timer in milliseconds (default: the host clock); tests pass one.
   clock?: () => number
 }
@@ -444,7 +450,7 @@ class ConnState {
   txTail: Promise<void> = Promise.resolve()
   lastId: number | bigint = 0
   logger: QueryLogger | null = null
-  logParams: boolean = true
+  logParams: boolean = false
   clock: () => number = (): number => tdbcNow()
   // loggerFailed: a throwing logger is reported once.
   loggerFailed: boolean = false
@@ -483,7 +489,7 @@ export final class Connection {
   // connection and its transaction handles; logParams false hides the values.
   setLogger(logger: QueryLogger | null, logParams?: boolean): void {
     this.st.logger = logger
-    this.st.logParams = logParams ?? true
+    this.st.logParams = logParams ?? false
   }
 
   // timed runs fn and, when a logger is set, reports it. With no logger it
@@ -750,12 +756,21 @@ const drivers: Map<string, Driver> = new Map<string, Driver>()
  * const db = await TDBC.connect("sqlite::memory:")
  * const rows = await db.query<{ id: number }>("select 1 as id")
  */
+export interface RegisterOptions {
+  replace?: boolean
+}
+
 export final class TDBC {
   /**
    * registerDriver makes the driver answer to the DSNs that start with its
-   * name: `name:` or `name://`.
+   * name: `name:` or `name://`. A name already registered (`sqlite`
+   * included) is an error: pass `{ replace: true }` to swap the driver on purpose.
+   * @throws TdbcError when the name is taken and `replace` is not true
    */
-  static registerDriver(driver: Driver): void {
+  static registerDriver(driver: Driver, options?: RegisterOptions): void {
+    if (drivers.has(driver.name) && !((options === null ? null : options.replace) ?? false)) {
+      throw new TdbcError("a driver named " + JSON.stringify(driver.name) + " is already registered; pass { replace: true } to replace it", "TDBC_ERROR")
+    }
     drivers.set(driver.name, driver)
   }
 

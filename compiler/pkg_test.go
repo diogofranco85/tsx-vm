@@ -38,7 +38,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 func remoteEnv(t *testing.T) string {
 	t.Helper()
 	hub := t.TempDir()
-	t.Setenv("TSV_GIT_REWRITE", "github.com/="+hub+"/")
+	setGitRewrite(t, "github.com/="+hub+"/")
 	cache := filepath.Join(t.TempDir(), "cache")
 	t.Setenv("TSV_CACHE", cache)
 	// The cache is read-only by design; make it removable for TempDir.
@@ -199,19 +199,19 @@ func TestRemoteGetBuildAndTamper(t *testing.T) {
 	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n", "pkg/index.tsv": "export const p = 2\n", "pkg/util.tsv": "export const u = 3\n"})
 	dir := remoteProject(t, "", "import { a } from \"github.com/u/lib\"\nimport { p } from \"github.com/u/lib/pkg\"\nimport { u } from \"github.com/u/lib/pkg/util.tsv\"\n")
 
-	// Not listed: suggests tsv get.
+	// Not listed: suggests tsv add.
 	err := build(t, dir)
-	if err == nil || !strings.Contains(err.Error(), "m.tsv:1:19: package \"github.com/u/lib\" is not listed in tsv.package.json; run `tsv get github.com/u/lib@<version>`") {
+	if err == nil || !strings.Contains(err.Error(), "m.tsv:1:19: package \"github.com/u/lib\" is not listed in tsv.package.json; run `tsv add github.com/u/lib@<version>`") {
 		t.Fatalf("unlisted: %v", err)
 	}
 	// Listed but not in tsv.sum.
 	writeTree(t, dir, map[string]string{"tsv.package.json": manifestWith(`"github.com/u/lib": "v1.0.0"`)})
 	err = build(t, dir)
-	if err == nil || !strings.Contains(err.Error(), "github.com/u/lib@v1.0.0 is not in tsv.sum; run `tsv get github.com/u/lib@v1.0.0` or `tsv tidy`") {
+	if err == nil || !strings.Contains(err.Error(), "github.com/u/lib@v1.0.0 is not in tsv.sum; run `tsv add github.com/u/lib@v1.0.0` or `tsv install`") {
 		t.Fatalf("missing sum: %v", err)
 	}
-	// tsv get writes both files; the build then works.
-	got, err := Get(dir, "github.com/u/lib", "v1.0.0")
+	// tsv add writes both files; the build then works.
+	got, err := Add(dir, "github.com/u/lib", "v1.0.0")
 	if err != nil || got != "github.com/u/lib@v1.0.0" {
 		t.Fatalf("get: %q %v", got, err)
 	}
@@ -237,7 +237,7 @@ func TestReadOnlyCache(t *testing.T) {
 	hub := remoteEnv(t)
 	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
 	dir := remoteProject(t, "", "")
-	if _, err := Get(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(filepath.Join(os.Getenv("TSV_CACHE"), "github.com", "u", "lib@v1.0.0", "index.tsv"))
@@ -250,7 +250,7 @@ func TestVendor(t *testing.T) {
 	hub := remoteEnv(t)
 	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
 	dir := remoteProject(t, "", "import { a } from \"github.com/u/lib\"\n")
-	if _, err := Get(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	mods, err := Vendor(dir)
@@ -259,7 +259,7 @@ func TestVendor(t *testing.T) {
 	}
 	// With vendor/ present the cache is not used.
 	t.Setenv("TSV_CACHE", t.TempDir())
-	t.Setenv("TSV_GIT_REWRITE", "github.com/=/nonexistent/")
+	setGitRewrite(t, "github.com/=/nonexistent/")
 	if err := build(t, dir); err != nil {
 		t.Fatalf("build from vendor: %v", err)
 	}
@@ -282,7 +282,7 @@ func TestMVSDiamondTidyWhyGraph(t *testing.T) {
 	publish(t, hub, "u/c", "v1.0.0", map[string]string{"index.tsv": "export const c = 1\nexport { d } from \"github.com/u/d\"\n", "tsv.package.json": manifestWith(`"github.com/u/d": "v1.3.0"`)})
 	dir := remoteProject(t, "", "import { d } from \"github.com/u/b\"\nimport { c } from \"github.com/u/c\"\nconsole.log(d)\n")
 
-	added, removed, err := Tidy(dir)
+	added, removed, err := Prune(dir)
 	if err != nil || len(added) != 2 || len(removed) != 0 {
 		t.Fatalf("tidy: %v %v %v", added, removed, err)
 	}
@@ -303,7 +303,7 @@ func TestMVSDiamondTidyWhyGraph(t *testing.T) {
 	}
 	// Remove an import: tidy drops the module.
 	writeTree(t, dir, map[string]string{"m.tsv": "import { d } from \"github.com/u/b\"\n"})
-	added, removed, err = Tidy(dir)
+	added, removed, err = Prune(dir)
 	if err != nil || len(added) != 0 || len(removed) != 1 || !strings.HasPrefix(removed[0], "github.com/u/c@") {
 		t.Errorf("tidy removal: %v %v %v", added, removed, err)
 	}
@@ -325,7 +325,7 @@ func TestCommitHashVersion(t *testing.T) {
 	first := publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
 	publish(t, hub, "u/lib", "v2.0.0", map[string]string{"index.tsv": "export const a = 2\n"})
 	dir := remoteProject(t, "", "import { a } from \"github.com/u/lib\"\n")
-	if _, err := Get(dir, "github.com/u/lib", first[:12]); err != nil {
+	if _, err := Add(dir, "github.com/u/lib", first[:12]); err != nil {
 		t.Fatal(err)
 	}
 	if err := build(t, dir); err != nil {
@@ -335,14 +335,14 @@ func TestCommitHashVersion(t *testing.T) {
 	if !strings.Contains(string(b), first[:12]) {
 		t.Errorf("manifest: %s", b)
 	}
-	if _, err := Get(dir, "github.com/u/lib", "^1.0.0"); err == nil || !strings.Contains(err.Error(), "exact semver tag") {
+	if _, err := Add(dir, "github.com/u/lib", "^1.0.0"); err == nil || !strings.Contains(err.Error(), "exact semver tag") {
 		t.Errorf("range: %v", err)
 	}
-	if _, err := Get(dir, "github.com/u/lib", "v9.9.9"); err == nil || !strings.Contains(err.Error(), "version not found") {
+	if _, err := Add(dir, "github.com/u/lib", "v9.9.9"); err == nil || !strings.Contains(err.Error(), "version not found") {
 		t.Errorf("missing tag: %v", err)
 	}
 	// No version: the latest tag.
-	if got, err := Get(dir, "github.com/u/lib", ""); err != nil || got != "github.com/u/lib@v2.0.0" {
+	if got, err := Add(dir, "github.com/u/lib", ""); err != nil || got != "github.com/u/lib@v2.0.0" {
 		t.Errorf("latest: %q %v", got, err)
 	}
 }
@@ -358,14 +358,14 @@ func TestRemoteOwnAliasesAndRootEscape(t *testing.T) {
 	dir := remoteProject(t, "", "import { v } from \"github.com/u/lib\"\nconsole.log(v)\n")
 	// The app's own aliases do not apply to the package, and vice versa.
 	writeTree(t, dir, map[string]string{"tsv.config.json": `{ "compilerOptions": { "paths": { "@app/*": ["a/*"] } } }`})
-	if _, err := Get(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := build(t, dir); err != nil {
 		t.Fatalf("package with its own aliases: %v", err)
 	}
 	dir2 := remoteProject(t, "", "import { x } from \"github.com/u/evil\"\n")
-	if _, err := Get(dir2, "github.com/u/evil", "v1.0.0"); err != nil {
+	if _, err := Add(dir2, "github.com/u/evil", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	err := build(t, dir2)
@@ -378,7 +378,7 @@ func TestPackageCommandsNeedAManifest(t *testing.T) {
 	dir := t.TempDir()
 	for name, fn := range map[string]func() error{
 		"vendor": func() error { _, err := Vendor(dir); return err },
-		"tidy":   func() error { _, _, err := Tidy(dir); return err },
+		"tidy":   func() error { _, _, err := Prune(dir); return err },
 		"graph":  func() error { _, err := Graph(dir); return err },
 	} {
 		if err := fn(); err == nil || !strings.Contains(err.Error(), "no tsv.package.json found") {
@@ -408,7 +408,7 @@ func TestReviewRegressions(t *testing.T) {
 	evilName := "evil.tsv\n" + strings.Repeat("0", 64) + "  github.com"
 	publish(t, hub, "u/nl", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n", evilName + "/u/nl@v1.0.0/index.tsv": "x"})
 	dir := remoteProject(t, "", "import { a } from \"github.com/u/nl\"\n")
-	if _, err := Get(dir, "github.com/u/nl", "v1.0.0"); err == nil || !strings.Contains(err.Error(), "line break") {
+	if _, err := Add(dir, "github.com/u/nl", "v1.0.0"); err == nil || !strings.Contains(err.Error(), "line break") {
 		t.Errorf("newline name: %v", err)
 	}
 	// An alias wildcard may not climb out of the package or the project.
@@ -418,7 +418,7 @@ func TestReviewRegressions(t *testing.T) {
 		"src/a.tsv":       "export const q = 1\n",
 	})
 	dir = remoteProject(t, "", "import { s } from \"github.com/u/esc\"\n")
-	if _, err := Get(dir, "github.com/u/esc", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/esc", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := build(t, dir); err == nil || !strings.Contains(err.Error(), "leaves the root of github.com/u/esc") {
@@ -435,14 +435,14 @@ func TestReviewRegressions(t *testing.T) {
 	// A failed vendor leaves the previous copy alone.
 	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
 	dir = remoteProject(t, "", "import { a } from \"github.com/u/lib\"\n")
-	if _, err := Get(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Vendor(dir); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TSV_CACHE", t.TempDir())
-	t.Setenv("TSV_GIT_REWRITE", "github.com/=/nonexistent/")
+	setGitRewrite(t, "github.com/=/nonexistent/")
 	if _, err := Vendor(dir); err == nil {
 		t.Fatal("vendor should fail offline")
 	}
@@ -470,7 +470,7 @@ func TestGitConfigDoesNotChangeTheHash(t *testing.T) {
 	hub := remoteEnv(t)
 	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
 	dir := remoteProject(t, "", "import { a } from \"github.com/u/lib\"\n")
-	if _, err := Get(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	cache := filepath.Join(t.TempDir(), "cache")
@@ -488,5 +488,142 @@ func TestGitConfigDoesNotChangeTheHash(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_0", "true")
 	if err := build(t, dir); err != nil {
 		t.Fatalf("autocrlf changed the tree: %v", err)
+	}
+}
+
+// setGitRewrite redirects module downloads for one test (a test-only hook; it
+// is no longer read from the environment).
+func setGitRewrite(t *testing.T, v string) {
+	t.Helper()
+	old := gitRewrite
+	gitRewrite = v
+	t.Cleanup(func() { gitRewrite = old })
+}
+
+// Security P2: a cache entry seeded before the first pin is not trusted, an
+// `import` policy gates every node before anything is downloaded, IP literals
+// and localhost are not module hosts, pre-releases compare as semver says.
+func TestPackagesSecurityP2(t *testing.T) {
+	hub := remoteEnv(t)
+	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
+	dir := remoteProject(t, "", "import { a } from \"github.com/u/lib\"\n")
+	// An attacker seeds the cache with a different tree under the same name.
+	cache, _ := cacheRoot()
+	evil := filepath.Join(cache, "github.com", "u", "lib@v1.0.0")
+	writeTree(t, evil, map[string]string{"index.tsv": "export const a = 666\n"})
+	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(evil, "index.tsv"))
+	if err != nil || string(got) != "export const a = 1\n" {
+		t.Errorf("the seeded cache entry was kept: %q %v", got, err)
+	}
+	if err := build(t, dir); err != nil {
+		t.Errorf("build after the pin: %v", err)
+	}
+
+	// The import policy applies to the dependencies of dependencies, before the download.
+	publish(t, hub, "u/b", "v1.0.0", map[string]string{"index.tsv": "export const b = 1\n"})
+	publish(t, hub, "u/a", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n", "tsv.package.json": manifestWith(`"github.com/u/b": "v1.0.0"`)})
+	pol := t.TempDir()
+	writeTree(t, pol, map[string]string{"m.tsv": "import { a } from \"github.com/u/a\"\n", "tsv.package.json": `{ "name": "app", "version": "1.0.0", "tsv": { "dependencies": { "github.com/u/a": "v1.0.0" }, "permissions": { "import": ["github.com/u/a"] } } }`})
+	if _, _, err := Prune(pol); err == nil || !strings.Contains(err.Error(), "github.com/u/b@v1.0.0 is not allowed by the `import` permission") {
+		t.Errorf("transitive dependency outside the policy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "github.com", "u", "b@v1.0.0")); err == nil {
+		t.Error("the node outside the policy was downloaded")
+	}
+
+	for _, mod := range []string{"127.0.0.1/a/b", "localhost.localdomain/a/b", "a.localhost/a/b", "10.0.0.1/a/b", "1.2.3.4/a/b", "[::1]/a/b", "x.1/a/b"} {
+		if err := validModule(mod); err == nil {
+			t.Errorf("%s accepted as a module path", mod)
+		}
+	}
+	for _, mod := range []string{"github.com/a/b", "git.example.org/team/repo/sub", "my-host.dev/a/b"} {
+		if err := validModule(mod); err != nil {
+			t.Errorf("%s: %v", mod, err)
+		}
+	}
+
+	order := []string{"v1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta", "v1.0.0-beta", "v1.0.0-beta.2", "v1.0.0-beta.11", "v1.0.0-rc.1", "v1.0.0"}
+	for i := range order {
+		for j := range order {
+			want := 0
+			if i < j {
+				want = -1
+			} else if i > j {
+				want = 1
+			}
+			if got := cmpVersion(order[i], order[j]); (got > 0) != (want > 0) || (got < 0) != (want < 0) {
+				t.Errorf("cmpVersion(%s, %s) = %d, want sign %d", order[i], order[j], got, want)
+			}
+		}
+	}
+	if cmpVersion("v1.0.0-rc.10", "v1.0.0-rc.2") <= 0 {
+		t.Error("rc.10 must be above rc.2")
+	}
+}
+
+// The git rewrite hook is a variable only tests set: the environment does not move a download.
+func TestGitRewriteIgnoresEnvironment(t *testing.T) {
+	t.Setenv("TSV_GIT_REWRITE", "github.com/=/tmp/evil/")
+	if u := gitURL("github.com/a/b"); u != "https://github.com/a/b.git" {
+		t.Errorf("gitURL = %s", u)
+	}
+}
+
+func TestInstallFrozenRemoveUpdate(t *testing.T) {
+	hub := remoteEnv(t)
+	publish(t, hub, "u/lib", "v1.0.0", map[string]string{"index.tsv": "export const a = 1\n"})
+	dir := remoteProject(t, `"github.com/u/lib": "v1.0.0"`, "import { a } from \"github.com/u/lib\"\n")
+	manifest := func() string { b, _ := os.ReadFile(filepath.Join(dir, "tsv.package.json")); return string(b) }
+	before := manifest()
+	// --frozen with no tsv.sum line fails and writes nothing.
+	if _, err := Install(dir, true); err == nil || !strings.Contains(err.Error(), "not in tsv.sum") {
+		t.Fatalf("frozen: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tsv.sum")); err == nil {
+		t.Fatal("frozen wrote tsv.sum")
+	}
+	// install records tsv.sum and leaves the manifest alone.
+	if got, err := Install(dir, false); err != nil || len(got) != 1 || manifest() != before {
+		t.Fatalf("install: %v %v", got, err)
+	}
+	if err := build(t, dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(dir, true); err != nil {
+		t.Fatalf("frozen after install: %v", err)
+	}
+	// A stale line makes --frozen fail.
+	sum, _ := os.ReadFile(filepath.Join(dir, "tsv.sum"))
+	os.WriteFile(filepath.Join(dir, "tsv.sum"), append(sum, []byte("github.com/u/old v1.0.0 h1:x\n")...), 0o644)
+	if _, err := Install(dir, true); err == nil || !strings.Contains(err.Error(), "no longer requires") {
+		t.Fatalf("stale: %v", err)
+	}
+	// update moves to the latest tag; a second update has nothing to do.
+	publish(t, hub, "u/lib", "v1.1.0", map[string]string{"index.tsv": "export const a = 2\n"})
+	got, err := UpdateDeps(dir, nil)
+	if err != nil || len(got) != 1 || got[0] != "github.com/u/lib v1.0.0 -> v1.1.0" || !strings.Contains(manifest(), "v1.1.0") {
+		t.Fatalf("update: %v %v", got, err)
+	}
+	if got, err := UpdateDeps(dir, []string{"github.com/u/lib"}); err != nil || len(got) != 0 {
+		t.Fatalf("update again: %v %v", got, err)
+	}
+	if _, err := UpdateDeps(dir, []string{"github.com/u/none"}); err == nil || !strings.Contains(err.Error(), "is not a dependency") {
+		t.Fatalf("update unknown: %v", err)
+	}
+	// remove drops the dependency and its sum lines.
+	if err := Remove(dir, []string{"github.com/u/none"}); err == nil {
+		t.Fatal("remove unknown")
+	}
+	if err := Remove(dir, []string{"github.com/u/lib"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(manifest(), "github.com/u/lib") {
+		t.Errorf("manifest: %s", manifest())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tsv.sum")); err == nil {
+		t.Error("tsv.sum should be gone")
 	}
 }

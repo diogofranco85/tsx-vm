@@ -50,14 +50,15 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 35 | `tsv.autoImport` no manifesto: arquivos que ninguém importa entram no programa por globs `include`/`exclude`, com dica no erro de DI | concluída |
 | 36 | Transporte HTTP: HTTP/1.1, HTTP/2, HTTP/3, TLS com certificados e arquivos estáticos | concluída |
 | 37 | Roteador `http` sobre `serve`: métodos, grupos, middleware, ciclo de vida, cookies, `ctx.params` tipado e restrições por regex | concluída |
+| 38 | Decorators estilo Lombok/Spring | planejada |
+| 39a | Verificador de bytecode na VM (tipos, pilha, saltos, índices), bytecode v11 | concluída |
+| 39b | [Bibliotecas compiladas](/language/creating-packages#distribuir-sem-o-codigo-fonte-biblioteca-compilada): `tsv build --lib`, `.tsvl`, declarações em `.d.tsv` com a documentação, link num único `.tsvc` | concluída |
+| 39c | [Assinatura ed25519 opcional](/language/creating-packages#assinar-uma-biblioteca) com `trustedKeys`/`requireSigned` no manifesto, `tsv keygen`, `tsv build --lib --sign` e distribuição de `.tsvl` por `tsv add`/`tsv.sum`/`tsv vendor` | concluída |
 
 ## Já reconhecido, ainda recusado
 
 | Construção | Mensagem atual | Etapa |
 |---|---|---|
-| spread em objetos (`{ ...o }`); em arrays e em parâmetros rest já existe | `spread syntax '...' is not supported yet` | a definir |
-| rest em arrow, tipo de função ou construtor (`(...xs: number[]) => 1`) | `expected an expression, found '...'` ou `a rest parameter can only be declared on a function or a method...` | a definir |
-| desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` | a definir |
 | `catch` tipado (`catch (e: TypeError)`) | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` | recusado por desenho |
 | mapeamento reverso de enum (`E[0]`) | `enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist` | recusado por desenho |
 | `number \| i32`, `number \| i64` | `union type 'number \| i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart` | recusado por desenho |

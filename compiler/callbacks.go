@@ -144,7 +144,7 @@ func (c *checker) callback(arg Expr, method string, params []Type, want Type) (T
 	if err != nil {
 		return TypeInvalid, err
 	}
-	if t.IsFunc() && len(t.Params()) <= len(params) && sameTypes(t.Params(), params[:len(t.Params())]) {
+	if t.IsFunc() && !t.IsRestFunc() && len(t.Params()) <= len(params) && sameTypes(t.Params(), params[:len(t.Params())]) {
 		return t, nil
 	}
 	parts := make([]string, len(params))

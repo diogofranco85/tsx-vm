@@ -2,7 +2,9 @@ package vm
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // vprog builds a small typed program: classes A {x: number} and B {s:
@@ -225,11 +227,18 @@ func FuzzVerify(f *testing.F) {
 		if len(data) > ChecksumSize+1 && at >= 0 && at < len(data)-ChecksumSize {
 			data[at] = val
 		}
+		start := time.Now()
 		p, err := Unmarshal(reseal(data))
 		if err != nil || Verify(p) != nil {
+			if d := time.Since(start); d > 5*time.Second {
+				t.Fatalf("loading and verifying took %v", d)
+			}
 			return
 		}
+		var stop atomic.Bool
+		timer := time.AfterFunc(2*time.Second, func() { stop.Store(true) })
+		defer timer.Stop()
 		var out strings.Builder
-		_ = RunWith(p, &out, &out, Options{Clock: NewVirtualClock()})
+		_ = RunWith(p, &out, &out, Options{Clock: NewVirtualClock(), MemoryLimit: 64 << 20, Interrupt: &stop})
 	})
 }

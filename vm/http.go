@@ -6,10 +6,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -187,6 +189,7 @@ type httpServer struct {
 	// taken its last request, after which late requests get a 503.
 	closing, dead chan struct{}
 	deadOnce      sync.Once
+	limits        serveLimits
 	// h3 is the HTTP/3 server on the UDP side, when there is one; altSvc is
 	// the header that advertises it on the TCP side; h3active counts its
 	// requests in flight, which a graceful shutdown waits for.
@@ -195,9 +198,59 @@ type httpServer struct {
 	h3active atomic.Int64
 }
 
+// badHost reports a Host that could shift the routed path or smuggle a
+// userinfo into the URL built from it.
+func badHost(h string) bool {
+	return strings.ContainsAny(h, "/\\?#@ \t\r\n\x00")
+}
+
+// limitedBody is a request body with the server's bounds: at most maxBody
+// bytes (MaxBytesReader) and at most idle without progress between reads.
+type limitedBody struct {
+	io.ReadCloser
+	rc   *http.ResponseController
+	idle time.Duration
+	gone <-chan struct{}
+}
+
+func (b *limitedBody) deadline(t time.Time) {
+	select {
+	case <-b.gone: // the handler returned: w is no longer ours
+	default:
+		b.rc.SetReadDeadline(t) // best effort: HTTP/3 has no read deadline
+	}
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.idle > 0 {
+		b.deadline(time.Now().Add(b.idle))
+	}
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF && b.idle > 0 {
+		// The body is complete: the response may take long to compute. After
+		// a timeout the expired deadline stays, so net/http does not wait
+		// for the rest of the body before it answers and closes.
+		b.deadline(time.Time{})
+	}
+	return n, err
+}
+
 func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if badHost(r.Host) {
+		http.Error(w, "Bad Request", http.StatusBadRequest)
+		return
+	}
+	if lim := s.limits.maxBody; lim >= 0 && r.ContentLength > lim {
+		w.Header().Set("Connection", "close")
+		http.Error(w, "Payload Too Large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	req := &httpReq{r: r, ops: make(chan httpOp), gone: make(chan struct{}), altSvc: s.altSvc}
 	defer close(req.gone)
+	if lim := s.limits.maxBody; lim >= 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, lim)
+	}
+	r.Body = &limitedBody{ReadCloser: r.Body, rc: http.NewResponseController(w), idle: s.limits.bodyTO, gone: req.gone}
 	if r.ProtoMajor == 3 {
 		s.h3active.Add(1)
 		defer s.h3active.Add(-1)
@@ -334,7 +387,7 @@ func init() {
 			if c := m.net.ctxs[token]; c != nil {
 				ctx = c // an AbortSignal's token: aborting it cancels the request and its body
 			}
-			go func() {
+			done.run(func() {
 				resp, redirected, err := doFetch(ctx, h, method, raw, headers, body, redirect, roots)
 				if err == nil {
 					resp.Body = slurpSmall(resp)
@@ -352,7 +405,7 @@ func init() {
 					}
 					return m.strsValue(append(out, flatten(resp.Header)...)), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// bodyRead(id) resolves to the next chunk, empty at the end.
@@ -363,7 +416,7 @@ func init() {
 				return Ref(m.resolved(m.bytesValue([]byte{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				buf := make([]byte, readChunk)
 				n, err := readSome(rc, buf)
 				done(func(m *Machine) (Value, error) {
@@ -373,6 +426,13 @@ func init() {
 							return m.bytesValue([]byte{}), nil
 						}
 						m.closeStream(id)
+						var tooBig *http.MaxBytesError
+						switch {
+						case errors.As(err, &tooBig):
+							return Null, &kindError{kind: "NetError", code: "EMSGSIZE", plain: true, msg: fmt.Sprintf("EMSGSIZE: the request body exceeds maxBodySize (%d bytes)", tooBig.Limit)}
+						case errors.Is(err, os.ErrDeadlineExceeded):
+							return Null, &kindError{kind: "NetError", code: "ETIMEDOUT", plain: true, msg: "ETIMEDOUT: the request body stalled (bodyTimeout), read"}
+						}
 						return Null, &kindError{kind: "NetError", code: "ECONNRESET", plain: true, msg: "ECONNRESET: the body ended early, read"}
 					}
 					if err := m.fitsErr(bytesBase + n); err != nil {
@@ -380,7 +440,7 @@ func init() {
 					}
 					return m.bytesValue(buf[:n]), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// serve(host, port, tls, certPem, certPath, keyPem, keyPath,
@@ -398,8 +458,10 @@ func init() {
 			if err != nil {
 				return Null, err
 			}
-			s := &httpServer{ch: make(chan *httpReq), quit: m.quit, closing: make(chan struct{}), dead: make(chan struct{})}
-			s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 30 * time.Second}
+			s := &httpServer{ch: make(chan *httpReq), quit: m.quit, closing: make(chan struct{}), dead: make(chan struct{}), limits: c.limits}
+			// No WriteTimeout (it would cut streaming responses); the request
+			// body has its own idle deadline (limitedBody).
+			s.srv = &http.Server{Handler: s, ReadHeaderTimeout: c.limits.headersTO, IdleTimeout: c.limits.idleTO, MaxHeaderBytes: c.limits.maxHeader}
 			ln, err := m.listenServe(host, port, c, s)
 			if err != nil {
 				return Null, err
@@ -425,7 +487,7 @@ func init() {
 				return Ref(m.resolved(m.strsValue([]string{}))), nil
 			}
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				req := s.next()
 				done(func(m *Machine) (Value, error) {
 					if req == nil {
@@ -440,14 +502,21 @@ func init() {
 					if r.TLS != nil {
 						scheme = "https://"
 					}
-					target := scheme + r.Host + r.URL.RequestURI()
+					host := r.Host
+					if host == "" { // HTTP/1.0 without Host: never let the path shift into the host
+						host = "localhost"
+						if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+							host = a.String()
+						}
+					}
+					target := scheme + host + r.URL.RequestURI()
 					if r.URL.IsAbs() {
 						target = r.URL.String()
 					}
 					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target, httpVersionOf(r)}
 					return m.strsValue(append(out, flatten(r.Header)...)), nil
 				})
-			}()
+			})
 			return Ref(p), nil
 		},
 		// gone(reqId) resolves to true when the client went away before the
@@ -459,7 +528,7 @@ func init() {
 			}
 			p, done := m.beginAsyncWith(false)
 			quit := m.quit
-			go func() {
+			done.run(func() {
 				gone := false
 				select {
 				case <-req.r.Context().Done():
@@ -472,7 +541,7 @@ func init() {
 				case <-quit:
 				}
 				done(func(*Machine) (Value, error) { return Bool(gone), nil })
-			}()
+			})
 			return Ref(p), nil
 		},
 		// respond(id, status, headers, body) sends a whole response.
@@ -508,11 +577,11 @@ func init() {
 			m.net.listening--
 			close(s.closing)
 			p, done := m.beginAsyncWith(false)
-			go func() {
+			done.run(func() {
 				s.srv.Shutdown(context.Background())
 				s.closeH3()
 				done(func(*Machine) (Value, error) { return Null, nil })
-			}()
+			})
 			return Ref(p), nil
 		},
 	}, true)
@@ -552,7 +621,7 @@ func (m *Machine) respondOp(a []Value, kind byte) *Promise {
 	}
 	p, done := m.beginAsyncWith(false)
 	quit := m.quit
-	go func() {
+	done.run(func() {
 		err := req.sendOp(op, quit)
 		done(func(*Machine) (Value, error) {
 			if err != nil {
@@ -560,7 +629,7 @@ func (m *Machine) respondOp(a []Value, kind byte) *Promise {
 			}
 			return Null, nil
 		})
-	}()
+	})
 	return p
 }
 
@@ -585,6 +654,9 @@ func doFetch(ctx context.Context, h *Host, method, raw string, headers []string,
 		Transport: &http.Transport{
 			Proxy:             nil,
 			DisableKeepAlives: true,
+			// A program that wants gzip sends Accept-Encoding and decodes itself:
+			// transparent decoding had no bound (a 200 KB body became 200 MB).
+			DisableCompression: true,
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 				return dialChecked(ctx, h, addr)
 			},
@@ -592,8 +664,19 @@ func doFetch(ctx context.Context, h *Host, method, raw string, headers []string,
 			TLSClientConfig:     &tls.Config{RootCAs: roots},
 			ForceAttemptHTTP2:   true, // HTTP/2 over TLS through ALPN, as Go does by default
 		},
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
 			hops = len(via)
+			// Fetch spec: credentials leave with the origin (scheme, host and
+			// port), not only with the host; once any hop left it they stay out.
+			left := next.URL.Scheme != via[0].URL.Scheme || next.URL.Host != via[0].URL.Host
+			for _, v := range via {
+				left = left || v.URL.Scheme != via[0].URL.Scheme || v.URL.Host != via[0].URL.Host
+			}
+			if left {
+				for _, h := range []string{"Authorization", "Cookie", "Proxy-Authorization"} {
+					next.Header.Del(h)
+				}
+			}
 			switch {
 			case redirect == "manual":
 				return http.ErrUseLastResponse

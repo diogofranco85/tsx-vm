@@ -230,7 +230,7 @@ type walker struct {
 }
 
 func (w *walker) add(d declInfo) {
-	if d.Pos.Line == 0 {
+	if d.Pos.Line == 0 || isHidden(d.Name) {
 		return
 	}
 	if len(w.blocks) > 0 {
@@ -920,6 +920,9 @@ func (a *Analysis) funcParts(fn *FuncDecl) (ps []string, res string) {
 			opt = "?"
 		}
 		s := p.Name + opt
+		if p.Text != "" {
+			s = p.Text
+		}
 		if p.Rest {
 			s = "..." + s
 		}
@@ -1067,7 +1070,7 @@ func (a *Analysis) Symbols() []Symbol {
 		out = append(out, sym(d.Name, "type", "", d.NamePos))
 	}
 	for _, s := range f.Stmts {
-		if v, ok := s.(*VarDecl); ok {
+		if v, ok := s.(*VarDecl); ok && !isHidden(v.Name) {
 			kind := "variable"
 			if v.IsConst {
 				kind = "constant"

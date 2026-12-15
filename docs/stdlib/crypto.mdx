@@ -31,7 +31,7 @@ Malformed password hash: not an argon2id PHC string
 
 | API | Observação |
 |---|---|
-| `createHash(alg)` | `sha256`, `sha512`, `sha1`, `md5`; um algoritmo desconhecido lança na criação |
+| `createHash(alg)` | `sha256`, `sha512`, `sha1`, `md5`, `blake2b` (512 bits; `blake2b512` também); um algoritmo desconhecido lança na criação |
 | `createHmac(alg, chave)` | a chave é `string` ou `Uint8Array` |
 | `.update(dados, encoding?)` | `string` ou `Uint8Array`; encadeável |
 | `.digest()` / `.digest(encoding)` | `Buffer` / `string`; uma segunda chamada lança `Digest already called` |
@@ -39,7 +39,7 @@ Malformed password hash: not an argon2id PHC string
 | `randomInt(min, max)` | em `[min, max)`; `max <= min` lança `RangeError` |
 | `timingSafeEqual(a, b)` | tempo constante; tamanhos diferentes lançam `RangeError` |
 | `hashPassword(senha)` | `Promise<string>` |
-| `verifyPassword(senha, hash)` | `Promise<boolean>` |
+| `verifyPassword(senha, hash, limites?)` | `Promise<boolean>`; `limites`: `{ maxMemory, maxTime, maxParallelism }` |
 | `new Snowflake(maquina?, epoca?, relogio?)` | gerador de IDs de 64 bits; `.next()` devolve `bigint` e `.nextString()` a string decimal |
 
 ## Senhas
@@ -48,8 +48,19 @@ Malformed password hash: not an argon2id PHC string
 `p=1`), sal aleatório de 16 bytes e chave de 32. `verifyPassword` lê os parâmetros da própria
 string, recalcula e compara em tempo constante. Uma string que não é Argon2id PHC lança
 `Error: Malformed password hash: ...` dizendo qual campo está errado. Os custos lidos de um
-hash têm teto (memória até 1 GiB, 64 passadas, 16 faixas) para que um hash malicioso não
-consuma a máquina.
+hash têm teto para que um hash malicioso não consuma a máquina.
+
+**Limites do `verifyPassword`.** O hash vem de fora (banco, requisição), então seus parâmetros não
+são confiáveis. O terceiro argumento `{ maxMemory, maxTime, maxParallelism }` limita o que ele pode
+pedir; os padrões são **64 MiB** (`maxMemory` é em bytes), **10 passadas** e **4 faixas**. Um hash
+mais caro **não é calculado** e rejeita com `RangeError: verifyPassword: the hash asks for ...`. Suba o
+limite só para hashes que você mesmo gerou (`verifyPassword(s, h, { maxMemory: 256 * 1024 * 1024 })`).
+Os hashes do `hashPassword` (19 MiB, 2 passadas, 1 faixa) cabem nos padrões.
+
+**Concorrência e `--max-memory`.** No máximo `min(GOMAXPROCS, 4)` cálculos de Argon2 rodam ao mesmo
+tempo (hash e verificação); os demais esperam a vez sem bloquear a VM. A memória de cada cálculo é
+contada contra `--max-memory` antes de começar: se não couber (com os outros em andamento), a chamada
+rejeita com `RangeError: ... out of memory`.
 
 O trabalho do Argon2 roda numa goroutine e volta pela fila de conclusões: os outros fibers e
 os timers continuam andando enquanto a senha é calculada.
@@ -82,6 +93,10 @@ O relógio é lógico: `next()` é síncrono e nunca repete nem diminui um ID.
   último timestamp.
 - **Relógio voltando mais que isso:** `next()` lança `Error: Snowflake: the clock moved back N
   ms; refusing to generate ids`.
+- **Relógio lógico muito à frente do real** (IDs gerados a mais de 4096 por milissegundo por mais de
+  5 s): `Error: Snowflake: the id clock is N ms ahead of the clock ...`.
+- **Relógio que devolve `NaN` ou infinito:** `RangeError: Snowflake: the clock returned NaN, not a
+  finite number of milliseconds`.
 
 Os 41 bits duram cerca de 69 anos a partir da época. Veja os testes em
 `examples/snowflake/snowflake.test.tsv`.

@@ -17,7 +17,7 @@ function clock(): number { ticks += 2; return ticks }
 describe("query logging", () => {
   test("every operation reaches the logger with kind, sql, params, rows and duration", async () => {
     const cap = new Capture()
-    const db = await TDBC.connect("sqlite::memory:", { logger: cap, clock: clock })
+    const db = await TDBC.connect("sqlite::memory:", { logger: cap, clock: clock, logParams: true })
     await db.execScript("create table u (id integer primary key, name text)")
     await db.exec("insert into u (name) values (?)", ["ana"])
     await db.run("insert into u (name) values (:n)", new Map<string, Param>([[":n", "bob"]]))

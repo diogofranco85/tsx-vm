@@ -1,0 +1,56 @@
+// Declarations of the compiled library geometry, written by `tsv build --lib`.
+// Do not edit: the bytecode in the .tsvl is checked against them.
+
+/** A point on the plane. */
+export interface Point {
+  x: number
+  y: number
+}
+
+/** How a shape is drawn. */
+export enum Style {
+  Solid,
+  Dashed,
+}
+
+/**
+ * A circle.
+ *
+ * @example
+ * const c = new Circle(2)
+ * c.area()
+ */
+export declare class Circle {
+  private radius: number;
+  /** @param radius the radius, in any unit */
+  constructor(radius: number);
+  /** The area, in the unit of the radius squared. */
+  area(): number;
+  /** The radius it was built with. */
+  get size(): number;
+  /** A circle of radius 1. */
+  static unit(): Circle;
+}
+
+/**
+ * The distance between two points.
+ *
+ * @param a the first point
+ * @param b the second point
+ * @returns the length of the segment
+ */
+export declare function distance(a: Point, b: Point): number;
+
+/** How many circles were built so far. */
+export declare function circlesBuilt(): number;
+
+/**
+ * The largest of the values by a key, or null when there are none.
+ *
+ * @param items the values
+ * @param key   the number to compare
+ */
+export declare function maxBy<T>(items: T[], key: (item: T) => number): T | null;
+
+/** Waits a tick and doubles the value. */
+export declare async function later(value: number): Promise<number>;

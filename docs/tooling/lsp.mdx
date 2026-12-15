@@ -18,7 +18,7 @@ que for diagnóstico do próprio servidor vai para o stderr.
 |---|---|
 | Diagnósticos | erros de sintaxe e de tipo com a posição exata (`arquivo:linha:coluna`), a cada abertura e edição; somem quando você corrige |
 | Hover | a assinatura da declaração (`function f(a: number): string`, `let n: number`, `class A { ... }`) ou o tipo da expressão |
-| Definição | vai à declaração, **entre módulos**, passando por `as`, aliases, imports padrão e `import * as` |
+| Definição | vai à declaração, **entre módulos**, passando por `as`, aliases, imports padrão e `import * as`; numa biblioteca compilada (`.tsvl`) abre o `.d.tsv` dela |
 | Autocompletar | (palavras-chave e globais da biblioteca mesmo quando o documento não carrega) membros depois de `.` (classes, interfaces, `string`, arrays, namespaces importados), nomes visíveis no escopo e palavras-chave |
 | Ajuda de assinatura | ao digitar `(` ou `,`: a assinatura da função, método ou construtor chamado, o parâmetro ativo e o `@param` de cada um |
 | Documentação | comentários `/** */` aparecem no hover, no autocompletar e na ajuda de assinatura; `@deprecated` risca o item e marca os usos |
@@ -66,14 +66,15 @@ A biblioteca padrão (`tsv:http`, `tsv:events`, `tsv:di`, `tsv:tdbc`, `tsv:crypt
 ## Sem rede
 
 O servidor nunca baixa nada. Um pacote remoto sai do `vendor/` ou do cache e é conferido contra o `tsv.sum`;
-se não estiver lá, o erro aparece no `import` (`... is not in the cache; run tsv get`). Rode `tsv get` ou
-`tsv tidy` e o erro some na próxima edição. A permissão `import` do manifesto vale como no `tsv build`.
+se não estiver lá, o erro aparece no `import` (`... is not in the cache; run tsv install`). Rode `tsv install` ou
+`tsv add` e o erro some na próxima edição. A permissão `import` do manifesto vale como no `tsv build`.
 
 ## VS Code
 
 A extensão de `editors/vscode` inicia `tsv lsp` quando um arquivo `.tsv` abre. Ela **não tem dependência de
 npm**: um cliente JSON-RPC de poucas linhas (`lspclient.js`) liga o servidor ao VS Code. Ache o binário com
-`tsv` no `PATH`, a variável `TSV_PATH` ou a configuração `tsv.path`. Se o servidor não puder ser iniciado, a
+`tsv` no `PATH`, a variável `TSV_PATH` ou a configuração `tsv.path`. Essa configuração tem escopo de **máquina**: só as suas configurações de
+usuário valem, o `.vscode/settings.json` de um projeto aberto não escolhe qual programa roda. Se o servidor não puder ser iniciado, a
 extensão avisa e o realce, os snippets e o depurador continuam funcionando.
 
 Qualquer outro editor com cliente LSP basta apontar para o comando `tsv lsp` (arquivos `*.tsv`).

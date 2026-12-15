@@ -66,6 +66,9 @@ func compile(f *File, info *Info, prior *vm.Image) (*vm.Program, *gen, error) {
 	if err := g.keepTypes(); err != nil {
 		return nil, nil, err
 	}
+	if err := g.linkLibs(); err != nil {
+		return nil, nil, err
+	}
 	// TSV_VERIFY=1 (or `tsv run --verify`) proves the output before anything
 	// runs; the test suite sets it, so every program a test compiles is
 	// verified.
@@ -383,6 +386,7 @@ func (g *gen) function(fn *FuncDecl) (*vm.Function, error) {
 		LocalCount: uint16(locals),
 		MaxStack:   uint16(g.maxStack),
 		Async:      fn.Async,
+		Stub:       fn.Linked,
 		Gen:        fn.GenBody,
 		Upvalues:   ups,
 		Code:       g.code,
@@ -464,7 +468,7 @@ func (g *gen) closeScopes(depth int) {
 		g.scopes = g.scopes[:len(g.scopes)-1]
 		for _, sym := range syms {
 			start, ok := g.started[sym]
-			if !ok || sym.Global || start >= len(g.code) {
+			if !ok || sym.Global || start >= len(g.code) || isHidden(sym.Name) {
 				continue
 			}
 			g.vars = append(g.vars, vm.LocalVar{Name: sym.Name, Type: sym.Type.String(),

@@ -377,6 +377,11 @@ func (l litInfo) String() string {
 type funcSig struct {
 	params []Type
 	result Type
+	// rest marks a function type whose last parameter is a rest parameter
+	// (`(...xs: number[]) => R`): it is distinct from the one that takes
+	// the array as an ordinary parameter, and a call packs the trailing
+	// arguments.
+	rest bool
 }
 
 // ArrayOf is `elem[]`.
@@ -411,8 +416,17 @@ func (t Type) IsPromise() bool { return t&kindMask == typePromise }
 
 // FuncOf is `(params) => result`. Interning makes two function types equal
 // exactly when their signatures are, which is the invariance of spec §7.
-func FuncOf(params []Type, result Type) Type {
+func FuncOf(params []Type, result Type) Type { return funcOf(params, result, false) }
+
+// RestFuncOf is `(a, ...rest) => result`: params ends with the array or tuple
+// the rest parameter collects.
+func RestFuncOf(params []Type, result Type) Type { return funcOf(params, result, true) }
+
+func funcOf(params []Type, result Type, rest bool) Type {
 	var key strings.Builder
+	if rest {
+		key.WriteString("...")
+	}
 	for _, p := range params {
 		key.WriteString(strconv.Itoa(int(p)))
 		key.WriteByte(',')
@@ -424,7 +438,7 @@ func FuncOf(params []Type, result Type) Type {
 		return t
 	}
 	t := Type(len(interned.sigs))<<elemShift | typeFunc
-	interned.sigs = append(interned.sigs, funcSig{append([]Type{}, params...), result})
+	interned.sigs = append(interned.sigs, funcSig{append([]Type{}, params...), result, rest})
 	interned.funcIndex[key.String()] = t
 	return t
 }
@@ -534,6 +548,19 @@ func (t Type) Params() []Type {
 	return interned.sigs[t>>elemShift].params
 }
 
+// IsRestFunc reports a function type whose last parameter is a rest parameter.
+func (t Type) IsRestFunc() bool {
+	if !t.IsFunc() {
+		return false
+	}
+	interned.Lock()
+	defer interned.Unlock()
+	return interned.sigs[t>>elemShift].rest
+}
+
+// Func is the function type of a signature.
+func (s Signature) Func() Type { return funcOf(s.Params, s.Result, s.Rest) }
+
 func (t Type) Result() Type {
 	interned.Lock()
 	defer interned.Unlock()
@@ -575,6 +602,9 @@ func (t Type) String() string {
 		parts := make([]string, len(params))
 		for i, p := range params {
 			parts[i] = p.String()
+		}
+		if t.IsRestFunc() {
+			parts[len(parts)-1] = "..." + parts[len(parts)-1]
 		}
 		s = "(" + strings.Join(parts, ", ") + ") => " + t.Result().String()
 		if t.IsNullable() {
@@ -659,9 +689,11 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 	switch {
 	case to.IsUnion():
 		for _, m := range to.Members() {
+			undo := snapshot(seen)
 			if assignableIn(from, m, seen) {
 				return true
 			}
+			undo() // a failed branch must not leave its assumptions behind
 		}
 		return false
 	case from.IsLiteral():
@@ -688,7 +720,7 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 		return true
 	case from.IsFunc() && to.IsFunc():
 		fp, tp := from.Params(), to.Params()
-		if len(fp) != len(tp) || !equivalentIn(from.Result(), to.Result(), seen) {
+		if len(fp) != len(tp) || from.IsRestFunc() != to.IsRestFunc() || !equivalentIn(from.Result(), to.Result(), seen) {
 			return false
 		}
 		for i := range fp {
@@ -713,6 +745,23 @@ func equivalentIn(a, b Type, seen map[typePair]bool) bool {
 	return a == b || (assignableIn(a, b, seen) && assignableIn(b, a, seen))
 }
 
+// snapshot returns a function that drops every pair added to seen since: the
+// coinductive assumptions of a failed attempt must not count as proofs for
+// the next one.
+func snapshot(seen map[typePair]bool) func() {
+	before := make(map[typePair]bool, len(seen))
+	for k := range seen {
+		before[k] = true
+	}
+	return func() {
+		for k := range seen {
+			if !before[k] {
+				delete(seen, k)
+			}
+		}
+	}
+}
+
 // structural reports whether from has every member of the structural type
 // to. A mutable member must have an equivalent type and stay mutable, since
 // it may be written through either type; a readonly one may be narrower. A
@@ -726,9 +775,10 @@ func structural(from, to Type, seen map[typePair]bool) bool {
 	if seen[key] {
 		return true
 	}
+	undo := snapshot(seen)
 	seen[key] = true
 	if structuralMismatch(from, to, seen) != "" {
-		delete(seen, key)
+		undo()
 		return false
 	}
 	return true
@@ -890,8 +940,10 @@ type TypeNode struct {
 	Elem    *TypeNode
 	Members []*TypeNode
 	IsFunc  bool
-	Params  []*TypeNode
-	Result  *TypeNode
+	// Rest marks a function type whose last parameter is `...rest`.
+	Rest   bool
+	Params []*TypeNode
+	Result *TypeNode
 	// IsObject marks an object type literal `{ x: number; m(): void }`,
 	// whose members are Props.
 	IsObject bool
@@ -963,6 +1015,9 @@ func (n *TypeNode) String() string {
 		parts := make([]string, len(n.Params))
 		for i, p := range n.Params {
 			parts[i] = p.String()
+		}
+		if n.Rest {
+			parts[len(parts)-1] = "..." + parts[len(parts)-1]
 		}
 		return "((" + strings.Join(parts, ", ") + ") => " + n.Result.String() + ")"
 	case n.Elem != nil:
@@ -1168,11 +1223,16 @@ type ObjectLit struct {
 	Props []ObjProp
 }
 
-// ObjProp is one entry of an object literal.
+// ObjProp is one entry of an object literal. A spread entry (`...o`) has no
+// Name: Value is the spread operand and NamePos the position of the '...'.
 type ObjProp struct {
 	Name    string
 	NamePos Pos
 	Value   Expr
+	Spread  bool
+	// Except lists the fields a spread leaves out: `{ a, ...rest } = o`
+	// lowers to a spread of o without a.
+	Except []string
 }
 
 // AwaitExpr is `await e`: valid in an async function and at the top level of
@@ -1300,6 +1360,10 @@ type VarDecl struct {
 	Declared *TypeNode
 	Value    Expr
 	IsConst  bool
+	// Shape is the pattern read from this hidden variable: an array literal
+	// as its value is typed as a tuple, since the pattern reads it by
+	// position (spec/types.md, "Destructuring").
+	Shape *BindPat
 }
 
 // Block is `{ ... }` and introduces a lexical scope.
@@ -1547,6 +1611,12 @@ type Param struct {
 	// declared function or method: the call site packs the trailing
 	// arguments into one array (or tuple) value.
 	Rest bool
+	// Bind holds the declarations of a destructured parameter `({ x }: P)`:
+	// Name is then a hidden variable holding the argument, and the body
+	// starts with these statements.
+	Bind []Stmt
+	// Text is the pattern as written, for signatures in tooling.
+	Text string
 	// Decorators are the `@d` written before a parameter of a method or
 	// constructor, in source order.
 	Decorators []*Decorator
@@ -1579,6 +1649,12 @@ type FuncDecl struct {
 	// Native is the key of a host function declared with `native "key"
 	// function f(...)`, which has no body (standard library only).
 	Native string
+	// Extern marks a function or method of a .d.tsv: it has no body, the
+	// library's bytecode is linked in its place (stage 39b).
+	Extern bool
+	// Linked names the compiled library whose code replaces an Extern
+	// declaration (the library's path); codegen marks the stub with it.
+	Linked string
 	// Lib marks a method of the standard library: a call through a function
 	// value may pass more arguments than the value takes.
 	Lib bool
@@ -1648,6 +1724,8 @@ func (d *InterfaceDecl) Position() Pos { return d.Pos }
 
 // EnumDecl is `[const] enum Name { A, B = 2 }`, allowed at the top level.
 // A `const enum` behaves the same.
+func (d *EnumDecl) Position() Pos { return d.Pos }
+
 type EnumDecl struct {
 	Pos     Pos
 	Name    string
@@ -1680,6 +1758,9 @@ type ClassDecl struct {
 	Implements []*TypeNode
 	Members    []*ClassMember
 	Ctor       *FuncDecl
+	// Linked names the compiled library that implements a class declared in
+	// a .d.tsv (see FuncDecl.Linked).
+	Linked string
 	// TypeParams and Toks: see FuncDecl.
 	TypeParams []TypeParam
 	Toks       []Token
@@ -1758,6 +1839,9 @@ type File struct {
 	// docs holds the `/** */` comments by the position of the name they
 	// document (jsdoc.go); only the language server reads it.
 	docs map[[2]int]string
+	// items are the top-level items in source order with the tokens they
+	// span; `tsv build --lib` writes the .d.tsv from them (library_decl.go).
+	items []*topItem
 }
 
 // ModuleRef is a string path naming another module.
@@ -1765,6 +1849,8 @@ type ModuleRef struct {
 	Path string
 	Pos  Pos
 }
+
+func (d *ImportDecl) Position() Pos { return d.Pos }
 
 // ImportDecl is one `import` statement.
 type ImportDecl struct {

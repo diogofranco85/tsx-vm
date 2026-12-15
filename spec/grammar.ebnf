@@ -10,6 +10,11 @@
    non-nesting) are skipped. Semicolons are optional: see "Semicolon
    insertion" at the end of this file.
 
+   Nesting limit (Security P2): expressions, statements and types nest at
+   most 1000 levels (parentheses, brackets, braces, call arguments, prefix
+   operators, generic type arguments); deeper input is a syntax error
+   "nesting is too deep". Operator chains (a + b + c ...) do not count.
+
    Productions marked "not supported yet" are part of the grammar but the
    parser refuses them, most with a dedicated diagnostic (labels, `&` types and
    a trailing comma in an array literal only fail with a generic syntax
@@ -40,30 +45,46 @@ declaration        = functionDecl
 lexicalDecl        = ( "let" | "const" ) bindingList ";" ;
 bindingList        = binding { "," binding } ;
 binding            = bindingTarget [ ":" type ] [ "=" expression ] ;
-bindingTarget      = identifier
-                   | arrayPattern           (* not supported yet *)
-                   | objectPattern ;        (* not supported yet *)
+bindingTarget      = identifier | arrayPattern | objectPattern ;
+(* Destructuring (spec/types.md section 3c). A pattern declaration has no
+   comma list: "const [a, b] = v, c = 1" is an error, and so is a pattern in
+   the initializer of a classic "for" and in a catch clause. *)
 
 (* A `const` binding and a `let` without a type annotation both require an
    initializer: there is no `undefined` to fall back on. *)
 
 arrayPattern       = "[" [ patternElements ] "]" ;
 patternElements    = patternElement { "," patternElement } [ "," restElement ] ;
-patternElement     = bindingTarget [ "=" expression ] ;
-restElement        = "..." identifier ;
+patternElement     = [ bindingTarget [ "=" expression ] ] ;   (* empty: a hole, "[, b]" *)
+restElement        = "..." bindingTarget ;                    (* no default *)
 
 objectPattern      = "{" [ propPatterns ] "}" ;
-propPatterns       = propPattern { "," propPattern } [ "," restElement ] ;
-propPattern        = propertyName [ ":" bindingTarget ] [ "=" expression ] ;
+propPatterns       = propPattern { "," propPattern } [ "," objectRest ] ;
+propPattern        = identifier [ "=" expression ]
+                   | propertyName ":" bindingTarget [ "=" expression ] ;
+objectRest         = "..." identifier ;
+
+(* In an assignment expression the targets are lvalues (identifier, property
+   or element) instead of new names: "[a, b] = [b, a]", "({ x: o.x } = p)".
+   Where a pattern is an assignment target is decided by backtracking: a
+   "[" or "{" that is followed by a complete pattern and "=" is one. *)
+patternAssign      = ( arrayPattern | objectPattern ) "=" assignmentExpr ;
 
 functionDecl       = [ "async" ] "function" [ "*" ] identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
-(* A rest parameter is allowed on declared functions and methods only
-   (stage 34a): not on function types, arrows, function expressions or
-   constructors. spec/types.md section 19. *)
-param              = { decorator } [ paramModifier ] identifier [ "?" ] ":" type [ "=" literal ] ;
+(* A rest parameter is allowed on functions, arrows, methods, constructors
+   and function types (stage 34a; arrows, function types and constructors
+   in spec/decisions.md "Rest parameters in arrows, function types and
+   constructors"), but not on a constructor parameter property. spec/types.md
+   section 19. *)
+param              = { decorator } [ paramModifier ] ( identifier | arrayPattern | objectPattern )
+                     [ "?" ] ":" type [ "=" literal ] ;
+(* A pattern parameter takes its type on the whole pattern, "({ x, y }: Point)",
+   and has neither "?" nor a default (the pattern's elements have defaults); it
+   is not a rest parameter, a constructor property, a decorated parameter or
+   part of a function type. *)
 (* A default is a number, string, boolean, bigint or null literal, and a
    parameter cannot have both "?" and a default. A required parameter cannot
    follow an optional one or one with a default. Function types and object
@@ -164,7 +185,7 @@ forOfStmt          = "for" [ "await" ] "(" ( "let" | "const" ) bindingTarget "of
 (* for-of walks an array by index (re-reading .length each iteration), a
    string by UTF-16 code unit, or any value with an iterator() method (an
    asyncIterator() method for "for await"): spec/types.md section 17. "of" is
-   contextual. Destructuring targets: not supported yet. *)
+   contextual. The target may be a pattern: "for (const [k, v] of map)". *)
 
 deferStmt          = "defer" ( block | expression ";" ) ;
 (* "defer" is contextual: it starts a statement only when a name, "await",
@@ -213,7 +234,8 @@ finallyClause      = "finally" block ;
 
 expression         = assignmentExpr ;
 
-assignmentExpr     = arrowFunction
+assignmentExpr     = patternAssign
+                   | arrowFunction
                    | yieldExpr
                    | conditionalExpr [ assignmentOp assignmentExpr ] ;
 assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
@@ -311,7 +333,7 @@ arrayElement       = expression | "..." expression ;           (* spread: anythi
 objectLiteral      = "{" [ objectEntry { "," objectEntry } [ "," ] ] "}" ;
 objectEntry        = propertyName ":" expression
                    | identifier                                (* shorthand *)
-                   | "..." expression ;                        (* spread: not yet *)
+                   | "..." expression ;                        (* spread: own fields of the static type; spec/types.md §3b *)
 (* A property name may be any identifier or keyword, also after "." and
    "?.". "{" at the start of a statement opens a block, as in JavaScript. *)
 
@@ -319,10 +341,9 @@ literal            = numberLiteral | bigintLiteral | stringLiteral
                    | "true" | "false" | "null" ;
 propertyName       = identifier | stringLiteral | numberLiteral ;
 
-(* Not supported yet, each refused with a dedicated diagnostic rather than a
-   generic parse error: spread ("..." in object literals; array literals and
-   the arguments of a rest parameter accept it), destructuring patterns in declarations,
-   parameters and catch. Optional parameters ("x?: T") are accepted in
+(* Not supported yet, refused with a dedicated diagnostic rather than a
+   generic parse error: a destructuring pattern in a catch clause or in the
+   initializer of a classic "for". Optional parameters ("x?: T") are accepted in
    constructors only, where an omitted argument is null.
 
    ======================================================================
@@ -347,6 +368,9 @@ literalType        = stringLiteral | [ "-" ] numberLiteral | "true" | "false" | 
 tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
 tupleElement       = [ identifier ":" ] type ;          (* optional and rest elements: not yet *)
 functionType       = "(" [ typeParamList ] ")" "=>" type ;
+(* The last entry of a function type's list may be "..." name ":" type, with an
+   array or tuple type: "(a: string, ...xs: number[]) => R". It is a type of
+   its own, distinct from "(a: string, xs: number[]) => R". *)
 (* The return type extends as far as a type can: "() => number | null"
    returns a nullable number; write "(() => number) | null" for a nullable
    function. Function types are invariant (spec/types.md §7). *)

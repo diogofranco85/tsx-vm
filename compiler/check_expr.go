@@ -40,7 +40,7 @@ func (c *checker) blockExpr(x *BlockExpr, want Type) (Type, error) {
 	if err != nil {
 		return TypeInvalid, err
 	}
-	if t == TypeVoid {
+	if t == TypeVoid && !x.Void {
 		return TypeInvalid, c.errAt(x.Value.Position(), "the value of a block expression cannot be void")
 	}
 	c.info.ScopeSyms[x.Block] = c.scope.order

@@ -1221,7 +1221,54 @@ Rules:
   receiver and the arguments against the method's signature;
 - `MAKE_CLOSURE` checks every capture against the upvalue's declared type, and a captured cell
   must be a cell; `CALL_CLOSURE` and `SPAWN` need a function type whose arity matches
-  and whose members agree on whether they return a value.
+  and whose members agree on whether they return a value;
+- `CALL` never targets a generator body (`Gen`), and the entry function is not one: only
+  `GEN_RESUME` runs it;
+- `AWAIT` appears only in an async function, a generator body (async generator) or the entry
+  function (top-level `await`);
+- a loop closes with `JUMP` or `JUMP_IF_TRUE`: any other conditional jump, and `SWITCH_*`, goes
+  forward only. The interpreter checks `Options.Interrupt` on those two backward edges (after the
+  step budget is spent) and when it resumes into a handler placed before the code that threw, so
+  a crafted loop with no `YIELD` is still interruptible, at no cost to the other jumps (checking
+  them too slowed `bench/numeric.tsv` by 70%).
+
+**Declarations are tied to the code they describe (Security P1).** What a call leaves on the
+stack is decided by the callee at run time, so the verifier no longer trusts a declaration it
+cannot tie to the callee:
+
+- *Method signatures.* Every method's declared signature has the function's parameter count,
+  parameter types that overlap its locals, and a result equal to the function's own
+  (`Promise<R>` for an async one), exactly. A method that fills a slot a base class already has
+  must take as many parameters and leave a value exactly when the base method does
+  (`INVOKE_VIRTUAL` checks the receiver's static type and runs the object's class).
+- *Interface views.* The itable of a (shape, view) pair is built only if each view method's
+  implementation has the view signature's arity and leaves a value exactly when the signature's
+  result is not void; a function-valued field must be a function type of that arity and kind.
+  A mismatch is "does not have the members of", never a call.
+- *Natives.* `bindNatives` compares every `NativeRef` with the host's own table
+  (`vm/native_sigs.go`, generated from the stdlib declarations and checked by
+  `TestNativeSigsMatchDeclarations`): the argument count within the declared minimum and
+  maximum (a rest parameter is variadic), whether the native returns a value (the interpreter
+  pushes one exactly when the host native does), and, for parameters and results the declaration
+  types as `number`, `string`, `boolean` or `bigint`, that the image declares that kind (or a
+  union or *any* that contains it). An image that disagrees is refused at load.
+- *Closures, interface and virtual calls.* The callee is not known statically, and a value of
+  type *any* may be stored into a function-typed slot. `Verify` therefore records, for each
+  `CALL_CLOSURE`, `INVOKE_VIRTUAL` and `INVOKE_INTERFACE`, whether the call site leaves a value
+  (`Function.expect`, not serialized), and the interpreter compares it with the callee's own
+  result before the frame exists: a mismatch is a `TypeError` trap (`"f" leaves nothing but the
+  call site expects a value`) and the caller's slots are never touched.
+- *Frame boundary.* `RET` and `RET_VAL` trap, with an internal-error message, if the frame holds
+  fewer operands than its base (an underflow some rule missed), instead of returning over the
+  caller's locals.
+
+**Cost bounds.** The type comparison is memoized per pair of types and counts its work; an
+image whose declarations need more than 20 million comparisons is refused with a clear error
+(a family of closure types whose parameters are again such families was exponential). Every
+declaration (locals, upvalues, hints, natives, methods) is range-checked before any check that
+reads across them, and the loader validates the descriptor table (`Unmarshal` runs
+`validateVTypes`), so a descriptor that names itself never reaches the verifier or the
+disassembler. Rendering a descriptor visits at most 200 nodes.
 
 **Unions are checked by membership.** The language narrows a union with a test the bytecode does
 not repeat (`typeof x === "number"` and then `ADD_NUM`), so an operand that is a union is
@@ -1239,21 +1286,70 @@ type error and a sound stack", not "no `TypeError` trap can happen".
 | `LOAD_LOCAL`/`STORE_LOCAL`/`NEW_CELL` slot and upvalue indices are in range | structure |
 | a jump lands on an instruction; the code never runs past its end | structure, no fall-off |
 | the operand stack never underflows into the caller's window and fits `maxStack` | stack heights |
-| `RET` and `RET_VAL` leave the caller what its call expects | result declarations, `RET` only in void functions |
+| `RET` and `RET_VAL` leave the caller what its call expects | result declarations, `RET` only in void functions, method signatures equal to their function, natives equal to the host table, `Function.expect` checked at run time for closure and method calls, operand-underflow check at `RET` |
 | a call passes `paramCount` arguments, a native its declared `argCount` | structure and declared signatures |
 | a typed opcode (`asNum`, `asStr`, `asArr`, `asObj`...) gets its kind | kind rules above; union members that do not fit trap (`kindMismatch` becomes a `TypeError`) rather than reach a wrong read |
 | `GET_FIELD slot` has a field at that slot | the receiver rule; the interpreter also checks `slot < len(Fields)` of the actual object |
 | compact `number[]` opcodes touch only compact arrays | not needed: every array opcode dispatches on the array's own representation and traps a non-number store |
 | `unsafe` pointer casts in `vm/value.go` | not needed: a `Value`'s kind is read from its pointee's header, every `asX` checks it first, and a scalar points at a static sentinel, so no bytecode can forge one |
-| generators and closures: upvalue indices | structure; `GEN_YIELD` only in a generator body |
+| generators and closures: upvalue indices | structure; `GEN_YIELD` only in a generator body; a generator body entered any other way (a closure, a timer, `SPAWN`) traps at the call, and a `GEN_YIELD` with no generator traps |
 | `$any` natives | declared *any*; only library code can write `$any` (the checker refuses it elsewhere) |
 
-**Not proved (read before linking third-party code, stage 39b).** (1) A native's signature is
-what the image declares; the host checks the name and the argument count at load, not the
-types, and checks each value with the native's own readers. (2) Class conformance of a value
+**Not proved (read before linking third-party code; a linked `.tsvl` is verified as part of the program, "Compiled libraries").** (1) A native's argument
+count, whether it returns, and its primitive parameter and result kinds are checked against the
+host's table at load (see "Natives" above); every other parameter and result type
+(arrays, objects, unions, `$any`) is still the image's declaration, checked value by value with
+the native's own readers. (2) Class conformance of a value
 passed where a structural type (a view) is expected is checked at run time by the itable
 (`an object of type A does not have the members of I`). (3) A union's non-matching members
 trap instead of being rejected, as above. (4) Declared field and parameter types are trusted
 as declarations; the verifier proves the code obeys them, not that they are the types the
 source wrote. (5) Exhaustive `match` and non-void functions end with an unreachable `HALT`
 (then `RET`) the checker proved never runs.
+
+## Compiled libraries (`.tsvl`, stage 39b)
+
+A `.tsvl` ships a package without its source. It does not change the `.tsvc` format or the
+bytecode version (11): the library's program is an ordinary `.tsvc` image embedded in a container,
+and linking produces an ordinary program.
+
+```
+u32  magic        0x4c565354  ("TSVL" in memory order, little endian)
+u16  version      2
+str  name
+u32  n, n x str   standard modules the code links ("map", "fs", "<prelude:error>"...)
+str  declarations the text of the .d.tsv
+str  ir           the generic functions, comments removed, locals renamed `$0`, `$1`...
+u32  n, n x (str name, u32 function index)   exported functions, "f" or "Class.method"
+u32  n, n x (str name, u32 type index)       exported classes
+u32  size, bytes  the library's program: a complete .tsvc image, with its own trailer
+u8   signed       0, or 1 followed by: str key id, [64] ed25519 signature
+[32] sha256 of every byte before it
+```
+
+`str` is `u32` length and UTF-8 bytes. `UnmarshalLibrary` checks the trailer first, then the
+embedded image with `Unmarshal` (every opcode, index and jump), then that each exported index
+exists. The signature (stage 39c, optional) covers `"TSVL-sig-v1\0"` plus every byte before the `signed` byte; the key id is the first 16 hex digits of the SHA-256 of the public key. The compiler checks it against `trustedKeys` of the root `tsv.package.json` (`spec/decisions.md` "Stage 39c"). The disassembler (`tsv disasm x.tsvl`) prints the name, the signer's key id, the checksum, the standard
+modules, the declarations, the IR and the program's disassembly. The trailer detects corruption,
+not tampering; trust comes from the verifier and from the optional signature.
+
+**Linking** (`Program.Link`, `vm/link.go`). The consumer is compiled from the library's `.d.tsv`,
+so each declared function, method, constructor, class and the library's own top-level code
+(`$init`) is a *stub*: a `Function` or `TypeInfo` whose `Stub` names the library
+(not serialized). Link appends the library's tables to the program's and rewrites every index:
+
+| Table | Rule |
+|---|---|
+| files, constants | looked up by value, appended when new |
+| types | a class stub takes the library's class of that name (layout compared); a standard-library class (no file, or an `@std/` file) or a view or shape merges with the program's type of the same name, layout and member types; anything else is appended |
+| descriptors | rewritten through the type map, unions re-sorted, interned |
+| functions | a stub takes the library function of that name (parameter count, `async`, generator, parameter and result descriptors compared); the rest are appended |
+| globals | standard-module globals map to the program's by name; the rest are appended |
+| natives | looked up by name, argument count, async and descriptors; each must exist in the host (`builtinNatives`) and agree with `native_sigs.go`, else the link fails |
+| class metadata | appended for the library's classes that are new, remapped |
+| code | every `PUSH_CONST`, `LOAD/STORE_GLOBAL`, `CALL`, `MAKE_CLOSURE`, `CALL_NATIVE`, type-carrying opcode and `SWITCH_STR` key; handlers' types, hints, local, upvalue and result descriptors, line files |
+
+A mismatch is a `LinkError` the compiler reports at the declaration (`lib.d.tsv:6:25: "add" is
+declared (number, number) => string but the bytecode is (number, number) => number`). The result
+is then verified with `Verify`, always, even for a program that is not written to a file.
+A program built from a library has no `.tsvl` at run time.

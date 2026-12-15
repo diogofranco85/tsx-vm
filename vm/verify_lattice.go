@@ -32,11 +32,29 @@ type arena struct {
 	idx   map[string]uint32
 	types []TypeInfo
 
+	// seen memoizes overlap per pair of types (an entry computed with at least
+	// as much depth left answers a shallower query), and work counts the
+	// comparisons made: past maxOverlapWork the answer is "yes" and spent is
+	// set, so the verifier rejects the image instead of running for hours on
+	// types built to blow up the recursion (a family of closures whose
+	// parameters are again such families).
+	seen  map[[2]uint32]overlapMemo
+	work  int
+	spent bool
+
 	top, null, num, i32, i64, boolean, str, big, bytes, gen, objAny uint32
 }
 
+type overlapMemo struct {
+	ok    bool
+	depth int8
+}
+
+// maxOverlapWork bounds the type comparisons of one verification.
+const maxOverlapWork = 20_000_000
+
 func newArena(types []TypeInfo) *arena {
-	a := &arena{nodes: []VTNode{{}}, mask: []uint32{0}, idx: map[string]uint32{}, types: types}
+	a := &arena{nodes: []VTNode{{}}, mask: []uint32{0}, idx: map[string]uint32{}, types: types, seen: map[[2]uint32]overlapMemo{}}
 	a.top = a.intern(VTNode{Kind: VTTop})
 	a.null = a.intern(VTNode{Kind: VTNull})
 	a.num = a.intern(VTNode{Kind: VTNumber})
@@ -206,14 +224,37 @@ func (a *arena) overlapAt(x, y uint32, depth int) bool {
 	if a.mask[x]&(1<<VTTop) != 0 || a.mask[y]&(1<<VTTop) != 0 || depth > maxOverlapDepth {
 		return true
 	}
+	if x > y {
+		x, y = y, x // overlap is symmetric
+	}
+	key := [2]uint32{x, y}
+	if e, ok := a.seen[key]; ok && int(e.depth) <= depth {
+		return e.ok
+	}
+	if a.work++; a.work > maxOverlapWork {
+		a.spent = true
+		return true
+	}
+	res := false
 	for _, m := range a.members(x) {
 		for _, n := range a.members(y) {
-			if a.compat(m, n, depth) {
+			if a.work++; a.work > maxOverlapWork {
+				a.spent = true
 				return true
 			}
+			if a.compat(m, n, depth) {
+				res = true
+				break
+			}
+		}
+		if res {
+			break
 		}
 	}
-	return false
+	if !a.spent {
+		a.seen[key] = overlapMemo{ok: res, depth: int8(depth)}
+	}
+	return res
 }
 
 // compat is overlap for two non-union members.

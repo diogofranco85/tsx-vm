@@ -94,11 +94,15 @@ type Signature struct {
 	Name   string
 	Params []Type
 	Result Type
+	// Rest marks a last parameter that is a rest parameter.
+	Rest bool
 }
 
 // Info is the output of the checker: everything codegen needs that is not in
 // the AST. Keeping it separate keeps the AST free of mutable annotations.
 type Info struct {
+	// Libs are the compiled libraries linked into the program, in link order.
+	Libs []LibUse
 	// Types holds the resolved type of every expression node.
 	Types map[Expr]Type
 	// Refs maps each declaration and identifier use to its storage.
@@ -158,6 +162,8 @@ type Info struct {
 	Bound map[*Member]*Bound
 	// Shapes is the runtime shape of each object literal.
 	Shapes map[*ObjectLit]Type
+	// Spreads is how an object literal with `...o` entries is built.
+	Spreads map[*ObjectLit]*spreadPlan
 	// InstanceOf is the class tested by each `instanceof`.
 	InstanceOf map[*Binary]Type
 	// Casts is the class each checked downcast `as` tests.
@@ -406,6 +412,14 @@ func (c *checker) errAt(p Pos, format string, args ...any) *Error {
 // resolve turns a written type into a Type. A union is flattened, through
 // aliases, so `null | null` is just `null`.
 func (c *checker) resolve(n *TypeNode) (Type, error) {
+	t, err := c.resolveNode(n)
+	if err == nil && typeSize(t) > maxTypeSize {
+		return TypeInvalid, c.errAt(n.Pos, "type is too large to expand (more than %d nodes once aliases and generics are written out)", maxTypeSize)
+	}
+	return t, err
+}
+
+func (c *checker) resolveNode(n *TypeNode) (Type, error) {
 	switch {
 	case n.Known != TypeInvalid:
 		return n.Known, nil
@@ -471,6 +485,13 @@ func (c *checker) resolveFunc(n *TypeNode) (Type, error) {
 	}
 	if len(params) > math.MaxUint8-1 {
 		return TypeInvalid, c.errAt(n.Pos, "a function type takes at most %d parameters", math.MaxUint8-1)
+	}
+	if n.Rest {
+		last := params[len(params)-1]
+		if last.IsNullable() || !(last.IsArray() || last.IsTuple()) {
+			return TypeInvalid, c.errAt(n.Params[len(params)-1].Pos, "the rest parameter of a function type must have an array or tuple type, found %s", last)
+		}
+		return RestFuncOf(params, result), nil
 	}
 	return FuncOf(params, result), nil
 }
@@ -554,15 +575,17 @@ func (c *checker) optionalParam(p Param, t Type) (Type, error) {
 	return t, nil
 }
 
+func lastIsRest(params []Param) bool { return len(params) > 0 && params[len(params)-1].Rest }
+
 func (c *checker) signature(fn *FuncDecl) (Signature, error) {
-	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params))}
+	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params)), Rest: lastIsRest(fn.Params)}
 	for i, p := range fn.Params {
 		t, err := c.resolve(p.Type)
 		if err != nil {
 			return sig, err
 		}
 		if t == TypeVoid {
-			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", p.Name)
+			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", paramLabel(p.Name))
 		}
 		if err := c.restType(p, t); err != nil {
 			return sig, err
@@ -640,7 +663,7 @@ func (c *checker) body(fn *FuncDecl, sig Signature) error {
 		// A non-void function must return on every path. The VM has no
 		// implicit return value, so this is a soundness requirement, not a
 		// style rule.
-		if result := c.fn.result; c.fn.inferred || !c.fn.infer {
+		if result := c.fn.result; !fn.Extern && (c.fn.inferred || !c.fn.infer) {
 			if result != TypeVoid && !(fn.GenBody && result == TypeNull) && !c.alwaysReturns(fn.Body) {
 				if err := c.notExhaustive(fn.Body); err != nil {
 					return err
@@ -859,7 +882,7 @@ func (c *checker) hoist(fn *FuncDecl) error {
 	}
 	c.register(fn, sig)
 	c.setParent(fn)
-	sym := c.declare(fn, fn.Name, FuncOf(sig.Params, sig.Result), true)
+	sym := c.declare(fn, fn.Name, sig.Func(), true)
 	sym.hoisted = fn
 	return nil
 }
@@ -1193,7 +1216,10 @@ func (c *checker) varDecl(d *VarDecl) error {
 			early.initialized = false
 		}
 	}
-	valueType, err := c.expect(d.Value, declared)
+	valueType, shaped, err := c.shapedSource(d)
+	if !shaped {
+		valueType, err = c.expect(d.Value, declared)
+	}
 	if early != nil {
 		early.initialized = true
 	}
@@ -1342,6 +1368,9 @@ func (c *checker) expr(e Expr) (Type, error) {
 	t, err := c.exprType(e)
 	if err != nil {
 		return TypeInvalid, err
+	}
+	if c.env != nil && !c.env.mod.Std && hasOpaque(t) {
+		return TypeInvalid, c.errAt(e.Position(), "this expression has a library-internal type (%s) that a program cannot hold or pass on", t)
 	}
 	c.info.Types[e] = t
 	return t, nil
@@ -1582,6 +1611,8 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.yieldExpr(x)
 	case *Checked:
 		return x.Type, nil
+	case *PatGet:
+		return c.patGet(x)
 	case *Spread:
 		return TypeInvalid, c.errAt(x.Pos, "spread syntax is only supported in array literals and as the argument of a rest parameter")
 	case *BlockExpr:
@@ -1630,7 +1661,7 @@ func (c *checker) ident(x *Ident) (Type, error) {
 		idx := c.info.FuncOf[fn]
 		sig := c.info.Sigs[idx]
 		c.info.FuncValues[x] = idx
-		return FuncOf(sig.Params, sig.Result), nil
+		return sig.Func(), nil
 	}
 	if _, isNS := namespaces[x.Name]; isNS {
 		return TypeInvalid, c.errAt(x.Pos, "%q is a namespace and cannot be used as a value", x.Name)
@@ -2573,6 +2604,10 @@ func children(n Node) []Node {
 		add(x.Value)
 	case *Checked:
 		add(x.Inner)
+	case *PatGet:
+		if x.Default != nil {
+			add(x.Default)
+		}
 	case *InitField:
 		add(x.Assign)
 	}
@@ -2623,7 +2658,7 @@ func (c *checker) literalType(lit *FuncLit) Type {
 	if err != nil {
 		return TypeInvalid
 	}
-	return FuncOf(params, result)
+	return funcOf(params, result, lastIsRest(fn.Params))
 }
 
 // funcLit checks an arrow or a function expression. ctx is the function
@@ -2634,7 +2669,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	if err := c.checkParamNames(fn); err != nil {
 		return TypeInvalid, err
 	}
-	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params))}
+	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params)), Rest: lastIsRest(fn.Params)}
 	for i, p := range fn.Params {
 		switch {
 		case p.Type != nil:
@@ -2642,14 +2677,17 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 			if err != nil {
 				return TypeInvalid, err
 			}
+			if err := c.restType(p, t); err != nil {
+				return TypeInvalid, err
+			}
 			if t, err = c.optionalParam(p, t); err != nil {
 				return TypeInvalid, err
 			}
 			sig.Params[i] = t
-		case ctx != TypeInvalid && i < len(ctx.Params()):
+		case ctx != TypeInvalid && i < len(ctx.Params()) && p.Rest == (ctx.IsRestFunc() && i == len(ctx.Params())-1):
 			sig.Params[i] = ctx.Params()[i]
 		default:
-			return TypeInvalid, c.errAt(p.Pos, "parameter %q needs a type annotation; nothing gives it one here", p.Name)
+			return TypeInvalid, c.errAt(p.Pos, "parameter %q needs a type annotation; nothing gives it one here", paramLabel(p.Name))
 		}
 	}
 	hint := TypeInvalid
@@ -2677,7 +2715,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	if lit.SelfName {
 		pop := c.pushScope()
 		defer pop()
-		self := c.declare(lit, fn.Name, FuncOf(sig.Params, sig.Result), true)
+		self := c.declare(lit, fn.Name, sig.Func(), true)
 		self.initialized = false
 		c.info.SelfRefs[lit] = self
 	}
@@ -2688,7 +2726,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	sig.Result = result
 	c.info.Sigs[idx] = sig
 	c.info.FuncValues[lit] = idx
-	return FuncOf(sig.Params, sig.Result), nil
+	return sig.Func(), nil
 }
 
 // nested checks a function declaration hoisted to scope.
@@ -2779,7 +2817,11 @@ func (c *checker) callValue(call *Call, t Type) (Type, error) {
 		name = callee.Name
 	}
 	params := t.Params()
-	if (c.fn.decl.Synthetic || c.fn.decl.Lib) && len(call.Args) > len(params) {
+	if t.IsRestFunc() {
+		if err := c.packRestN(call, len(params), fmt.Sprintf("%q", name)); err != nil {
+			return TypeInvalid, err
+		}
+	} else if (c.fn.decl.Synthetic || c.fn.decl.Lib) && len(call.Args) > len(params) {
 		// The standard library passes a callback every argument its method
 		// has; the callback takes a prefix of them (spec/types.md section 6).
 		call.Args = call.Args[:len(params)]

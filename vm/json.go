@@ -42,8 +42,86 @@ func parseSchema(src string) (*jsonSchema, error) {
 	if err := json.Unmarshal([]byte(src), t); err != nil {
 		return nil, fmt.Errorf("malformed JSON schema: %v", err)
 	}
+	if err := t.wellFormed(); err != nil {
+		return nil, err
+	}
 	t.prepare()
 	return t, nil
+}
+
+// wellFormed rejects the nil children encoding/json leaves for a null or a
+// missing member, which prepare and markDB would dereference.
+func (t *jsonSchema) wellFormed() error {
+	for _, e := range t.Elems {
+		if e == nil {
+			return fmt.Errorf("malformed JSON schema: a missing type")
+		}
+		if err := e.wellFormed(); err != nil {
+			return err
+		}
+	}
+	for _, f := range t.Fields {
+		if f.Type == nil {
+			return fmt.Errorf("malformed JSON schema: field %q has no type", f.Name)
+		}
+		if err := f.Type.wellFormed(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// check validates a schema, which is data of the image, against the program
+// before anything is built from it: known kinds, the element counts each kind
+// needs, and, for an object, a shape that exists, is not an interface (an
+// instance of one has no itables) and has every field the schema names.
+func (t *jsonSchema) check(m *Machine) error {
+	if t == nil {
+		return fmt.Errorf("malformed JSON schema: a missing type")
+	}
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("malformed JSON schema: "+format, a...)
+	}
+	for _, e := range t.Elems {
+		if err := e.check(m); err != nil {
+			return err
+		}
+	}
+	switch t.Kind {
+	case "n", "s", "b", "z", "v", "l", "g", "y", "d":
+	case "a":
+		if len(t.Elems) != 1 {
+			return bad("an array type needs one element type, found %d", len(t.Elems))
+		}
+	case "t":
+	case "u":
+		if len(t.Elems) == 0 {
+			return bad("a union of no types")
+		}
+	case "o":
+		if t.Shape <= 0 || t.Shape >= len(m.shapes) {
+			return bad("shape %d is not in the type table", t.Shape)
+		}
+		info := m.shapes[t.Shape].Info
+		if info.Kind == TypeInterface {
+			return bad("shape %d (%s) is an interface, not a type that can be built", t.Shape, info.Name)
+		}
+		for _, f := range t.Fields {
+			if err := f.Type.check(m); err != nil {
+				return err
+			}
+			found := false
+			for _, sf := range info.Fields {
+				found = found || sf.Name == f.Name && int(sf.Slot) < len(info.Fields)
+			}
+			if !found {
+				return bad("%s has no field %q", info.Name, f.Name)
+			}
+		}
+	default:
+		return bad("unknown kind %q", t.Kind)
+	}
+	return nil
 }
 
 // markDB turns the schema into a database row schema, throughout.
@@ -300,6 +378,7 @@ func (s *jsonScanner) array(depth int) (*jsonNode, error) {
 func (s *jsonScanner) object(depth int) (*jsonNode, error) {
 	s.i++
 	n := &jsonNode{kind: 'o'}
+	var seen map[string]int
 	s.ws()
 	if s.i < len(s.s) && s.s[s.i] == '}' {
 		s.i++
@@ -324,11 +403,26 @@ func (s *jsonScanner) object(depth int) (*jsonNode, error) {
 		if err != nil {
 			return nil, err
 		}
-		// A repeated key keeps the last value, as in JS.
+		// A repeated key keeps the last value, as in JS. Past 8 keys an index
+		// map keeps this linear (a 1 MB object of distinct keys took 9 s).
 		dup := false
-		for i, ek := range n.keys {
-			if ek == k {
+		if seen == nil && len(n.keys) >= 8 {
+			seen = make(map[string]int, 2*len(n.keys))
+			for i, ek := range n.keys {
+				seen[ek] = i
+			}
+		}
+		if seen != nil {
+			if i, ok := seen[k]; ok {
 				n.values[i], dup = v, true
+			} else {
+				seen[k] = len(n.keys)
+			}
+		} else {
+			for i, ek := range n.keys {
+				if ek == k {
+					n.values[i], dup = v, true
+				}
 			}
 		}
 		if !dup {
@@ -540,6 +634,9 @@ func init() {
 				if sch, err = parseSchema(key); err != nil {
 					return Null, err
 				}
+				if err = sch.check(m); err != nil {
+					return Null, err
+				}
 				m.schemas[key] = sch
 			}
 			if msg := sch.validate(n, "$"); msg != "" {
@@ -600,7 +697,7 @@ func (m *Machine) dateValue(n *jsonNode) Value {
 		ms = parseDate(n.str)
 	}
 	o := m.newObj(cls)
-	o.Fields[fieldSlot(cls, "t")] = Num(ms)
+	setField(o, "t", Num(ms))
 	return Ref(o)
 }
 
@@ -672,7 +769,7 @@ func (m *Machine) build(t *jsonSchema, n *jsonNode) Value {
 		o := m.newObj(m.shapes[t.Shape])
 		for _, f := range t.Fields {
 			if v := n.field(f.Name); v != nil {
-				o.Fields[fieldSlot(o.Shape, f.Name)] = m.build(f.Type, v)
+				setField(o, f.Name, m.build(f.Type, v))
 			}
 		}
 		return Ref(o)
@@ -699,13 +796,12 @@ func literalValue(v any) Value {
 	return Null
 }
 
-func fieldSlot(s *Shape, name string) int {
-	for _, f := range s.Info.Fields {
-		if f.Name == name {
-			return int(f.Slot)
-		}
+// setField stores v in the field called name; a class of that name without
+// the field (a user's own `Date`, or a crafted image) is left as it is.
+func setField(o *Object, name string, v Value) {
+	if _, slot, ok := o.field(name); ok {
+		o.Fields[slot] = v
 	}
-	return 0
 }
 
 // buildAny makes a JsonValue: null, boolean, number and string as they are,
@@ -728,7 +824,7 @@ func (m *Machine) buildAny(n *jsonNode) (Value, error) {
 		}
 		items := m.newArr(len(n.elems))
 		o := m.newObj(cls)
-		o.Fields[fieldSlot(cls, "items")] = Ref(items)
+		setField(o, "items", Ref(items))
 		for _, e := range n.elems {
 			v, err := m.buildAny(e)
 			if err != nil {
@@ -744,8 +840,8 @@ func (m *Machine) buildAny(n *jsonNode) (Value, error) {
 	}
 	keys, vals := m.newArr(len(n.keys)), m.newArr(len(n.keys))
 	o := m.newObj(cls)
-	o.Fields[fieldSlot(cls, "keys")] = Ref(keys)
-	o.Fields[fieldSlot(cls, "values")] = Ref(vals)
+	setField(o, "keys", Ref(keys))
+	setField(o, "values", Ref(vals))
 	for i, k := range n.keys {
 		v, err := m.buildAny(n.values[i])
 		if err != nil {
@@ -787,20 +883,58 @@ func jsonQuote(sb *strings.Builder, s string) {
 	sb.WriteByte('"')
 }
 
-// stringifyValue writes v as JSON. It reports false for a value JSON skips
-// (a function), which an object omits and an array writes as null.
-func stringifyValue(sb *strings.Builder, v Value, indent, cur string, path []Value) (bool, error) {
-	for _, p := range path {
-		if sameRef(p, v) {
-			return false, jsonType("Converting circular structure to JSON")
-		}
+// maxStringifyDepth bounds the nesting JSON.stringify follows; the writer
+// recurses on the host stack, so an adversarial value must hit this first.
+const maxStringifyDepth = 10000
+
+// jsonWalk is the containers stringify is inside of (a set, so cycle
+// detection is O(1) per value) and how deep it is.
+type jsonWalk struct {
+	on    map[Value]struct{}
+	depth int
+}
+
+// enter records container v, failing on a cycle or on too deep a nesting;
+// the caller calls leave when it is done with v.
+func (w *jsonWalk) enter(v Value) error {
+	if _, cyc := w.on[v]; cyc {
+		return jsonType("Converting circular structure to JSON")
 	}
-	nl, next := "", cur
+	if w.depth >= maxStringifyDepth {
+		return jsonRange("maximum nesting depth exceeded (more than %d levels)", maxStringifyDepth)
+	}
+	w.on[v] = struct{}{}
+	w.depth++
+	return nil
+}
+
+func (w *jsonWalk) leave(v Value) {
+	delete(w.on, v)
+	w.depth--
+}
+
+// jsonSkips reports a value JSON leaves out: an object omits it and an array
+// writes null.
+func jsonSkips(v Value) bool {
+	switch kindOf(v) {
+	case KindClosure, KindPromise, KindGen:
+		return true
+	}
+	return false
+}
+
+// stringifyValue writes v as JSON. It reports false for a value JSON skips
+// (a function), which an object omits and an array writes as null. w tracks
+// the containers being written; nil starts a fresh walk.
+func stringifyValue(sb *strings.Builder, v Value, indent, cur string, w *jsonWalk) (bool, error) {
+	if w == nil {
+		w = &jsonWalk{on: map[Value]struct{}{}}
+	}
+	next, nl := cur, ""
 	if indent != "" {
 		next = cur + indent
 		nl = "\n"
 	}
-	sep := ","
 	colon := ":"
 	if indent != "" {
 		colon = ": "
@@ -825,14 +959,22 @@ func stringifyValue(sb *strings.Builder, v Value, indent, cur string, path []Val
 	case KindClosure, KindPromise, KindGen:
 		return false, nil
 	case KindArray:
-		return true, writeList(sb, asArr(v).Slots(), indent, cur, path, v)
+		if err := w.enter(v); err != nil {
+			return false, err
+		}
+		defer w.leave(v)
+		return true, writeList(sb, asArr(v).Slots(), indent, cur, w)
 	case KindObject:
-		return true, writeObject(sb, asObj(v), indent, cur, next, nl, sep, colon, append(path, v))
+		if err := w.enter(v); err != nil {
+			return false, err
+		}
+		defer w.leave(v)
+		return true, writeObject(sb, asObj(v), indent, cur, next, nl, colon, w)
 	}
 	return true, nil
 }
 
-func writeList(sb *strings.Builder, elems []Value, indent, cur string, path []Value, self Value) error {
+func writeList(sb *strings.Builder, elems []Value, indent, cur string, w *jsonWalk) error {
 	if len(elems) == 0 {
 		sb.WriteString("[]")
 		return nil
@@ -847,22 +989,19 @@ func writeList(sb *strings.Builder, elems []Value, indent, cur string, path []Va
 			sb.WriteString("," + nl)
 		}
 		sb.WriteString(next)
-		var item strings.Builder
-		ok, err := stringifyValue(&item, e, indent, next, append(path, self))
-		if err != nil {
+		if jsonSkips(e) {
+			sb.WriteString("null")
+			continue
+		}
+		if _, err := stringifyValue(sb, e, indent, next, w); err != nil {
 			return err
 		}
-		if !ok {
-			item.Reset()
-			item.WriteString("null")
-		}
-		sb.WriteString(item.String())
 	}
 	sb.WriteString(nl + cur + "]")
 	return nil
 }
 
-func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, colon string, path []Value) error {
+func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, colon string, w *jsonWalk) error {
 	if bs, isBuf, ok := bytesJSON(o); ok {
 		// Node: a Buffer is {"type":"Buffer","data":[...]}, a Uint8Array
 		// an object keyed by index.
@@ -871,13 +1010,13 @@ func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, col
 			elems[i] = Num(float64(b))
 		}
 		if isBuf {
-			return writeEntries(sb, []Value{Str("type"), Str("data")}, []Value{Str("Buffer"), Ref(&Array{Elems: elems})}, indent, cur, next, nl, sep, colon, path)
+			return writeEntries(sb, []Value{Str("type"), Str("data")}, []Value{Str("Buffer"), Ref(&Array{Elems: elems})}, indent, cur, next, nl, colon, w)
 		}
 		keys := make([]Value, len(elems))
 		for i := range keys {
 			keys[i] = Str(strconv.Itoa(i))
 		}
-		return writeEntries(sb, keys, elems, indent, cur, next, nl, sep, colon, path)
+		return writeEntries(sb, keys, elems, indent, cur, next, nl, colon, w)
 	}
 	// A Map or Set has no own enumerable properties in JS, so it serializes
 	// as {} whatever it holds; its fields here are the implementation's.
@@ -888,11 +1027,11 @@ func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, col
 	switch o.Shape.Info.Name {
 	case "JsonArray":
 		items, _, _ := o.field("items")
-		return writeList(sb, asArr(items).Slots(), indent, cur, path[:len(path)-1], Ref(o))
+		return writeList(sb, asArr(items).Slots(), indent, cur, w)
 	case "JsonObject":
 		ks, _, _ := o.field("keys")
 		vs, _, _ := o.field("values")
-		return writeEntries(sb, asArr(ks).Slots(), asArr(vs).Slots(), indent, cur, next, nl, sep, colon, path)
+		return writeEntries(sb, asArr(ks).Slots(), asArr(vs).Slots(), indent, cur, next, nl, colon, w)
 	}
 	keys := make([]Value, 0, len(o.Shape.Info.Fields))
 	vals := make([]Value, 0, len(o.Shape.Info.Fields))
@@ -900,29 +1039,33 @@ func writeObject(sb *strings.Builder, o *Object, indent, cur, next, nl, sep, col
 		keys = append(keys, Str(f.Name))
 		vals = append(vals, o.Fields[f.Slot])
 	}
-	return writeEntries(sb, keys, vals, indent, cur, next, nl, sep, colon, path)
+	return writeEntries(sb, keys, vals, indent, cur, next, nl, colon, w)
 }
 
-func writeEntries(sb *strings.Builder, keys, vals []Value, indent, cur, next, nl, sep, colon string, path []Value) error {
-	var parts []string
+func writeEntries(sb *strings.Builder, keys, vals []Value, indent, cur, next, nl, colon string, w *jsonWalk) error {
+	n := 0
 	for i, k := range keys {
-		var item strings.Builder
-		ok, err := stringifyValue(&item, vals[i], indent, next, path)
-		if err != nil {
-			return err
-		}
-		if !ok {
+		if jsonSkips(vals[i]) {
 			continue // a function-valued property is omitted, as in JS
 		}
-		var key strings.Builder
-		jsonQuote(&key, asStr(k))
-		parts = append(parts, next+key.String()+colon+item.String())
+		if n == 0 {
+			sb.WriteString("{" + nl)
+		} else {
+			sb.WriteString("," + nl)
+		}
+		n++
+		sb.WriteString(next)
+		jsonQuote(sb, asStr(k))
+		sb.WriteString(colon)
+		if _, err := stringifyValue(sb, vals[i], indent, next, w); err != nil {
+			return err
+		}
 	}
-	if len(parts) == 0 {
+	if n == 0 {
 		sb.WriteString("{}")
 		return nil
 	}
-	sb.WriteString("{" + nl + strings.Join(parts, sep+nl) + nl + cur + "}")
+	sb.WriteString(nl + cur + "}")
 	return nil
 }
 

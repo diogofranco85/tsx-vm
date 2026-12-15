@@ -1,5 +1,7 @@
 package compiler
 
+import "strings"
+
 // Binding powers for infix operators, from loosest to tightest, matching the
 // production order in spec/grammar.ebnf. Assignment is handled separately
 // because it is right-associative and needs an lvalue.
@@ -49,17 +51,44 @@ type parser struct {
 	// declaration being parsed.
 	std    bool
 	native string
+	// decl marks a declaration file (.d.tsv, stage 39b): `declare` may
+	// precede a declaration and a function or method has no body.
+	decl bool
 	// decs are the decorators read before a class, waiting for its
 	// declaration; methodParams is set while the parameters of a method or
 	// constructor are parsed, the only place a parameter may be decorated.
 	decs         []*Decorator
 	methodParams bool
+	// pending holds the statements after the first of a destructuring
+	// declaration, for the statement list around it to take (take).
+	pending []Stmt
+	// hidden counts the hidden variables destructuring adds (hiddenName).
+	hidden int
 	// noDefaults is set while the members of an object type are parsed,
 	// where a parameter has no default.
 	noDefaults bool
-	// restOK is set just before the parameters of a function declaration or
-	// a method are parsed, the only places a rest parameter may be written.
+	// restOK is set just before the parameters of a function, an arrow, a
+	// method, a constructor or a function type are parsed: where a rest
+	// parameter may be written.
 	restOK bool
+	// depth is how many expressions, statements and types the parser is
+	// inside of; past maxNesting it is an error, so the checker, codegen and
+	// formatter (which walk the AST recursively) never see a tree deeper than
+	// that.
+	depth int
+}
+
+// maxNesting is the deepest nesting of expressions, statements and types the
+// parser accepts (spec/grammar: nesting limit).
+const maxNesting = 1000
+
+// nest enters one level of nesting; every success is paired with p.depth--.
+func (p *parser) nest() error {
+	if p.depth >= maxNesting {
+		return p.errorAt(p.peek(), "nesting is too deep: more than %d levels of expressions, statements or types", maxNesting)
+	}
+	p.depth++
+	return nil
 }
 
 // angle consumes a '<' or '>' of a type list and records it.
@@ -95,7 +124,7 @@ func parseWithAngles(source, file string) (*File, map[int]bool, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file)}
+	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file), decl: strings.HasSuffix(file, DeclSuffix)}
 	f, err := p.parseFile()
 	if f != nil {
 		f.docs = docComments(toks, comments)
@@ -112,15 +141,20 @@ func (p *parser) parseFile() (*File, error) {
 	// Promises reject with Errors, so async code needs the Error prelude too.
 	out.UsesErrors = out.UsesErrors || out.UsesAsync || len(out.UsesStd) > 0
 	for !p.at(TokEOF) {
+		start, n := p.i, countDecls(out)
 		if err := p.topDecl(out); err != nil {
 			return nil, err
 		}
+		out.items = append(out.items, newTopItem(out, n, start, p.i))
 	}
 	return out, nil
 }
 
 // topDecl parses one top-level declaration or statement into out.
 func (p *parser) topDecl(out *File) error {
+	if p.decl && p.atDeclare() {
+		p.advance()
+	}
 	switch {
 	case p.at(KwImport):
 		return p.importDecl(out)
@@ -203,7 +237,7 @@ func (p *parser) topDecl(out *File) error {
 		if err != nil {
 			return err
 		}
-		out.Stmts = append(out.Stmts, s)
+		out.Stmts = append(out.Stmts, p.take(s)...)
 	}
 	return nil
 }
@@ -480,6 +514,7 @@ func (p *parser) genericArrowDecl() (*FuncDecl, error) {
 	if err != nil {
 		return nil, err
 	}
+	bindParams(fn)
 	fn.Toks = p.capture(start)
 	return fn, p.endStmt()
 }
@@ -508,7 +543,7 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
-	p.restOK = isDecl
+	p.restOK = true
 	params, err := p.params(isDecl)
 	if err != nil {
 		return nil, err
@@ -527,6 +562,9 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 		fn.Native = p.native
 		return fn, p.endStmt()
 	}
+	if p.decl && !p.at(PuncLBrace) {
+		return p.externBody(fn)
+	}
 
 	if !p.at(PuncLBrace) {
 		t := p.peek()
@@ -536,7 +574,16 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	if fn.Body, err = p.block(); err != nil {
 		return nil, err
 	}
+	bindParams(fn)
 	return fn, nil
+}
+
+// externBody ends a body-less function of a declaration file: the checker
+// sees an empty body and skips it, the linker puts the library's code in its
+// place.
+func (p *parser) externBody(fn *FuncDecl) (*FuncDecl, error) {
+	fn.Extern, fn.Linked, fn.Body = true, p.file, &Block{Pos: posOf(p.peek())}
+	return fn, p.endStmt()
 }
 
 // anonymous names a function literal that is not bound to a name. Names in
@@ -569,7 +616,7 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				}
 				param.Decorators = decs
 			}
-			for ctor && p.atModifier("public", "private", "protected", "readonly") {
+			for ctor && (p.atModifier("public", "private", "protected", "readonly") || p.atModifierRest()) {
 				m := p.advance()
 				param.Property = true
 				if m.Str == "readonly" {
@@ -580,16 +627,29 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 			}
 			if p.at(PuncEllipsis) {
 				if !restOK {
-					return nil, p.errorAt(p.peek(), "a rest parameter can only be declared on a function or a method, not on a function type, an arrow or a constructor")
+					return nil, p.errorAt(p.peek(), "a rest parameter cannot be declared here; it is allowed on functions, arrows, methods, constructors and function types")
+				}
+				if param.Property {
+					return nil, p.errorAt(p.peek(), "a constructor parameter property cannot be a rest parameter")
 				}
 				p.advance()
 				param.Rest = true
 			}
-			if p.at(PuncLBracket) || p.at(PuncLBrace) {
-				return nil, p.errorAt(p.peek(), "destructuring is not supported yet; take the value as one parameter")
-			}
-			pname, err := p.expect(TokIdent)
-			if err != nil {
+			var pname Token
+			var err error
+			if p.atPattern() {
+				switch {
+				case p.noDefaults:
+					return nil, p.errorAt(p.peek(), "a parameter of a function type cannot be destructured; name it and give it a type")
+				case param.Rest:
+					return nil, p.errorAt(p.peek(), "a rest parameter cannot be destructured; take the array and destructure it in the body")
+				case param.Property:
+					return nil, p.errorAt(p.peek(), "a constructor parameter property cannot be destructured")
+				}
+				if pname, param.Bind, param.Text, err = p.paramPattern(); err != nil {
+					return nil, err
+				}
+			} else if pname, err = p.expect(TokIdent); err != nil {
 				return nil, err
 			}
 			param.Pos, param.Name = posOf(pname), pname.Str
@@ -610,6 +670,9 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				if param.Type.isVoid() {
 					return nil, p.errorAt(pname, "parameter %s cannot have type 'void'", strQuote(pname.Str))
 				}
+			}
+			if isHidden(pname.Str) && (param.Optional || p.at(PuncAssign)) {
+				return nil, p.errorAt(pname, "a destructured parameter cannot be optional or have a default value; give its fields defaults inside the pattern")
 			}
 			if param.Rest && (param.Optional || p.at(PuncAssign)) {
 				return nil, p.errorAt(pname, "a rest parameter cannot be optional or have a default value")
@@ -648,6 +711,20 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 	return params, nil
 }
 
+// atModifierRest recognizes a modifier before a rest parameter, which the
+// parameter-property check then refuses: `constructor(public ...xs: T[])`.
+func (p *parser) atModifierRest() bool {
+	t := p.peek()
+	if t.Kind != TokIdent || p.ahead(1).Kind != PuncEllipsis {
+		return false
+	}
+	switch t.Str {
+	case "public", "private", "protected", "readonly":
+		return true
+	}
+	return false
+}
+
 // tryArrow parses an arrow function if one starts here. `(a, b)` is only an
 // arrow's parameter list when `=>` follows, so the parenthesized form is
 // parsed speculatively and abandoned, without an error, when it is not one.
@@ -676,6 +753,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	case start.Kind == PuncLParen:
 		save := p.i
 		p.advance()
+		p.restOK = true
 		params, err := p.params(false)
 		if err == nil && p.accept(PuncColon) {
 			fn.Result, err = p.typeAnnotation()
@@ -698,6 +776,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	if err != nil {
 		return nil, true, err
 	}
+	bindParams(fn)
 	return &FuncLit{Pos: fn.Pos, Fn: fn}, true, nil
 }
 
@@ -712,6 +791,7 @@ func (p *parser) atArrow() bool {
 		return p.ahead(1).Kind == PuncArrow
 	case start.Kind == PuncLParen:
 		p.advance()
+		p.restOK = true
 		if _, err := p.params(false); err != nil {
 			return false
 		}
@@ -762,6 +842,14 @@ func (p *parser) typeAnnotation() (*TypeNode, error) {
 
 // postfixType parses `primaryType { "[" "]" }`.
 func (p *parser) postfixType() (*TypeNode, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.postfixTypeBody()
+}
+
+func (p *parser) postfixTypeBody() (*TypeNode, error) {
 	if t := p.peek(); t.Kind == TokIdent && t.Str == "readonly" && p.ahead(1).Kind != PuncColon && p.ahead(1).Kind != PuncComma {
 		p.advance()
 		inner, err := p.postfixType()
@@ -933,7 +1021,7 @@ func (p *parser) literalTypeExpr() Expr {
 // needs its type.
 func (p *parser) atFuncType() bool {
 	next, after := p.ahead(1), p.ahead(2)
-	if next.Kind == PuncRParen {
+	if next.Kind == PuncRParen || next.Kind == PuncEllipsis {
 		return true
 	}
 	if next.Kind != TokIdent {
@@ -951,6 +1039,7 @@ func (p *parser) funcType() (*TypeNode, error) {
 	node := &TypeNode{Pos: posOf(open), IsFunc: true}
 	saved := p.noDefaults
 	p.noDefaults = true
+	p.restOK = true
 	params, err := p.params(true)
 	p.noDefaults = saved
 	if err != nil {
@@ -958,6 +1047,7 @@ func (p *parser) funcType() (*TypeNode, error) {
 	}
 	for _, prm := range params {
 		node.Params = append(node.Params, prm.Type)
+		node.Rest = prm.Rest
 	}
 	if _, err := p.expect(PuncArrow); err != nil {
 		return nil, err
@@ -1009,7 +1099,7 @@ func (p *parser) stmtsInto(b *Block, open Token) error {
 		if err != nil {
 			return err
 		}
-		b.Stmts = append(b.Stmts, s)
+		b.Stmts = append(b.Stmts, p.take(s)...)
 	}
 	return nil
 }
@@ -1043,6 +1133,14 @@ func (p *parser) deferBody() (*Block, error) {
 }
 
 func (p *parser) statement() (Stmt, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.statementBody()
+}
+
+func (p *parser) statementBody() (Stmt, error) {
 	switch p.peek().Kind {
 	case PuncSemi:
 		// The empty statement (spec/grammar.ebnf emptyStmt), as after a
@@ -1051,6 +1149,15 @@ func (p *parser) statement() (Stmt, error) {
 		t := p.advance()
 		return &Block{Pos: posOf(t)}, nil
 	case KwLet, KwConst:
+		if k := p.ahead(1).Kind; k == PuncLBracket || k == PuncLBrace {
+			kw := p.advance()
+			stmts, err := p.patternDecl(kw)
+			if err != nil {
+				return nil, err
+			}
+			p.pending = stmts[1:]
+			return stmts[0], p.endStmt()
+		}
 		d, err := p.varDecl()
 		if err != nil {
 			return nil, err
@@ -1122,7 +1229,7 @@ func (p *parser) statement() (Stmt, error) {
 func (p *parser) varDecl() (*VarDecl, error) {
 	kw := p.advance() // 'let' or 'const'
 	if p.at(PuncLBracket) || p.at(PuncLBrace) {
-		return nil, p.errorAt(p.peek(), "destructuring is not supported yet; declare each variable on its own")
+		return nil, p.errorAt(p.peek(), "destructuring is not supported in the initializer of a 'for' loop; declare each variable on its own")
 	}
 	name, err := p.expect(TokIdent)
 	if err != nil {
@@ -1167,7 +1274,7 @@ func (p *parser) ifStmt() (Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	then, err := p.statement()
+	then, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1175,7 +1282,7 @@ func (p *parser) ifStmt() (Stmt, error) {
 	// consume the token.
 	var elseStmt Stmt
 	if p.accept(KwElse) {
-		elseStmt, err = p.statement()
+		elseStmt, err = p.single()
 		if err != nil {
 			return nil, err
 		}
@@ -1189,7 +1296,7 @@ func (p *parser) whileStmt() (Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1259,7 +1366,7 @@ func (p *parser) forStmt() (Stmt, error) {
 		return nil, err
 	}
 
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1267,11 +1374,29 @@ func (p *parser) forStmt() (Stmt, error) {
 	return f, nil
 }
 
-// atForOf recognizes `let x of` / `const x of`. `of` stays a contextual
-// keyword, as in TypeScript.
+// atForOf recognizes `let x of` / `const x of` and, with a destructuring
+// pattern, `const [a, b] of`. `of` stays a contextual keyword, as in
+// TypeScript.
 func (p *parser) atForOf() bool {
 	k := p.peek().Kind
 	if (k != KwLet && k != KwConst) || p.i+2 >= len(p.toks) {
+		return false
+	}
+	if open := p.ahead(1).Kind; open == PuncLBracket || open == PuncLBrace {
+		depth := 0
+		for i := p.i + 1; i < len(p.toks); i++ {
+			switch p.toks[i].Kind {
+			case PuncLBracket, PuncLBrace, PuncLParen:
+				depth++
+			case PuncRBracket, PuncRBrace, PuncRParen:
+				if depth--; depth == 0 {
+					of := p.toks[min(i+1, len(p.toks)-1)]
+					return of.Kind == TokIdent && of.Str == "of"
+				}
+			case TokEOF:
+				return false
+			}
+		}
 		return false
 	}
 	name, of := p.ahead(1), p.ahead(2)
@@ -1281,7 +1406,20 @@ func (p *parser) atForOf() bool {
 // forOf parses the rest of `for (const x of xs) body`, after the '('.
 func (p *parser) forOf(kw Token) (Stmt, error) {
 	decl := p.advance()
-	name := p.advance()
+	var name Token
+	var bound []Stmt
+	if p.atPattern() {
+		pat, err := p.bindPattern(false)
+		if err != nil {
+			return nil, err
+		}
+		name = Token{Kind: TokIdent, Str: p.hiddenName("d"), Line: pat.Pos.Line, Col: pat.Pos.Col, File: pat.Pos.File}
+		l := &lowering{p: p, isConst: decl.Kind == KwConst}
+		l.pattern(pat, name.Str)
+		bound = l.stmts
+	} else {
+		name = p.advance()
+	}
 	p.advance() // 'of'
 	iter, err := p.expression()
 	if err != nil {
@@ -1290,13 +1428,22 @@ func (p *parser) forOf(kw Token) (Stmt, error) {
 	if _, err := p.expect(PuncRParen); err != nil {
 		return nil, err
 	}
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
+	if len(bound) > 0 {
+		// The names are declared in the loop body's own scope, so a
+		// redeclaration in it is an error.
+		if blk, ok := body.(*Block); ok {
+			blk.Stmts = append(bound, blk.Stmts...)
+		} else {
+			body = &Block{Pos: posOf(kw), Stmts: append(bound, body)}
+		}
+	}
 	return &ForOf{
 		Pos: posOf(kw), Name: name.Str, NamePos: posOf(name),
-		IsConst: decl.Kind == KwConst, Iter: iter, Body: body,
+		IsConst: decl.Kind == KwConst || bound != nil, Iter: iter, Body: body,
 	}, nil
 }
 
@@ -1370,7 +1517,7 @@ func (p *parser) tryStmt() (Stmt, error) {
 // omitted, as JavaScript's semicolon insertion allows there.
 func (p *parser) doWhileStmt() (Stmt, error) {
 	kw := p.advance()
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1438,8 +1585,21 @@ func isLvalue(e Expr) bool {
 
 // assignment is right-associative and requires an lvalue on the left.
 func (p *parser) assignment() (Expr, error) {
+	if err := p.nest(); err != nil {
+		return nil, err
+	}
+	defer func() { p.depth-- }()
+	return p.assignmentBody()
+}
+
+func (p *parser) assignmentBody() (Expr, error) {
 	if p.at(KwYield) {
 		return p.yieldExpr()
+	}
+	if p.atPattern() {
+		if e, ok, err := p.tryPatternAssign(); ok || err != nil {
+			return e, err
+		}
 	}
 	if arrow, ok, err := p.tryArrow(); ok || err != nil {
 		return arrow, err
@@ -1564,6 +1724,13 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 
 func (p *parser) unary() (Expr, error) {
 	op := p.peek()
+	switch op.Kind {
+	case PuncPlusPlus, PuncMinusMinus, KwAwait, PuncBang, PuncMinus, PuncPlus, KwTypeof:
+		if err := p.nest(); err != nil { // a chain of prefix operators nests the tree
+			return nil, err
+		}
+		defer func() { p.depth-- }()
+	}
 	if op.Kind == PuncPlusPlus || op.Kind == PuncMinusMinus {
 		p.advance()
 		target, err := p.unary()

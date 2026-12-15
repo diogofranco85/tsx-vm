@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   for (const bad of ["", "nope", "$argon2i$v=19$m=64,t=1,p=1$c29tZXNhbHQ$AAAA", "$argon2id$v=18$m=64,t=1,p=1$c29tZXNhbHQ$AAAAAAAA", "$argon2id$v=19$m=x,t=1,p=1$c29tZXNhbHQ$AAAAAAAA", "$argon2id$v=19$m=64,t=1$c29tZXNhbHQ$AAAAAAAA", "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ"]) {
     try { await crypto.verifyPassword("x", bad); console.log("accepted", bad) } catch (e) { console.log(e.message) }
   }
-  try { await crypto.verifyPassword("x", "$argon2id$v=19$m=99999999,t=1,p=1$c29tZXNhbHQ$AAAAAAAA") } catch (e) { console.log(e.message.startsWith("Malformed password hash: argon2:")) }
+  try { await crypto.verifyPassword("x", "$argon2id$v=19$m=99999999,t=1,p=1$c29tZXNhbHQ$AAAAAAAA", { maxMemory: 1e15 }) } catch (e) { console.log(e.message.startsWith("Malformed password hash: argon2:")) }
   try { await crypto.verifyPassword("x", "$argon2id$v=19$m=64,t=02,p=1$c29tZXNhbHQ$AAAAAAAA") } catch (e) { console.log(e.message) }
 }
 main()

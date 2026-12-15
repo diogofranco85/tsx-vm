@@ -123,6 +123,10 @@ type TypeInfo struct {
 	// two classes of one name in different files differ in nothing else the
 	// bytecode records, and the debugger's evaluation must tell them apart.
 	File, Line uint32
+	// Stub names the compiled library that implements a class the compiler
+	// declared from a .d.tsv (stage 39b). Never serialized: Program.Link
+	// replaces the declaration with the library's class.
+	Stub string
 }
 
 // Function is one entry of the function table.
@@ -155,6 +159,36 @@ type Function struct {
 	// Hints types the instructions whose result the opcode alone does not
 	// give: NEW_ARRAY, ARRAY_LIT and PROMISE_NEW (version 11). Sorted by PC.
 	Hints []Hint
+	// Stub names the compiled library whose code replaces this body-less
+	// declaration (stage 39b). Never serialized; see Program.Link.
+	Stub string
+
+	// expect is filled by Verify, never serialized: per instruction offset,
+	// what the call site of a CALL_CLOSURE, INVOKE_VIRTUAL or
+	// INVOKE_INTERFACE leaves on the stack (expectNone, expectValue; 0 for
+	// every other offset). Nil in a function that has no such call or was
+	// never verified. See Machine.expectResult.
+	expect []uint8
+}
+
+const (
+	expectNone  = 1
+	expectValue = 2
+)
+
+// leavesValue reports whether calling f leaves a value for its caller: its
+// result, or the Promise an async function's frame settles.
+func (f *Function) leavesValue() bool { return f.Async || f.Result != 0 }
+
+// methodName names the method at a vtable slot of t for a diagnostic. A slot
+// is not an index into Methods (an inherited or abstract slot has gaps).
+func (t *TypeInfo) methodName(slot uint16) string {
+	for _, m := range t.Methods {
+		if m.Slot == slot {
+			return m.Name
+		}
+	}
+	return "?"
 }
 
 // Hint says what type the instruction at PC produces, an index into
@@ -769,6 +803,14 @@ func Unmarshal(data []byte) (*Program, error) {
 
 	if err := p.validate(); err != nil {
 		return nil, err
+	}
+	// The descriptors are shared by the verifier, the disassembler and the
+	// diagnostics, so a malformed table (a descriptor that names itself or a
+	// later one) never gets that far.
+	if len(p.VTypes) > 0 {
+		if err := p.validateVTypes(); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }

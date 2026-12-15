@@ -156,6 +156,17 @@ a malformed header ends the session with an error without allocating; malformed
 JSON in a well-framed message gets an error response and an `output` event, and
 the session goes on.
 
+## TCP mode security (Security P0-A)
+
+`--port N` binds `127.0.0.1` only (a non-loopback address is refused). The server prints a random
+128-bit token on stderr beside the address; the first message of a connection must be
+`{"command":"authenticate","arguments":{"token":"..."}}` (constant-time compare), otherwise the
+connection is closed (30 s to authenticate). The first header line must be `Content-Length:`:
+an HTTP request or anything else is dropped. In `--port` mode the program and the `--allow-*` flags of the command line
+always win: `launch` cannot change the program or raise permissions. On stdio (the VS Code
+adapter, which has no token) the command line wins when it gave a program or flags; otherwise
+`launch` supplies them, as before.
+
 ## REPL
 
 `tsv debug --repl file.tsv` reads one command per line: `break file:line`,
