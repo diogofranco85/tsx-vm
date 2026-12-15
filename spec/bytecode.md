@@ -1315,7 +1315,7 @@ and linking produces an ordinary program.
 
 ```
 u32  magic        0x4c565354  ("TSVL" in memory order, little endian)
-u16  version      1
+u16  version      2
 str  name
 u32  n, n x str   standard modules the code links ("map", "fs", "<prelude:error>"...)
 str  declarations the text of the .d.tsv
@@ -1323,14 +1323,15 @@ str  ir           the generic functions, comments removed, locals renamed `$0`, 
 u32  n, n x (str name, u32 function index)   exported functions, "f" or "Class.method"
 u32  n, n x (str name, u32 type index)       exported classes
 u32  size, bytes  the library's program: a complete .tsvc image, with its own trailer
+u8   signed       0, or 1 followed by: str key id, [64] ed25519 signature
 [32] sha256 of every byte before it
 ```
 
 `str` is `u32` length and UTF-8 bytes. `UnmarshalLibrary` checks the trailer first, then the
 embedded image with `Unmarshal` (every opcode, index and jump), then that each exported index
-exists. The disassembler (`tsv disasm x.tsvl`) prints the name, the checksum, the standard
+exists. The signature (stage 39c, optional) covers `"TSVL-sig-v1\0"` plus every byte before the `signed` byte; the key id is the first 16 hex digits of the SHA-256 of the public key. The compiler checks it against `trustedKeys` of the root `tsv.package.json` (`spec/decisions.md` "Stage 39c"). The disassembler (`tsv disasm x.tsvl`) prints the name, the signer's key id, the checksum, the standard
 modules, the declarations, the IR and the program's disassembly. The trailer detects corruption,
-not tampering; trust comes from the verifier and, in 39c, from signatures.
+not tampering; trust comes from the verifier and from the optional signature.
 
 **Linking** (`Program.Link`, `vm/link.go`). The consumer is compiled from the library's `.d.tsv`,
 so each declared function, method, constructor, class and the library's own top-level code

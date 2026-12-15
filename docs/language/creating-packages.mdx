@@ -151,7 +151,7 @@ O arquivo de entrada **exporta** a API pública; ele e os arquivos que ele impor
 biblioteca padrão) viram a biblioteca. O `build --lib` escreve:
 
 - `geometry.tsvl`: o bytecode, as declarações e o texto das funções genéricas (sem comentários e sem nomes locais), com um
-  SHA-256 no fim (detecta corrupção, **não** é assinatura);
+  SHA-256 no fim (detecta corrupção, **não** é assinatura) e, opcionalmente, uma [assinatura](#assinar-uma-biblioteca);
 - `geometry.d.tsv`: as declarações, na própria sintaxe da linguagem com `declare` e sem corpos, cada export
   precedido do seu comentário `/** */` original. É o que o editor mostra (hover, autocompletar, ajuda de
   assinatura; *ir para definição* abre esse arquivo). Distribua-o ao lado do `.tsvl`.
@@ -195,7 +195,40 @@ coluna): variáveis exportadas (exporte uma função que as devolve), classes e 
 `static`, decorators, `trait`, `enum` com dados, `export ... from`, `export * from`, `export { a as b }`,
 genéricos escritos como `const f = <T>(...) =>`, e uma subclasse sem construtor escrito. Uma biblioteca compilada
 também não importa outra, nem pacotes remotos. `tsv dev` e `tsv repl` ainda não aceitam programas que a usam.
-Assinatura ed25519 e distribuição por `tsv get` ficam para a próxima etapa.
+
+## Assinar uma biblioteca
+
+A assinatura ed25519 é **opcional** e diz *quem publicou* os bytes; não os torna seguros (isso é o
+verificador e as permissões). Ela fica dentro do `.tsvl` e cobre as declarações, os genéricos e o
+bytecode.
+
+```bash
+tsv keygen minha-chave                              # escreve minha-chave.key (0600) e imprime a chave pública
+tsv build --lib --sign minha-chave.key geometry.tsv  # escreve geometry.tsvl assinado
+```
+
+Guarde o `.key` fora do repositório: a chave privada nunca vem do manifesto, e o `--sign` recusa um arquivo
+legível por outros usuários. Quem consome lista as chaves em que confia no `tsv.package.json` **do projeto**
+(a lista de uma dependência é ignorada):
+
+```json
+{ "tsv": { "trustedKeys": ["ed25519:3f1c..."], "requireSigned": true } }
+```
+
+- sem assinatura: carrega, a não ser que `requireSigned` seja `true`;
+- assinada por uma chave que não está em `trustedKeys`, ou com assinatura inválida (arquivo modificado): erro de
+  compilação na linha e coluna do `import`;
+- um `.d.tsv` ao lado de uma biblioteca assinada que não seja o texto assinado também é erro (o editor
+  mostraria declarações que não são as dela).
+
+`tsv disasm x.tsvl` mostra a chave que assinou. Não há revogação nem expiração.
+
+## Distribuir por `tsv get`
+
+Um repositório pode conter só `index.tsvl` (e `index.d.tsv`) no lugar do fonte. `tsv get` baixa a árvore,
+o `tsv.sum` cobre todos os arquivos dela (inclusive o `.tsvl`) e `tsv vendor` a copia como qualquer pacote; o
+`import "github.com/u/geo"` resolve `index.tsvl` quando não há `index.tsv`. Uma biblioteca compilada ainda não
+importa outra `.tsvl` nem pacotes remotos.
 
 ## Checklist
 

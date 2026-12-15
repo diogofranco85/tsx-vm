@@ -1339,6 +1339,24 @@ libraries"). Open questions for the owner are marked **ask**.
 | Side fix | `orderClasses` listed a base class imported from another module again in its own `ordered` list, so a class extending an imported class that has constructor metadata repeated that class's `ClassMeta` and failed verification (`class metadata 1 repeats type N`). A base is now visited only inside its own file. |
 | Not protection | A `.tsvl` is bytecode: `tsv disasm` reads it, as a `.jar` or a .NET assembly is read by a decompiler. It makes reading harder; the owner's code is not secret. Stated in `docs/language/creating-packages.mdx`. |
 
+## Stage 39c (taken without consultation)
+
+Signatures and distribution of compiled libraries. The `.tsvl` container goes to **version 2**; the
+`.tsvc` format and the bytecode (v11) do not change. Open questions for the owner are marked **ask**.
+
+| Question | Decision |
+|---|---|
+| Embedded or detached | **Embedded**, in a new section of the `.tsvl` before the SHA-256 trailer: `u8 signed; if 1: str keyId, [64] ed25519 signature`. Reason: the file travels alone through `tsv get`, `vendor` and `tsv.sum` with no second file to forget or strip, and the `.d.tsv` text is already inside the `.tsvl`, so one signature covers the declarations, the generic IR and the bytecode. Version 1 files (never released) are refused with "rebuild the library". |
+| What is signed | `"TSVL-sig-v1\0"` followed by every byte of the file before the signature section (header, name, standard modules, declarations, IR, export tables, program image). The signature and the key id are not part of it; the trailer, which is not a signature, covers all. |
+| Disk `.d.tsv` | The compiler reads the declarations from the `.tsvl`, never from the `.d.tsv` next to it. That file only serves go to definition, so a `.d.tsv` on disk that differs from the embedded text is a compile error at the import (a tampered copy would mislead the editor). A missing one is fine. |
+| Keys | ed25519 from the Go standard library only. Public key text: `ed25519:<64 hex>`. Key id: the first 16 hex digits of the SHA-256 of the 32 public bytes. `tsv keygen <name>` writes `<name>.key` (`tsv-ed25519-private:<64 hex seed>`, mode 0600, refuses to overwrite) and prints the public key and the id; the private key is never in the manifest. `tsv build --lib --sign <keyfile>` refuses a key file readable by group or others (Unix), as ssh does. |
+| Trust | `tsv.package.json` of the **root project** (the one being built; a dependency's list is ignored, like its permissions): `"tsv": { "trustedKeys": ["ed25519:..."], "requireSigned": true }`. Both optional. One list for every library, not a mapping per package: the smallest design; a per-package mapping can be added without breaking it. |
+| Policy | Unsigned: loads, unless `requireSigned` is true. Signed with a key not in `trustedKeys`: compile error (also when the signature would be valid: an unknown signer is not trusted). Signed by a trusted key with a bad signature: compile error. All errors are reported at the import statement (`file:line:col`) and name the library and key id. `requireSigned` with an empty list refuses every library. The check runs for every `.tsvl` the program links, from a relative path, an alias or a remote package; the verifier of 39a still runs on top of it. |
+| `tsv disasm` | Prints `signed by key <id>` or `not signed`. It does not say whether the signature is valid: that needs a trusted key, which is the manifest's business. |
+| Distribution | Nothing new in `tsv get`: it fetches a git tree, `tsv.sum` hashes every regular file of it (`dirHash`), so a package that ships `index.tsvl` and `index.tsvl`'s `.d.tsv` is covered like source, and `tsv vendor` copies the tree. Resolution already falls back to `index.tsvl`. A test with a local git repository proves get, build, tsv.sum, vendor and tamper detection. |
+| Limits kept | A library still cannot import another `.tsvl` or a remote package (stage 39b, same reason: the link of nested libraries and their trust are not designed). The other 39b "not supported yet" items stay. |
+| Not protection | A signature says who published the bytes; it does not make them safe (the verifier and the permissions do that), and a trusted key that is stolen signs anything. No revocation, no expiry, no timestamps. **ask**: whether `tsv get` should also record the signer's key id in `tsv.sum`. |
+
 ## Go 1.27 and quic-go upgrade (decided by the owner, 2026-12-14)
 
 A security audit found net/http CVEs in Go 1.22.2 (CVE-2025-22871 bare-LF chunk extension smuggling, CVE-2024-24791, CVE-2025-4673) and CVE-2024-53259 in quic-go v0.45.2.

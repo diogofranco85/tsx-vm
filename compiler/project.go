@@ -46,6 +46,10 @@ type Manifest struct {
 		// AutoImport is kept raw like Permissions; Auto is its parsed form
 		// (stage 35), only for the root project.
 		AutoImport json.RawMessage `json:"autoImport,omitempty"`
+		// TrustedKeys and RequireSigned: signatures of compiled libraries
+		// (stage 39c). Only the root project's count.
+		TrustedKeys   []string `json:"trustedKeys,omitempty"`
+		RequireSigned bool     `json:"requireSigned,omitempty"`
 	} `json:"tsv"`
 	Perms *ManifestPerms `json:"-"`
 	Auto  *AutoImport    `json:"-"`
@@ -295,7 +299,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 			return nil, keyErr(file, src, "tsv", "\"tsv\" must be an object")
 		}
 	}
-	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions", "autoImport"}, "\"tsv\""); err != nil {
+	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions", "autoImport", "trustedKeys", "requireSigned"}, "\"tsv\""); err != nil {
 		return nil, err
 	}
 	m := &Manifest{File: file, Dir: filepath.Dir(path)}
@@ -308,6 +312,11 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 		}
 		if !validVersion(ver) {
 			return nil, keyErr(file, src, mod, "version %q of %s must be an exact semver tag (v1.2.3) or a commit hash", ver, mod)
+		}
+	}
+	for _, k := range m.TSV.TrustedKeys {
+		if _, err := parsePublicKey(k); err != nil {
+			return nil, keyErr(file, src, k, "trustedKeys: %s", err)
 		}
 	}
 	if perms && len(m.TSV.Permissions) > 0 {

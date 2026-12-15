@@ -44,6 +44,8 @@ usage:
   tsv build [--debug|--release] <file.tsv> [-o out]
                                    compile to bytecode (.tsvc); --release drops columns and the
                                    locals table, --debug (the default) keeps them
+  tsv build --lib [--sign <keyfile>] <file.tsv> [-o out.tsvl]
+  tsv keygen <name>                write <name>.key (private, 0600) and print the public key
   tsv debug [flags] <file.tsv>     debug a program: a DAP server on stdio (VS Code), or with
       --port <n>                    listen on a TCP port instead
       --repl                        a command line debugger on stdin (see docs/tooling/debug.mdx)
@@ -99,6 +101,8 @@ func run(args []string) error {
 		return cmdLSP(args[1:])
 	case "repl":
 		return cmdRepl(args[1:])
+	case "keygen":
+		return cmdKeygen(args[1:])
 	case "get":
 		return cmdGet(args[1:])
 	case "tidy":
@@ -259,6 +263,7 @@ func cmdBuild(args []string) error {
 	var src, out string
 	var pf permFlags
 	release, lib := false, false
+	signKey := ""
 	for i := 0; i < len(args); i++ {
 		if ok, err := pf.take(args[i]); err != nil {
 			return err
@@ -268,6 +273,12 @@ func cmdBuild(args []string) error {
 		switch args[i] {
 		case "--lib":
 			lib = true
+		case "--sign":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--sign needs a key file (see tsv keygen)")
+			}
+			signKey = args[i+1]
+			i++
 		case "--release":
 			release = true
 		case "--debug":
@@ -280,20 +291,23 @@ func cmdBuild(args []string) error {
 			i++
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build [--debug|--release|--lib] <file.tsv> [-o out.tsvc|out.tsvl]")
+				return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build [--debug|--release|--lib] <file.tsv> [-o out.tsvc|out.tsvl]")
+		return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl]")
 	}
 	rp, err := resolvePerms(entryDir(src), &pf, "")
 	if err != nil {
 		return err
 	}
+	if signKey != "" && !lib {
+		return fmt.Errorf("--sign only applies to --lib")
+	}
 	if lib {
-		return buildLib(src, out, rp.build())
+		return buildLib(src, out, signKey, rp.build())
 	}
 	if out == "" {
 		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
@@ -318,7 +332,7 @@ func cmdBuild(args []string) error {
 
 // buildLib is `tsv build --lib`: the library's .tsvl and the .d.tsv next to
 // it, checked the way a consumer would link them.
-func buildLib(src, out string, opts compiler.BuildOptions) error {
+func buildLib(src, out, signKey string, opts compiler.BuildOptions) error {
 	r, err := compiler.BuildLibrary(src, opts)
 	if err != nil {
 		return err
@@ -336,6 +350,27 @@ func buildLib(src, out string, opts compiler.BuildOptions) error {
 		return fmt.Errorf("the library does not link against its own declarations: %w", err)
 	}
 	fmt.Printf("wrote %s and %s\n", tsvl, dtsv)
+	if signKey != "" {
+		id, err := compiler.SignLibrary(tsvl, signKey)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("signed with key %s\n", id)
+	}
+	return nil
+}
+
+// cmdKeygen writes a private key and prints the public key for tsv.trustedKeys.
+func cmdKeygen(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: tsv keygen <name>   (writes <name>.key)")
+	}
+	path := args[0] + ".key"
+	pub, err := compiler.GenerateKey(path)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("wrote the private key %s (keep it secret, never commit it)\npublic key: %s\nkey id:     %s\nadd the public key to \"trustedKeys\" in the tsv.package.json of whoever uses your library\n", path, compiler.KeyString(pub), vm.KeyID(pub))
 	return nil
 }
 

@@ -35,6 +35,10 @@ type Module struct {
 	// Std marks an embedded standard-library module or prelude chunk.
 	Std  bool
 	File *File
+	// libPath is the .tsvl a compiled library was read from; sigChecked
+	// is set once its signature passed the manifest's policy.
+	libPath    string
+	sigChecked bool
 	// deps are the modules this one imports, in import order, followed by
 	// the implicit standard-library modules it mentions.
 	deps []*Module
@@ -134,6 +138,7 @@ func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }
 type ReadFunc func(path string) ([]byte, error)
 
 type loader struct {
+	noSig bool // BuildOptions.SkipSignatures
 	read  ReadFunc
 	entry string // display root: the directory of the entry file
 	mods  map[string]*Module
@@ -183,6 +188,7 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 	if o := firstOpts(opts); o.Import != nil {
 		l.imports = *o.Import
 	}
+	l.noSig = firstOpts(opts).SkipSignatures
 	l.remote.offline = firstOpts(opts).Offline
 	l.remote.imports = l.imports
 	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
@@ -262,6 +268,12 @@ func (l *loader) visit(m *Module) error {
 		dep, err := l.resolve(m, d.Ref)
 		if err != nil {
 			return err
+		}
+		if dep.Lib != nil && !dep.sigChecked && !l.noSig {
+			if err := l.checkSignature(dep.Lib, dep.libPath); err != nil {
+				return newError(m.Name, d.Ref.Pos.Line, d.Ref.Pos.Col, "%v", err)
+			}
+			dep.sigChecked = true
 		}
 		m.imports = append(m.imports, resolvedImport{decl: d, target: dep})
 		m.deps = append(m.deps, dep)

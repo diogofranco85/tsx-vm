@@ -173,6 +173,9 @@ type BuildOptions struct {
 	// Offline makes a remote package missing from the cache and vendor/ an
 	// error instead of a download (the language server never uses the network).
 	Offline bool
+	// SkipSignatures turns the signature policy off: `tsv build --lib` links
+	// its own, not yet signed, output as a probe.
+	SkipSignatures bool
 }
 
 func firstOpts(opts []BuildOptions) BuildOptions {

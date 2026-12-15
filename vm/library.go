@@ -2,6 +2,7 @@ package vm
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -16,7 +17,7 @@ import (
 // Library file constants.
 const (
 	MagicLib   uint32 = 0x4c565354 // "TSVL"
-	LibVersion uint16 = 1
+	LibVersion uint16 = 2
 )
 
 // Library is a decoded .tsvl.
@@ -40,6 +41,11 @@ type Library struct {
 	Classes []LibRef
 	// Prog is the library's program.
 	Prog *Program
+	// KeyID and Sig are the optional ed25519 signature (stage 39c) over
+	// signed: every byte of the file before the signature section.
+	KeyID  string
+	Sig    []byte
+	signed []byte
 	// Checksum is the hex SHA-256 trailer of the file it was read from.
 	Checksum string
 }
@@ -53,6 +59,50 @@ type LibRef struct {
 // Marshal serializes the library: header, name, standard modules, declaration
 // text, IR text, program image, SHA-256 of everything before it.
 func (l *Library) Marshal() ([]byte, error) {
+	b, err := l.content()
+	if err != nil {
+		return nil, err
+	}
+	w := &writer{b: b}
+	if len(l.Sig) == 0 {
+		w.b = append(w.b, 0)
+	} else {
+		w.b = append(w.b, 1)
+		w.str(l.KeyID)
+		w.b = append(w.b, l.Sig...)
+	}
+	sum := sha256.Sum256(w.b)
+	return append(w.b, sum[:]...), nil
+}
+
+// KeyID is the short identity of a public key: the first 16 hex digits of
+// the SHA-256 of its bytes.
+func KeyID(pub ed25519.PublicKey) string {
+	sum := sha256.Sum256(pub)
+	return hex.EncodeToString(sum[:8])
+}
+
+const sigContext = "TSVL-sig-v1\x00"
+
+// Sign signs the library's content with priv and records the key id.
+func (l *Library) Sign(priv ed25519.PrivateKey) error {
+	b, err := l.content()
+	if err != nil {
+		return err
+	}
+	l.KeyID = KeyID(priv.Public().(ed25519.PublicKey))
+	l.Sig = ed25519.Sign(priv, append([]byte(sigContext), b...))
+	return nil
+}
+
+// SignatureValid reports whether the signature matches pub and the content
+// the library was read from.
+func (l *Library) SignatureValid(pub ed25519.PublicKey) bool {
+	return len(l.Sig) == ed25519.SignatureSize && ed25519.Verify(pub, append([]byte(sigContext), l.signed...), l.Sig)
+}
+
+// content is everything the signature covers.
+func (l *Library) content() ([]byte, error) {
 	img, err := l.Prog.Marshal()
 	if err != nil {
 		return nil, err
@@ -75,8 +125,7 @@ func (l *Library) Marshal() ([]byte, error) {
 		}
 	}
 	w.bytes(img)
-	sum := sha256.Sum256(w.b)
-	return append(w.b, sum[:]...), nil
+	return w.b, nil
 }
 
 // UnmarshalLibrary parses a .tsvl. The trailer is checked first, and the
@@ -149,6 +198,10 @@ func UnmarshalLibrary(data []byte) (*Library, error) {
 	if l.Prog, err = Unmarshal(img); err != nil {
 		return nil, fmt.Errorf("the library's program: %w", err)
 	}
+	l.signed = body[:r.i]
+	if err := l.readSignature(r); err != nil {
+		return nil, err
+	}
 	for _, ref := range l.Funcs {
 		if int(ref.Index) >= len(l.Prog.Functions) {
 			return nil, fmt.Errorf("the library exports %q from function %d, which does not exist", ref.Name, ref.Index)
@@ -162,12 +215,41 @@ func UnmarshalLibrary(data []byte) (*Library, error) {
 	return l, nil
 }
 
+// readSignature reads the optional signature section that ends the body.
+func (l *Library) readSignature(r *reader) error {
+	flag, err := r.u8()
+	if err != nil {
+		return err
+	}
+	switch flag {
+	case 0:
+	case 1:
+		if l.KeyID, err = r.str(); err != nil {
+			return err
+		}
+		if l.Sig, err = r.bytes(ed25519.SignatureSize); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("bad signature flag %d", flag)
+	}
+	if r.i != len(r.b) {
+		return fmt.Errorf("%d unexpected byte(s) after the library", len(r.b)-r.i)
+	}
+	return nil
+}
+
 // Disassemble prints what a consumer sees of the library (its declarations)
 // followed by the disassembly of its program. Bytecode only makes the code
 // harder to read, it does not hide it.
 func (l *Library) Disassemble() string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "TSX-VM library %s  v%d  checksum sha256:%s\n", l.Name, LibVersion, l.Checksum)
+	if len(l.Sig) > 0 {
+		fmt.Fprintf(&sb, "signed by key %s\n", l.KeyID)
+	} else {
+		sb.WriteString("not signed\n")
+	}
 	if len(l.Std) > 0 {
 		fmt.Fprintf(&sb, "standard modules: %s\n", strings.Join(l.Std, ", "))
 	}

@@ -51,6 +51,7 @@ func (l *loader) parseLib(key, name, source string, ctx *pkgCtx) (*Module, error
 	}
 	l.mods[key] = m
 	m.Lib = lib
+	m.libPath = key
 	f := m.File
 	for _, n := range lib.Std {
 		f.UsesErrors = f.UsesErrors || n == "<prelude:error>"
@@ -330,7 +331,7 @@ func CheckLibrary(path string) error {
 	}
 	src := fmt.Sprintf("import { %s } from %q;\n", strings.Join(names, ", "), "./"+filepath.Base(abs))
 	entry := filepath.Join(filepath.Dir(abs), "$check.tsv")
-	mods, err := loadFrom(entry, src, osRead)
+	mods, err := loadFrom(entry, src, osRead, BuildOptions{SkipSignatures: true})
 	if err != nil {
 		return err
 	}

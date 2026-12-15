@@ -77,7 +77,8 @@ Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perf
 
 ```bash
 tsv build [--debug|--release] <arquivo.tsv> [-o saida.tsvc]
-tsv build --lib <arquivo.tsv> [-o saida.tsvl]
+tsv build --lib [--sign <chave.key>] <arquivo.tsv> [-o saida.tsvl]
+tsv keygen <nome>
 ```
 
 Compila para bytecode. Sem `-o`, troca `.tsv` por `.tsvc` ao lado do fonte.
@@ -85,7 +86,8 @@ Compila para bytecode. Sem `-o`, troca `.tsv` por `.tsvc` ao lado do fonte.
 Com `--lib`, o arquivo é uma **biblioteca**: escreve `saida.tsvl` (bytecode, declarações e genéricos) e
 `saida.d.tsv` (as declarações com a documentação), por padrão ao lado do fonte com o nome do arquivo. Antes de
 escrever, liga o resultado a um programa de teste que importa todos os exports; se as declarações não
-casarem com o bytecode, nada é escrito. Veja [Criar um pacote](/language/creating-packages).
+casarem com o bytecode, nada é escrito. Com `--sign` assina o `.tsvl` (ed25519); `tsv keygen <nome>` cria
+`<nome>.key` (modo 0600, nunca sobrescreve) e imprime a chave pública para o `trustedKeys` de quem consome. Veja [Criar um pacote](/language/creating-packages).
 
 ```text
 $ tsv build examples/fib.tsv
@@ -100,7 +102,7 @@ tsv disasm <arquivo.tsv|arquivo.tsvc|arquivo.tsvl>
 
 Mostra o bytecode em texto: constantes, nativos e, para cada função, o offset, a linha do
 fonte, o opcode, os operandos e um comentário. Num `.tsvl` mostra antes as declarações e o texto dos
-genéricos: o bytecode de uma biblioteca é legível, só não é fonte.
+genéricos: o bytecode de uma biblioteca é legível, só não é fonte; mostra também a chave que assinou o `.tsvl`.
 
 ```text
 function fib/1  locals=1 maxStack=3
