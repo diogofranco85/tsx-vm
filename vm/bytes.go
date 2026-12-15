@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"math/big"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -86,6 +88,7 @@ const (
 	encBase64URL
 	encLatin1
 	encASCII
+	encUTF16LE
 )
 
 // parseEncoding reads a Node encoding name; null means utf8.
@@ -107,6 +110,8 @@ func parseEncoding(v Value) (encoding, error) {
 		return encLatin1, nil
 	case "ascii":
 		return encASCII, nil
+	case "utf16le", "utf-16le", "ucs2", "ucs-2":
+		return encUTF16LE, nil
 	}
 	return 0, plainError(KindTypeError, "Unknown encoding: %s", s)
 }
@@ -127,6 +132,13 @@ func encodeString(s string, enc encoding) []byte {
 		return out
 	case encBase64, encBase64URL:
 		return decodeBase64Lenient(s)
+	case encUTF16LE:
+		units := utf16.Encode([]rune(s))
+		out := make([]byte, 2*len(units))
+		for i, u := range units {
+			out[2*i], out[2*i+1] = byte(u), byte(u>>8)
+		}
+		return out
 	case encLatin1, encASCII:
 		// One byte per UTF-16 unit, built without the []rune and []uint16
 		// intermediates (about 6 times the input).
@@ -195,6 +207,12 @@ func decodeBytes(b []byte, enc encoding) string {
 		return base64.StdEncoding.EncodeToString(b)
 	case encBase64URL:
 		return base64.RawURLEncoding.EncodeToString(b)
+	case encUTF16LE:
+		units := make([]uint16, len(b)/2) // an odd last byte is dropped
+		for i := range units {
+			units[i] = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+		}
+		return string(utf16.Decode(units))
 	case encLatin1:
 		rs := make([]rune, len(b))
 		for i, c := range b {
@@ -332,6 +350,103 @@ func init() {
 			}
 			return Ref(out), nil
 		},
+		// write is buf.write(string, offset, length, encoding): it encodes the
+		// whole string, then keeps what fits, never half a character.
+		"Bytes.write": func(m *Machine, a []Value) (Value, error) {
+			enc, err := parseEncoding(a[4])
+			if err != nil {
+				return Null, err
+			}
+			dst := bytesOf(a[0]).B
+			off := clampIndex(asNum(a[2]), len(dst))
+			room := min(clampIndex(asNum(a[3]), len(dst)-off), len(dst)-off)
+			if err := m.fitsErr(bytesBase + 2*len(asStr(a[1]))); err != nil {
+				return Null, err
+			}
+			src := encodeString(asStr(a[1]), enc)
+			n := min(len(src), room)
+			switch enc {
+			case encUTF8:
+				for n > 0 && n < len(src) && !utf8.RuneStart(src[n]) {
+					n--
+				}
+			case encUTF16LE:
+				n &^= 1
+			}
+			copy(dst[off:], src[:n])
+			return Num(float64(n)), nil
+		},
+		// indexOf follows Node's bidirectionalIndexOf: a negative offset
+		// counts from the end; an empty needle answers the clamped offset.
+		"Bytes.indexOf": func(_ *Machine, a []Value) (Value, error) {
+			hay, needle := bytesOf(a[0]).B, bytesOf(a[1]).B
+			return Num(float64(indexOfBytes(hay, needle, asNum(a[2]), asBool(a[3])))), nil
+		},
+		"Bytes.compare": func(_ *Machine, a []Value) (Value, error) {
+			x, y := bytesOf(a[0]).B, bytesOf(a[1]).B
+			xs, xe := clampIndex(asNum(a[2]), len(x)), clampIndex(asNum(a[3]), len(x))
+			ys, ye := clampIndex(asNum(a[4]), len(y)), clampIndex(asNum(a[5]), len(y))
+			return Num(float64(bytes.Compare(x[xs:max(xs, xe)], y[ys:max(ys, ye)]))), nil
+		},
+		"Bytes.isUtf8": func(_ *Machine, a []Value) (Value, error) {
+			return Bool(utf8.Valid(bytesOf(a[0]).B)), nil
+		},
+		"Bytes.isAscii": func(_ *Machine, a []Value) (Value, error) {
+			for _, c := range bytesOf(a[0]).B {
+				if c >= 0x80 {
+					return Bool(false), nil
+				}
+			}
+			return Bool(true), nil
+		},
+		// readInt reads n (1..6) bytes as an integer; 48 bits fit a float64.
+		"Bytes.readInt": func(_ *Machine, a []Value) (Value, error) {
+			b := bytesOf(a[0]).B
+			n, err := checkByteLength(asNum(a[2]))
+			if err != nil {
+				return Null, err
+			}
+			off, err := checkOffset(asNum(a[1]), len(b), n)
+			if err != nil {
+				return Null, err
+			}
+			var x uint64
+			for i := 0; i < n; i++ {
+				c := b[off+i]
+				if asBool(a[4]) { // little endian
+					x |= uint64(c) << (8 * i)
+				} else {
+					x = x<<8 | uint64(c)
+				}
+			}
+			if asBool(a[3]) && x>>(8*n-1)&1 == 1 {
+				return Num(float64(int64(x) - int64(1)<<(8*n))), nil
+			}
+			return Num(float64(x)), nil
+		},
+		"Bytes.readFloat": func(_ *Machine, a []Value) (Value, error) {
+			b := bytesOf(a[0]).B
+			off, err := checkOffset(asNum(a[1]), len(b), int(asNum(a[2])))
+			if err != nil {
+				return Null, err
+			}
+			if asNum(a[2]) == 4 {
+				return Num(float64(math.Float32frombits(uint32(getUint(b[off:], 4, asBool(a[3])))))), nil
+			}
+			return Num(math.Float64frombits(getUint(b[off:], 8, asBool(a[3])))), nil
+		},
+		"Bytes.readBig": func(_ *Machine, a []Value) (Value, error) {
+			b := bytesOf(a[0]).B
+			off, err := checkOffset(asNum(a[1]), len(b), 8)
+			if err != nil {
+				return Null, err
+			}
+			x := getUint(b[off:], 8, asBool(a[3]))
+			if asBool(a[2]) {
+				return Big(big.NewInt(int64(x))), nil
+			}
+			return Big(new(big.Int).SetUint64(x)), nil
+		},
 		"Bytes.concat": func(m *Machine, a []Value) (Value, error) {
 			sum := 0
 			for _, v := range asArr(a[0]).Slots() { // a Uint8Array[], never compact
@@ -440,6 +555,63 @@ func init() {
 		},
 	}, true)
 	register(map[string]NativeFunc{
+		"Bytes.writeInt": func(_ *Machine, a []Value) (Value, error) {
+			b, signed := bytesOf(a[0]).B, asBool(a[5])
+			n, err := checkByteLength(asNum(a[3]))
+			if err != nil {
+				return Null, err
+			}
+			v := asNum(a[1])
+			if err := checkIntRange(v, n, signed); err != nil {
+				return Null, err
+			}
+			off, err := checkOffset(asNum(a[2]), len(b), n)
+			if err != nil {
+				return Null, err
+			}
+			x := uint64(int64(toInteger(v)))
+			putUint(b[off:], x, n, asBool(a[4]))
+			return Null, nil
+		},
+		"Bytes.writeFloat": func(_ *Machine, a []Value) (Value, error) {
+			b, v := bytesOf(a[0]).B, asNum(a[1])
+			off, err := checkOffset(asNum(a[2]), len(b), int(asNum(a[3])))
+			if err != nil {
+				return Null, err
+			}
+			if asNum(a[3]) == 4 {
+				putUint(b[off:], uint64(math.Float32bits(float32(v))), 4, asBool(a[4]))
+			} else {
+				putUint(b[off:], math.Float64bits(v), 8, asBool(a[4]))
+			}
+			return Null, nil
+		},
+		// writeBig stores the low 64 bits (two's complement); the range is
+		// checked by the caller.
+		"Bytes.writeBig": func(_ *Machine, a []Value) (Value, error) {
+			b, signed := bytesOf(a[0]).B, asBool(a[4])
+			if err := checkBigRange(asBig(a[1]), signed); err != nil {
+				return Null, err
+			}
+			off, err := checkOffset(asNum(a[2]), len(b), 8)
+			if err != nil {
+				return Null, err
+			}
+			v := new(big.Int).And(asBig(a[1]), new(big.Int).SetUint64(math.MaxUint64))
+			putUint(b[off:], v.Uint64(), 8, asBool(a[3]))
+			return Null, nil
+		},
+		"Bytes.swap": func(_ *Machine, a []Value) (Value, error) {
+			b, n := bytesOf(a[0]).B, int(asNum(a[1]))
+			for i := 0; i+n <= len(b); i += n {
+				slices.Reverse(b[i : i+n])
+			}
+			return Null, nil
+		},
+		"Bytes.reverse": func(_ *Machine, a []Value) (Value, error) {
+			slices.Reverse(bytesOf(a[0]).B)
+			return Null, nil
+		},
 		"Bytes.set": func(_ *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
 			i, err := checkIndex(asNum(a[1]), len(b), "a Uint8Array")
@@ -560,4 +732,172 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// getUint reads n bytes of b as an unsigned integer.
+func getUint(b []byte, n int, le bool) uint64 {
+	var x uint64
+	for i := 0; i < n; i++ {
+		if le {
+			x |= uint64(b[i]) << (8 * i)
+		} else {
+			x = x<<8 | uint64(b[i])
+		}
+	}
+	return x
+}
+
+// putUint writes the low n bytes of x into b.
+func putUint(b []byte, x uint64, n int, le bool) {
+	for i := 0; i < n; i++ {
+		c := byte(x >> (8 * i))
+		if le {
+			b[i] = c
+		} else {
+			b[n-1-i] = c
+		}
+	}
+}
+
+// indexOfBytes is Node's bidirectionalIndexOf on bytes (src/node_buffer.cc,
+// IndexOfOffset): the offset may be negative or past the end, NaN means the
+// default direction start.
+func indexOfBytes(hay, needle []byte, offset float64, forward bool) int {
+	n, nl := float64(len(hay)), float64(len(needle))
+	if math.IsNaN(offset) {
+		offset = 0
+		if !forward {
+			offset = n
+		}
+	}
+	offset = math.Trunc(offset)
+	var opt float64
+	switch {
+	case offset < 0 && offset+n >= 0:
+		opt = n + offset
+	case offset < 0:
+		if forward || nl == 0 {
+			opt = 0
+		} else {
+			opt = -1
+		}
+	case offset+nl <= n:
+		opt = offset
+	case nl == 0:
+		opt = n
+	case forward:
+		opt = -1
+	default:
+		opt = n - 1
+	}
+	if nl == 0 {
+		return int(opt)
+	}
+	if n == 0 || opt <= -1 || n < nl || (forward && nl+opt > n) {
+		return -1
+	}
+	o := int(opt)
+	if forward {
+		if i := bytes.Index(hay[o:], needle); i >= 0 {
+			return o + i
+		}
+		return -1
+	}
+	return bytes.LastIndex(hay[:min(o+len(needle), len(hay))], needle)
+}
+
+// Node's ERR_OUT_OF_RANGE messages for the binary readers and writers
+// (lib/internal/buffer.js, lib/internal/errors.js). The error carries no
+// `code`: only FsError and NetError do.
+
+func outOfRange(name, rng, received string) error {
+	return plainError(KindRangeError, "The value of \"%s\" is out of range. It must be %s. Received %s", name, rng, received)
+}
+
+// sepDigits is addNumericalSeparator: underscores every three digits.
+func sepDigits(s string) string {
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var sb strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			sb.WriteByte('_')
+		}
+		sb.WriteRune(c)
+	}
+	if neg {
+		return "-" + sb.String()
+	}
+	return sb.String()
+}
+
+func receivedNum(x float64) string {
+	s := FormatNumber(x)
+	if x == math.Trunc(x) && math.Abs(x) > 1<<32 && !strings.ContainsAny(s, "e") {
+		return sepDigits(s)
+	}
+	return s
+}
+
+// checkOffset validates offset for an access of n bytes (boundsError).
+func checkOffset(off float64, length, n int) (int, error) {
+	if off != math.Trunc(off) || math.IsInf(off, 0) {
+		return 0, outOfRange("offset", "an integer", receivedNum(off))
+	}
+	limit := length - n
+	if limit < 0 {
+		return 0, plainError(KindRangeError, "Attempt to access memory outside buffer bounds")
+	}
+	if off < 0 || off > float64(limit) {
+		return 0, outOfRange("offset", fmt.Sprintf(">= 0 and <= %d", limit), receivedNum(off))
+	}
+	return int(off), nil
+}
+
+func checkByteLength(n float64) (int, error) {
+	if n != math.Trunc(n) {
+		return 0, outOfRange("byteLength", "an integer", receivedNum(n))
+	}
+	if n < 1 || n > 6 {
+		return 0, outOfRange("byteLength", ">= 1 and <= 6", receivedNum(n))
+	}
+	return int(n), nil
+}
+
+func checkIntRange(v float64, n int, signed bool) error {
+	bits := 8 * n
+	lo, hi := 0.0, math.Ldexp(1, bits)-1
+	if signed {
+		lo, hi = -math.Ldexp(1, bits-1), math.Ldexp(1, bits-1)-1
+	}
+	if v >= lo && v <= hi || math.IsNaN(v) {
+		return nil
+	}
+	var rng string
+	switch {
+	case n > 4 && !signed:
+		rng = fmt.Sprintf(">= 0 and < 2 ** %d", bits)
+	case n > 4:
+		rng = fmt.Sprintf(">= -(2 ** %d) and < 2 ** %d", bits-1, bits-1)
+	default:
+		rng = fmt.Sprintf(">= %s and <= %s", FormatNumber(lo), FormatNumber(hi))
+	}
+	return outOfRange("value", rng, receivedNum(v))
+}
+
+func checkBigRange(v *big.Int, signed bool) error {
+	lo, hi := new(big.Int), new(big.Int).Lsh(big.NewInt(1), 64)
+	rng := ">= 0n and < 2n ** 64n"
+	if signed {
+		lo, hi = new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 63)), new(big.Int).Lsh(big.NewInt(1), 63)
+		rng = ">= -(2n ** 63n) and < 2n ** 63n"
+	}
+	if v.Cmp(lo) >= 0 && v.Cmp(hi) < 0 {
+		return nil
+	}
+	recv := v.String()
+	if v.CmpAbs(big.NewInt(1<<32)) > 0 {
+		recv = sepDigits(recv)
+	}
+	return outOfRange("value", rng, recv+"n")
 }

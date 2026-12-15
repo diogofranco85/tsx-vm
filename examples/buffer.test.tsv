@@ -1,0 +1,319 @@
+import { test, describe, expect } from "tsv:test"
+import { Buffer, kMaxLength, constants, isUtf8, isAscii, transcode, atob, btoa } from "tsv:buffer"
+
+// Expected values are the ones in Node's documentation for buffer.html (or
+// computed from the documented rules); node itself is not needed.
+
+function msg(fn: () => void): string {
+  try { fn() } catch (e) { return e.name + ": " + e.message }
+  return "no error"
+}
+
+const data = Buffer.from([0x12, 0x34, 0x56, 0x78, 0x90, 0xab, 0xcd, 0xef])
+
+describe("encodings", () => {
+  test("utf16le, ucs2, latin1, ascii", () => {
+    expect(Buffer.from("hi€", "utf16le").toString("hex")).toBe("68006900ac20")
+    expect(Buffer.from("hi€", "ucs2").toString("ucs-2")).toBe("hi€")
+    expect(Buffer.from("😀", "utf-16le").toString("hex")).toBe("3dd800de")
+    expect(Buffer.from("3dd800de", "hex").toString("utf16le")).toBe("😀")
+    expect(Buffer.from([0x68, 0, 0x69]).toString("utf16le")).toBe("h")
+    expect(Buffer.byteLength("hi€", "utf16le")).toBe(6)
+    expect(Buffer.from("aé€", "latin1").toString("hex")).toBe("61e9ac")
+    expect(Buffer.from("aé", "binary").toString("binary")).toBe("aé")
+    expect(Buffer.from([0xe9, 0x41]).toString("ascii")).toBe("iA")
+  })
+
+  test("hex stops at the first invalid pair and drops an odd tail", () => {
+    expect(Buffer.from("12zz34", "hex").toString("hex")).toBe("12")
+    expect(Buffer.from("abc", "hex").toString("hex")).toBe("ab")
+  })
+
+  test("base64 ignores whitespace and takes both alphabets", () => {
+    expect(Buffer.from("aGVs bG8=\n", "base64").toString()).toBe("hello")
+    expect(Buffer.from("-_8", "base64").toString("hex")).toBe("fbff")
+    expect(Buffer.from([0xfb, 0xff]).toString("base64url")).toBe("-_8")
+    expect(Buffer.from([0xfb, 0xff]).toString("base64")).toBe("+/8=")
+    expect(Buffer.byteLength("aGVsbG8=", "base64")).toBe(5)
+    expect(btoa("hi")).toBe("aGk=")
+    expect(atob("aGk=")).toBe("hi")
+  })
+
+  test("isEncoding and byteLength of a buffer", () => {
+    expect(Buffer.isEncoding("UTF-8")).toBe(true)
+    expect(Buffer.isEncoding("ucs2")).toBe(true)
+    expect(Buffer.isEncoding("nope")).toBe(false)
+    expect(Buffer.isEncoding(null)).toBe(false)
+    expect(Buffer.byteLength(Buffer.alloc(7))).toBe(7)
+    expect(msg(() => { Buffer.from("x", "nope") })).toBe("TypeError: Unknown encoding: nope")
+  })
+
+  test("isUtf8, isAscii, transcode, constants", () => {
+    expect(isUtf8(Buffer.from("é"))).toBe(true)
+    expect(isUtf8(Buffer.from([0xc3, 0x28]))).toBe(false)
+    expect(isAscii(Buffer.from("abc"))).toBe(true)
+    expect(isAscii(Buffer.from("é"))).toBe(false)
+    expect(transcode(Buffer.from("€"), "utf8", "ascii").toString()).toBe("?")
+    expect(transcode(Buffer.from("é"), "utf8", "latin1").toString("hex")).toBe("e9")
+    expect(transcode(Buffer.from("é"), "utf8", "ucs2").toString("hex")).toBe("e900")
+    expect(constants.MAX_LENGTH).toBe(kMaxLength)
+  })
+})
+
+describe("static", () => {
+  test("alloc fills with a number, a string or bytes, repeated", () => {
+    expect(Buffer.alloc(5, "ab").toString()).toBe("ababa")
+    expect(Buffer.alloc(5, Buffer.from([1, 2])).toString("hex")).toBe("0102010201")
+    expect(Buffer.alloc(4, "c3a9", "hex").toString("hex")).toBe("c3a9c3a9")
+    expect(Buffer.alloc(3, "").toString("hex")).toBe("000000")
+    expect(Buffer.alloc(3, 0x1ff).toString("hex")).toBe("ffffff")
+    expect(Buffer.alloc(0, "x").length).toBe(0)
+    expect(Buffer.allocUnsafe(3).toString("hex")).toBe("000000")
+    expect(Buffer.allocUnsafeSlow(2).length).toBe(2)
+    expect(msg(() => { Buffer.alloc(2, "zz", "hex") })).toBe("TypeError: The argument 'value' is invalid. Received 'zz'")
+    expect(msg(() => { Buffer.alloc(-1) })).toBe("RangeError: The value of \"size\" is out of range. It must be >= 0 && <= 2147483648. Received -1")
+  })
+
+  test("isBuffer, compare, copyBytesFrom", () => {
+    expect(Buffer.isBuffer(Buffer.alloc(1))).toBe(true)
+    expect(Buffer.isBuffer(new Uint8Array(1))).toBe(false)
+    expect(Buffer.compare(Buffer.from("a"), Buffer.from("b"))).toBe(-1)
+    expect(Buffer.compare(Buffer.from("b"), Buffer.from("a"))).toBe(1)
+    expect(Buffer.compare(Buffer.from("ab"), Buffer.from("a"))).toBe(1)
+    expect(Buffer.compare(Buffer.from("a"), Buffer.from("a"))).toBe(0)
+    const u = new Uint8Array([1, 2, 3, 4])
+    const c = Buffer.copyBytesFrom(u, 1, 2)
+    u[1] = 9
+    expect(c.toString("hex")).toBe("0203")
+    expect(Buffer.copyBytesFrom(u).length).toBe(4)
+  })
+})
+
+describe("instance", () => {
+  test("fill with offset, end and encoding", () => {
+    expect(Buffer.alloc(5).fill("xy", 1, 4).toString("hex")).toBe("0078797800")
+    expect(Buffer.alloc(4).fill("6162", "hex").toString()).toBe("abab")
+    expect(Buffer.alloc(3).fill(7).toString("hex")).toBe("070707")
+    expect(msg(() => { Buffer.alloc(3).fill("a", 4) })).toBe("RangeError: The value of \"offset\" is out of range. It must be >= 0 && <= 3. Received 4")
+    expect(new Uint8Array(4).fill(9, -2).values()).toEqual([0, 0, 9, 9])
+  })
+
+  test("write", () => {
+    const b = Buffer.alloc(256)
+    const n = b.write("½ + ¼ = ¾", 0)
+    expect(n).toBe(12)
+    expect(b.toString("utf8", 0, n)).toBe("½ + ¼ = ¾")
+    expect(Buffer.alloc(3).write("a€")).toBe(1)
+    expect(Buffer.alloc(4).write("ff", "hex")).toBe(1)
+    const c = Buffer.alloc(4)
+    expect(c.write("abcd", 1, 2)).toBe(2)
+    expect(c.toString("hex")).toBe("00616200")
+    expect(Buffer.alloc(4).write("ab", 2, "latin1")).toBe(2)
+    expect(msg(() => { c.write("x", 5) })).toBe("RangeError: The value of \"offset\" is out of range. It must be >= 0 && <= 4. Received 5")
+  })
+
+  test("copy: Node's example", () => {
+    const b1 = Buffer.allocUnsafe(26)
+    const b2 = Buffer.allocUnsafe(26).fill("!")
+    for (let i = 0; i < 26; i++) { b1[i] = i + 97 }
+    expect(b1.copy(b2, 8, 16, 20)).toBe(4)
+    expect(b2.toString("utf8", 0, 25)).toBe("!!!!!!!!qrst!!!!!!!!!!!!!")
+    const o = Buffer.from("abcdefghijklmnopqrstuvwxyz")
+    expect(o.copy(o, 0, 4, 10)).toBe(6)
+    expect(o.toString()).toBe("efghijghijklmnopqrstuvwxyz")
+    expect(Buffer.from("abcdef").copy(Buffer.alloc(3))).toBe(3)
+    expect(Buffer.from("abc").copy(Buffer.alloc(3), 3)).toBe(0)
+    expect(msg(() => { Buffer.from("abcdef").copy(Buffer.alloc(3), 0, 10) })).toBe("RangeError: The value of \"sourceStart\" is out of range. It must be >= 0 && <= 6. Received 10")
+  })
+
+  test("compare: Node's example", () => {
+    const b1 = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    const b2 = Buffer.from([5, 6, 7, 8, 9, 1, 2, 3, 4])
+    expect(b1.compare(b2, 5, 9, 0, 4)).toBe(0)
+    expect(b1.compare(b2, 0, 6, 4)).toBe(-1)
+    expect(b1.compare(b2, 5, 6, 5)).toBe(1)
+    expect(b1.compare(b1)).toBe(0)
+  })
+
+  test("indexOf, lastIndexOf, includes: Node's examples", () => {
+    const b = Buffer.from("this is a buffer")
+    expect(b.indexOf("this")).toBe(0)
+    expect(b.indexOf("is")).toBe(2)
+    expect(b.indexOf(Buffer.from("a buffer"))).toBe(8)
+    expect(b.indexOf(97)).toBe(8)
+    expect(b.indexOf(Buffer.from("a buffer example"))).toBe(-1)
+    expect(b.indexOf(Buffer.from("a buffer example").subarray(0, 8))).toBe(8)
+    const l = Buffer.from("this buffer is a buffer")
+    expect(l.lastIndexOf("this")).toBe(0)
+    expect(l.lastIndexOf("buffer")).toBe(17)
+    expect(l.lastIndexOf(Buffer.from("buffer"))).toBe(17)
+    expect(l.lastIndexOf(97)).toBe(15)
+    expect(l.lastIndexOf("buffer", 5)).toBe(5)
+    expect(l.lastIndexOf("buffer", 4)).toBe(-1)
+    expect(l.lastIndexOf("b", -5)).toBe(17)
+    expect(l.indexOf("b", -5)).toBe(-1)
+    expect(b.includes("this")).toBe(true)
+    expect(b.includes(97)).toBe(true)
+    expect(b.includes(Buffer.from("a buffer example"))).toBe(false)
+    expect(b.includes("this", 4)).toBe(false)
+    expect(Buffer.from("abcdef").indexOf(99 + 256)).toBe(2)
+    expect(Buffer.from("abc").indexOf("")).toBe(0)
+    expect(Buffer.from("abc").indexOf("", 10)).toBe(3)
+    expect(Buffer.from("abc").lastIndexOf("")).toBe(3)
+    expect(Buffer.from("abcabc").indexOf("c", "utf8")).toBe(2)
+    expect(Buffer.from("a€b", "utf16le").indexOf("b", 0, "utf16le")).toBe(4)
+  })
+
+  test("at, keys, entries, toJSON, reverse, swap", () => {
+    const b = Buffer.from([1, 2, 3])
+    expect(b.at(-1)).toBe(3)
+    expect(b.at(0)).toBe(1)
+    expect(b.at(3)).toBeNull()
+    expect(b.keys()).toEqual([0, 1, 2])
+    expect(b.entries()).toEqual([[0, 1], [1, 2], [2, 3]])
+    expect(JSON.stringify(Buffer.from([1, 2]))).toBe("{\"type\":\"Buffer\",\"data\":[1,2]}")
+    expect(b.toJSON().type).toBe("Buffer")
+    expect(b.toJSON().data).toEqual([1, 2, 3])
+    expect(Buffer.from([1, 2, 3]).reverse().toString("hex")).toBe("030201")
+    expect(Buffer.from([1, 2, 3, 4]).swap16().toString("hex")).toBe("02010403")
+    expect(Buffer.from([1, 2, 3, 4]).swap32().toString("hex")).toBe("04030201")
+    expect(Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]).swap64().toString("hex")).toBe("0706050403020100")
+    expect(msg(() => { Buffer.from([1, 2, 3]).swap16() })).toBe("RangeError: Buffer size must be a multiple of 16-bits")
+  })
+
+  test("Uint8Array methods", () => {
+    const u = new Uint8Array([1, 2, 3, 2])
+    expect(u.indexOf(2)).toBe(1)
+    expect(u.lastIndexOf(2)).toBe(3)
+    expect(u.includes(3)).toBe(true)
+    expect(u.join("-")).toBe("1-2-3-2")
+    expect(u.map((v: number): number => v * 2).values()).toEqual([2, 4, 6, 4])
+    expect(u.filter((v: number): boolean => v > 1).values()).toEqual([2, 3, 2])
+    expect(u.some((v: number): boolean => v === 3)).toBe(true)
+    expect(u.every((v: number): boolean => v < 3)).toBe(false)
+    expect(u.find((v: number): boolean => v > 1)).toBe(2)
+    expect(u.find((v: number): boolean => v > 5)).toBeNull()
+    expect(u.findIndex((v: number): boolean => v === 3)).toBe(2)
+    let sum = 0
+    u.forEach((v: number): void => { sum += v })
+    expect(sum).toBe(8)
+    expect(u.at(-1)).toBe(2)
+    expect(Buffer.from([1, 2]).map((v: number): number => v + 1).toString("hex")).toBe("0203")
+  })
+})
+
+describe("binary reads", () => {
+  test("fixed widths", () => {
+    expect(data.readUInt8(0)).toBe(0x12)
+    expect(data.readUint8()).toBe(0x12)
+    expect(data.readInt8(4)).toBe(-112)
+    expect(data.readUInt16BE(0)).toBe(4660)
+    expect(data.readUInt16LE(0)).toBe(13330)
+    expect(data.readUint16LE(0)).toBe(13330)
+    expect(data.readInt16LE(6)).toBe(-4147)
+    expect(data.readInt16BE(6)).toBe(-12817)
+    expect(data.readUInt32BE(0)).toBe(305419896)
+    expect(data.readUInt32LE(0)).toBe(2018915346)
+    expect(data.readUint32BE(0)).toBe(305419896)
+    expect(data.readInt32BE(4)).toBe(-1867788817)
+    expect(data.readInt32LE(4)).toBe(-271733872)
+  })
+
+  test("variable widths 1 to 6", () => {
+    expect(data.readUIntBE(0, 6)).toBe(20015998341291)
+    expect(data.readUintBE(0, 6)).toBe(20015998341291)
+    expect(data.readUIntLE(0, 6)).toBe(188636982555666)
+    expect(data.readIntLE(0, 6)).toBe(-92837994154990)
+    expect(data.readIntBE(0, 6)).toBe(20015998341291)
+    expect(data.readUIntBE(0, 5)).toBe(78187493520)
+    expect(data.readIntBE(3, 3)).toBe(7901355)
+    expect(data.readUIntLE(7, 1)).toBe(0xef)
+  })
+
+  test("64 bits, floats", () => {
+    expect(data.readBigUInt64BE(0)).toBe(1311768467294899695n)
+    expect(data.readBigUint64LE(0)).toBe(17279655982273016850n)
+    expect(data.readBigInt64LE(0)).toBe(-1167088091436534766n)
+    expect(data.readBigInt64BE(0)).toBe(1311768467294899695n)
+    const f = Buffer.from([1, 2, 3, 4])
+    expect(f.readFloatBE(0)).toBe(2.387939260590663e-38)
+    expect(f.readFloatLE(0)).toBe(1.539989614439558e-36)
+    const d = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(d.readDoubleBE(0)).toBe(8.20788039913184e-304)
+    expect(d.readDoubleLE(0)).toBe(5.447603722011605e-270)
+  })
+
+  test("range and bounds errors", () => {
+    expect(msg(() => { data.readUInt32LE(5) })).toBe("RangeError: The value of \"offset\" is out of range. It must be >= 0 and <= 4. Received 5")
+    expect(msg(() => { data.readUInt8(-1) })).toBe("RangeError: The value of \"offset\" is out of range. It must be >= 0 and <= 7. Received -1")
+    expect(msg(() => { data.readUInt8(1.5) })).toBe("RangeError: The value of \"offset\" is out of range. It must be an integer. Received 1.5")
+    expect(msg(() => { Buffer.alloc(0).readUInt8(0) })).toBe("RangeError: Attempt to access memory outside buffer bounds")
+    expect(msg(() => { Buffer.alloc(3).readDoubleLE(0) })).toBe("RangeError: Attempt to access memory outside buffer bounds")
+    expect(msg(() => { data.readUIntBE(0, 7) })).toBe("RangeError: The value of \"byteLength\" is out of range. It must be >= 1 and <= 6. Received 7")
+    expect(msg(() => { data.readBigInt64LE(1) })).toBe("RangeError: The value of \"offset\" is out of range. It must be >= 0 and <= 0. Received 1")
+  })
+})
+
+describe("binary writes", () => {
+  test("integers return the next offset", () => {
+    const b = Buffer.alloc(8)
+    expect(b.writeUInt8(0xab, 0)).toBe(1)
+    expect(b.writeInt8(-2)).toBe(1)
+    expect(b.toString("hex")).toBe("fe00000000000000")
+    expect(Buffer.alloc(4).writeUInt32BE(0xdecafafe, 0)).toBe(4)
+    expect(msg(() => { Buffer.alloc(4).writeUInt8(1, 4) })).toBe("RangeError: The value of \"offset\" is out of range. It must be >= 0 and <= 3. Received 4")
+  })
+
+  test("endianness and sign", () => {
+    const w = (fn: (b: Buffer) => number): string => { const b = Buffer.alloc(8); fn(b); return b.toString("hex") }
+    expect(w((b: Buffer): number => b.writeUInt32BE(0xdecafafe, 0))).toBe("decafafe00000000")
+    expect(w((b: Buffer): number => b.writeUInt32LE(0xfeedface, 0))).toBe("cefaedfe00000000")
+    expect(w((b: Buffer): number => b.writeUint16BE(0xdead, 2))).toBe("0000dead00000000")
+    expect(w((b: Buffer): number => b.writeUInt16LE(0xdead, 2))).toBe("0000adde00000000")
+    expect(w((b: Buffer): number => b.writeInt16BE(0x0102, 0))).toBe("0102000000000000")
+    expect(w((b: Buffer): number => b.writeInt16LE(-2, 0))).toBe("feff000000000000")
+    expect(w((b: Buffer): number => b.writeInt32BE(2147483647, 0))).toBe("7fffffff00000000")
+    expect(w((b: Buffer): number => b.writeInt32LE(-2, 4))).toBe("00000000feffffff")
+    expect(w((b: Buffer): number => b.writeUIntBE(0x1234567890ab, 0, 6))).toBe("1234567890ab0000")
+    expect(w((b: Buffer): number => b.writeUIntLE(0x1234567890ab, 0, 6))).toBe("ab90785634120000")
+    expect(w((b: Buffer): number => b.writeIntBE(-2, 0, 3))).toBe("fffffe0000000000")
+    expect(w((b: Buffer): number => b.writeIntLE(-2, 0, 3))).toBe("feffff0000000000")
+    expect(w((b: Buffer): number => b.writeUInt8(254.9, 0))).toBe("fe00000000000000")
+    expect(msg(() => { Buffer.alloc(1).writeUInt8(255.9, 0) })).toContain("Received 255.9")
+  })
+
+  test("64 bits, floats", () => {
+    const w = (fn: (b: Buffer) => number): string => { const b = Buffer.alloc(8); fn(b); return b.toString("hex") }
+    expect(w((b: Buffer): number => b.writeBigUInt64LE(0xdecafafecacefaden, 0))).toBe("defacecafefacade")
+    expect(w((b: Buffer): number => b.writeBigUint64BE(0xdecafafecacefaden, 0))).toBe("decafafecacefade")
+    expect(w((b: Buffer): number => b.writeBigInt64BE(-1n, 0))).toBe("ffffffffffffffff")
+    expect(w((b: Buffer): number => b.writeBigInt64LE(-2n, 0))).toBe("feffffffffffffff")
+    expect(w((b: Buffer): number => b.writeDoubleBE(123.456, 0))).toBe("405edd2f1a9fbe77")
+    expect(w((b: Buffer): number => b.writeDoubleLE(123.456, 0))).toBe("77be9f1a2fdd5e40")
+    expect(w((b: Buffer): number => b.writeFloatBE(0xcafebabe, 0))).toBe("4f4afebb00000000")
+    expect(w((b: Buffer): number => b.writeFloatLE(0xcafebabe, 0))).toBe("bbfe4a4f00000000")
+    const b = Buffer.alloc(8)
+    expect(b.writeDoubleLE(-0.5, 0)).toBe(8)
+    expect(b.readDoubleLE(0)).toBe(-0.5)
+  })
+
+  test("range errors use Node's wording", () => {
+    expect(msg(() => { Buffer.alloc(2).writeUInt8(256, 0) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= 0 and <= 255. Received 256")
+    expect(msg(() => { Buffer.alloc(2).writeInt8(-129, 0) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= -128 and <= 127. Received -129")
+    expect(msg(() => { Buffer.alloc(4).writeUInt32BE(-1, 0) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= 0 and <= 4294967295. Received -1")
+    expect(msg(() => { Buffer.alloc(6).writeUIntBE(281474976710656, 0, 6) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= 0 and < 2 ** 48. Received 281_474_976_710_656")
+    expect(msg(() => { Buffer.alloc(6).writeIntBE(140737488355328, 0, 6) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= -(2 ** 47) and < 2 ** 47. Received 140_737_488_355_328")
+    expect(msg(() => { Buffer.alloc(8).writeBigInt64LE(9223372036854775808n, 0) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= -(2n ** 63n) and < 2n ** 63n. Received 9_223_372_036_854_775_808n")
+    expect(msg(() => { Buffer.alloc(8).writeBigUInt64LE(-1n, 0) })).toBe("RangeError: The value of \"value\" is out of range. It must be >= 0n and < 2n ** 64n. Received -1n")
+  })
+})
+
+describe("indexing", () => {
+  test("out of range throws RangeError (Node reads undefined and ignores the write)", () => {
+    const b = Buffer.alloc(2)
+    expect(msg(() => { b[2] = 1 })).toContain("RangeError")
+    expect(b[1]).toBe(0)
+    b[0] = 257
+    expect(b[0]).toBe(1)
+  })
+})
