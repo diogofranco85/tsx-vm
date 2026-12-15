@@ -155,7 +155,9 @@ funciona, clonado de `https://<módulo>.git`.
 | `tsv mod graph` | mostra o grafo de requisitos (`de para`) |
 
 O `tsv.sum`, que vai para o git, tem uma linha `módulo versão h1:<hash>` por versão. O hash é o
-dirhash do Go: SHA-256 de uma lista ordenada de `sha256-do-arquivo  módulo@versão/caminho`. **Toda
+dirhash do Go: SHA-256 de uma lista ordenada de `sha256-do-arquivo  módulo@versão/caminho`. Se o
+pacote traz bibliotecas compiladas assinadas, a linha ganha `signer:<id>` com o id da chave, e uma
+troca de assinante entre versões aparece no diff do `tsv.sum`. **Toda
 compilação verifica** o hash; arquivos adulterados no cache ou no `vendor/` são erro:
 
 ```text

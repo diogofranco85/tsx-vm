@@ -867,7 +867,9 @@ directory of the file. The git rewrite hook is the package variable `gitRewrite`
 `host/owner/repo@version`, without `.git` and read-only. `tsv.sum` (project
 root, committed) has one line `module version h1:<hash>` per module@version of
 the graph. The hash is Go's dirhash: SHA-256 of the sorted lines
-`<hex sha256 of file>  module@version/<path>\n`, base64, prefixed `h1:`. Every
+`<hex sha256 of file>  module@version/<path>\n`, base64, prefixed `h1:`. A tree that ships signed
+libraries (`.tsvl`, stage 39c) adds a fourth field `signer:<id>[,<id>...]`, the sorted key ids, so a
+change of signer between versions shows in the `tsv.sum` diff; it is part of the compared value. Every
 build recomputes it from the tree it reads (cache or vendor); a mismatch is a
 hard error naming module, version, expected and actual. On the **first pin** of a module (no `tsv.sum` line, `tsv get`/`tidy`) the tree is always downloaded
 into a temporary directory and hashed there; the cache entry of that name, if any, is replaced by the

@@ -226,7 +226,8 @@ legível por outros usuários. Quem consome lista as chaves em que confia no `ts
 ## Distribuir por `tsv get`
 
 Um repositório pode conter só `index.tsvl` (e `index.d.tsv`) no lugar do fonte. `tsv get` baixa a árvore,
-o `tsv.sum` cobre todos os arquivos dela (inclusive o `.tsvl`) e `tsv vendor` a copia como qualquer pacote; o
+o `tsv.sum` cobre todos os arquivos dela (inclusive o `.tsvl`) e registra o id da chave que assinou
+(`signer:<id>`) e `tsv vendor` a copia como qualquer pacote; o
 `import "github.com/u/geo"` resolve `index.tsvl` quando não há `index.tsv`. Uma biblioteca compilada ainda não
 importa outra `.tsvl` nem pacotes remotos.
 

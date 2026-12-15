@@ -150,7 +150,7 @@ func TestRemotePackageShippingALibrary(t *testing.T) {
 	if err := buildMain(dir); err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	if sum, _ := os.ReadFile(filepath.Join(dir, "tsv.sum")); !strings.Contains(string(sum), "github.com/u/geo v1.0.0 h1:") {
+	if sum, _ := os.ReadFile(filepath.Join(dir, "tsv.sum")); !strings.Contains(string(sum), "github.com/u/geo v1.0.0 h1:") || !strings.HasSuffix(string(sum), " signer:"+vm.KeyID(pub)+"\n") {
 		t.Fatalf("tsv.sum: %q", sum)
 	}
 	// get kept the manifest's own keys.

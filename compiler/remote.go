@@ -76,10 +76,10 @@ func (r *remoteSet) ensure() error {
 			continue
 		}
 		fields := strings.Fields(sc.Text())
-		if len(fields) != 3 || !strings.HasPrefix(fields[2], "h1:") {
-			return newError("tsv.sum", line, 1, "malformed line: expected \"<module> <version> h1:<hash>\"")
+		if len(fields) < 3 || len(fields) > 4 || !strings.HasPrefix(fields[2], "h1:") || len(fields) == 4 && !strings.HasPrefix(fields[3], "signer:") {
+			return newError("tsv.sum", line, 1, "malformed line: expected \"<module> <version> h1:<hash> [signer:<key ids>]\"")
 		}
-		r.sum[fields[0]+" "+fields[1]] = fields[2]
+		r.sum[fields[0]+" "+fields[1]] = strings.Join(fields[2:], " ")
 	}
 	return sc.Err()
 }

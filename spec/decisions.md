@@ -1355,7 +1355,7 @@ Signatures and distribution of compiled libraries. The `.tsvl` container goes to
 | `tsv disasm` | Prints `signed by key <id>` or `not signed`. It does not say whether the signature is valid: that needs a trusted key, which is the manifest's business. |
 | Distribution | Nothing new in `tsv get`: it fetches a git tree, `tsv.sum` hashes every regular file of it (`dirHash`), so a package that ships `index.tsvl` and `index.tsvl`'s `.d.tsv` is covered like source, and `tsv vendor` copies the tree. Resolution already falls back to `index.tsvl`. A test with a local git repository proves get, build, tsv.sum, vendor and tamper detection. |
 | Limits kept | A library still cannot import another `.tsvl` or a remote package (stage 39b, same reason: the link of nested libraries and their trust are not designed). The other 39b "not supported yet" items stay. |
-| Not protection | A signature says who published the bytes; it does not make them safe (the verifier and the permissions do that), and a trusted key that is stolen signs anything. No revocation, no expiry, no timestamps. **ask**: whether `tsv get` should also record the signer's key id in `tsv.sum`. |
+| Not protection | A signature says who published the bytes; it does not make them safe (the verifier and the permissions do that), and a trusted key that is stolen signs anything. No revocation, no expiry, no timestamps. Decided by the owner (2026-12-15): `tsv.sum` records the signers, as a fourth field `signer:<ids>` on the line of a tree with signed libraries (sorted key ids, part of the compared value), so a change of signer shows in the diff. |
 
 ## Go 1.27 and quic-go upgrade (decided by the owner, 2026-12-14)
 

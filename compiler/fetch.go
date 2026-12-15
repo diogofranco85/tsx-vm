@@ -10,9 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/diogofranco85/tsx-vm/vm"
 )
 
 // Remote packages (stage 17): module paths, versions, the git download, the
@@ -248,6 +251,8 @@ func download(mod, ver, dest string) error {
 
 // dirHash is the h1: hash of the tree under dir, as Go computes its dirhash:
 // the SHA-256 of the sorted lines "<sha256 of the file>  <mod>@<ver>/<path>".
+// When the tree ships signed libraries it is followed by " signer:<ids>", the
+// sorted key ids, so a change of signer shows in the tsv.sum diff.
 func dirHash(mod, ver, dir string) (string, error) {
 	var names []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -271,14 +276,26 @@ func dirHash(mod, ver, dir string) (string, error) {
 	}
 	sort.Strings(names)
 	total := sha256.New()
+	var signers []string
 	for _, n := range names {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(n)))
 		if err != nil {
 			return "", err
 		}
 		fmt.Fprintf(total, "%x  %s@%s/%s\n", sha256.Sum256(data), mod, ver, n)
+		if strings.HasSuffix(n, LibSuffix) {
+			// A malformed library is refused when it is imported; here it just has no signer.
+			if lib, err := vm.UnmarshalLibrary(data); err == nil && lib.KeyID != "" && !slices.Contains(signers, lib.KeyID) {
+				signers = append(signers, lib.KeyID)
+			}
+		}
 	}
-	return "h1:" + base64.StdEncoding.EncodeToString(total.Sum(nil)), nil
+	h := "h1:" + base64.StdEncoding.EncodeToString(total.Sum(nil))
+	if len(signers) > 0 {
+		sort.Strings(signers)
+		h += " signer:" + strings.Join(signers, ",")
+	}
+	return h, nil
 }
 
 // latestVersion is the highest semver tag of the module's repository.
