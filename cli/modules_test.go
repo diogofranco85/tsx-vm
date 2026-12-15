@@ -2,6 +2,7 @@ package main_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -304,15 +305,52 @@ func TestRunAliasesExample(t *testing.T) {
 
 func TestPackageCommandUsage(t *testing.T) {
 	for args, want := range map[string]string{
-		"get":        "usage: tsv get <module>[@<version>]",
-		"mod":        "usage: tsv mod why <module> | tsv mod graph",
-		"tidy extra": "usage: tsv tidy",
-		"vendor x":   "usage: tsv vendor",
+		"add -x":       "usage: tsv add <module>[@<version>]",
+		"why":          "usage: tsv why <module>",
+		"list x":       "usage: tsv list",
+		"prune extra":  "usage: tsv prune",
+		"remove":       "usage: tsv remove <module>",
+		"update -x":    "usage: tsv update",
+		"install -x y": "usage: tsv add",
+		"vendor x":     "usage: tsv vendor",
 	} {
 		_, stderr, code := tsv(t, strings.Fields(args)...)
 		if code == 0 || !strings.Contains(stderr, want) {
 			t.Errorf("tsv %s: code %d, stderr %q", args, code, stderr)
 		}
+	}
+}
+
+func TestPackageCommandsOffline(t *testing.T) {
+	dir := project(t, map[string]string{"tsv.package.json": `{ "name": "app" }`})
+	run := func(args ...string) (string, string, int) {
+		cmd := exec.Command(tsvBinary, args...)
+		cmd.Dir = dir
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		code := 0
+		if err := cmd.Run(); err != nil {
+			code = err.(*exec.ExitError).ExitCode()
+		}
+		return out.String(), errb.String(), code
+	}
+	for _, old := range []string{"get", "tidy", "mod"} {
+		if _, e, c := run(old); c != 2 || !strings.Contains(e, "renamed") {
+			t.Errorf("tsv %s: code %d, stderr %q", old, c, e)
+		}
+	}
+	for _, args := range [][]string{{"install"}, {"i", "--frozen"}, {"list"}, {"ls"}, {"prune"}, {"update"}, {"up"}} {
+		if o, e, c := run(args...); c != 0 || o != "" {
+			t.Errorf("tsv %v: %q %q %d", args, o, e, c)
+		}
+	}
+	for _, args := range [][]string{{"remove", "github.com/u/x"}, {"rm", "github.com/u/x"}, {"un", "github.com/u/x"}, {"update", "github.com/u/x"}} {
+		if _, e, c := run(args...); c != 1 || !strings.Contains(e, "is not a dependency") {
+			t.Errorf("tsv %v: %q %d", args, e, c)
+		}
+	}
+	if _, e, c := run("why", "github.com/u/x"); c != 1 || !strings.Contains(e, "is not required") {
+		t.Errorf("why: %q %d", e, c)
 	}
 }
 

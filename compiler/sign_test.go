@@ -144,7 +144,7 @@ func TestRemotePackageShippingALibrary(t *testing.T) {
 	writeTree(t, dir, map[string]string{
 		"tsv.package.json": `{"name":"app","tsv":{"dependencies":{},"trustedKeys":["` + KeyString(pub) + `"],"requireSigned":true}}`,
 		"main.tsv":         "import { add } from \"github.com/u/geo\"\nconsole.log(add(1, 2))\n"})
-	if _, err := Get(dir, "github.com/u/geo", "v1.0.0"); err != nil {
+	if _, err := Add(dir, "github.com/u/geo", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
 	if err := buildMain(dir); err != nil {

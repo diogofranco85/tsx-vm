@@ -27,8 +27,8 @@ type graph struct {
 
 type remoteSet struct {
 	root *Manifest // the project's manifest; nil when there is none
-	// learn records the hash of a tree that tsv.sum does not list yet (tsv get
-	// and tsv tidy); a build leaves it false and treats that as an error.
+	// learn records the hash of a tree that tsv.sum does not list yet (tsv add
+	// and tsv install); a build leaves it false and treats that as an error.
 	learn bool
 	// offline: never download a missing tree (the language server).
 	offline bool
@@ -129,7 +129,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 	key := n.mod + " " + n.ver
 	want, listed := r.sum[key]
 	if !listed && !r.learn {
-		return "", errorf("%s is not in tsv.sum; run `tsv get %s` or `tsv tidy` to record it", n, n)
+		return "", errorf("%s is not in tsv.sum; run `tsv add %s` or `tsv install` to record it", n, n)
 	}
 	dir, err := r.location(n)
 	if err != nil {
@@ -163,7 +163,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 			return "", errorf("vendor/ has no copy of %s; run `tsv vendor`", n)
 		}
 		if r.offline {
-			return "", errorf("%s is not in the cache; run `tsv get` (the language server never downloads)", n)
+			return "", errorf("%s is not in the cache; run `tsv install` (the language server never downloads)", n)
 		}
 		if err := download(n.mod, n.ver, dir); err != nil {
 			return "", err
@@ -177,7 +177,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 	case !listed:
 		r.sum[key], r.dirty = got, true
 	case got != want:
-		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache or vendor/ is stale, delete that copy and run `tsv get` again", n, want, got, dir)
+		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache or vendor/ is stale, delete that copy and run `tsv install` again", n, want, got, dir)
 	}
 	r.trees[n] = dir
 	return dir, nil

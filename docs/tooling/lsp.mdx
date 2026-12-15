@@ -66,8 +66,8 @@ A biblioteca padrão (`tsv:http`, `tsv:events`, `tsv:di`, `tsv:tdbc`, `tsv:crypt
 ## Sem rede
 
 O servidor nunca baixa nada. Um pacote remoto sai do `vendor/` ou do cache e é conferido contra o `tsv.sum`;
-se não estiver lá, o erro aparece no `import` (`... is not in the cache; run tsv get`). Rode `tsv get` ou
-`tsv tidy` e o erro some na próxima edição. A permissão `import` do manifesto vale como no `tsv build`.
+se não estiver lá, o erro aparece no `import` (`... is not in the cache; run tsv install`). Rode `tsv install` ou
+`tsv add` e o erro some na próxima edição. A permissão `import` do manifesto vale como no `tsv build`.
 
 ## VS Code
 

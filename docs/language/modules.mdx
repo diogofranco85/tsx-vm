@@ -148,11 +148,14 @@ funciona, clonado de `https://<módulo>.git`.
 
 | Comando | O que faz |
 |---|---|
-| `tsv get <módulo>[@<versão>]` | adiciona ou atualiza a dependência no manifesto e no `tsv.sum` (sem versão, a última tag) |
-| `tsv tidy` | acrescenta o que os imports pedem, remove o que não é usado e reescreve o `tsv.sum` |
+| `tsv add <módulo>[@<versão>] ...` (`install`, `i`) | adiciona ou atualiza dependências no manifesto e no `tsv.sum` (sem versão, a última tag) |
+| `tsv install [--frozen]` | baixa o grafo e grava o `tsv.sum` sem mexer no manifesto; `--frozen` falha se o `tsv.sum` mudaria |
+| `tsv remove <módulo> ...` (`rm`, `uninstall`, `un`) | tira do manifesto e do `tsv.sum` |
+| `tsv update [<módulo> ...]` (`up`) | leva as dependências diretas (ou as dadas) à última tag |
+| `tsv prune` | acrescenta o que os imports pedem, remove o que não é usado e reescreve o `tsv.sum` |
 | `tsv vendor` | copia as dependências para `./vendor`; quando existe, o compilador lê dele em vez do cache |
-| `tsv mod why <módulo>` | mostra a cadeia de requisitos que exige o módulo |
-| `tsv mod graph` | mostra o grafo de requisitos (`de para`) |
+| `tsv why <módulo>` | mostra a cadeia de requisitos que exige o módulo |
+| `tsv list` (`ls`) | mostra o grafo de requisitos (`de para`) |
 
 O `tsv.sum`, que vai para o git, tem uma linha `módulo versão h1:<hash>` por versão. O hash é o
 dirhash do Go: SHA-256 de uma lista ordenada de `sha256-do-arquivo  módulo@versão/caminho`. Se o
@@ -166,13 +169,13 @@ m.tsv:1:19: checksum mismatch for github.com/u/repo@v1.2.3
   actual:   h1:...
 ```
 
-Um pacote ausente do manifesto sugere `tsv get`:
+Um pacote ausente do manifesto sugere `tsv add`:
 
 ```text
-m.tsv:1:19: package "github.com/u/repo" is not listed in tsv.package.json; run `tsv get github.com/u/repo@<version>`
+m.tsv:1:19: package "github.com/u/repo" is not listed in tsv.package.json; run `tsv add github.com/u/repo@<version>`
 ```
 
-Um módulo ausente do `tsv.sum` sugere `tsv get` ou `tsv tidy`.
+Um módulo ausente do `tsv.sum` sugere `tsv add` ou `tsv install`.
 
 As versões seguem **Minimal Version Selection**: vale a maior versão que algum requisito do grafo
 pede, nunca uma mais nova. Um pacote remoto só importa os próprios arquivos e as próprias
@@ -183,7 +186,7 @@ ou `~/.cache/tsv/pkg`, somente leitura. O código remoto é compilado do fonte; 
 
 O primeiro segmento do módulo precisa ser um **nome de domínio**: literais de IP (`127.0.0.1`,
 `10.0.0.1`, `[::1]`), `localhost` (ou qualquer rótulo `localhost`) e hosts cujo último rótulo não é um
-nome são recusados em `tsv get`, `tidy` e nos imports, para que um manifesto não aponte um download para a
+nome são recusados em `tsv add`, `prune` e nos imports, para que um manifesto não aponte um download para a
 própria máquina ou para a rede interna. A permissão [`import`](/tooling/permissions) vale para **todos
 os nós** do grafo de dependências **antes de qualquer download**, não só para o que o programa importa:
 uma dependência de dependência fora da política dá `the dependency ... is not allowed by the 'import'
@@ -192,7 +195,7 @@ ambiente.
 
 ### Primeiro registro no `tsv.sum`
 
-Na primeira vez que um módulo é fixado (`tsv get`/`tidy` sem linha no `tsv.sum`), a árvore é sempre baixada
+Na primeira vez que um módulo é fixado (`tsv add`/`install`/`prune` sem linha no `tsv.sum`), a árvore é sempre baixada
 numa pasta temporária e o hash é calculado **dali**; o que já estiver no cache com aquele nome é
 ignorado (e substituído, de forma atômica, pela árvore baixada). Antes, um cache pré-semeado seria
 confiado como a primeira "verdade".

@@ -169,15 +169,22 @@ O script na raiz encontra um Go instalado (no `PATH` ou nos locais de instalaç�
 oferece atalhos: `./tsv.sh test`, `./tsv.sh examples` e `./tsv.sh demo <arquivo>`, que
 desmonta, compila e roda o programa a partir do bytecode.
 
-## `tsv get`, `tidy`, `vendor` e `mod`
+## `tsv add`, `install`, `remove`, `update`, `prune`, `vendor`, `why` e `list`
 
 ```bash
-tsv get <módulo>[@<versão>]
-tsv tidy
+tsv add <módulo>[@<versão>] ...   # aliases: install <módulo>, i <módulo>
+tsv install [--frozen]            # alias: i
+tsv remove <módulo> ...           # aliases: rm, uninstall, un
+tsv update [<módulo> ...]         # alias: up
+tsv prune
 tsv vendor
-tsv mod why <módulo>
-tsv mod graph
+tsv why <módulo>
+tsv list                          # alias: ls
 ```
+
+`install` sem argumentos baixa o grafo do manifesto e grava o `tsv.sum`, sem mexer no manifesto;
+`--frozen` falha se o `tsv.sum` mudaria (para CI). `get`, `tidy` e `mod` foram renomeados e hoje só
+imprimem o nome novo (saída 2).
 
 Gerenciam os pacotes remotos do projeto que contém o diretório atual ([detalhes](/language/modules#pacotes-remotos)).
 Os comandos usam o `git` do sistema e, sem argumentos válidos, mostram uma linha `usage: ...`.

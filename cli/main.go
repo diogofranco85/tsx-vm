@@ -56,11 +56,16 @@ usage:
                                    definition, completion, outline (see docs/tooling/lsp.mdx)
   tsv repl [--allow-...] [--permission-profile=<name>]
                                    an interactive session on one persistent VM (see docs/tooling/repl.mdx)
-  tsv get <module>[@<version>]     add or update a remote package in tsv.package.json and tsv.sum
-  tsv tidy                         add the packages the code imports, drop the unused, rewrite tsv.sum
+  tsv add <module>[@<version>] ... add (or move) remote packages in tsv.package.json and tsv.sum
+                                   (aliases: install, i; no version = latest tag)
+  tsv install [--frozen]           download every dependency, write tsv.sum; --frozen fails if it
+                                   would change (alias: i)
+  tsv remove <module> ...          drop dependencies from the manifest and tsv.sum (rm, uninstall, un)
+  tsv update [module ...]          move dependencies to their latest tag (up)
+  tsv prune                        add the packages the code imports, drop the unused, rewrite tsv.sum
   tsv vendor                       copy every dependency into ./vendor
-  tsv mod why <module>             print the chain of requirements that needs a module
-  tsv mod graph                    print the requirement graph
+  tsv why <module>                 print the chain of requirements that needs a module
+  tsv list                         print the requirement graph (ls)
   tsv --version                    print the version, commit and build date
 
 Source files use the .tsv extension; bytecode uses .tsvc.`
@@ -103,14 +108,26 @@ func run(args []string) error {
 		return cmdRepl(args[1:])
 	case "keygen":
 		return cmdKeygen(args[1:])
-	case "get":
-		return cmdGet(args[1:])
-	case "tidy":
-		return cmdTidy(args[1:])
+	case "add":
+		return cmdAdd(args[1:])
+	case "install", "i":
+		return cmdInstall(args[1:])
+	case "remove", "rm", "uninstall", "un":
+		return cmdRemove(args[1:])
+	case "update", "up":
+		return cmdUpdate(args[1:])
+	case "prune":
+		return cmdPrune(args[1:])
 	case "vendor":
 		return cmdVendor(args[1:])
-	case "mod":
-		return cmdMod(args[1:])
+	case "why":
+		return cmdWhy(args[1:])
+	case "list", "ls":
+		return cmdList(args[1:])
+	case "get", "tidy", "mod":
+		fmt.Fprintf(os.Stderr, "tsv %s was renamed: use %s\n", args[0], renamed[args[0]])
+		os.Exit(2)
+		return nil
 	case "-v", "--version", "version":
 		fmt.Println(versionLine())
 		return nil

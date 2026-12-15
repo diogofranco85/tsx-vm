@@ -1,11 +1,11 @@
 ---
 title: "Criar um pacote"
-description: "Como publicar uma biblioteca em TSX-VM para que outros a instalem com tsv get."
+description: "Como publicar uma biblioteca em TSX-VM para que outros a instalem com tsv add."
 ---
 
 Um pacote é um **repositório git** com um `tsv.package.json` na raiz. Não há registro central nem
 passo de publicação: publicar é criar uma **tag semver** e enviá-la. Quem consome instala com
-[`tsv get`](/language/modules#pacotes-remotos).
+[`tsv add`](/language/modules#pacotes-remotos).
 
 ## 1. Nome do módulo
 
@@ -120,7 +120,7 @@ tag nova (`v1.0.1`).
 No projeto que vai usar a biblioteca:
 
 ```bash
-tsv get github.com/ana/strings-extra@v1.0.0   # sem @versão, usa a última tag
+tsv add github.com/ana/strings-extra@v1.0.0   # sem @versão, usa a última tag
 ```
 
 ```typescript
@@ -128,8 +128,8 @@ import { padLeft } from "github.com/ana/strings-extra"
 console.log(padLeft("7", 3, "0"))   // 007
 ```
 
-`tsv get` grava a dependência em `tsv.package.json` e o hash em `tsv.sum`. Versione os dois no git.
-Os outros comandos (`tidy`, `vendor`, `mod why`, `mod graph`) estão em
+`tsv add` grava a dependência em `tsv.package.json` e o hash em `tsv.sum`. Versione os dois no git.
+Os outros comandos (`install`, `remove`, `update`, `prune`, `vendor`, `why`, `list`) estão em
 [Pacotes remotos](/language/modules#pacotes-remotos).
 
 Repositório **privado**: o download usa o `git` do sistema, então as credenciais dele (SSH ou
@@ -223,9 +223,9 @@ legível por outros usuários. Quem consome lista as chaves em que confia no `ts
 
 `tsv disasm x.tsvl` mostra a chave que assinou. Não há revogação nem expiração.
 
-## Distribuir por `tsv get`
+## Distribuir por `tsv add`
 
-Um repositório pode conter só `index.tsvl` (e `index.d.tsv`) no lugar do fonte. `tsv get` baixa a árvore,
+Um repositório pode conter só `index.tsvl` (e `index.d.tsv`) no lugar do fonte. `tsv add` baixa a árvore,
 o `tsv.sum` cobre todos os arquivos dela (inclusive o `.tsvl`) e registra o id da chave que assinou
 (`signer:<id>`) e `tsv vendor` a copia como qualquer pacote; o
 `import "github.com/u/geo"` resolve `index.tsvl` quando não há `index.tsv`. Uma biblioteca compilada ainda não

@@ -312,7 +312,7 @@ func latestVersion(mod string) (string, error) {
 		}
 	}
 	if best == "" {
-		return "", errorf("%s has no semver tag; pin one explicitly with tsv get %s@<version>", mod, mod)
+		return "", errorf("%s has no semver tag; pin one explicitly with tsv add %s@<version>", mod, mod)
 	}
 	return best, nil
 }

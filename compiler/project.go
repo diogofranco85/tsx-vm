@@ -32,15 +32,15 @@ type Config struct {
 	rules []aliasRule
 }
 
-// Manifest is a parsed tsv.package.json (strict JSON: `tsv get` and
-// `tsv tidy` rewrite it, which would drop comments).
+// Manifest is a parsed tsv.package.json (strict JSON: `tsv add` and
+// `tsv prune` rewrite it, which would drop comments).
 type Manifest struct {
 	Name    string `json:"name,omitempty"`
 	Version string `json:"version,omitempty"`
 	TSV     struct {
 		Dependencies map[string]string `json:"dependencies,omitempty"`
 		EnvFiles     []string          `json:"envFiles,omitempty"`
-		// Permissions is kept raw so `tsv get` and `tidy` rewrite it intact;
+		// Permissions is kept raw so `tsv add` and `prune` rewrite it intact;
 		// Perms is its parsed form (stage 26a).
 		Permissions json.RawMessage `json:"permissions,omitempty"`
 		// AutoImport is kept raw like Permissions; Auto is its parsed form

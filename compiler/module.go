@@ -476,7 +476,7 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 		if from.ctx.man == nil {
 			where = "a tsv.package.json (there is none)"
 		}
-		return nil, errAt("package %q is not listed in %s; run `tsv get %s@<version>`", spec, where, guess)
+		return nil, errAt("package %q is not listed in %s; run `tsv add %s@<version>`", spec, where, guess)
 	}
 	if err := l.allowImport(from, mod); err != nil {
 		return nil, errAt("%v", err)

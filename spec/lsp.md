@@ -45,7 +45,7 @@ modules and remote packages exactly as `tsv build` does.
 
 **No network.** Remote packages are read from `vendor/` or the cache and checked
 against `tsv.sum`; one that is missing is an ordinary diagnostic at the import
-(`... is not in the cache; run tsv get (the language server never downloads)`).
+(`... is not in the cache; run tsv install (the language server never downloads)`).
 The import permission of the manifest applies (stage 26a).
 
 When a document changes, every other open document that imports it (directly or

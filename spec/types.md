@@ -820,7 +820,7 @@ path ending in `/` or naming a directory, which loads its `index.tsv`
 `src/config.tsv`). Nothing is rewritten in the output. Aliases apply to the
 package whose config declares them; a remote package uses its own.
 
-**tsv.package.json** (strict JSON, since `tsv get` and `tidy` rewrite it):
+**tsv.package.json** (strict JSON, since `tsv add` and `prune` rewrite it):
 `name`, `version` and `"tsv": { dependencies, envFiles, permissions, autoImport }`.
 `permissions` is enforced since stage 26a (spec/permissions.md). `envFiles` are the
 default of `--env-file` when the flag is absent. The directory of the nearest
@@ -857,7 +857,7 @@ hash (7 to 40 hex digits) and live only in the manifest.
 **Module hosts (Security P2).** The host (first segment) must be a domain name: the last label
 starts with a letter, no label is `localhost`, and `net.ParseIP` rejects it; IP literals in any form
 the resolver accepts are refused by `validModule`. The `import` permission gates every node of the
-graph in `remoteSet.walk` before its manifest is read (so before any download), and `tsv get`/`tidy`
+graph in `remoteSet.walk` before its manifest is read (so before any download), and `tsv add`/`prune`
 take the policy from the manifest. `cmpVersion` follows semver.org precedence for pre-releases
 (numeric identifiers numerically). `export internal` compares the real (symlink-resolved)
 directory of the file. The git rewrite hook is the package variable `gitRewrite`, set only by tests.
@@ -871,11 +871,11 @@ the graph. The hash is Go's dirhash: SHA-256 of the sorted lines
 libraries (`.tsvl`, stage 39c) adds a fourth field `signer:<id>[,<id>...]`, the sorted key ids, so a
 change of signer between versions shows in the `tsv.sum` diff; it is part of the compared value. Every
 build recomputes it from the tree it reads (cache or vendor); a mismatch is a
-hard error naming module, version, expected and actual. On the **first pin** of a module (no `tsv.sum` line, `tsv get`/`tidy`) the tree is always downloaded
+hard error naming module, version, expected and actual. On the **first pin** of a module (no `tsv.sum` line, `tsv add`/`install`/`prune`) the tree is always downloaded
 into a temporary directory and hashed there; the cache entry of that name, if any, is replaced by the
 downloaded tree and never trusted. A module missing from
-`tsv.sum` is an error suggesting `tsv get` or `tsv tidy`. A package missing
-from the manifest is an error suggesting `tsv get <module>@<version>`.
+`tsv.sum` is an error suggesting `tsv add` or `tsv install`. A package missing
+from the manifest is an error suggesting `tsv add <module>@<version>`.
 
 **Minimal Version Selection.** The graph is the manifest's requirements plus,
 recursively, each downloaded module's own `tsv.package.json` requirements.
@@ -890,10 +890,14 @@ leaves its root is an error) and its own dependencies. Remote code is compiled
 from source; no bytecode is fetched. `loader.allowImport` is the single hook
 where the `import` permission (spec/permissions.md) gates each remote module.
 
-Commands: `tsv get <module>[@<version>]` (no version: latest semver tag),
-`tsv tidy`, `tsv vendor` (copies the graph into `./vendor`; when it exists the
-resolver reads it instead of the cache, still verified), `tsv mod why
-<module>` (shortest chain of requirements), `tsv mod graph` (`from to` lines).
+Commands: `tsv add <module>[@<version>] ...` (no version: latest semver tag;
+aliases `install`, `i`), `tsv install [--frozen]` (downloads the graph, writes
+`tsv.sum`, leaves the manifest alone; `--frozen` fails if `tsv.sum` would
+change), `tsv remove` (`rm`), `tsv update` (`up`), `tsv prune` (syncs the
+manifest with the imports), `tsv vendor` (copies the graph into `./vendor`; when it exists the
+resolver reads it instead of the cache, still verified), `tsv why
+<module>` (shortest chain of requirements), `tsv list` (`ls`, `from to` lines).
+The old `get`, `tidy` and `mod` print the new name and exit 2.
 
 ### Standard library
 
