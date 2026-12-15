@@ -574,7 +574,7 @@ func (c *checker) signature(fn *FuncDecl) (Signature, error) {
 			return sig, err
 		}
 		if t == TypeVoid {
-			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", p.Name)
+			return sig, c.errAt(p.Pos, "parameter %q cannot have type 'void'", paramLabel(p.Name))
 		}
 		if err := c.restType(p, t); err != nil {
 			return sig, err
@@ -1205,7 +1205,10 @@ func (c *checker) varDecl(d *VarDecl) error {
 			early.initialized = false
 		}
 	}
-	valueType, err := c.expect(d.Value, declared)
+	valueType, shaped, err := c.shapedSource(d)
+	if !shaped {
+		valueType, err = c.expect(d.Value, declared)
+	}
 	if early != nil {
 		early.initialized = true
 	}
@@ -1597,6 +1600,8 @@ func (c *checker) exprType(e Expr) (Type, error) {
 		return c.yieldExpr(x)
 	case *Checked:
 		return x.Type, nil
+	case *PatGet:
+		return c.patGet(x)
 	case *Spread:
 		return TypeInvalid, c.errAt(x.Pos, "spread syntax is only supported in array literals and as the argument of a rest parameter")
 	case *BlockExpr:
@@ -2588,6 +2593,10 @@ func children(n Node) []Node {
 		add(x.Value)
 	case *Checked:
 		add(x.Inner)
+	case *PatGet:
+		if x.Default != nil {
+			add(x.Default)
+		}
 	case *InitField:
 		add(x.Assign)
 	}
@@ -2664,7 +2673,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 		case ctx != TypeInvalid && i < len(ctx.Params()):
 			sig.Params[i] = ctx.Params()[i]
 		default:
-			return TypeInvalid, c.errAt(p.Pos, "parameter %q needs a type annotation; nothing gives it one here", p.Name)
+			return TypeInvalid, c.errAt(p.Pos, "parameter %q needs a type annotation; nothing gives it one here", paramLabel(p.Name))
 		}
 	}
 	hint := TypeInvalid

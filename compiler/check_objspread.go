@@ -1,6 +1,10 @@
 package compiler
 
-import "github.com/diogofranco85/tsx-vm/vm"
+import (
+	"slices"
+
+	"github.com/diogofranco85/tsx-vm/vm"
+)
 
 // Object spread `{ a: 1, ...o, b }` (spec/types.md, "Object spread"). It
 // lowers to existing opcodes: the literal allocates the final shape and each
@@ -105,6 +109,9 @@ func (c *checker) objSpreadLit(x *ObjectLit, want Type) (Type, error) {
 		}
 		sp.Nullable = nullable
 		for _, f := range spreadFields(src) {
+			if slices.Contains(p.Except, f.Name) {
+				continue
+			}
 			f.Get.Type = src
 			sp.Fields = append(sp.Fields, f)
 			optional := f.Optional || nullable

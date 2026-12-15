@@ -196,6 +196,7 @@ func (p *parser) extensionDecl() (*ExtDecl, error) {
 		if fn.Body, err = p.block(); err != nil {
 			return nil, err
 		}
+		bindParams(fn)
 		d.Funcs = append(d.Funcs, fn)
 	}
 	return d, nil

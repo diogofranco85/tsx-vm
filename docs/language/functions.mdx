@@ -35,6 +35,8 @@ Uma função pode terminar com um parâmetro rest, que junta os argumentos finai
 - Parâmetros e retorno aceitam tipos anuláveis: `function achar(id: number): string | null`.
 - Um parâmetro não pode ser `void`.
 - Não há sobrecarga: use um parâmetro union ou nomes diferentes.
+- Um parâmetro pode ser desestruturado: `function dist({ x, y }: Ponto): number`
+  ([Desestruturação](/language/destructuring)).
 
 ## Funções como valores
 

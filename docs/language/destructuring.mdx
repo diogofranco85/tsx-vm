@@ -1,0 +1,124 @@
+---
+title: "Desestruturação"
+description: "Padrões de array, tupla e objeto em declarações, parâmetros, for...of e atribuições."
+---
+
+A desestruturação tem a sintaxe do TypeScript: `const [a, b] = v`, `const { x, y: yy } = v`,
+com valores padrão, `...rest`, aninhamento e posições puladas. Vale em `let` e `const`, nos
+parâmetros de funções, arrows e métodos, em `for (const [k, v] of xs)` e em atribuições
+(`[a, b] = [b, a]`). Não há opcode novo: o compilador troca cada padrão por leituras comuns.
+
+```typescript
+const par: [string, number] = ["ana", 30]
+const [nome, idade] = par
+console.log(nome, idade + 1)   // ana 31
+
+interface Ponto { x: number; y: number; rotulo?: string }
+const p: Ponto = { x: 1, y: 2 }
+const { x, y: ordenada, rotulo = "origem" } = p
+console.log(x, ordenada, rotulo)   // 1 2 origem
+```
+
+## Arrays e tuplas
+
+Uma **tupla** mantém o tipo de cada posição, e o tamanho é checado na compilação: pedir uma
+posição que não existe é erro (`the tuple [number, number] has no element at index 2`).
+`...rest` de uma tupla é a tupla do que sobra.
+
+Num **array** `T[]` não há tamanho fixo, então cada nome tem tipo `T | null`, e um elemento
+que falta dá `null` (não `RangeError`). Com valor padrão o nome é `T` e o padrão só roda
+quando o elemento falta. `...rest` é um `T[]`, possivelmente vazio.
+
+```typescript
+const nums: number[] = [10, 20]
+const [a, b, c] = nums               // 10, 20, null  (number | null)
+const [d = 1, e = 2, f = 3] = nums   // 10, 20, 3     (number)
+const [primeiro, ...resto] = [1, 2, 3, 4]   // 1 e [2, 3, 4]
+const [, segundo, , quarto] = [1, 2, 3, 4]  // 2 e 4
+```
+
+Um elemento presente e `null` continua `null`: o padrão vale só para o que falta. Um padrão
+aninhado num array precisa de um padrão para o caso de o elemento faltar
+(`[[a, b] = [0, 0]] = pares`); sem ele o erro diz
+`cannot destructure a value of type number[] | null: it may be null; give the element a default...`.
+
+Um literal de array que serve de origem de um padrão vira tupla, então a troca clássica
+mantém os tipos:
+
+```typescript
+let m = 1
+let n = 2
+;[m, n] = [n, m]
+```
+
+## Objetos
+
+Só os campos declarados no tipo são lidos; uma chave que não existe é erro
+(`property 'y' does not exist on type { x: number }`). Instâncias de classe dão os campos
+públicos (`private` e `protected` seguem as regras de acesso) e os métodos saem como
+closures presas ao objeto, como em `const f = obj.metodo`.
+
+- Um campo obrigatório tem o seu tipo.
+- Um campo **opcional** (`rotulo?: string`) tem tipo `string | null`; com valor padrão
+  (`{ rotulo = "?" }`) o tipo é `string` e o padrão vale quando o campo está ausente (`null`
+  em tempo de execução).
+- **Valor padrão em campo não opcional é erro**, também num campo `T | null` obrigatório: não
+  existe `undefined`, `null` é um valor e não "ausente", e o padrão nunca rodaria como no TS.
+  Declare o campo opcional ou tire o padrão.
+- `{ a, ...resto }` copia os campos restantes do tipo estático, como o
+  [spread de objeto](/language/types#spread-em-objetos): de uma classe vêm os campos públicos,
+  e os campos opcionais continuam opcionais.
+
+```typescript
+const { x: _x, ...outros } = p        // outros: { y: number; rotulo?: string }
+const { tamanho: { w, h }, tags: [primeira] } = { tamanho: { w: 3, h: 4 }, tags: ["a", "b"] }
+```
+
+A origem não pode ser `null`, anulável nem uma união (estreite antes):
+`cannot destructure a value of type X: it may be null; check it first`,
+`cannot destructure the union A | B; narrow it to one type first`. Um padrão de array exige
+array ou tupla (`Map` e `Set` se leem com `for...of`).
+
+## Parâmetros
+
+O tipo vai no padrão inteiro. O parâmetro não é opcional nem tem valor padrão próprio, porque
+o padrão de parâmetro é um literal e um padrão não é: dê padrões aos campos.
+
+```typescript
+function dist({ x, y }: Ponto): number { return Math.sqrt(x * x + y * y) }
+const trocar = ([l, r]: [number, number]): [number, number] => [r, l]
+const mostrar = ({ rotulo = "?" }: Ponto) => console.log(rotulo)
+pares.forEach(([k, v]) => console.log(k, v))   // o tipo vem do contexto
+```
+
+Não aceitam padrão: parâmetro `...rest`, propriedade de construtor (`public [a]`) e tipos de
+função.
+
+## `for...of` e atribuição
+
+Em `for (const [k, v] of mapa)` e `for (const { id } of lista)` os nomes são declarados no
+corpo do laço, novos a cada volta (closures capturam o da própria volta); redeclarar um deles
+no corpo é erro.
+
+Numa atribuição os alvos são variáveis, propriedades ou elementos, e o valor da expressão é o
+lado direito. Entre parênteses para o objeto não virar bloco:
+
+```typescript
+;[arr[0], arr[1]] = [8, 9]
+;({ x: caixa.v } = p)
+```
+
+## Ordem de avaliação
+
+A origem é avaliada uma vez; os nomes são ligados da esquerda para a direita; um valor padrão
+é avaliado só se for preciso e já vê os nomes ligados antes dele
+(`const [a = 1, b = a + 1] = xs`).
+
+## Ainda recusado
+
+`catch ({ message })` e um padrão no inicializador de um `for` clássico
+(`for (let [i, j] = [0, 9]; ...)`) têm mensagens próprias; use o nome e desestruture no
+corpo. Numa função genérica de uma [biblioteca compilada](/language/creating-packages) a
+desestruturação também é recusada por enquanto.
+
+O exemplo completo é `examples/destructuring.tsv`.

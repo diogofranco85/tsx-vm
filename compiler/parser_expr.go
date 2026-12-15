@@ -124,7 +124,7 @@ func (p *parser) blockItem(b *Block) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		b.Stmts = append(b.Stmts, s)
+		b.Stmts = append(b.Stmts, p.take(s)...)
 		return nil, nil
 	case KwLet, KwConst, KwWhile, KwFor, KwReturn, KwSwitch, KwThrow, KwTry, KwBreak, KwContinue,
 		KwFunction, PuncLBrace:
@@ -132,7 +132,7 @@ func (p *parser) blockItem(b *Block) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		b.Stmts = append(b.Stmts, s)
+		b.Stmts = append(b.Stmts, p.take(s)...)
 		return nil, nil
 	}
 	start := p.peek()

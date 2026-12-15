@@ -27,9 +27,8 @@ func TestTupleTypesParse(t *testing.T) {
 
 func TestNotSupportedYetMessages(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"const [a, b] = xs", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
-		{"const { x } = o", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
-		{"function f([a]: number[]): void {}", "a.tsv:1:12: destructuring is not supported yet; take the value as one parameter"},
+		{"try { f() } catch ({ message }) { }", "a.tsv:1:20: destructuring is not supported yet; bind the error to a name"},
+		{"for (let [a] = xs; ;) { }", "a.tsv:1:10: destructuring is not supported in the initializer of a 'for' loop; declare each variable on its own"},
 		{"function f(...xs: number[], y: number): void {}", "a.tsv:1:29: a rest parameter must be the last parameter"},
 		{"function f(...xs?: number[]): void {}", "a.tsv:1:15: a rest parameter cannot be optional or have a default value"},
 		{"const g = (...xs: number[]) => 1", "a.tsv:1:12: expected an expression, found '...'"},

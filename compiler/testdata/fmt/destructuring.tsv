@@ -1,0 +1,12 @@
+const [a,b]=[1,2];
+const {x,y:yy=3,...rest}=o;
+const [ , c, ...d ] = xs;
+const {a:[h1,h2],b:{c: cc}}:T = v;
+function f({x,y}:Point,[p,q]:number[]):number{return x}
+const g=({x}:P)=>x;
+for(const [k,v] of m){f(k)}
+for(const {id} of list){f(id)}
+[a,b]=[b,a];
+({x,y}=p);
+({x:o.a,y:o.b[0]}=p);
+[a=1,{b=2}]=z;

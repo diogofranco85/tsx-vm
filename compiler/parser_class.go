@@ -372,6 +372,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 		} else if ctor.Body, err = p.block(); err != nil {
 			return err
 		}
+		bindParams(ctor)
 		d.Ctor = ctor
 		return nil
 	}
@@ -490,6 +491,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		if fn.Body, err = p.block(); err != nil {
 			return err
 		}
+		bindParams(fn)
 	}
 	m.Fn = fn
 	if len(tparams) > 0 {
@@ -702,7 +704,7 @@ func (p *parser) switchStmt() (Stmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			c.Body = append(c.Body, s)
+			c.Body = append(c.Body, p.take(s)...)
 		}
 		sw.Cases = append(sw.Cases, c)
 	}

@@ -1195,6 +1195,9 @@ type ObjProp struct {
 	NamePos Pos
 	Value   Expr
 	Spread  bool
+	// Except lists the fields a spread leaves out: `{ a, ...rest } = o`
+	// lowers to a spread of o without a.
+	Except []string
 }
 
 // AwaitExpr is `await e`: valid in an async function and at the top level of
@@ -1322,6 +1325,10 @@ type VarDecl struct {
 	Declared *TypeNode
 	Value    Expr
 	IsConst  bool
+	// Shape is the pattern read from this hidden variable: an array literal
+	// as its value is typed as a tuple, since the pattern reads it by
+	// position (spec/types.md, "Destructuring").
+	Shape *BindPat
 }
 
 // Block is `{ ... }` and introduces a lexical scope.
@@ -1569,6 +1576,12 @@ type Param struct {
 	// declared function or method: the call site packs the trailing
 	// arguments into one array (or tuple) value.
 	Rest bool
+	// Bind holds the declarations of a destructured parameter `({ x }: P)`:
+	// Name is then a hidden variable holding the argument, and the body
+	// starts with these statements.
+	Bind []Stmt
+	// Text is the pattern as written, for signatures in tooling.
+	Text string
 	// Decorators are the `@d` written before a parameter of a method or
 	// constructor, in source order.
 	Decorators []*Decorator

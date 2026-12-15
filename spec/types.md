@@ -228,6 +228,56 @@ once, and a later entry overrides an earlier one (the field type is the later on
   `as const` on a literal with a spread is an error. A generic `T` is checked at each
   instantiation (monomorphization), so it is accepted when `T` is an object type there.
 
+## 3c. Destructuring
+
+`const [a, b] = v`, `const { x, y: yy } = v`, in `let` and `const`, in the parameters of
+functions, arrows and methods (`({ x, y }: Point) => ...`, the type is written on the whole
+pattern), in `for (const [k, v] of xs)` and in assignment expressions (`[a, b] = [b, a]`,
+`({ x } = p)`, targets may be properties and elements). Patterns nest, arrays have holes
+(`[, b]`) and rest (`[a, ...rest]`, `{ a, ...rest }`), and any element may have a default. There
+is no new opcode, opcode operand or file format: the parser lowers a pattern to a hidden
+`const` that holds the source, evaluated once, plus one declaration (or assignment) per name,
+in source order. Each reads its part through a `PatGet` node that the checker types from the
+source's type and rewrites to existing expressions (`Info.Desugar`): an index, a `.length`
+test, a field read, `??`, `slice` or an object spread.
+
+- **Tuples** keep each element's type; the arity is checked at compile time: a binding past the
+  end is an error (`the tuple [number, number] has no element at index 2`), fewer bindings than
+  elements are fine, and `...rest` is the tuple of the remaining elements. A default on a tuple
+  element is an error (it is always present). A literal that is the source of an array pattern
+  is typed as a tuple (`const [a, b] = [1, "x"]`, `[a, b] = [b, a]`).
+- **Arrays** `T[]`: each binding is `T | null` and a missing element is `null`, not a
+  `RangeError` (`i < xs.length ? xs[i] : null`). With a default (`[a = 0] = xs`) the binding is
+  `T` and the default runs only when the element is missing; an element that is present and
+  `null` stays `null`. `...rest` is `T[]` and may be empty. Nesting needs a default
+  (`[[a, b] = [0, 0]] = xs`), since the element may be null.
+- **Objects**: only the declared fields of the source type are read; an unknown key is an error.
+  Methods of a class are read as bound closures, as in `const f = obj.m`; `private` and
+  `protected` follow the usual access rules. A required field binds its type. An **optional**
+  field binds `T | null`; a default gives `T` and runs when the field is absent (`null` at
+  runtime, as optional fields read `null` everywhere): `{ y = 3 } = p`. A default on a field
+  that is not optional is an error, also when its type is `T | null`, because `null` is a value
+  there, not "absent" (there is no `undefined`). `{ a, ...rest }` copies the remaining fields
+  of the static type like an object spread (§3b: class instances give their public fields,
+  optional fields stay optional, library classes and non-objects are errors).
+- **The source** may not be `null`, nullable or a union (narrow it first), and an array pattern
+  needs an array or tuple (iterables such as `Map` and `Set` are read with `for...of`, not
+  with `[a, b] = set`). Errors point at the pattern, the element or the default, with
+  file:line:col.
+- **Order**: the source is evaluated once; names are bound left to right, a default sees the
+  names bound before it, and is evaluated only when needed. In `for...of` the names are
+  declared in the body's scope, fresh at each iteration (closures capture per iteration), and a
+  body that redeclares one of them is an error. `let` makes every name assignable, `const`
+  none. In an assignment expression the value of the whole is the right-hand side.
+- **Limits**: a parameter pattern has no default of its own (`({ x }: P = {...})`), cannot be
+  optional, a rest parameter, a constructor property or part of a function type; a pattern in
+  `catch (...)` and in the initializer of a classic `for` is refused with a dedicated message;
+  `export const [a, b] = v` exports each name; a compiled library cannot hold destructuring in
+  a generic function (its source text is renamed name by name).
+- **Tooling**: the hidden variables (names starting with `%`) are not in the locals table, the
+  outline or hover; the names of a pattern are ordinary locals for the debugger and the
+  language server, and a destructured parameter is written as the pattern in signatures.
+
 ## 4. Unions and narrowing
 
 *Implemented in stage 9c.*
@@ -724,7 +774,7 @@ Checked statically:
 | prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
-| destructuring | deferred: not supported yet, with a dedicated diagnostic (spread in array and object literals exists, §3 and §3b; rest parameters and spread into an array rest, §19) | index and loop explicitly |
+| destructuring in `catch (...)` and in the initializer of a classic `for` | not supported yet, with dedicated diagnostics (destructuring elsewhere, §3c) | bind the error to a name and destructure it; declare the names before the loop |
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |

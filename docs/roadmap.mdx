@@ -60,7 +60,6 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | Construção | Mensagem atual | Etapa |
 |---|---|---|
 | rest em arrow, tipo de função ou construtor (`(...xs: number[]) => 1`) | `expected an expression, found '...'` ou `a rest parameter can only be declared on a function or a method...` | a definir |
-| desestruturação (`const [a, b] = par`) | `destructuring is not supported yet; declare each variable on its own` | a definir |
 | `catch` tipado (`catch (e: TypeError)`) | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` | recusado por desenho |
 | mapeamento reverso de enum (`E[0]`) | `enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist` | recusado por desenho |
 | `number \| i32`, `number \| i64` | `union type 'number \| i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart` | recusado por desenho |

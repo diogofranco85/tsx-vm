@@ -102,6 +102,10 @@ func (r *renamer) params(fn *FuncDecl, keep bool) map[string]string {
 	m := map[string]string{}
 	for i := range fn.Params {
 		p := &fn.Params[i]
+		if p.Bind != nil {
+			r.fail(p.Pos, "destructuring cannot be part of a generic function of a compiled library yet; read the parts one by one, or ship the source")
+			return m
+		}
 		if keep {
 			m[p.Name] = p.Name
 			continue
@@ -205,6 +209,10 @@ func (r *renamer) walk(n Node) {
 		r.walk(x.Value)
 		r.pop()
 	case *VarDecl:
+		if _, bound := x.Value.(*PatGet); bound || isHidden(x.Name) {
+			r.fail(x.Pos, "destructuring cannot be part of a generic function of a compiled library yet; read the parts one by one, or ship the source")
+			return
+		}
 		r.walk(x.Value)
 		r.declare(x.Name, x.NamePos, false)
 	case *For:
@@ -215,6 +223,10 @@ func (r *renamer) walk(n Node) {
 		r.walk(x.Body)
 		r.pop()
 	case *ForOf:
+		if isHidden(x.Name) {
+			r.fail(x.Pos, "destructuring cannot be part of a generic function of a compiled library yet; read the parts one by one, or ship the source")
+			return
+		}
 		r.walk(x.Iter)
 		r.push()
 		r.declare(x.Name, x.NamePos, false)

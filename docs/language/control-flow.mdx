@@ -81,7 +81,8 @@ console.log(fila)   // [ 1, 2, 3 ]
 Só arrays são iteráveis por enquanto. Strings ainda não: `for (const c of "abc")` é erro
 (`'for...of' needs an array, found string`); use um `for` com `s[i]`. Um array anulável
 precisa ser checado antes (`'xs' is possibly null; check it with '!== null' or use '??'
-before 'for...of'`). Desestruturação (`for (const [a, b] of pares)`) ainda não é aceita.
+before 'for...of'`). O alvo pode ser um padrão: `for (const [chave, valor] of mapa)` e `for (const { id } of lista)`
+(veja [Desestruturação](/language/destructuring)).
 
 ## `do...while`
 

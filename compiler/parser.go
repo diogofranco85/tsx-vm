@@ -59,6 +59,11 @@ type parser struct {
 	// constructor are parsed, the only place a parameter may be decorated.
 	decs         []*Decorator
 	methodParams bool
+	// pending holds the statements after the first of a destructuring
+	// declaration, for the statement list around it to take (take).
+	pending []Stmt
+	// hidden counts the hidden variables destructuring adds (hiddenName).
+	hidden int
 	// noDefaults is set while the members of an object type are parsed,
 	// where a parameter has no default.
 	noDefaults bool
@@ -231,7 +236,7 @@ func (p *parser) topDecl(out *File) error {
 		if err != nil {
 			return err
 		}
-		out.Stmts = append(out.Stmts, s)
+		out.Stmts = append(out.Stmts, p.take(s)...)
 	}
 	return nil
 }
@@ -508,6 +513,7 @@ func (p *parser) genericArrowDecl() (*FuncDecl, error) {
 	if err != nil {
 		return nil, err
 	}
+	bindParams(fn)
 	fn.Toks = p.capture(start)
 	return fn, p.endStmt()
 }
@@ -567,6 +573,7 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	if fn.Body, err = p.block(); err != nil {
 		return nil, err
 	}
+	bindParams(fn)
 	return fn, nil
 }
 
@@ -624,11 +631,21 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				p.advance()
 				param.Rest = true
 			}
-			if p.at(PuncLBracket) || p.at(PuncLBrace) {
-				return nil, p.errorAt(p.peek(), "destructuring is not supported yet; take the value as one parameter")
-			}
-			pname, err := p.expect(TokIdent)
-			if err != nil {
+			var pname Token
+			var err error
+			if p.atPattern() {
+				switch {
+				case p.noDefaults:
+					return nil, p.errorAt(p.peek(), "a parameter of a function type cannot be destructured; name it and give it a type")
+				case param.Rest:
+					return nil, p.errorAt(p.peek(), "a rest parameter cannot be destructured; take the array and destructure it in the body")
+				case param.Property:
+					return nil, p.errorAt(p.peek(), "a constructor parameter property cannot be destructured")
+				}
+				if pname, param.Bind, param.Text, err = p.paramPattern(); err != nil {
+					return nil, err
+				}
+			} else if pname, err = p.expect(TokIdent); err != nil {
 				return nil, err
 			}
 			param.Pos, param.Name = posOf(pname), pname.Str
@@ -649,6 +666,9 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				if param.Type.isVoid() {
 					return nil, p.errorAt(pname, "parameter %s cannot have type 'void'", strQuote(pname.Str))
 				}
+			}
+			if isHidden(pname.Str) && (param.Optional || p.at(PuncAssign)) {
+				return nil, p.errorAt(pname, "a destructured parameter cannot be optional or have a default value; give its fields defaults inside the pattern")
 			}
 			if param.Rest && (param.Optional || p.at(PuncAssign)) {
 				return nil, p.errorAt(pname, "a rest parameter cannot be optional or have a default value")
@@ -737,6 +757,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	if err != nil {
 		return nil, true, err
 	}
+	bindParams(fn)
 	return &FuncLit{Pos: fn.Pos, Fn: fn}, true, nil
 }
 
@@ -1056,7 +1077,7 @@ func (p *parser) stmtsInto(b *Block, open Token) error {
 		if err != nil {
 			return err
 		}
-		b.Stmts = append(b.Stmts, s)
+		b.Stmts = append(b.Stmts, p.take(s)...)
 	}
 	return nil
 }
@@ -1106,6 +1127,15 @@ func (p *parser) statementBody() (Stmt, error) {
 		t := p.advance()
 		return &Block{Pos: posOf(t)}, nil
 	case KwLet, KwConst:
+		if k := p.ahead(1).Kind; k == PuncLBracket || k == PuncLBrace {
+			kw := p.advance()
+			stmts, err := p.patternDecl(kw)
+			if err != nil {
+				return nil, err
+			}
+			p.pending = stmts[1:]
+			return stmts[0], p.endStmt()
+		}
 		d, err := p.varDecl()
 		if err != nil {
 			return nil, err
@@ -1177,7 +1207,7 @@ func (p *parser) statementBody() (Stmt, error) {
 func (p *parser) varDecl() (*VarDecl, error) {
 	kw := p.advance() // 'let' or 'const'
 	if p.at(PuncLBracket) || p.at(PuncLBrace) {
-		return nil, p.errorAt(p.peek(), "destructuring is not supported yet; declare each variable on its own")
+		return nil, p.errorAt(p.peek(), "destructuring is not supported in the initializer of a 'for' loop; declare each variable on its own")
 	}
 	name, err := p.expect(TokIdent)
 	if err != nil {
@@ -1222,7 +1252,7 @@ func (p *parser) ifStmt() (Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	then, err := p.statement()
+	then, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1230,7 +1260,7 @@ func (p *parser) ifStmt() (Stmt, error) {
 	// consume the token.
 	var elseStmt Stmt
 	if p.accept(KwElse) {
-		elseStmt, err = p.statement()
+		elseStmt, err = p.single()
 		if err != nil {
 			return nil, err
 		}
@@ -1244,7 +1274,7 @@ func (p *parser) whileStmt() (Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1314,7 +1344,7 @@ func (p *parser) forStmt() (Stmt, error) {
 		return nil, err
 	}
 
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1322,11 +1352,29 @@ func (p *parser) forStmt() (Stmt, error) {
 	return f, nil
 }
 
-// atForOf recognizes `let x of` / `const x of`. `of` stays a contextual
-// keyword, as in TypeScript.
+// atForOf recognizes `let x of` / `const x of` and, with a destructuring
+// pattern, `const [a, b] of`. `of` stays a contextual keyword, as in
+// TypeScript.
 func (p *parser) atForOf() bool {
 	k := p.peek().Kind
 	if (k != KwLet && k != KwConst) || p.i+2 >= len(p.toks) {
+		return false
+	}
+	if open := p.ahead(1).Kind; open == PuncLBracket || open == PuncLBrace {
+		depth := 0
+		for i := p.i + 1; i < len(p.toks); i++ {
+			switch p.toks[i].Kind {
+			case PuncLBracket, PuncLBrace, PuncLParen:
+				depth++
+			case PuncRBracket, PuncRBrace, PuncRParen:
+				if depth--; depth == 0 {
+					of := p.toks[min(i+1, len(p.toks)-1)]
+					return of.Kind == TokIdent && of.Str == "of"
+				}
+			case TokEOF:
+				return false
+			}
+		}
 		return false
 	}
 	name, of := p.ahead(1), p.ahead(2)
@@ -1336,7 +1384,20 @@ func (p *parser) atForOf() bool {
 // forOf parses the rest of `for (const x of xs) body`, after the '('.
 func (p *parser) forOf(kw Token) (Stmt, error) {
 	decl := p.advance()
-	name := p.advance()
+	var name Token
+	var bound []Stmt
+	if p.atPattern() {
+		pat, err := p.bindPattern(false)
+		if err != nil {
+			return nil, err
+		}
+		name = Token{Kind: TokIdent, Str: p.hiddenName("d"), Line: pat.Pos.Line, Col: pat.Pos.Col, File: pat.Pos.File}
+		l := &lowering{p: p, isConst: decl.Kind == KwConst}
+		l.pattern(pat, name.Str)
+		bound = l.stmts
+	} else {
+		name = p.advance()
+	}
 	p.advance() // 'of'
 	iter, err := p.expression()
 	if err != nil {
@@ -1345,13 +1406,22 @@ func (p *parser) forOf(kw Token) (Stmt, error) {
 	if _, err := p.expect(PuncRParen); err != nil {
 		return nil, err
 	}
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
+	if len(bound) > 0 {
+		// The names are declared in the loop body's own scope, so a
+		// redeclaration in it is an error.
+		if blk, ok := body.(*Block); ok {
+			blk.Stmts = append(bound, blk.Stmts...)
+		} else {
+			body = &Block{Pos: posOf(kw), Stmts: append(bound, body)}
+		}
+	}
 	return &ForOf{
 		Pos: posOf(kw), Name: name.Str, NamePos: posOf(name),
-		IsConst: decl.Kind == KwConst, Iter: iter, Body: body,
+		IsConst: decl.Kind == KwConst || bound != nil, Iter: iter, Body: body,
 	}, nil
 }
 
@@ -1425,7 +1495,7 @@ func (p *parser) tryStmt() (Stmt, error) {
 // omitted, as JavaScript's semicolon insertion allows there.
 func (p *parser) doWhileStmt() (Stmt, error) {
 	kw := p.advance()
-	body, err := p.statement()
+	body, err := p.single()
 	if err != nil {
 		return nil, err
 	}
@@ -1503,6 +1573,11 @@ func (p *parser) assignment() (Expr, error) {
 func (p *parser) assignmentBody() (Expr, error) {
 	if p.at(KwYield) {
 		return p.yieldExpr()
+	}
+	if p.atPattern() {
+		if e, ok, err := p.tryPatternAssign(); ok || err != nil {
+			return e, err
+		}
 	}
 	if arrow, ok, err := p.tryArrow(); ok || err != nil {
 		return arrow, err

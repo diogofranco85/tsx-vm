@@ -468,7 +468,7 @@ func (g *gen) closeScopes(depth int) {
 		g.scopes = g.scopes[:len(g.scopes)-1]
 		for _, sym := range syms {
 			start, ok := g.started[sym]
-			if !ok || sym.Global || start >= len(g.code) {
+			if !ok || sym.Global || start >= len(g.code) || isHidden(sym.Name) {
 				continue
 			}
 			g.vars = append(g.vars, vm.LocalVar{Name: sym.Name, Type: sym.Type.String(),

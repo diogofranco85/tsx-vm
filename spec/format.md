@@ -25,6 +25,7 @@ untouched.
 | Strings | double quotes; `\'` becomes `'`, `"` becomes `\"`; no other escape changes |
 | Numbers, bigints, templates | kept exactly as written; a tag stays attached to its template (`` sql`...` ``) |
 | `keyof`, `T[K]`, rest | `keyof T` has one space; `T[K]` and `E["k"]` none inside the brackets; a rest parameter is `...name: T` (no space after `...`). Golden: `compiler/testdata/fmt/keyof.tsv` |
+| Patterns | `[a, , b = 1, ...rest]` formats `[a, , b = 1, ...rest]`; `const { x, y: yy = 3 } = o` has one space inside `{ }` and around `:` after the key and `=`; a hole is `[, b]`. Same rules as array and object literals, so there is no token of its own. Golden: `compiler/testdata/fmt/destructuring.tsv` |
 | Spaces | one around binary operators, `=`, `=>`, `?`/`:` of a conditional and `\|` in types; one after `,`, `;` and a type or property `:`; none before them; none inside `()` and `[]`; one inside `{ }` (none in `{}`); `if (`, `for (`, `while (`, `switch (`, `catch (`, `function (`; none after a unary operator or a spread `...` or before a call's `(`; none in `Array<T>` |
 | Commas | trailing commas and `,` or `;` separators are kept as written |
 | Getters and setters | `get` and `set` are contextual modifiers, spaced like `static` or `override` (`static get x(): T { ... }`); in interfaces `get x(): T` and `set x(v: T)` follow the property rules. Golden: `compiler/testdata/fmt/accessors.tsv` |

@@ -257,7 +257,7 @@ func (p *parser) exportDecl(out *File) error {
 		add(d.Name, d.NamePos)
 	}
 	for _, s := range out.Stmts[counts[5]:] {
-		if v, ok := s.(*VarDecl); ok {
+		if v, ok := s.(*VarDecl); ok && !isHidden(v.Name) {
 			add(v.Name, v.NamePos)
 		}
 	}

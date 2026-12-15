@@ -630,7 +630,7 @@ func declared(f *File) map[string]bool {
 		out[d.Name] = true
 	}
 	for _, s := range f.Stmts {
-		if v, ok := s.(*VarDecl); ok {
+		if v, ok := s.(*VarDecl); ok && !isHidden(v.Name) {
 			out[v.Name] = true
 		}
 	}
