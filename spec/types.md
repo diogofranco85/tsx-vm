@@ -414,6 +414,12 @@ Each distinct instantiation of a generic produces its own specialized code and
 its own entry in the function table. `identity<number>` and `identity<string>`
 are two functions in the bytecode.
 
+**Narrowing in generic bodies.** An instance's body is checked with concrete
+types, so inside any instantiation the "always true/false" comparison
+diagnostics are off (the test still compiles), and an `if`/`else` branch whose
+condition narrows a variable to `never` is dropped unchecked and uncompiled.
+Non-generic code keeps the diagnostics (spec/decisions.md).
+
 **Why not erasure.** Erasure needs one uniform representation for `T`, so every
 `T` becomes a boxed pointer. That would box every element of `Array<number>`
 and force the VM to inspect types at runtime, contradicting the core premise of

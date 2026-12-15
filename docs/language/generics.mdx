@@ -121,6 +121,11 @@ parâmetros de um tipo de função. Detalhes em `spec/types.md`, seção 19.
 
 - O corpo genérico é conferido **a cada instância**, não uma vez no abstrato: um erro dentro
   dele aparece no primeiro uso que o provoca.
+- Dentro de uma instância, os avisos "esta comparação é sempre verdadeira/falsa" (`v === null` num
+  tipo sem `null`, `typeof v === "string"` num tipo sem `string`) não são emitidos, e um ramo
+  `if`/`else` que o estreitamento deixa em `never` é descartado sem ser conferido nem compilado.
+  Assim `function f<V extends string | number>(v: V)` pode testar todos os membros da união
+  mesmo quando `V` é só `number`. Fora de genéricos os avisos continuam.
 - Uma `function` genérica só pode ser declarada no nível superior, não dentro de outra função
   (`a generic function must be declared at top level`).
 - Classes genéricas não declaram membros `static`.

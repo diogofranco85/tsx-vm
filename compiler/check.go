@@ -1075,6 +1075,16 @@ func (c *checker) ifStmt(x *If) error {
 		return err
 	}
 	whenTrue, whenFalse := c.facts(x.Cond, true), c.facts(x.Cond, false)
+	// In an instantiated generic a branch the type arguments make
+	// unreachable (a variable narrowed to never) is dropped, not checked.
+	if c.cur != nil {
+		if deadFacts(whenTrue) {
+			x.Then = &Block{Pos: x.Then.Position(), Dead: true}
+		}
+		if x.Else != nil && deadFacts(whenFalse) {
+			x.Else = &Block{Pos: x.Else.Position(), Dead: true}
+		}
+	}
 	if err := c.branch(x.Then, whenTrue); err != nil {
 		return err
 	}
@@ -1090,6 +1100,16 @@ func (c *checker) ifStmt(x *If) error {
 		c.narrow(c.survivors(whenTrue, x.Then))
 	}
 	return nil
+}
+
+// deadFacts reports a refinement that leaves a variable with no value.
+func deadFacts(refs map[*symbol]Type) bool {
+	for _, t := range refs {
+		if t == TypeNever {
+			return true
+		}
+	}
+	return false
 }
 
 // branch checks a statement used as a loop or branch body, with the given
@@ -1960,7 +1980,7 @@ func (c *checker) equality(b *Binary) (Type, error) {
 				other = sym.Type
 			}
 		}
-		if other != TypeNull && !other.IsNullable() {
+		if other != TypeNull && !other.IsNullable() && c.cur == nil {
 			// Comparing a non-nullable value with null is always false, which
 			// is a bug the checker can see.
 			return TypeInvalid, c.errAt(b.Pos,
@@ -2333,7 +2353,7 @@ func (c *checker) alwaysReturns(s Stmt) bool {
 	case *DoWhile:
 		return c.alwaysReturns(x.Body) && !hasLoopJump(x.Body)
 	case *Block:
-		return c.someStmt(x.Stmts, c.alwaysReturns)
+		return x.Dead || c.someStmt(x.Stmts, c.alwaysReturns)
 	case *If:
 		return x.Else != nil && c.alwaysReturns(x.Then) && c.alwaysReturns(x.Else)
 	case *Switch:
@@ -2357,7 +2377,7 @@ func (c *checker) exits(s Stmt) bool {
 	case *DoWhile:
 		return c.exits(x.Body) && !hasLoopJump(x.Body)
 	case *Block:
-		return c.someStmt(x.Stmts, c.exits)
+		return x.Dead || c.someStmt(x.Stmts, c.exits)
 	case *If:
 		return x.Else != nil && c.exits(x.Then) && c.exits(x.Else)
 	case *Switch:

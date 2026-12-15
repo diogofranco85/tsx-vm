@@ -42,7 +42,7 @@ não finitos viram `""`; um array repete a chave e um array vazio não escreve n
 ## Diferenças em relação ao Node
 
 - Não há index signatures: `parse` devolve um `Map` e `stringify` recebe um `Map`, como o
-  `dotenv.parse`. Arrays são invariantes, então declare o mapa como
-  `Map<string, QueryValue | QueryValue[]>`.
+  `dotenv.parse`. `stringify` é genérica no tipo do valor: aceita o resultado de `parse`,
+  `Map<string, number>`, `Map<string, string[]>`, `Map<string, QueryValue | QueryValue[]>` etc.
 - `stringify` não aceita `URLSearchParams`, a alternativa WHATWG (veja [url](/stdlib/url)).
 - Strings são UTF-8 e não têm surrogates soltos, então `escape` nunca lança `URIError`.

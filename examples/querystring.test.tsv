@@ -101,6 +101,12 @@ describe("stringify", () => {
     expect(stringify(new Map<string, QueryValue | QueryValue[]>())).toBe("")
   })
 
+  test("is generic over the value type", () => {
+    expect(stringify(parse("a=1&a=2&b=x"))).toBe("a=1&a=2&b=x")
+    expect(stringify(new Map<string, number>([["a", 1], ["b", 2]]))).toBe("a=1&b=2")
+    expect(stringify(new Map<string, string[]>([["a", ["x", "y"]]]))).toBe("a=x&a=y")
+  })
+
   test("keys and values are escaped", () => {
     expect(stringify(q([["a b", "c&d=e"], ["é", "€"]]))).toBe("a%20b=c%26d%3De&%C3%A9=%E2%82%AC")
   })

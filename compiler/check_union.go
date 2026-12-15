@@ -243,7 +243,7 @@ func (c *checker) comparable(at Pos, op string, left, right Type) error {
 	if lw != rw {
 		return c.errAt(at, "operator '%s' cannot be applied to %s and %s", op, left, right)
 	}
-	if finite(l) && finite(r) && !overlaps(l, r) {
+	if finite(l) && finite(r) && !overlaps(l, r) && c.cur == nil {
 		return c.errAt(at, "this comparison is always %v: %s and %s have no value in common", op == "!==", left, right)
 	}
 	return nil
@@ -297,7 +297,7 @@ func (c *checker) typeofTest(b *Binary) (Type, error) {
 	}
 	c.info.Types[u] = TypeString
 	c.info.Types[lit] = TypeString
-	if len(typeofSplit(t, kind, true)) == 0 {
+	if len(typeofSplit(t, kind, true)) == 0 && c.cur == nil {
 		return TypeInvalid, c.errAt(b.Pos, "this comparison is always %v: a value of type %s is never a %q",
 			b.Op == PuncStrictNe, t, lit.Value)
 	}

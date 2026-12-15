@@ -6,6 +6,9 @@
 // so there are no lone surrogates and escape never throws (Node throws
 // URIError for them).
 //
+// stringify is generic over the value type, so it takes parse's result as
+// well as Map<string, number> or Map<string, string[]>.
+//
 // ponytail: stringify takes a Map only (not URLSearchParams, whose own
 // toString is the WHATWG form); add a union parameter if it is ever needed.
 
@@ -141,7 +144,7 @@ function primitive(v: QueryValue): string {
  * array writes nothing); numbers must be finite, null and non-finite numbers
  * are written as "".
  */
-export function stringify(obj: Map<string, QueryValue | QueryValue[]>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
+export function stringify<V extends QueryValue | QueryValue[] | string[] | number[] | boolean[] | bigint[]>(obj: Map<string, V>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
   const enc = options === null ? escape : options.encodeURIComponent ?? escape
   const parts: string[] = []
   for (const [k, v] of obj) {
@@ -164,6 +167,6 @@ export function stringify(obj: Map<string, QueryValue | QueryValue[]>, sep: stri
 }
 
 /** Alias of stringify. */
-export function encode(obj: Map<string, QueryValue | QueryValue[]>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
+export function encode<V extends QueryValue | QueryValue[] | string[] | number[] | boolean[] | bigint[]>(obj: Map<string, V>, sep: string = "&", eq: string = "=", options?: StringifyOptions): string {
   return stringify(obj, sep, eq, options)
 }
