@@ -576,7 +576,16 @@ func (p *parser) objectLit() (Expr, error) {
 			return nil, newError(p.file, open.Line, open.Col, "unterminated object literal, missing '}'")
 		}
 		if p.at(PuncEllipsis) {
-			return nil, p.errorAt(p.peek(), "spread syntax '...' is not supported yet")
+			dots := p.advance()
+			e, err := p.expression()
+			if err != nil {
+				return nil, err
+			}
+			lit.Props = append(lit.Props, ObjProp{NamePos: posOf(dots), Value: e, Spread: true})
+			if !p.accept(PuncComma) && !p.at(PuncRBrace) {
+				return nil, p.errorAt(p.peek(), "expected ',' or '}' in the object literal, found %s", describe(p.peek()))
+			}
+			continue
 		}
 		name, err := p.keyName()
 		if err != nil {

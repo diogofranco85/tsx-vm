@@ -292,6 +292,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 			Access:     map[Expr]*Access{},
 			Bound:      map[*Member]*Bound{},
 			Shapes:     map[*ObjectLit]Type{},
+			Spreads:    map[*ObjectLit]*spreadPlan{},
 			InstanceOf: map[*Binary]Type{},
 			Casts:      map[*AsExpr]Type{},
 			ToStrings:  map[Expr]*Call{},

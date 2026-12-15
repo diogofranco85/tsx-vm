@@ -205,6 +205,29 @@ Consequences of having no `undefined`:
   errors begin.
 - A missing `Map` key returns `T | null`, so the check is forced.
 
+## 3b. Object spread
+
+`{ a: 1, ...o, b }` builds a new object; entries apply left to right, each operand evaluated
+once, and a later entry overrides an earlier one (the field type is the later one). It lowers to
+`NEW` plus one read and one `SET_FIELD` per field: no new opcode.
+
+- The source contributes **only the fields of its static type** (a subtype's extra fields are
+  not copied, unlike JS). A class instance contributes its public instance fields: no methods,
+  getters/setters, `private`/`protected` or static members. Interface method members are not
+  copied; a property of function type is.
+- The result is a plain, mutable (`readonly` is dropped) anonymous object type; with an expected
+  object type it has exactly that type's members (extra spread fields are dropped, missing
+  required ones are an error, each field must be assignable). Written properties are checked for
+  excess against the expected type; spread ones are not.
+- `T | null` is accepted: `null` copies nothing and the fields from it become optional (`F |
+  null`) unless a later entry sets them. An optional source field overrides only when it is not
+  `null`; over an earlier field of type `E` the result is `E | F` (not optional if `E` was not).
+- Errors (file:line:col of the operand): non-object operands (numbers, strings, arrays,
+  tuples, enums, functions), unions of object types (narrow first), library classes such as
+  `Map`/`Set`; a written property that a later spread always overrides is an error, as in TS.
+  `as const` on a literal with a spread is an error. A generic `T` is checked at each
+  instantiation (monomorphization), so it is accepted when `T` is an object type there.
+
 ## 4. Unions and narrowing
 
 *Implemented in stage 9c.*
@@ -701,7 +724,7 @@ Checked statically:
 | prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
-| destructuring; spread in object literals | deferred: not supported yet, with a dedicated diagnostic (spread in array literals exists, §3; rest parameters and spread into an array rest, §19) | index and loop explicitly |
+| destructuring | deferred: not supported yet, with a dedicated diagnostic (spread in array and object literals exists, §3 and §3b; rest parameters and spread into an array rest, §19) | index and loop explicitly |
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |
 | mapped and conditional types | a type-level language of its own | concrete types |

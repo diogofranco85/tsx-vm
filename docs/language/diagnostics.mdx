@@ -80,7 +80,9 @@ Erros novos da etapa 10:
 | `t[2]` com `t: [number, string]` | `index 2 is out of range for the tuple [number, string] of length 2` |
 | `const t: [number, string] = [1]` | `the tuple [number, string] needs 2 element(s), found 1` |
 | `[...n]` com `n: number` | `cannot spread number: only arrays, tuples, strings and iterables can be spread` |
-| `{ ...o }` | `spread syntax '...' is not supported yet` |
+| `{ ...n }` com `n: number` | `cannot spread number: only objects and class instances can be spread into an object` |
+| `{ ...u }` com `u: A \| B` | `cannot spread A \| B: a union of object types cannot be spread; narrow it to one type first` |
+| `{ x: 0, ...p }` com `p.x` obrigatório | `'x' is specified more than once, so this usage will be overwritten by a later spread` |
 | `function f(...xs: number[], y: number)` | `a rest parameter must be the last parameter` |
 | `Ev["x"]` com `x` fora de `Ev` | `"x" is not a property of Ev` |
 | `on(s, ...)` com `s: string` e `K extends keyof Ev` | `type parameter "K" of ... must be a string literal that is a key of Ev (...); a value of type string cannot be proved to be one` |

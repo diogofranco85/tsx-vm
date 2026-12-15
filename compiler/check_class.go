@@ -1516,20 +1516,28 @@ func (c *checker) assignMember(a *Assign, m *Member) (Type, error) {
 // without one it infers an anonymous type from its entries.
 func (c *checker) objectLit(x *ObjectLit, want Type) (Type, error) {
 	seen := map[string]bool{}
+	hasSpread := false
 	for _, p := range x.Props {
+		if p.Spread {
+			hasSpread = true
+			continue
+		}
 		if seen[p.Name] {
 			return TypeInvalid, c.errAt(p.NamePos, "duplicate property %q in the object literal", p.Name)
 		}
 		seen[p.Name] = true
 	}
 	want = want.NonNull()
-	if want.IsUnion() {
+	if want.IsUnion() && !hasSpread {
 		if m, ok := c.pickMember(x, want); ok {
 			want = m
 		}
 	}
 	if want.classy() {
 		return TypeInvalid, c.errAt(x.Pos, "an object literal cannot have the class type %s; classes are nominal, use 'new'", want)
+	}
+	if hasSpread {
+		return c.objSpreadLit(x, want)
 	}
 	if !want.IsObject() {
 		var ms []member

@@ -1494,3 +1494,13 @@ The commands follow npm/pnpm, not Go, because the language looks like TS/JS. Row
 | `tsv tidy` | `tsv prune` |
 | `tsv mod why` / `tsv mod graph` | `tsv why <module>` / `tsv list` (`ls`) |
 | `tsv vendor`, `tsv keygen` | unchanged |
+
+## Object spread (decided by the owner 2026-12-15)
+
+| Topic | Decision |
+|---|---|
+| What is copied | Only the fields of the operand's **static** type; the result has exactly the type the compiler sees. A class instance gives its public instance fields only (no methods, getters, private/protected, static), as TS's own-enumerable copy. A subtype's extra fields are not copied (difference from JS, documented). |
+| Nullable source | `T \| null` is accepted as in TS: null copies nothing, and the fields from it become optional in the result unless a later spread or property defines them. |
+| Typing | As TS: later entries win and the field takes the later type; an optional later field over an earlier one gives `earlier \| later`; left to right, each operand once. Result is a plain mutable object type (`readonly` dropped); with an expected object type the literal takes its members, excess check only for written properties. |
+| Taken without consultation (TS as guide) | A union of object types is an error ("narrow it first"; distributing needs runtime branching). Arrays, strings, numbers, enums, functions and library classes (`Map`, `Set`...) are errors. A written property overridden by a later always-present spread field is an error, as in TS. Interface method members are not copied. `as const` with a spread is an error. A generic `T` is checked per instantiation (monomorphization), not rejected up front. |
+| Bytecode | No change: `NEW` + per-field read and `SET_FIELD`; the operand goes in a scratch local. |

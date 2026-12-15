@@ -181,6 +181,9 @@ func (c *checker) tokenize(e Expr, provided bool) Expr {
 		return &TokenRef{Pos: e.Position(), Name: name, T: t, Iface: !t.IsClass(), Provided: provided}
 	case *ObjectLit:
 		for i := range x.Props {
+			if x.Props[i].Spread {
+				continue
+			}
 			x.Props[i].Value = c.tokenize(x.Props[i].Value, false)
 		}
 	case *ArrayLit:

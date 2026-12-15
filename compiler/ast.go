@@ -1188,11 +1188,13 @@ type ObjectLit struct {
 	Props []ObjProp
 }
 
-// ObjProp is one entry of an object literal.
+// ObjProp is one entry of an object literal. A spread entry (`...o`) has no
+// Name: Value is the spread operand and NamePos the position of the '...'.
 type ObjProp struct {
 	Name    string
 	NamePos Pos
 	Value   Expr
+	Spread  bool
 }
 
 // AwaitExpr is `await e`: valid in an async function and at the top level of

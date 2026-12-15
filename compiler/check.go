@@ -160,6 +160,8 @@ type Info struct {
 	Bound map[*Member]*Bound
 	// Shapes is the runtime shape of each object literal.
 	Shapes map[*ObjectLit]Type
+	// Spreads is how an object literal with `...o` entries is built.
+	Spreads map[*ObjectLit]*spreadPlan
 	// InstanceOf is the class tested by each `instanceof`.
 	InstanceOf map[*Binary]Type
 	// Casts is the class each checked downcast `as` tests.

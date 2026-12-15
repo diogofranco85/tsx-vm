@@ -639,6 +639,13 @@ func TestRunSpread(t *testing.T) {
 	}
 }
 
+func TestRunSpreadObject(t *testing.T) {
+	want := "1 20 3\nlocalhost 8080 true\n80\n7 8 0 0\n1 ana\n1 2 3 3\n1 99\n"
+	if got := runOK(t, "run", "--verify", "examples/spread_object.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestRunKeyof(t *testing.T) {
 	want := "emit greet 1\nemit add 2\nemit close 0\nclose\n[ 'greet', 'add', 'close' ]\na0 b3 c15\n"
 	if got := runOK(t, "run", "examples/keyof.tsv"); got != want {

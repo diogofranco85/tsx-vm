@@ -27,7 +27,6 @@ func TestTupleTypesParse(t *testing.T) {
 
 func TestNotSupportedYetMessages(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"const o = { ...p }", "a.tsv:1:13: spread syntax '...' is not supported yet"},
 		{"const [a, b] = xs", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
 		{"const { x } = o", "a.tsv:1:7: destructuring is not supported yet; declare each variable on its own"},
 		{"function f([a]: number[]): void {}", "a.tsv:1:12: destructuring is not supported yet; take the value as one parameter"},

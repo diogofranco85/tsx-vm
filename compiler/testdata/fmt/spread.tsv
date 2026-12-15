@@ -1,3 +1,5 @@
 const xs = [1, 2]
 const ys = [ ... xs,3,...xs ]
 const zs = [...[1, 2].map((x) => x * 2), ...ys]
+const o = {a:1, ...p,...  q ,b}
+const e = { ...p }
