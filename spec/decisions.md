@@ -1481,6 +1481,20 @@ decision changes what users see, it is marked **default change**. No bytecode ch
 | Snowflake | A non-finite clock is `RangeError: ... not a finite number of milliseconds`; a logical clock more than `maxBackwardMs` ahead because of throughput says "the id clock is N ms ahead of the clock", and only a clock that really went back says "moved back" (it did for both). `createHash("blake2b")` and `"blake2b512"` (512 bits, `x/crypto/blake2b`, already a dependency) are accepted; HMAC works with them. |
 | Not done | A cookie expiry (documented instead), preempting a native that is already running when `--max-memory` is hit by Argon2 itself (it is refused before it starts), and `immutable=1` for read-only WAL opens. |
 
+## Rest parameters in arrows, function types and constructors (taken without consultation)
+
+| Topic | Decision |
+|---|---|
+| Where | Arrows, function expressions, function types (`(a: A, ...xs: T[]) => R`), constructors, and also interface/trait method signatures, as well as declared functions and methods. Same rules as before: last, array or tuple type, not optional, no default, no named arguments, no pattern. Untyped `(...xs) =>` takes its type from a rest function type in context |
+| Function types stay exact | a rest function type is a type of its own (a flag in the interned signature, printed `(...number[]) => R`). `(...xs: number[]) => R` is not the same as `(xs: number[]) => R`: neither is assignable to the other, and the rest element types must be equivalent. A declared rest function, method or arrow has the rest type. This changes what the stage 34a row said ("a normal array parameter in the function type"): a rest function used to be assignable to `(number[]) => R` |
+| Calls through a value | the checker packs the trailing arguments into an array literal, as for a declared rest function (`f(1, 2)`, `f(...xs)`); no opcode, no bytecode change (the runtime value is an ordinary closure taking the array) |
+| Constructors | `new C(...)` and `super(...)` pack the rest; a subclass with no constructor declares the same rest (a tuple rest is expanded into one parameter per element) and passes it on with a spread |
+| Parameter properties | `constructor(public ...xs: string[])` is an error |
+| DI | a rest parameter in the constructor of an `@injectable`/`@singleton`/`@scoped` class is an error: the container resolves each parameter as a dependency |
+| `Parameters<F>` | of a tuple-rest function type: the fixed parameters followed by the tuple elements; of an array-rest one: an error (no variadic tuple) |
+| Array-method callbacks | a rest function is refused as a callback (the helper passes elements, not a packed array) |
+| Bytecode | no change |
+
 ## Package commands renamed (decided by the owner 2026-12-15)
 
 The commands follow npm/pnpm, not Go, because the language looks like TS/JS. Rows above that say `tsv get`, `tidy` or `mod` keep the old names as history. `tsv get`, `tidy` and `mod` print a one-line hint and exit 2.

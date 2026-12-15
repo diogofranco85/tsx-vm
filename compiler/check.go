@@ -94,6 +94,8 @@ type Signature struct {
 	Name   string
 	Params []Type
 	Result Type
+	// Rest marks a last parameter that is a rest parameter.
+	Rest bool
 }
 
 // Info is the output of the checker: everything codegen needs that is not in
@@ -484,6 +486,13 @@ func (c *checker) resolveFunc(n *TypeNode) (Type, error) {
 	if len(params) > math.MaxUint8-1 {
 		return TypeInvalid, c.errAt(n.Pos, "a function type takes at most %d parameters", math.MaxUint8-1)
 	}
+	if n.Rest {
+		last := params[len(params)-1]
+		if last.IsNullable() || !(last.IsArray() || last.IsTuple()) {
+			return TypeInvalid, c.errAt(n.Params[len(params)-1].Pos, "the rest parameter of a function type must have an array or tuple type, found %s", last)
+		}
+		return RestFuncOf(params, result), nil
+	}
 	return FuncOf(params, result), nil
 }
 
@@ -566,8 +575,10 @@ func (c *checker) optionalParam(p Param, t Type) (Type, error) {
 	return t, nil
 }
 
+func lastIsRest(params []Param) bool { return len(params) > 0 && params[len(params)-1].Rest }
+
 func (c *checker) signature(fn *FuncDecl) (Signature, error) {
-	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params))}
+	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params)), Rest: lastIsRest(fn.Params)}
 	for i, p := range fn.Params {
 		t, err := c.resolve(p.Type)
 		if err != nil {
@@ -871,7 +882,7 @@ func (c *checker) hoist(fn *FuncDecl) error {
 	}
 	c.register(fn, sig)
 	c.setParent(fn)
-	sym := c.declare(fn, fn.Name, FuncOf(sig.Params, sig.Result), true)
+	sym := c.declare(fn, fn.Name, sig.Func(), true)
 	sym.hoisted = fn
 	return nil
 }
@@ -1650,7 +1661,7 @@ func (c *checker) ident(x *Ident) (Type, error) {
 		idx := c.info.FuncOf[fn]
 		sig := c.info.Sigs[idx]
 		c.info.FuncValues[x] = idx
-		return FuncOf(sig.Params, sig.Result), nil
+		return sig.Func(), nil
 	}
 	if _, isNS := namespaces[x.Name]; isNS {
 		return TypeInvalid, c.errAt(x.Pos, "%q is a namespace and cannot be used as a value", x.Name)
@@ -2647,7 +2658,7 @@ func (c *checker) literalType(lit *FuncLit) Type {
 	if err != nil {
 		return TypeInvalid
 	}
-	return FuncOf(params, result)
+	return funcOf(params, result, lastIsRest(fn.Params))
 }
 
 // funcLit checks an arrow or a function expression. ctx is the function
@@ -2658,7 +2669,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	if err := c.checkParamNames(fn); err != nil {
 		return TypeInvalid, err
 	}
-	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params))}
+	sig := Signature{Name: fn.Name, Params: make([]Type, len(fn.Params)), Rest: lastIsRest(fn.Params)}
 	for i, p := range fn.Params {
 		switch {
 		case p.Type != nil:
@@ -2666,11 +2677,14 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 			if err != nil {
 				return TypeInvalid, err
 			}
+			if err := c.restType(p, t); err != nil {
+				return TypeInvalid, err
+			}
 			if t, err = c.optionalParam(p, t); err != nil {
 				return TypeInvalid, err
 			}
 			sig.Params[i] = t
-		case ctx != TypeInvalid && i < len(ctx.Params()):
+		case ctx != TypeInvalid && i < len(ctx.Params()) && p.Rest == (ctx.IsRestFunc() && i == len(ctx.Params())-1):
 			sig.Params[i] = ctx.Params()[i]
 		default:
 			return TypeInvalid, c.errAt(p.Pos, "parameter %q needs a type annotation; nothing gives it one here", paramLabel(p.Name))
@@ -2701,7 +2715,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	if lit.SelfName {
 		pop := c.pushScope()
 		defer pop()
-		self := c.declare(lit, fn.Name, FuncOf(sig.Params, sig.Result), true)
+		self := c.declare(lit, fn.Name, sig.Func(), true)
 		self.initialized = false
 		c.info.SelfRefs[lit] = self
 	}
@@ -2712,7 +2726,7 @@ func (c *checker) funcLit(lit *FuncLit, ctx Type) (Type, error) {
 	sig.Result = result
 	c.info.Sigs[idx] = sig
 	c.info.FuncValues[lit] = idx
-	return FuncOf(sig.Params, sig.Result), nil
+	return sig.Func(), nil
 }
 
 // nested checks a function declaration hoisted to scope.
@@ -2803,7 +2817,11 @@ func (c *checker) callValue(call *Call, t Type) (Type, error) {
 		name = callee.Name
 	}
 	params := t.Params()
-	if (c.fn.decl.Synthetic || c.fn.decl.Lib) && len(call.Args) > len(params) {
+	if t.IsRestFunc() {
+		if err := c.packRestN(call, len(params), fmt.Sprintf("%q", name)); err != nil {
+			return TypeInvalid, err
+		}
+	} else if (c.fn.decl.Synthetic || c.fn.decl.Lib) && len(call.Args) > len(params) {
 		// The standard library passes a callback every argument its method
 		// has; the callback takes a prefix of them (spec/types.md section 6).
 		call.Args = call.Args[:len(params)]

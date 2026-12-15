@@ -686,7 +686,7 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 	}
 	if !m.Static {
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
-		sig = Signature{Name: name, Params: append([]Type{owner.typ}, sig.Params...), Result: sig.Result}
+		sig = Signature{Name: name, Params: append([]Type{owner.typ}, sig.Params...), Result: sig.Result, Rest: sig.Rest}
 	}
 	sig.Name = name
 	idx := c.register(fn, sig)
@@ -947,7 +947,7 @@ func (in *inferer) contextFor(n *TypeNode, lit *FuncLit, what string) (Type, err
 			return TypeInvalid, err
 		}
 	}
-	return FuncOf(params, result), nil
+	return funcOf(params, result, n.Rest), nil
 }
 
 // contextSensitive reports a function literal with an unannotated parameter,

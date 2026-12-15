@@ -74,9 +74,11 @@ functionDecl       = [ "async" ] "function" [ "*" ] identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
-(* A rest parameter is allowed on declared functions and methods only
-   (stage 34a): not on function types, arrows, function expressions or
-   constructors. spec/types.md section 19. *)
+(* A rest parameter is allowed on functions, arrows, methods, constructors
+   and function types (stage 34a; arrows, function types and constructors
+   in spec/decisions.md "Rest parameters in arrows, function types and
+   constructors"), but not on a constructor parameter property. spec/types.md
+   section 19. *)
 param              = { decorator } [ paramModifier ] ( identifier | arrayPattern | objectPattern )
                      [ "?" ] ":" type [ "=" literal ] ;
 (* A pattern parameter takes its type on the whole pattern, "({ x, y }: Point)",
@@ -366,6 +368,9 @@ literalType        = stringLiteral | [ "-" ] numberLiteral | "true" | "false" | 
 tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
 tupleElement       = [ identifier ":" ] type ;          (* optional and rest elements: not yet *)
 functionType       = "(" [ typeParamList ] ")" "=>" type ;
+(* The last entry of a function type's list may be "..." name ":" type, with an
+   array or tuple type: "(a: string, ...xs: number[]) => R". It is a type of
+   its own, distinct from "(a: string, xs: number[]) => R". *)
 (* The return type extends as far as a type can: "() => number | null"
    returns a nullable number; write "(() => number) | null" for a nullable
    function. Function types are invariant (spec/types.md §7). *)

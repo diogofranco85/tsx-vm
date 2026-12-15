@@ -377,6 +377,11 @@ func (l litInfo) String() string {
 type funcSig struct {
 	params []Type
 	result Type
+	// rest marks a function type whose last parameter is a rest parameter
+	// (`(...xs: number[]) => R`): it is distinct from the one that takes
+	// the array as an ordinary parameter, and a call packs the trailing
+	// arguments.
+	rest bool
 }
 
 // ArrayOf is `elem[]`.
@@ -411,8 +416,17 @@ func (t Type) IsPromise() bool { return t&kindMask == typePromise }
 
 // FuncOf is `(params) => result`. Interning makes two function types equal
 // exactly when their signatures are, which is the invariance of spec §7.
-func FuncOf(params []Type, result Type) Type {
+func FuncOf(params []Type, result Type) Type { return funcOf(params, result, false) }
+
+// RestFuncOf is `(a, ...rest) => result`: params ends with the array or tuple
+// the rest parameter collects.
+func RestFuncOf(params []Type, result Type) Type { return funcOf(params, result, true) }
+
+func funcOf(params []Type, result Type, rest bool) Type {
 	var key strings.Builder
+	if rest {
+		key.WriteString("...")
+	}
 	for _, p := range params {
 		key.WriteString(strconv.Itoa(int(p)))
 		key.WriteByte(',')
@@ -424,7 +438,7 @@ func FuncOf(params []Type, result Type) Type {
 		return t
 	}
 	t := Type(len(interned.sigs))<<elemShift | typeFunc
-	interned.sigs = append(interned.sigs, funcSig{append([]Type{}, params...), result})
+	interned.sigs = append(interned.sigs, funcSig{append([]Type{}, params...), result, rest})
 	interned.funcIndex[key.String()] = t
 	return t
 }
@@ -534,6 +548,19 @@ func (t Type) Params() []Type {
 	return interned.sigs[t>>elemShift].params
 }
 
+// IsRestFunc reports a function type whose last parameter is a rest parameter.
+func (t Type) IsRestFunc() bool {
+	if !t.IsFunc() {
+		return false
+	}
+	interned.Lock()
+	defer interned.Unlock()
+	return interned.sigs[t>>elemShift].rest
+}
+
+// Func is the function type of a signature.
+func (s Signature) Func() Type { return funcOf(s.Params, s.Result, s.Rest) }
+
 func (t Type) Result() Type {
 	interned.Lock()
 	defer interned.Unlock()
@@ -575,6 +602,9 @@ func (t Type) String() string {
 		parts := make([]string, len(params))
 		for i, p := range params {
 			parts[i] = p.String()
+		}
+		if t.IsRestFunc() {
+			parts[len(parts)-1] = "..." + parts[len(parts)-1]
 		}
 		s = "(" + strings.Join(parts, ", ") + ") => " + t.Result().String()
 		if t.IsNullable() {
@@ -690,7 +720,7 @@ func assignableIn(from, to Type, seen map[typePair]bool) bool {
 		return true
 	case from.IsFunc() && to.IsFunc():
 		fp, tp := from.Params(), to.Params()
-		if len(fp) != len(tp) || !equivalentIn(from.Result(), to.Result(), seen) {
+		if len(fp) != len(tp) || from.IsRestFunc() != to.IsRestFunc() || !equivalentIn(from.Result(), to.Result(), seen) {
 			return false
 		}
 		for i := range fp {
@@ -910,8 +940,10 @@ type TypeNode struct {
 	Elem    *TypeNode
 	Members []*TypeNode
 	IsFunc  bool
-	Params  []*TypeNode
-	Result  *TypeNode
+	// Rest marks a function type whose last parameter is `...rest`.
+	Rest   bool
+	Params []*TypeNode
+	Result *TypeNode
 	// IsObject marks an object type literal `{ x: number; m(): void }`,
 	// whose members are Props.
 	IsObject bool
@@ -983,6 +1015,9 @@ func (n *TypeNode) String() string {
 		parts := make([]string, len(n.Params))
 		for i, p := range n.Params {
 			parts[i] = p.String()
+		}
+		if n.Rest {
+			parts[len(parts)-1] = "..." + parts[len(parts)-1]
 		}
 		return "((" + strings.Join(parts, ", ") + ") => " + n.Result.String() + ")"
 	case n.Elem != nil:

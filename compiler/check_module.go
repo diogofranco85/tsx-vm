@@ -619,7 +619,7 @@ func (c *checker) qualifiedValue(m *Member, name string) (Type, error) {
 		idx := c.info.FuncOf[fn]
 		c.info.FuncValues[m] = idx
 		sig := c.info.Sigs[idx]
-		return FuncOf(sig.Params, sig.Result), nil
+		return sig.Func(), nil
 	}
 	if _, ok := c.classes[name]; ok {
 		return TypeInvalid, c.errAt(m.NamePos, "class %q cannot be used as a value; create an instance with 'new'", name)

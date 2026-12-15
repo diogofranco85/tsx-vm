@@ -67,8 +67,9 @@ type parser struct {
 	// noDefaults is set while the members of an object type are parsed,
 	// where a parameter has no default.
 	noDefaults bool
-	// restOK is set just before the parameters of a function declaration or
-	// a method are parsed, the only places a rest parameter may be written.
+	// restOK is set just before the parameters of a function, an arrow, a
+	// method, a constructor or a function type are parsed: where a rest
+	// parameter may be written.
 	restOK bool
 	// depth is how many expressions, statements and types the parser is
 	// inside of; past maxNesting it is an error, so the checker, codegen and
@@ -542,7 +543,7 @@ func (p *parser) function(isDecl bool) (*FuncDecl, error) {
 	if _, err := p.expect(PuncLParen); err != nil {
 		return nil, err
 	}
-	p.restOK = isDecl
+	p.restOK = true
 	params, err := p.params(isDecl)
 	if err != nil {
 		return nil, err
@@ -615,7 +616,7 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 				}
 				param.Decorators = decs
 			}
-			for ctor && p.atModifier("public", "private", "protected", "readonly") {
+			for ctor && (p.atModifier("public", "private", "protected", "readonly") || p.atModifierRest()) {
 				m := p.advance()
 				param.Property = true
 				if m.Str == "readonly" {
@@ -626,7 +627,10 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 			}
 			if p.at(PuncEllipsis) {
 				if !restOK {
-					return nil, p.errorAt(p.peek(), "a rest parameter can only be declared on a function or a method, not on a function type, an arrow or a constructor")
+					return nil, p.errorAt(p.peek(), "a rest parameter cannot be declared here; it is allowed on functions, arrows, methods, constructors and function types")
+				}
+				if param.Property {
+					return nil, p.errorAt(p.peek(), "a constructor parameter property cannot be a rest parameter")
 				}
 				p.advance()
 				param.Rest = true
@@ -707,6 +711,20 @@ func (p *parser) paramList(typed, ctor bool) ([]Param, error) {
 	return params, nil
 }
 
+// atModifierRest recognizes a modifier before a rest parameter, which the
+// parameter-property check then refuses: `constructor(public ...xs: T[])`.
+func (p *parser) atModifierRest() bool {
+	t := p.peek()
+	if t.Kind != TokIdent || p.ahead(1).Kind != PuncEllipsis {
+		return false
+	}
+	switch t.Str {
+	case "public", "private", "protected", "readonly":
+		return true
+	}
+	return false
+}
+
 // tryArrow parses an arrow function if one starts here. `(a, b)` is only an
 // arrow's parameter list when `=>` follows, so the parenthesized form is
 // parsed speculatively and abandoned, without an error, when it is not one.
@@ -735,6 +753,7 @@ func (p *parser) tryArrow() (Expr, bool, error) {
 	case start.Kind == PuncLParen:
 		save := p.i
 		p.advance()
+		p.restOK = true
 		params, err := p.params(false)
 		if err == nil && p.accept(PuncColon) {
 			fn.Result, err = p.typeAnnotation()
@@ -772,6 +791,7 @@ func (p *parser) atArrow() bool {
 		return p.ahead(1).Kind == PuncArrow
 	case start.Kind == PuncLParen:
 		p.advance()
+		p.restOK = true
 		if _, err := p.params(false); err != nil {
 			return false
 		}
@@ -1001,7 +1021,7 @@ func (p *parser) literalTypeExpr() Expr {
 // needs its type.
 func (p *parser) atFuncType() bool {
 	next, after := p.ahead(1), p.ahead(2)
-	if next.Kind == PuncRParen {
+	if next.Kind == PuncRParen || next.Kind == PuncEllipsis {
 		return true
 	}
 	if next.Kind != TokIdent {
@@ -1019,6 +1039,7 @@ func (p *parser) funcType() (*TypeNode, error) {
 	node := &TypeNode{Pos: posOf(open), IsFunc: true}
 	saved := p.noDefaults
 	p.noDefaults = true
+	p.restOK = true
 	params, err := p.params(true)
 	p.noDefaults = saved
 	if err != nil {
@@ -1026,6 +1047,7 @@ func (p *parser) funcType() (*TypeNode, error) {
 	}
 	for _, prm := range params {
 		node.Params = append(node.Params, prm.Type)
+		node.Rest = prm.Rest
 	}
 	if _, err := p.expect(PuncArrow); err != nil {
 		return nil, err

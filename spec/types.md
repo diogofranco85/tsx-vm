@@ -1468,10 +1468,19 @@ plain `string`, usable as a `Map` key.
   "f" expects 3 argument(s), found 2`; `argument 2 of "f" expects string, found number`).
 - The rest parameter is the last one, is neither optional nor has a default, has an array or tuple
   type (after substitution: `...args: Parameters<E[K]>` works in a generic) and cannot be combined
-  with optional parameters or named arguments. It is allowed on declared functions and methods
-  (including generic ones), not on function types, arrows, function expressions or constructors.
-  A function with a rest parameter has a function type with the array or tuple as its last
-  parameter, so a rest function cannot be called with spread through a function value.
+  with optional parameters or named arguments. It is allowed on functions, methods (including
+  generic ones), arrows, function expressions, constructors and function types
+  (`(a: string, ...xs: number[]) => R`), not on a constructor parameter property.
+- A function type with a rest parameter is a type of its own, printed `(...number[]) => R`: it is
+  assignable only from (and to) a function type with the same rest, `(...xs: number[]) => R` and
+  `(xs: number[]) => R` are different types, and a rest arrow, a rest function and a rest method
+  all have it. Calling a value of that type packs the trailing arguments (`f(1, 2)`, `f(...xs)`),
+  as for a declared function. Array-method callbacks cannot be rest functions.
+- Constructors: `new C(a, b, c)` and `super(a, ...bs)` pack the rest; a subclass without a
+  constructor takes the same rest (a tuple rest is passed element by element). A class resolved by
+  the DI container (`@injectable`, `@singleton`, `@scoped`) cannot have a rest constructor
+  parameter. `Parameters<F>` of a tuple-rest function splices the tuple; of an array rest it is an
+  error (no variadic tuple).
 - Spread in calls: `f(...xs)` and `f(a, ...xs, b)` into an **array** rest are accepted when `xs`
   can be spread in an array literal (§3); spread into a tuple rest, into fixed parameters or into
   a function with no rest is an error. The call site builds the rest as an array literal, which is

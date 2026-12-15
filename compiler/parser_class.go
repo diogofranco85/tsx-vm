@@ -141,6 +141,7 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 				return nil, p.errorAt(name, "a method cannot be 'readonly'")
 			}
 			open := p.advance()
+			p.restOK = true
 			params, err := p.params(true)
 			if err != nil {
 				return nil, err
@@ -155,6 +156,7 @@ func (p *parser) typeMembers() ([]*PropSig, error) {
 			fnType := &TypeNode{Pos: posOf(open), IsFunc: true, Result: result}
 			for _, prm := range params {
 				fnType.Params = append(fnType.Params, prm.Type)
+				fnType.Rest = prm.Rest
 			}
 			sig.Type, sig.Method = fnType, true
 		} else {
@@ -355,7 +357,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 			return p.errorAt(name, "a class may have only one constructor")
 		}
 		p.advance()
-		p.methodParams = true
+		p.methodParams, p.restOK = true, true
 		params, err := p.paramList(true, true)
 		p.methodParams = false
 		if err != nil {

@@ -676,12 +676,12 @@ func (c *checker) addMethod(k *classInfo, m *ClassMember, claim func(string, Pos
 		}
 		return nil
 	}
-	mi := &methodInfo{name: m.Name, typ: FuncOf(sig.Params, sig.Result), access: m.Access, final: m.Final, owner: k,
+	mi := &methodInfo{name: m.Name, typ: sig.Func(), access: m.Access, final: m.Final, owner: k,
 		params: fn.Params, accessor: m.Accessor, prop: m.Prop}
 	if !m.Abstract {
 		mi.fn = fn
 		fn.Params = append([]Param{{Pos: fn.Pos, Name: "this"}}, fn.Params...)
-		full := Signature{Name: fn.Name, Params: append([]Type{k.typ}, sig.Params...), Result: sig.Result}
+		full := Signature{Name: fn.Name, Params: append([]Type{k.typ}, sig.Params...), Result: sig.Result, Rest: sig.Rest}
 		c.register(fn, full)
 	}
 	if len(fn.Params) > math.MaxUint8-1 {
@@ -788,14 +788,29 @@ func (c *checker) buildCtor(k *classInfo) error {
 			// arguments to the base constructor.
 			call := &Call{Pos: d.NamePos, Callee: &SuperExpr{Pos: d.NamePos}}
 			params := k.base.ctorSig.Params[1:]
+			if lastIsRest(k.base.ctor.Params[1:]) && params[len(params)-1].IsTuple() {
+				// A tuple rest is passed element by element: the
+				// implicit constructor takes them one by one too.
+				last := params[len(params)-1]
+				params = append(append([]Type{}, params[:len(params)-1]...), last.TupleElems()...)
+			}
 			for i, t := range params {
 				name := fmt.Sprintf("<arg%d>", i)
+				if rest := lastIsRest(k.base.ctor.Params[1:]) && i == len(params)-1 && t.IsArray(); rest {
+					ctor.Params = append(ctor.Params, Param{Pos: d.NamePos, Name: name, Type: &TypeNode{Known: t}, Rest: true})
+					call.Args = append(call.Args, &Spread{Pos: d.NamePos, Operand: &Ident{Pos: d.NamePos, Name: name}})
+					continue
+				}
 				optional := i >= len(params)-k.base.ctorOptional
 				if optional {
 					t = t.NonNull()
 				}
+				var def Expr
+				if 1+i < len(k.base.ctor.Params) {
+					def = k.base.ctor.Params[1+i].Default
+				}
 				ctor.Params = append(ctor.Params, Param{Pos: d.NamePos, Name: name, Type: &TypeNode{Known: t},
-					Optional: optional, Default: k.base.ctor.Params[1+i].Default})
+					Optional: optional, Default: def})
 				call.Args = append(call.Args, &Ident{Pos: d.NamePos, Name: name})
 			}
 			ctor.Body.Stmts = []Stmt{&ExprStmt{Pos: d.NamePos, Expr: call}}
@@ -816,7 +831,7 @@ func (c *checker) buildCtor(k *classInfo) error {
 		}
 	}
 	ctor.Params = append([]Param{{Pos: ctor.Pos, Name: "this"}}, ctor.Params...)
-	k.ctorSig = Signature{Name: ctor.Name, Params: append([]Type{k.typ}, sig.Params...), Result: TypeVoid}
+	k.ctorSig = Signature{Name: ctor.Name, Params: append([]Type{k.typ}, sig.Params...), Result: TypeVoid, Rest: sig.Rest}
 	k.ctor = ctor
 	c.register(ctor, k.ctorSig)
 
@@ -1034,6 +1049,9 @@ func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
 // omitted optional argument with null, so codegen always passes them all.
 func (c *checker) ctorArgs(at Pos, k *classInfo, args []Expr, names []string, namePos []Pos) ([]Expr, error) {
 	params := k.ctor.Params[1:]
+	if lastIsRest(params) {
+		return c.packRestArgs(at, args, names, namePos, len(params), "the constructor of "+strQuote(k.name))
+	}
 	args, err := c.reorderArgs(at, args, names, namePos, params, "the constructor of "+strQuote(k.name))
 	if err != nil {
 		return nil, err
@@ -1114,7 +1132,7 @@ func (c *checker) staticMember(m *Member, k *classInfo) (Type, error) {
 		idx := c.info.FuncOf[fn]
 		sig := c.info.Sigs[idx]
 		c.info.FuncValues[m] = idx
-		return FuncOf(sig.Params, sig.Result), nil
+		return sig.Func(), nil
 	}
 	return TypeInvalid, c.noProperty(m, "class '"+k.name+"'")
 }
@@ -1297,7 +1315,7 @@ func (c *checker) bindMethod(m *Member, recvType, fnType Type) (Type, error) {
 		return TypeInvalid, err
 	}
 	c.info.Bound[m] = &Bound{Lit: lit, Recv: recv}
-	return FuncOf(fnType.Params(), fnType.Result()), nil
+	return funcOf(fnType.Params(), fnType.Result(), fnType.IsRestFunc()), nil
 }
 
 // objectMethodCall checks `obj.m(args)` on an object whose type t is
@@ -1366,6 +1384,10 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 			return TypeInvalid, err
 		}
 		padOptional(call, mi.params)
+	} else if fnType.IsRestFunc() {
+		if err := c.packRestN(call, len(params), fmt.Sprintf("%q", m.Name)); err != nil {
+			return TypeInvalid, err
+		}
 	}
 	if len(call.Args) != len(params) {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects %d argument(s), found %d", m.Name, len(params), len(call.Args))

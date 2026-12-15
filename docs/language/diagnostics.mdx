@@ -84,6 +84,10 @@ Erros novos da etapa 10:
 | `{ ...u }` com `u: A \| B` | `cannot spread A \| B: a union of object types cannot be spread; narrow it to one type first` |
 | `{ x: 0, ...p }` com `p.x` obrigatório | `'x' is specified more than once, so this usage will be overwritten by a later spread` |
 | `function f(...xs: number[], y: number)` | `a rest parameter must be the last parameter` |
+| `constructor(public ...xs: string[])` | `a constructor parameter property cannot be a rest parameter` |
+| `@injectable() class A { constructor(...xs: string[]) }` | `the constructor of A cannot take a rest parameter: the container resolves each parameter as a dependency` |
+| `(...xs: number) => ...` | `the rest parameter of a function type must have an array or tuple type, found number` |
+| `const f: (xs: number[]) => number = (...xs: number[]) => 1` | `cannot assign a value of type (...number[]) => number to "f" of type (number[]) => number` |
 | `Ev["x"]` com `x` fora de `Ev` | `"x" is not a property of Ev` |
 | `on(s, ...)` com `s: string` e `K extends keyof Ev` | `type parameter "K" of ... must be a string literal that is a key of Ev (...); a value of type string cannot be proved to be one` |
 | `const [a, b, c] = [1, 2]` | `the tuple [number, number] has no element at index 2` |

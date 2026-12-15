@@ -475,6 +475,9 @@ func (c *checker) diDeps(cl *diClass) error {
 	}
 	for i, p := range k.ctor.Params[1:] {
 		t := k.ctorSig.Params[i+1]
+		if p.Rest {
+			return c.errAt(p.Pos, "the constructor of %s cannot take a rest parameter: the container resolves each parameter as a dependency", k.name)
+		}
 		decs := c.diDecorators(p.Decorators)
 		dep := diDep{pos: p.Pos, optional: t.IsNullable()}
 		base := t.NonNull()

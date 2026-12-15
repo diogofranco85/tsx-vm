@@ -1,0 +1,4 @@
+type F = (label: string, ...xs: number[]) => string
+const sum = (...xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+class P { constructor(public n: number, ...xs: string[]) {} }
+const t: (...p: [number, string]) => void = (...p) => console.log(p[1])

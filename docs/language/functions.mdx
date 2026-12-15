@@ -27,6 +27,24 @@ function fatorial(n: number): number {
 Uma função pode terminar com um parâmetro rest, que junta os argumentos finais num array
 (`function soma(...xs: number[])`; `soma()`, `soma(1, 2)` e `soma(...ys)` valem). Veja Generics.
 
+O parâmetro rest também vale em arrows, métodos, construtores e tipos de função:
+
+```typescript
+const soma = (...xs: number[]): number => xs.reduce((a, b) => a + b, 0)
+type Etiqueta = (nome: string, ...xs: number[]) => string
+
+class Saco {
+  itens: string[]
+  constructor(public id: number, ...xs: string[]) {
+    this.itens = xs
+  }
+}
+```
+
+As regras são as mesmas: é o último parâmetro, tem tipo array ou tupla, não é opcional, não tem
+valor padrão e não aceita argumentos nomeados. Não pode ser uma propriedade de parâmetro
+(`constructor(public ...xs: string[])`) nem vir de uma classe resolvida pelo container de DI.
+
 ## Regras checadas
 
 - O número de argumentos tem que bater: `function "f" expects 2 argument(s), found 1`.

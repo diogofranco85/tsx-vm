@@ -65,6 +65,7 @@ func (p *parser) traitDecl() (*InterfaceDecl, error) {
 			return nil, p.errorAt(p.peek(), "a trait has only methods; expected '(' after %s, found %s", strQuote(mname.Str), describe(p.peek()))
 		}
 		open := p.advance()
+		p.restOK = true
 		params, err := p.params(true)
 		if err != nil {
 			return nil, err
@@ -79,6 +80,7 @@ func (p *parser) traitDecl() (*InterfaceDecl, error) {
 		fnType := &TypeNode{Pos: posOf(open), IsFunc: true, Result: result}
 		for _, prm := range params {
 			fnType.Params = append(fnType.Params, prm.Type)
+			fnType.Rest = prm.Rest
 		}
 		d.Props = append(d.Props, &PropSig{Pos: posOf(mname), Name: mname.Str, Type: fnType, Method: true})
 		if p.at(PuncLBrace) {
