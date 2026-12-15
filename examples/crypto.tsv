@@ -1,0 +1,31 @@
+// Bytes, hashes, passwords, URLs, logging and .env in one program. Random
+// values (salts, UUIDs) are only printed as lengths, so the output is exact.
+import * as crypto from "tsv:crypto"
+import { createLogger } from "tsv:logger"
+import { parse } from "tsv:dotenv"
+
+const text = "TSX-VM"
+const bytes = Buffer.from(text)
+console.log(bytes, bytes.toString("hex"), bytes.toString("base64"))
+console.log(crypto.createHash("sha256").update(bytes).digest("hex"))
+console.log(crypto.createHmac("sha256", "key").update(text).digest("hex").slice(0, 16))
+console.log(btoa(text), atob(btoa(text)), new TextDecoder().decode(new TextEncoder().encode("é€")))
+
+const url = new URL("https://user@example.com:8443/api/v1/items?sort=asc&tag=a%20b#top")
+url.searchParams.append("page", "2")
+console.log(url.host, url.pathname, url.searchParams.getAll("tag"), url.href)
+
+const config = parse("PORT=8080\nNAME=\"tsx vm\"\nGREETING=hello ${NAME}")
+console.log(config.get("PORT"), config.get("GREETING"))
+
+const log = createLogger({ clock: () => 1700000000000 })
+log.info({ port: config.get("PORT") ?? "?" }, "starting")
+
+async function main(): Promise<void> {
+  const hash = await crypto.hashPassword("s3cret")
+  console.log(hash.startsWith("$argon2id$v=19$m=19456,t=2,p=1$"), hash.length)
+  console.log(await crypto.verifyPassword("s3cret", hash), await crypto.verifyPassword("guess", hash))
+  console.log(crypto.randomUUID().length, crypto.randomBytes(8).length)
+  console.log(crypto.randomUUID())
+}
+main()

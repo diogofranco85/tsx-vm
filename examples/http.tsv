@@ -1,0 +1,43 @@
+// serve and fetch in one program: a JSON service on a port the system picks,
+// called with fetch, then shut down gracefully. Run with:
+//   tsv run --allow-net=127.0.0.1 examples/http.tsv
+// A real service would also close on SIGTERM:
+//   process.on("SIGTERM", () => { server.close() })
+
+interface Greeting { name: string }
+interface Reply { message: string; path: string }
+
+let stop: () => void = () => {}
+
+async function main(): Promise<void> {
+  const server = serve({ port: 0 }, async (req: Request): Promise<Response> => {
+    const url = new URL(req.url)
+    if (url.pathname === "/greet" && req.method === "POST") {
+      const who = await req.json<Greeting>()
+      return Response.json({ message: "hello, " + who.name, path: url.pathname }, { status: 201 })
+    }
+    if (url.pathname === "/boom") { throw new Error("handler failed") }
+    return new Response("not found", { status: 404 })
+  })
+  stop = () => { server.close() }
+  console.log("http port", server.port )
+  const base = "http://127.0.0.1:" + String(server.port)
+
+  const ok = await fetch(base + "/greet", { method: "POST", body: JSON.stringify({ name: "tsx" }) })
+  console.log(ok.status, ok.ok, ok.headers.get("content-type"))
+  const reply = await ok.json<Reply>()
+  console.log(reply.message, reply.path)
+
+  const missing = await fetch(base + "/other")
+  console.log(missing.status, await missing.text())
+
+  // A handler that throws gives a 500 and the server keeps serving.
+  const boom = await fetch(base + "/boom")
+  console.log(boom.status, await boom.text())
+  console.log((await fetch(base + "/other")).status)
+
+  stop()
+  await server.finished
+  console.log("server closed")
+}
+main()

@@ -1,0 +1,101 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/diogofranco85/tsx-vm/compiler"
+)
+
+// cmdFix implements `tsv fix [--check] [--bare] [path...]` (spec/fix.md).
+func cmdFix(args []string) error {
+	check, bare := false, false
+	var paths []string
+	for _, a := range args {
+		switch a {
+		case "--check":
+			check = true
+		case "--bare":
+			bare = true
+		default:
+			paths = append(paths, a)
+		}
+	}
+	if len(paths) == 0 {
+		paths = []string{"."}
+	}
+	files, err := fmtFiles(paths)
+	if err != nil {
+		return err
+	}
+	failed := 0
+	for _, path := range files {
+		if skipFix(path) {
+			continue
+		}
+		changed, err := fixFile(path, check, bare)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "skipped:", err) // unparsable files are skipped, not a failure (some examples are broken on purpose)
+		} else if changed {
+			fmt.Println(path)
+			if check {
+				failed++
+			}
+		}
+	}
+	if failed > 0 {
+		os.Exit(1)
+	}
+	return nil
+}
+
+// skipFix reports whether path is under a vendor/ directory, which belongs to
+// other people.
+func skipFix(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if part == "vendor" {
+			return true
+		}
+	}
+	return false
+}
+
+func fixFile(path string, check, bare bool) (bool, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	name, slash := filepath.Base(path), filepath.ToSlash(path)
+	if strings.Contains(slash, "/stdlib/") || strings.HasPrefix(slash, "stdlib/") {
+		name = "@std/" + name // as fmt: the stdlib syntax
+	}
+	text, n, err := compiler.Fix(string(src), name, bare)
+	if err != nil {
+		return false, err
+	}
+	if n == 0 || check {
+		return n > 0, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tsv-fix-*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(text); err != nil {
+		tmp.Close()
+		return false, err
+	}
+	if err := tmp.Close(); err != nil {
+		return false, err
+	}
+	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return false, err
+	}
+	return true, os.Rename(tmp.Name(), path)
+}

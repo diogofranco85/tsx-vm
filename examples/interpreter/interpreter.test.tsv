@@ -1,0 +1,33 @@
+import { test, describe, expect } from "tsv:test"
+import { tokenize } from "./lexer.tsv"
+import { Parser } from "./parser.tsv"
+import { Interpreter } from "./eval.tsv"
+
+function run(interp: Interpreter, line: string): number | null {
+  return interp.run(new Parser(tokenize(line)).parseStatement())
+}
+
+describe("interpreter", () => {
+  test("precedence", () => {
+    const i = new Interpreter()
+    expect(run(i, "1 + 2 * 3")).toBe(7)
+    expect(run(i, "(1 + 2) * 3")).toBe(9)
+  })
+
+  test("let and fn", () => {
+    const i = new Interpreter()
+    run(i, "let x = 10 % 4")
+    run(i, "fn sq(n) = n * n")
+    expect(run(i, "sq(3) - x")).toBe(7)
+  })
+
+  test("a bad token is an error", () => {
+    const i = new Interpreter()
+    expect(() => { run(i, "3 $ 4") }).toThrow()
+  })
+
+  test("an unknown name is an error", () => {
+    const i = new Interpreter()
+    expect(() => { run(i, "y + 1") }).toThrow("y")
+  })
+})

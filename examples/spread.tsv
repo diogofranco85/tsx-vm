@@ -1,0 +1,33 @@
+// Spread in array literals: [...xs] copies, and anything for...of accepts can be spread.
+function copy<T>(items: T[]): T[] {
+  return [...items]
+}
+
+function* countdown(n: number): IterableIterator<number> {
+  for (let i = n; i > 0; i--) {
+    yield i
+  }
+}
+
+const base = [1, 2, 3]
+const more = [0, ...base, 4]
+console.log(more.join(","))
+
+const clone = [...base]
+clone.push(99)
+console.log(base.length, clone.length)
+
+const mixed: (number | string)[] = [...base, "x"]
+console.log(mixed.join(","))
+
+console.log([..."hé😀"].length)
+console.log([...new Set<number>([1, 1, 2])].join(","))
+
+const ages = new Map<string, number>()
+ages.set("ana", 30)
+for (const entry of [...ages]) {
+  console.log(entry[0], entry[1])
+}
+
+console.log([...countdown(3), 0].join(","))
+console.log(copy(["a", "b"]).join(","))

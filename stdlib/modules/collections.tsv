@@ -1,0 +1,210 @@
+// Map and Set (stage 13), written in TSX-VM over two host primitives:
+// hashCode, a hash consistent with SameValueZero, and hashSame, SameValueZero
+// itself (NaN equals NaN, -0 equals 0, objects by identity). Entries keep
+// insertion order in parallel arrays; deleted entries leave a tombstone that
+// the next rehash drops.
+//
+// ponytail: keys(), values() and entries() return snapshot arrays (an Array is
+// iterable, so `for...of` and `iterator()` work on them, and no program that
+// prints or sorts them breaks); iterator() is the lazy generator over them.
+// forEach and iterator() visit a snapshot, so an entry added during the loop
+// is not visited.
+
+native "Hash.code" function hashCode(x: $any): number
+native "Hash.same" function hashSame(a: $any, b: $any): boolean
+
+export final class Map<K, V> {
+  private ks: K[] = []
+  private vs: V[] = []
+  private live: boolean[] = []
+  private table: number[][] = []
+  private dead: number = 0
+  readonly size: number = 0
+
+  constructor(entries?: [K, V][]) {
+    this.reset()
+    if (entries !== null) {
+      for (const e of entries) { this.set(e[0], e[1]) }
+    }
+  }
+
+  private reset(): void {
+    this.ks = []
+    this.vs = []
+    this.live = []
+    this.dead = 0
+    const t: number[][] = []
+    for (let i = 0; i < 8; i++) { t.push([]) }
+    this.table = t
+  }
+
+  private find(k: K): number {
+    const b = this.table[hashCode(k) % this.table.length]
+    for (let i = 0; i < b.length; i++) {
+      const idx = b[i]
+      if (hashSame(this.ks[idx], k)) { return idx }
+    }
+    return -1
+  }
+
+  // rehash drops the tombstones and grows the table until the load is at most 2.
+  private rehash(): void {
+    const ks: K[] = []
+    const vs: V[] = []
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.live[i]) { ks.push(this.ks[i]); vs.push(this.vs[i]) }
+    }
+    let cap = this.table.length
+    while (ks.length > cap * 2) { cap = cap * 2 }
+    const t: number[][] = []
+    for (let i = 0; i < cap; i++) { t.push([]) }
+    const live: boolean[] = []
+    for (let i = 0; i < ks.length; i++) {
+      t[hashCode(ks[i]) % cap].push(i)
+      live.push(true)
+    }
+    this.ks = ks
+    this.vs = vs
+    this.live = live
+    this.table = t
+    this.dead = 0
+  }
+
+  get(k: K): V | null {
+    const i = this.find(k)
+    if (i < 0) { return null }
+    return this.vs[i]
+  }
+
+  has(k: K): boolean { return this.find(k) >= 0 }
+
+  set(k: K, v: V): Map<K, V> {
+    const i = this.find(k)
+    if (i >= 0) {
+      this.vs[i] = v
+      return this
+    }
+    this.ks.push(k)
+    this.vs.push(v)
+    this.live.push(true)
+    this.size = this.size + 1
+    if (this.ks.length > this.table.length * 2) {
+      this.rehash()
+    } else {
+      this.table[hashCode(k) % this.table.length].push(this.ks.length - 1)
+    }
+    return this
+  }
+
+  delete(k: K): boolean {
+    const b = this.table[hashCode(k) % this.table.length]
+    for (let i = 0; i < b.length; i++) {
+      const idx = b[i]
+      if (hashSame(this.ks[idx], k)) {
+        b[i] = b[b.length - 1]
+        b.pop()
+        this.live[idx] = false
+        this.dead = this.dead + 1
+        this.size = this.size - 1
+        if (this.dead > 16 && this.dead > this.size) { this.rehash() }
+        return true
+      }
+    }
+    return false
+  }
+
+  clear(): void {
+    this.reset()
+    this.size = 0
+  }
+
+  keys(): K[] {
+    const out: K[] = []
+    for (let i = 0; i < this.ks.length; i++) { if (this.live[i]) { out.push(this.ks[i]) } }
+    return out
+  }
+
+  values(): V[] {
+    const out: V[] = []
+    for (let i = 0; i < this.ks.length; i++) { if (this.live[i]) { out.push(this.vs[i]) } }
+    return out
+  }
+
+  entries(): [K, V][] {
+    const out: [K, V][] = []
+    for (let i = 0; i < this.ks.length; i++) { if (this.live[i]) { out.push([this.ks[i], this.vs[i]]) } }
+    return out
+  }
+
+  // iterator yields the entries like entries() does, skipping one deleted
+  // meanwhile (spec/types.md section 17).
+  iterator(): Iterator<[K, V], null, null> { return this.walk() }
+
+  private *walk(): Generator<[K, V], null, null> {
+    for (const e of this.entries()) {
+      if (this.has(e[0])) { yield e }
+    }
+  }
+
+  forEach<F>(f: F): void {
+    for (const e of this.entries()) {
+      if (this.has(e[0])) { f(e[1], e[0], this) }
+    }
+  }
+}
+
+export final class Set<T> {
+  private m: Map<T, boolean>
+  readonly size: number = 0
+
+  constructor(items?: T[]) {
+    this.m = new Map<T, boolean>()
+    if (items !== null) {
+      for (const x of items) { this.m.set(x, true) }
+    }
+    this.size = this.m.size
+  }
+
+  has(v: T): boolean { return this.m.has(v) }
+
+  add(v: T): Set<T> {
+    this.m.set(v, true)
+    this.size = this.m.size
+    return this
+  }
+
+  delete(v: T): boolean {
+    const removed = this.m.delete(v)
+    this.size = this.m.size
+    return removed
+  }
+
+  clear(): void {
+    this.m.clear()
+    this.size = 0
+  }
+
+  values(): T[] { return this.m.keys() }
+
+  keys(): T[] { return this.m.keys() }
+
+  entries(): [T, T][] {
+    const out: [T, T][] = []
+    for (const v of this.m.keys()) { out.push([v, v]) }
+    return out
+  }
+
+  iterator(): Iterator<T, null, null> { return this.walk() }
+
+  private *walk(): Generator<T, null, null> {
+    for (const v of this.m.keys()) {
+      if (this.m.has(v)) { yield v }
+    }
+  }
+
+  forEach<F>(f: F): void {
+    for (const v of this.m.keys()) {
+      if (this.m.has(v)) { f(v, v, this) }
+    }
+  }
+}

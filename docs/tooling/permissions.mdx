@@ -1,0 +1,92 @@
+---
+title: Permissões
+description: Flags, perfis no tsv.package.json e o comando tsv permissions.
+---
+
+Tudo que toca a máquina é **negado por padrão** e nenhum prompt é mostrado. Libere com flags ou
+no `tsv.package.json`.
+
+## Tipos
+
+| Tipo | Flag | Chave no manifesto |
+|---|---|---|
+| leitura / escrita | `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | `read`, `write` |
+| ambiente | `--allow-env[=nomes]` | `env` |
+| rede | `--allow-net[=host[:porta],...]` | `net` |
+| pacotes remotos | `--allow-import[=hosts]` | `import` |
+| tudo | `--allow-all` | `all` |
+
+`true` (ou a flag sem valor) libera o tipo inteiro; uma lista restringe.
+
+## No manifesto
+
+As permissões ficam em `tsv.permissions` do `tsv.package.json`, ao lado de `envFiles` (os
+arquivos `.env` carregados antes do programa, equivalentes a `--env-file`):
+
+```json
+{
+  "name": "api",
+  "version": "0.1.0",
+  "tsv": {
+    "envFiles": [".env"],
+    "permissions": {
+      "read": ["./data", "./.env"],
+      "write": ["./out"],
+      "env": ["PORT", "DATABASE_URL"],
+      "net": ["127.0.0.1:8080", "db.local:5432"],
+      "import": ["github.com"],
+      "profiles": {
+        "dev": { "env": true, "write": ["./tmp"] },
+        "test": { "env": true },
+        "prod": { "net": ["0.0.0.0:8080"] }
+      }
+    }
+  }
+}
+```
+
+| Chave | Flag | Onde se usa |
+|---|---|---|
+| `read`, `write` | `--allow-read`, `--allow-write` | [fs](/stdlib/fs), [tdbc](/stdlib/tdbc#permissoes) (arquivo SQLite), `config()` do [dotenv](/stdlib/dotenv#no-tsv-package-json) |
+| `env` | `--allow-env` | [process.env](/stdlib/process#no-tsv-package-json), [dotenv](/stdlib/dotenv#no-tsv-package-json), configuração do [DI](/stdlib/di) |
+| `net` | `--allow-net` | [net](/stdlib/net#no-tsv-package-json), [fetch e serve](/stdlib/http#permissao) |
+| `import` | `--allow-import` | pacotes remotos |
+| `all` | `--allow-all` | tudo |
+| `envFiles` (fora de `permissions`) | `--env-file` | [dotenv](/stdlib/dotenv#no-tsv-package-json) |
+| `autoImport` (fora de `permissions`) | nenhuma | [Módulos](/language/modules#arquivos-que-ninguem-importa-autoimport) |
+
+Os comandos que leem o manifesto: `tsv run`, `tsv dev` (perfil `dev`), `tsv test` (perfil
+`test`) e `tsv repl`. O `tsv debug` não lê.
+
+Caminhos relativos valem a partir da pasta do manifesto. Chaves desconhecidas e tipos errados dão
+erro com `arquivo:linha:coluna`.
+
+## Precedência
+
+1. a seção base `permissions`;
+2. mais o perfil: `--permission-profile=<nome>`, ou `test` em `tsv test` e `dev` em `tsv dev`
+   quando existirem. Perfis **somam** à base; um perfil inexistente é erro;
+3. as flags da linha de comando vencem **por tipo**: uma flag substitui por inteiro o que o
+   manifesto dava àquele tipo. `--allow-all` libera tudo.
+
+Sem a chave `import`, pacotes remotos listados em `dependencies` são permitidos. Com ela, só os
+hosts listados. A flag `--allow-import` sem valor **remove** a restrição (qualquer host), e com valor substitui a lista do manifesto. Um import negado é erro de compilação que cita `--allow-import=<host>`.
+
+## tsv permissions
+
+```bash
+tsv permissions list                       # perfis do manifesto
+tsv permissions show --permission-profile=dev --allow-net=a.com
+tsv permissions describe                   # explica cada tipo e flag
+tsv permissions check app.tsv              # o que o programa pode alcançar e o que falta
+```
+
+`check` compila o programa e lista os nativos protegidos que ele liga, por tipo. É um limite
+superior: importar `fs` liga leitura e escrita mesmo que só uma seja chamada.
+
+`tsv test` com vários caminhos exige que todos pertençam ao mesmo `tsv.package.json`. As permissões de uma dependência remota são ignoradas: só valem as do projeto raiz. Em `tsv dev`, editar o `tsv.package.json` reinicia o programa já com as novas permissões.
+
+<Note>`tsv debug` **ignora** o manifesto: use as flags `--allow-*` (veja [debug](/tooling/debug)).</Note>
+
+As mensagens de negação citam a flag e o manifesto:
+`env access to "B" denied; run with --allow-env=B or add it to permissions.env in tsv.package.json`.

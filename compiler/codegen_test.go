@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -22,14 +24,13 @@ func buildOK(t *testing.T, src string) *vm.Program {
 func mnemonics(f *vm.Function) []string {
 	var out []string
 	for pc := 0; pc < len(f.Code); {
-		op := vm.Opcode(f.Code[pc])
-		n, known := op.OperandBytes()
-		if !known {
+		size, err := vm.InstructionSize(f.Code, pc)
+		if err != nil {
 			out = append(out, "?")
 			break
 		}
-		out = append(out, op.Name())
-		pc += 1 + n
+		out = append(out, vm.Opcode(f.Code[pc]).Name())
+		pc += size
 	}
 	return out
 }
@@ -328,11 +329,12 @@ func TestTypeTableReservesIndexZero(t *testing.T) {
 	}
 }
 
-func TestEntryIndexPointsAtMain(t *testing.T) {
+func TestEntryIsTheModuleFunction(t *testing.T) {
 	p := buildOK(t, `function a(): void { }
-function main(): void { a(); }`)
-	if p.Functions[p.Entry].Name != "main" {
-		t.Errorf("entry is %q, want main", p.Functions[p.Entry].Name)
+function main(): void { a(); }
+main();`)
+	if p.Entry != 0 || p.Functions[0].Name != ModuleName {
+		t.Errorf("entry is %d (%q), want 0 (%s)", p.Entry, p.Functions[p.Entry].Name, ModuleName)
 	}
 }
 
@@ -367,7 +369,12 @@ func TestRoundTripThroughBytecode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if original.Disassemble() != reloaded.Disassemble() {
+	if reloaded.Checksum == "" || !strings.Contains(reloaded.Disassemble(), reloaded.Checksum) {
+		t.Error("loaded program does not expose its checksum")
+	}
+	reloaded2 := *reloaded
+	reloaded2.Checksum = ""
+	if original.Disassemble() != reloaded2.Disassemble() {
 		t.Error("round trip changed the program")
 	}
 	again, err := reloaded.Marshal()
@@ -389,7 +396,7 @@ func TestCompiledExamplesValidate(t *testing.T) {
 	}
 	found := 0
 	for _, e := range files {
-		if !strings.HasSuffix(e.Name(), ".tsv") {
+		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" { // error.tsv is a deliberately invalid sample
 			continue
 		}
 		found++
@@ -422,7 +429,7 @@ func TestNoOpcodeFromAFutureStageIsEmitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range files {
-		if !strings.HasSuffix(e.Name(), ".tsv") {
+		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" { // error.tsv is a deliberately invalid sample
 			continue
 		}
 		src, err := os.ReadFile("../examples/" + e.Name())
@@ -436,12 +443,172 @@ func TestNoOpcodeFromAFutureStageIsEmitted(t *testing.T) {
 		for _, f := range p.Functions {
 			for _, name := range mnemonics(f) {
 				for _, op := range vm.Opcodes() {
-					if op.Name() == name && op.Stage() > vm.StageCore {
+					if op.Name() == name && !op.Implemented() {
 						t.Errorf("%s: function %q emits %s, which is stage %d",
 							e.Name(), f.Name, name, op.Stage())
 					}
 				}
 			}
 		}
+	}
+}
+
+func moduleCode(t *testing.T, src string) string {
+	t.Helper()
+	return strings.Join(mnemonics(fnNamed(t, buildOK(t, src), ModuleName)), " ")
+}
+
+func TestTopLevelDeclarationsUseGlobals(t *testing.T) {
+	p := buildOK(t, `let n = 1; function inc(): void { n += 1; } inc(); console.log(n);`)
+	if strings.Join(p.Globals, ",") != "n" {
+		t.Errorf("globals = %v, want [n]", p.Globals)
+	}
+	if got := strings.Join(mnemonics(fnNamed(t, p, "inc")), " "); got != "LOAD_GLOBAL PUSH_CONST ADD_NUM STORE_GLOBAL RET" {
+		t.Errorf("inc emitted %s", got)
+	}
+	// A block inside the module is a local scope, not a global one.
+	if got := moduleCode(t, `{ const b = 1; console.log(b); }`); !strings.Contains(got, "STORE_LOCAL LOAD_LOCAL") {
+		t.Errorf("block-scoped module variable emitted %s", got)
+	}
+}
+
+// TestNullishKeepsTheLeftValue: `a ?? b` evaluates a once, and b only when a
+// is null.
+func TestNullishKeepsTheLeftValue(t *testing.T) {
+	got := moduleCode(t, `let s: string | null = null; console.log(s ?? "d");`)
+	want := "LOAD_GLOBAL DUP JUMP_IF_NOT_NULL POP PUSH_CONST CALL_NATIVE"
+	if !strings.Contains(got, want) {
+		t.Errorf("emitted %s\n  want it to contain %s", got, want)
+	}
+}
+
+// --- stage 8 ---
+
+// TestStage8Code pins the exact shape of the new constructs. Each element
+// update evaluates the array and the index once: a plain variable is re-read
+// (LOAD_LOCAL twice), anything else goes through DUP STORE_LOCAL.
+func TestStage8Code(t *testing.T) {
+	const pre = "PUSH_CONST ARRAY_LIT STORE_LOCAL PUSH_CONST STORE_LOCAL "
+	cases := []struct{ body, want string }{
+		{`let a = [1]; let i = 0; a[i] += 1;`,
+			pre + "LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL ARRAY_GET PUSH_CONST ADD_NUM ARRAY_SET RET"},
+		{`let a = [1]; let i = 0; console.log(a[i] += 1);`,
+			pre + "LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL ARRAY_GET PUSH_CONST ADD_NUM DUP STORE_LOCAL ARRAY_SET LOAD_LOCAL CALL_NATIVE RET"},
+		// a[0] is computed once and kept in a scratch slot.
+		{`let a = [[1]]; a[0][0] += 1;`,
+			"PUSH_CONST ARRAY_LIT ARRAY_LIT STORE_LOCAL LOAD_LOCAL PUSH_CONST ARRAY_GET DUP STORE_LOCAL PUSH_CONST LOAD_LOCAL PUSH_CONST ARRAY_GET PUSH_CONST ADD_NUM ARRAY_SET RET"},
+		{`let a = [1]; let i = 0; a[i]++;`,
+			pre + "LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL ARRAY_GET PUSH_CONST ADD_NUM ARRAY_SET RET"},
+		{`let a = [1]; let i = 0; console.log(a[i]++);`,
+			pre + "LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL LOAD_LOCAL ARRAY_GET DUP STORE_LOCAL PUSH_CONST ADD_NUM ARRAY_SET LOAD_LOCAL CALL_NATIVE RET"},
+		{`let i = 0; console.log(i++, ++i); i--;`,
+			"PUSH_CONST STORE_LOCAL LOAD_LOCAL DUP PUSH_CONST ADD_NUM STORE_LOCAL LOAD_LOCAL PUSH_CONST ADD_NUM DUP STORE_LOCAL CALL_NATIVE LOAD_LOCAL PUSH_CONST SUB_NUM STORE_LOCAL RET"},
+		{`let k = i32(0); k++;`, "PUSH_CONST NUM_TO_I32 STORE_LOCAL LOAD_LOCAL PUSH_I32_1 ADD_I32 STORE_LOCAL RET"},
+		{`const s = "a"; console.log(s > s, s >= s, s <= s, s < s);`,
+			"PUSH_CONST STORE_LOCAL LOAD_LOCAL LOAD_LOCAL SWAP LT_STR LOAD_LOCAL LOAD_LOCAL LT_STR NOT LOAD_LOCAL LOAD_LOCAL SWAP LT_STR NOT LOAD_LOCAL LOAD_LOCAL LT_STR CALL_NATIVE RET"},
+		{`const b = 1n; console.log(b > b, b >= b, b ** b, -b, b / b);`,
+			"PUSH_CONST STORE_LOCAL LOAD_LOCAL LOAD_LOCAL SWAP LT_BIG LOAD_LOCAL LOAD_LOCAL SWAP LE_BIG LOAD_LOCAL LOAD_LOCAL POW_BIG LOAD_LOCAL NEG_BIG LOAD_LOCAL LOAD_LOCAL DIV_BIG CALL_NATIVE RET"},
+		{`const xs = [1]; for (const x of xs) { console.log(x); }`,
+			"PUSH_CONST ARRAY_LIT STORE_LOCAL LOAD_LOCAL STORE_LOCAL PUSH_CONST STORE_LOCAL LOAD_LOCAL LOAD_LOCAL ARRAY_LEN LT_NUM JUMP_IF_FALSE LOAD_LOCAL LOAD_LOCAL ARRAY_GET STORE_LOCAL LOAD_LOCAL CALL_NATIVE LOAD_LOCAL PUSH_CONST ADD_NUM STORE_LOCAL JUMP RET"},
+		{`const c = true; console.log(c ? 1 : 2);`, "PUSH_TRUE STORE_LOCAL LOAD_LOCAL JUMP_IF_FALSE PUSH_CONST JUMP PUSH_CONST CALL_NATIVE RET"},
+		{`const s = "ab"; console.log(s.length, s[0], [1].length);`,
+			"PUSH_CONST STORE_LOCAL LOAD_LOCAL CALL_NATIVE LOAD_LOCAL PUSH_CONST CALL_NATIVE PUSH_CONST ARRAY_LIT ARRAY_LEN CALL_NATIVE RET"},
+		{`console.log(Math.PI, i32(1n), String(1), String("a"), Number(1));`,
+			"PUSH_CONST PUSH_CONST BIG_TO_I64 I64_TO_I32 PUSH_CONST TO_STR PUSH_CONST PUSH_CONST CALL_NATIVE RET"},
+		{`const xs = [1]; xs.push(2); console.log(xs === xs, xs !== xs);`,
+			"PUSH_CONST ARRAY_LIT STORE_LOCAL LOAD_LOCAL PUSH_CONST ARRAY_PUSH POP LOAD_LOCAL LOAD_LOCAL EQ_REF LOAD_LOCAL LOAD_LOCAL NE_REF CALL_NATIVE RET"},
+		{`const xs: (string | null)[] = ["a", null];`, "PUSH_CONST PUSH_NULL ARRAY_LIT STORE_LOCAL RET"},
+		{"const b = 1n; console.log(`${b}`);", "PUSH_CONST STORE_LOCAL LOAD_LOCAL TO_STR CALL_NATIVE RET"},
+	}
+	for _, c := range cases {
+		if got := codeOf(t, c.body); got != c.want {
+			t.Errorf("%s\n  emitted %s\n  want    %s", c.body, got, c.want)
+		}
+	}
+}
+
+// TestCallInIndexForcesAScratchArray: in `a[f()] += 1`, f may reassign a, so
+// the array is saved before f runs instead of being re-read after it.
+func TestCallInIndexForcesAScratchArray(t *testing.T) {
+	p := buildOK(t, `let a = [1]; function f(): number { a = [2]; return 0; } a[f()] += 1;`)
+	got := strings.Join(mnemonics(fnNamed(t, p, ModuleName)), " ")
+	want := "LOAD_GLOBAL DUP STORE_LOCAL CALL DUP STORE_LOCAL LOAD_LOCAL LOAD_LOCAL ARRAY_GET"
+	if !strings.Contains(got, want) {
+		t.Errorf("emitted %s\n  want it to contain %s", got, want)
+	}
+	if strings.Count(got, "CALL ") != 1 {
+		t.Errorf("f is called more than once: %s", got)
+	}
+}
+
+// TestNativesAreReceiverFirst: a method call passes the receiver as the first
+// argument, so the arity counts it; optional parameters shorten the call.
+func TestNativesAreReceiverFirst(t *testing.T) {
+	p := buildOK(t, inMain(`const s = "abc"; console.log(s.slice(1), s.slice(0, 1), [3, 1].sort(), ["b"].sort(), (1.5).toFixed(), Math.max(), "a,b".split(","));`))
+	got := map[string]bool{}
+	for _, n := range p.Natives {
+		got[fmt.Sprintf("%s/%d", n.Name, n.ArgCount)] = true
+	}
+	for _, want := range []string{"String.slice/2", "String.slice/3", "Array.sortNumbers/1",
+		"Array.sortStrings/1", "Number.toFixed/1", "Math.max/0", "String.split/2", "console.log/7"} {
+		if !got[want] {
+			t.Errorf("native table %v lacks %s", got, want)
+		}
+	}
+}
+
+func TestBigIntConstantAndArrayRepr(t *testing.T) {
+	p := buildOK(t, inMain(`console.log(0xFFn, [1], ["a"], [true]); const e: number[] = []; const t: [number, number] = [1, 2]; const n: never[] = []; console.log(e.length, t.length, n.length)`))
+	if p.Constants[0].Kind != vm.ConstBigint || p.Constants[0].Str != "255" {
+		t.Errorf("constant 0 = %+v, want bigint 255", p.Constants[0])
+	}
+	code := fnNamed(t, p, "main").Code
+	var reprs []byte
+	for pc := 0; pc < len(code); {
+		op := vm.Opcode(code[pc])
+		if op == vm.OpArrayLit {
+			reprs = append(reprs, code[pc+1])
+		}
+		size, err := vm.InstructionSize(code, pc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pc += size
+	}
+	// [1], ["a"], [true], number[] = [], [number, number], never[] = [] (not 2:
+	// never has no parts, and a never[] reaching Promise.all held a string)
+	if want := []byte{2, 1, 0, 2, 2, 0}; !bytes.Equal(reprs, want) {
+		t.Errorf("ARRAY_LIT reprs = %v, want %v", reprs, want)
+	}
+}
+
+// TestLocalNamesAndScratchSlots: every slot the checker allocates is named;
+// codegen's scratch slots extend LocalCount beyond the names.
+func TestLocalNamesAndScratchSlots(t *testing.T) {
+	p := buildOK(t, `function f(a: number, b: number[]): void { const c = a; for (const x of b) { console.log(x + c); } }
+{ const m = 1; console.log(m); }`)
+	f := fnNamed(t, p, "f")
+	if got := strings.Join(f.LocalNames, ","); got != "a,b,c,x" {
+		t.Errorf("f.LocalNames = %s, want a,b,c,x", got)
+	}
+	if f.LocalCount != 6 {
+		t.Errorf("f.LocalCount = %d, want 6 (four names, two for-of scratch slots)", f.LocalCount)
+	}
+	if got := strings.Join(fnNamed(t, p, ModuleName).LocalNames, ","); got != "m" {
+		t.Errorf("module LocalNames = %s, want m", got)
+	}
+}
+
+// TestStage8ProgramsValidate: the loader accepts what stage 8 emits.
+func TestStage8ProgramsValidate(t *testing.T) {
+	p := buildOK(t, `const xs = [1, 2]; let s = 0; for (const x of xs) { s += x; } xs[0]++;
+const b = 2n ** 10n; const t = "b" > "a" ? String(b) : "";
+console.log(s, t, xs.length, "abc".slice(1), Math.max(1, 2), xs === xs);`)
+	image, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vm.Unmarshal(image); err != nil {
+		t.Fatalf("emitted invalid bytecode: %v", err)
 	}
 }

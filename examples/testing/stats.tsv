@@ -1,0 +1,42 @@
+// A small module with doctests, tested by stats.test.tsv.
+// Run: tsv test examples/testing
+
+/**
+ * The arithmetic mean.
+ *
+ * ```tsv
+ * import { mean } from "./stats.tsv"
+ * mean([1, 2, 3, 4])
+ * //=> 2.5
+ * ```
+ */
+export function mean(xs: number[]): number {
+  if (xs.length === 0) { throw new RangeError("mean of an empty list") }
+  let sum = 0
+  for (const x of xs) { sum = sum + x }
+  return sum / xs.length
+}
+
+/**
+ * The largest value, or null for an empty list.
+ *
+ * ```tsv
+ * import { largest } from "./stats.tsv"
+ * largest([3, 9, 2])
+ * //=> 9
+ * largest([])
+ * //=> null
+ * ```
+ */
+export function largest(xs: number[]): number | null {
+  let best: number | null = null
+  for (const x of xs) {
+    if (best === null || x > best) { best = x }
+  }
+  return best
+}
+
+export class Counter {
+  count: number = 0
+  increment(): void { this.count = this.count + 1 }
+}

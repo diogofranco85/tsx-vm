@@ -1,0 +1,18 @@
+// number.d.tsv — declarations for the Number natives.
+//
+// The globals parseInt, parseFloat, isNaN and isFinite compile to the
+// Number.* natives below, with no argument coercion. `x.toFixed(d)` is
+// receiver-first. The Number constants (MAX_SAFE_INTEGER, EPSILON, NaN...)
+// are compiler constants.
+
+declare namespace Number {
+  native "Number.fromString"    function fromString(s: string): number;   // Number(s)
+  native "Number.fromBigInt"    function fromBigInt(b: bigint): number;   // Number(b)
+  native "Number.parseInt"      function parseInt(s: string, radix?: number): number;
+  native "Number.parseFloat"    function parseFloat(s: string): number;
+  native "Number.isNaN"         function isNaN(x: number): boolean;
+  native "Number.isFinite"      function isFinite(x: number): boolean;
+  native "Number.isInteger"     function isInteger(x: number): boolean;
+  native "Number.isSafeInteger" function isSafeInteger(x: number): boolean;
+  native "Number.toFixed"       function toFixed(x: number, digits?: number): string;   // traps outside 0..100
+}

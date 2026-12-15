@@ -1,0 +1,2 @@
+// Benchmark: startup latency (process start + load + one print).
+console.log("hello")

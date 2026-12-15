@@ -1,0 +1,4 @@
+function tag(s: string[], v: number[]): string { return s.join("_") + v.join(",") }
+const a = tag`x${1}y${tag`n${2}`.length}`
+const b = tag`plain`
+for (const c of `ab`) { console.log(c) }

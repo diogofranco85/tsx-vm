@@ -2,21 +2,64 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
+	"strconv"
 	"strings"
 
 	"github.com/diogofranco85/tsx-vm/compiler"
+	"github.com/diogofranco85/tsx-vm/debugger"
 	"github.com/diogofranco85/tsx-vm/vm"
 )
 
 const usage = `tsv - the TSX-VM toolchain
 
 usage:
-  tsv run <file.tsv|file.tsvc>     compile if needed, then execute
-  tsv build <file.tsv> [-o out]    compile to bytecode (.tsvc)
+  tsv run [flags] <file.tsv|file.tsvc> [args...]
+                                   compile if needed, then execute
+      --allow-read[=paths]  --allow-write[=paths]  --allow-env[=names]  --allow-all
+      --allow-net[=host[:port],...]
+                                   grant fs, process.env and network access (denied by default)
+      --env-file=<file>             load a .env file before the program runs (repeatable;
+                                   the process environment wins, the last file wins among files)
+      --gc-stats  --max-memory <bytes>
+      --verify                      prove the compiled program with the bytecode verifier before running it
+      --virtual-clock               timers fire in due order without real waiting
+      --allow-import[=host,...]     remote module hosts (see docs/tooling/permissions.mdx)
+      --permission-profile=<name>   add a profile of tsv.package.json "permissions"; flags override the manifest
+  tsv permissions list|show|describe|check <file.tsv>
+                                   inspect the permissions: profiles, the effective set, what a program needs
+  tsv dev [flags] <file.tsv> [args...]
+                                   run and reload on every change: a body-only edit applies live
+                                   and keeps state, anything else restarts (see docs/tooling/dev.mdx)
+      --allow-...  --env-file=<file>  same as run
+  tsv test [flags] [paths...]      run *.test.tsv files and the doctests of the other .tsv files (default .)
+      -t <name>                     only tests whose full name contains <name>
+      --only                        run only tests marked .only (a file with none runs nothing)
+      --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
+      --allow-read[=paths] ...      same permission flags as run (denied by default)
+  tsv build [--debug|--release] <file.tsv> [-o out]
+                                   compile to bytecode (.tsvc); --release drops columns and the
+                                   locals table, --debug (the default) keeps them
+  tsv debug [flags] <file.tsv>     debug a program: a DAP server on stdio (VS Code), or with
+      --port <n>                    listen on a TCP port instead
+      --repl                        a command line debugger on stdin (see docs/tooling/debug.mdx)
   tsv disasm <file.tsv|file.tsvc>  print readable bytecode
+  tsv fmt [--check] [path...]      format .tsv files in place (- reads stdin)
+  tsv fix [--check] [--bare] [path...]  rewrite node: imports to tsv:
+  tsv lsp                          the language server (LSP over stdio): diagnostics, hover,
+                                   definition, completion, outline (see docs/tooling/lsp.mdx)
+  tsv repl [--allow-...] [--permission-profile=<name>]
+                                   an interactive session on one persistent VM (see docs/tooling/repl.mdx)
+  tsv get <module>[@<version>]     add or update a remote package in tsv.package.json and tsv.sum
+  tsv tidy                         add the packages the code imports, drop the unused, rewrite tsv.sum
+  tsv vendor                       copy every dependency into ./vendor
+  tsv mod why <module>             print the chain of requirements that needs a module
+  tsv mod graph                    print the requirement graph
+  tsv --version                    print the version, commit and build date
 
 Source files use the .tsv extension; bytecode uses .tsvc.`
 
@@ -40,6 +83,33 @@ func run(args []string) error {
 		return cmdBuild(args[1:])
 	case "disasm":
 		return cmdDisasm(args[1:])
+	case "debug":
+		return cmdDebug(args[1:])
+	case "dev":
+		return cmdDev(args[1:])
+	case "test":
+		return cmdTest(args[1:])
+	case "permissions":
+		return cmdPermissions(args[1:])
+	case "fmt":
+		return cmdFmt(args[1:])
+	case "fix":
+		return cmdFix(args[1:])
+	case "lsp":
+		return cmdLSP(args[1:])
+	case "repl":
+		return cmdRepl(args[1:])
+	case "get":
+		return cmdGet(args[1:])
+	case "tidy":
+		return cmdTidy(args[1:])
+	case "vendor":
+		return cmdVendor(args[1:])
+	case "mod":
+		return cmdMod(args[1:])
+	case "-v", "--version", "version":
+		fmt.Println(versionLine())
+		return nil
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 		return nil
@@ -50,38 +120,160 @@ func run(args []string) error {
 
 // load produces a program from either a source file or a bytecode image,
 // deciding by extension so `tsv run` works on both.
-func load(path string) (*vm.Program, error) {
+func load(path string, opts ...compiler.BuildOptions) (*vm.Program, error) {
+	if !strings.HasSuffix(path, ".tsvc") {
+		// Diagnostics name the entry by its base name and every other file
+		// relative to the entry's directory, so they stay short and stable.
+		return compiler.BuildFile(path, opts...)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-
-	if strings.HasSuffix(path, ".tsvc") {
-		p, err := vm.Unmarshal(data)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
-		}
-		return p, nil
+	p, err := vm.Unmarshal(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	// Diagnostics use the base name so they stay short and stable in tests.
-	return compiler.Build(string(data), filepath.Base(path))
+	// An image from a file is not trusted: prove it before it runs.
+	if err := vm.Verify(p); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return p, nil
 }
 
 func cmdRun(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: tsv run <file.tsv|file.tsvc>")
+	const use = "usage: tsv run [flags] <file.tsv|file.tsvc> [args...]"
+	var opts vm.Options
+	host := &vm.Host{}
+	var pf permFlags
+	var file string
+	var verify bool
+	var rest, envFiles []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if file != "" {
+			rest = append(rest, a) // everything after the program is its own
+			continue
+		}
+		if ok, err := pf.take(a); err != nil {
+			return err
+		} else if ok {
+			continue
+		}
+		if path, ok := strings.CutPrefix(a, "--env-file="); ok {
+			if path == "" {
+				return errors.New("--env-file needs a file: --env-file=<file>")
+			}
+			envFiles = append(envFiles, path)
+			continue
+		}
+		if a == "--env-file" {
+			return errors.New("--env-file needs a file: --env-file=<file>")
+		}
+		switch a {
+		case "--verify":
+			verify = true
+		case "--gc-stats":
+			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
+		case "--virtual-clock":
+			// Timers jump to their due time instead of sleeping, so a program
+			// whose output depends on timer order is exact and instant.
+			opts.Clock = vm.NewVirtualClock()
+		case "--max-memory":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--max-memory needs a number of bytes")
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n <= 0 {
+				return fmt.Errorf("--max-memory needs a positive number of bytes, got %q", args[i+1])
+			}
+			opts.MemoryLimit = n
+			i++
+		default:
+			file = a
+		}
 	}
-	p, err := load(args[0])
+	if file == "" {
+		return errors.New(use)
+	}
+	rp, err := resolvePerms(entryDir(file), &pf, "")
 	if err != nil {
 		return err
 	}
-	return vm.Run(p, os.Stdout, os.Stderr)
+	rp.host(host)
+	p, err := load(file, rp.build())
+	if err != nil {
+		return err
+	}
+	if verify {
+		if err := vm.Verify(p); err != nil {
+			return err
+		}
+	}
+	host.Args = append([]string{file}, rest...)
+	if len(envFiles) == 0 && !strings.HasSuffix(file, ".tsvc") {
+		if envFiles, err = manifestEnvFiles(file); err != nil {
+			return err
+		}
+	}
+	if len(envFiles) > 0 {
+		defaults, err := vm.EnvFileDefaults(envFiles)
+		if err != nil {
+			return fmt.Errorf("--env-file: %w", err)
+		}
+		host.EnvDefaults = defaults
+	}
+	opts.Host = host
+	// TSV_CPUPROFILE=<file> writes a CPU profile for `go tool pprof`. It is
+	// stopped right after the run so os.Exit below cannot lose it.
+	if prof := os.Getenv("TSV_CPUPROFILE"); prof != "" {
+		f, err := os.Create(prof)
+		if err != nil {
+			return fmt.Errorf("TSV_CPUPROFILE: %w", err)
+		}
+		defer f.Close()
+		if err := pprof.StartCPUProfile(f); err != nil {
+			return fmt.Errorf("TSV_CPUPROFILE: %w", err)
+		}
+	}
+	err = vm.RunWith(p, os.Stdout, os.Stderr, opts)
+	pprof.StopCPUProfile() // no-op when no profile is running
+	var exit *vm.ExitError
+	if errors.As(err, &exit) {
+		os.Exit(exit.Code)
+	}
+	return err
+}
+
+// manifestEnvFiles is the default for --env-file: the "envFiles" of the
+// tsv.package.json that governs the entry file, relative to that manifest.
+func manifestEnvFiles(entry string) ([]string, error) {
+	proj, err := compiler.FindProject(filepath.Dir(entry))
+	if err != nil || proj.Manifest == nil {
+		return nil, err
+	}
+	var out []string
+	for _, f := range proj.Manifest.TSV.EnvFiles {
+		out = append(out, filepath.Join(proj.Manifest.Dir, f))
+	}
+	return out, nil
 }
 
 func cmdBuild(args []string) error {
 	var src, out string
+	var pf permFlags
+	release := false
 	for i := 0; i < len(args); i++ {
+		if ok, err := pf.take(args[i]); err != nil {
+			return err
+		} else if ok {
+			continue
+		}
 		switch args[i] {
+		case "--release":
+			release = true
+		case "--debug":
+			release = false
 		case "-o":
 			if i+1 >= len(args) {
 				return fmt.Errorf("-o needs a file name")
@@ -90,21 +282,28 @@ func cmdBuild(args []string) error {
 			i++
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build <file.tsv> [-o out.tsvc]")
+				return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build <file.tsv> [-o out.tsvc]")
+		return fmt.Errorf("usage: tsv build [--debug|--release] <file.tsv> [-o out.tsvc]")
 	}
 	if out == "" {
 		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
 	}
 
-	p, err := load(src)
+	rp, err := resolvePerms(entryDir(src), &pf, "")
 	if err != nil {
 		return err
+	}
+	p, err := load(src, rp.build())
+	if err != nil {
+		return err
+	}
+	if release {
+		p = p.Release()
 	}
 	image, err := p.Marshal()
 	if err != nil {
@@ -121,10 +320,71 @@ func cmdDisasm(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc>")
 	}
-	p, err := load(args[0])
+	var p *vm.Program
+	var err error
+	if strings.HasSuffix(args[0], ".tsvc") {
+		// Reading an image must work on one the verifier would refuse.
+		var data []byte
+		if data, err = os.ReadFile(args[0]); err == nil {
+			p, err = vm.Unmarshal(data)
+		}
+		if err != nil && data != nil {
+			err = fmt.Errorf("%s: %w", args[0], err)
+		}
+	} else {
+		p, err = load(args[0])
+	}
 	if err != nil {
 		return err
 	}
 	fmt.Print(p.Disassemble())
 	return nil
+}
+
+// cmdDebug runs a program under the debugger: a DAP server on stdio or TCP, or
+// the command line debugger with --repl.
+func cmdDebug(args []string) error {
+	const use = "usage: tsv debug [--port N | --repl] [--allow-...] [--virtual-clock] <file.tsv> [args...]"
+	cfg := debugger.Config{}
+	port, repl := "", false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if cfg.Path != "" {
+			cfg.Args = append(cfg.Args, a)
+			continue
+		}
+		if _, _, ok := vm.ParsePermissionFlag(a); ok || a == "--allow-all" {
+			cfg.Perms = append(cfg.Perms, a)
+			continue
+		}
+		switch a {
+		case "--repl":
+			repl = true
+		case "--virtual-clock":
+			cfg.VirtualClock = true
+		case "--port":
+			if i+1 >= len(args) {
+				return errors.New("--port needs a number")
+			}
+			if n, err := strconv.Atoi(args[i+1]); err != nil || n < 0 || n > 65535 {
+				return fmt.Errorf("--port needs a port number, got %q", args[i+1])
+			}
+			port = args[i+1]
+			i++
+		default:
+			cfg.Path = a
+		}
+	}
+	switch {
+	case repl:
+		if cfg.Path == "" {
+			return errors.New(use)
+		}
+		return debugger.RunREPL(cfg, os.Stdin, os.Stdout)
+	case port != "":
+		return debugger.ListenAndServe("127.0.0.1:"+port, cfg.Path, os.Stderr)
+	}
+	srv := debugger.NewServer(os.Stdin, os.Stdout)
+	srv.Program = cfg.Path
+	return srv.Serve()
 }

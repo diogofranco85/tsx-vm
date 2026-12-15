@@ -1,0 +1,93 @@
+---
+title: "Servidor de linguagem"
+description: "tsv lsp: diagnósticos, hover, ir para a definição, autocompletar e outline em qualquer editor com LSP."
+---
+
+```sh
+tsv lsp
+```
+
+`tsv lsp` fala o Language Server Protocol 3.17 por stdin e stdout (JSON-RPC 2.0 com `Content-Length`). Está
+no mesmo binário do compilador e usa o **mesmo compilador**: o carregador de módulos, os aliases de
+`tsv.config.json`, os pacotes remotos e o verificador de tipos. O stdout só leva mensagens do protocolo; o
+que for diagnóstico do próprio servidor vai para o stderr.
+
+## O que ele faz
+
+| Recurso | Comportamento |
+|---|---|
+| Diagnósticos | erros de sintaxe e de tipo com a posição exata (`arquivo:linha:coluna`), a cada abertura e edição; somem quando você corrige |
+| Hover | a assinatura da declaração (`function f(a: number): string`, `let n: number`, `class A { ... }`) ou o tipo da expressão |
+| Definição | vai à declaração, **entre módulos**, passando por `as`, aliases, imports padrão e `import * as` |
+| Autocompletar | (palavras-chave e globais da biblioteca mesmo quando o documento não carrega) membros depois de `.` (classes, interfaces, `string`, arrays, namespaces importados), nomes visíveis no escopo e palavras-chave |
+| Ajuda de assinatura | ao digitar `(` ou `,`: a assinatura da função, método ou construtor chamado, o parâmetro ativo e o `@param` de cada um |
+| Documentação | comentários `/** */` aparecem no hover, no autocompletar e na ajuda de assinatura; `@deprecated` risca o item e marca os usos |
+| Outline | funções, classes (com membros), interfaces, enums, aliases e variáveis de nível superior |
+
+O que você digitou e ainda não salvou é o que vale: os buffers abertos **cobrem o disco** quando um arquivo
+importa outro. Editar um arquivo reavalia os outros documentos abertos que o importam.
+
+## Documentando o seu código
+
+Escreva um comentário `/** ... */` logo antes da declaração (funções, classes, interfaces, aliases, enums e
+seus membros, métodos, campos e `const` exportados). Só `/**` vale; `//` e `/* */` são comentários comuns.
+
+```tsv
+/**
+ * Soma dois números.
+ * @param a o primeiro
+ * @param b o segundo
+ * @returns a soma
+ * @example
+ * add(1, 2) // 3
+ */
+export function add(a: number, b: number): number { return a + b }
+
+/**
+ * Forma antiga.
+ * @deprecated use add
+ */
+export function plus(a: number, b: number): number { return a + b }
+```
+
+| Tag | Efeito |
+|---|---|
+| `@param nome texto` | aparece na lista de parâmetros e na ajuda de assinatura |
+| `@returns` / `@return` | o que a função devolve |
+| `@example` | várias linhas, mostrado como bloco de código |
+| `@deprecated [motivo]` | o item aparece riscado e cada uso vira uma dica (nunca um erro) |
+| `@throws`, `@see` | listados no hover |
+| outras | mostradas como estão |
+
+Um método sem comentário próprio herda o da classe base ou da interface que ele sobrescreve ou implementa.
+A biblioteca padrão (`tsv:http`, `tsv:events`, `tsv:di`, `tsv:tdbc`, `tsv:crypto`, `tsv:fs`, `tsv:path`,
+`tsv:process`) já vem documentada assim.
+
+## Sem rede
+
+O servidor nunca baixa nada. Um pacote remoto sai do `vendor/` ou do cache e é conferido contra o `tsv.sum`;
+se não estiver lá, o erro aparece no `import` (`... is not in the cache; run tsv get`). Rode `tsv get` ou
+`tsv tidy` e o erro some na próxima edição. A permissão `import` do manifesto vale como no `tsv build`.
+
+## VS Code
+
+A extensão de `editors/vscode` inicia `tsv lsp` quando um arquivo `.tsv` abre. Ela **não tem dependência de
+npm**: um cliente JSON-RPC de poucas linhas (`lspclient.js`) liga o servidor ao VS Code. Ache o binário com
+`tsv` no `PATH`, a variável `TSV_PATH` ou a configuração `tsv.path`. Se o servidor não puder ser iniciado, a
+extensão avisa e o realce, os snippets e o depurador continuam funcionando.
+
+Qualquer outro editor com cliente LSP basta apontar para o comando `tsv lsp` (arquivos `*.tsv`).
+
+## Robustez
+
+Um código incompleto ou quebrado nunca derruba o servidor: cada mensagem é tratada com `recover`, um pedido
+que falha responde com erro e a sessão segue.
+
+## Limites
+
+- Sincronização do documento inteiro; a cada edição o programa é verificado de novo (o compilador não é incremental).
+- Um diagnóstico por documento, porque o verificador para no primeiro erro. Depois dele, tipos de variáveis
+  ainda não alcançadas aparecem sem tipo no hover.
+- Sem referências, renomear, formatação nem ações de código.
+
+Especificação: `spec/lsp.md`.

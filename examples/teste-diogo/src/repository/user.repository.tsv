@@ -1,0 +1,28 @@
+import { injectable } from "tsv:di"
+import { User } from "../entity/user.tsv";
+import { IUserRepository } from "./user.repository.interface.tsv";
+
+@injectable()
+export class UserRepository implements IUserRepository{
+
+    private data : User[] = [];
+
+    constructor(){
+        const user = new User("Diogo", 33);
+        this.data.push(user)
+    }
+
+    find() : User[] {
+        return this.data;
+    }
+
+    add(user: User) : boolean {
+        try{
+            this.data.push(user);
+            return true;
+        }catch(e){
+            console.log(e.message)
+            return false;
+        }
+    }
+}

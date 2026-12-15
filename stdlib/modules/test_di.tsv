@@ -1,0 +1,19 @@
+// The "di" side of the test API (stage 22): the global container is put back
+// as it was after every test, and testContainer() gives a test a child
+// container of its own to resolve and override in.
+//
+// ponytail: only the registrations are restored; a singleton the test
+// resolved from a provider registered before it stays cached in the global
+// container (clearInstances() or a testContainer() avoids that).
+
+import { container, Container } from "tsv:di"
+import { testScope } from "tsv:test"
+
+// testContainer is a fresh child of the global container.
+export function testContainer(): Container { return container.createChildContainer() }
+
+// isolateContainer makes every test of the file start with the registrations
+// the container has now, and end with them back.
+export function isolateContainer(): void {
+  testScope((): (() => void) => container.snapshot())
+}

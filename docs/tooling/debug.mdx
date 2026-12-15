@@ -1,0 +1,112 @@
+---
+title: "Depuração"
+description: "tsv debug: servidor DAP para o VS Code, REPL de debug e imagens --debug e --release."
+---
+
+`tsv debug` roda um programa sob o depurador. Há duas interfaces sobre o mesmo núcleo: um
+servidor [DAP](https://microsoft.github.io/debug-adapter-protocol/) (usado pelo VS Code) e um REPL na linha de comando.
+
+```sh
+tsv debug app.tsv             # DAP em stdin/stdout (é o que a extensão executa)
+tsv debug --port 4711 app.tsv # DAP em TCP, 127.0.0.1:4711
+tsv debug --repl app.tsv      # linha de comando
+```
+
+As flags de permissão de `tsv run` (`--allow-read`, `--allow-net`, ...) e `--virtual-clock` valem aqui também. O `tsv debug` **não lê** a seção `permissions` do `tsv.package.json` (veja [permissões](/tooling/permissions)).
+
+## VS Code
+
+A extensão fica em `editors/vscode/` e **não é publicada**: gere o `.vsix` e instale a partir do arquivo.
+
+```sh
+make build                       # gera bin/tsv; coloque-o no PATH
+cd editors/vscode
+npx @vscode/vsce package         # gera tsx-vm-0.1.0.vsix
+code --install-extension tsx-vm-0.1.0.vsix
+```
+
+Se `tsv` não estiver no `PATH`, abra o VS Code com `TSV_PATH=/caminho/para/tsv`. A extensão traz o realce de
+sintaxe de `.tsv`, os snippets e o tipo de depurador `tsv`. Em `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "tsv",
+      "request": "launch",
+      "name": "Debug this file",
+      "program": "${file}",
+      "stopOnEntry": false,
+      "allow": ["--allow-read"],
+      "virtualClock": false
+    }
+  ]
+}
+```
+
+O painel de depuração mostra cada fiber como uma thread, as variáveis locais (inclusive `this` e seus campos),
+as variáveis capturadas por closures, os globais, os elementos de arrays e as entradas de `Map` e `Set`.
+O Debug Console e o painel Watch avaliam expressões no frame selecionado. Breakpoints aceitam condição
+(`i === 3`) e contagem de acertos. Em "Breakpoints", marque *All Exceptions* ou *Uncaught Exceptions* para parar em erros (*Uncaught* vem marcado por padrão; não para em um erro que vira rejeição não tratada, e *All* ignora o que a biblioteca captura sozinha).
+
+### Avaliação
+
+As expressões são compiladas no módulo do frame selecionado (os nomes e tipos são os daquele arquivo) e rodam em uma sandbox
+sobre cópias dos valores: **a avaliação nunca faz E/S** (a sandbox não tem permissões) e não altera o programa. Cada avaliação
+tem limite de 5 milhões de passos e 1 s (`evalSteps` e `evalTimeoutMs` no `launch`); ao estourar, responde
+`evaluation did not finish within 1s`. Uma condição de breakpoint que falha ou estoura o limite **para** o programa e mostra o erro no console.
+Closures, promises e chamadas `async` não podem ser avaliadas ("cannot be evaluated"). `pause` para também em laços com `await`, mas não em um laço
+síncrono de um programa sem código assíncrono. `threads` com o programa rodando mostra só a thread 1.
+
+## REPL
+
+| Comando | Efeito |
+|---|---|
+| `break arquivo:linha` | breakpoint (vai para a primeira linha com código a partir da pedida) |
+| `run` / `continue` | inicia ou continua |
+| `next`, `step`, `out` | passo por linha: sobre, para dentro, para fora |
+| `bt`, `frame N` | pilha da thread atual; seleciona um frame |
+| `locals` | variáveis do frame |
+| `print <expr>` | avalia uma expressão no frame |
+| `threads`, `thread N` | lista as fibers; troca de thread |
+| `quit` | encerra |
+
+```text
+$ tsv debug --repl app.tsv
+break app.tsv:10
+run
+stopped at breakpoint [1]
+  app.tsv:10:3
+  10 | const s = a + b
+print a * 2
+2
+```
+
+## Avaliação de expressões
+
+A expressão é compilada pelo mesmo checker da linguagem, contra as variáveis do frame, e executada numa
+máquina isolada sobre **cópias** dos valores. Erros saem com posição dentro da expressão
+(`<expr>:1:5: undefined variable "s"`). A avaliação é **somente leitura**: `=`, `+=` e `++` são recusados.
+Closures, promises e generators não podem ser copiados, então uma expressão que os nomeia é recusada.
+
+## `--debug` e `--release`
+
+```sh
+tsv build app.tsv              # --debug é o padrão
+tsv build --release app.tsv    # sem colunas nem tabela de variáveis
+```
+
+Uma imagem de debug (bytecode v9) leva a coluna de cada linha, a tabela de variáveis por função (nome, tipo,
+slot e faixa de código em que a variável está viva) e o nome e o tipo de cada upvalue. A de release guarda só
+o que os stack traces usam, então um erro tem exatamente a mesma mensagem nas duas, e ela roda igual.
+`tsv disasm` mostra `linha:coluna` e a lista `local`.
+
+## Como funciona
+
+Breakpoints são o opcode `BREAK` gravado sobre a primeira instrução da linha, numa **cópia** do código só para
+a execução depurada; o programa carregado, compartilhado com outras execuções, nunca é alterado. O laço do
+interpretador não ganhou nenhum teste por instrução: só um `case` a mais. Os detalhes e o benchmark estão em
+`spec/debug.md`.
+
+Não implementado: `--attach` a um `tsv run` em andamento; pausar um laço síncrono sem breakpoint nem passo armado.

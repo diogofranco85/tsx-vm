@@ -1,0 +1,260 @@
+---
+title: "Módulos"
+description: "import e export, ciclos proibidos, export internal e como os arquivos viram um só programa."
+---
+
+Um programa é o **arquivo de entrada** mais tudo que ele importa. O compilador segue os
+`import`s, checa cada arquivo com os nomes dele e gera **um único** `.tsvc`. `tsv run`,
+`tsv build` e `tsv disasm` recebem só o arquivo de entrada.
+
+```bash
+tsv run examples/modules/main.tsv
+```
+
+## Importar e exportar
+
+```typescript
+import { a, b as c } from "./x.tsv"   // nomeado, com renomeação
+import * as ns from "./x.tsv"         // namespace: ns.f(), ns.Tipo, new ns.Classe()
+import d from "./x.tsv"               // o export default
+import type { T } from "./x.tsv"      // só o tipo
+
+export const k = 1                    // function, class, interface, type, enum, const, let
+export { a, b as c }                  // uma lista
+export { a } from "./y.tsv"           // re-export
+export * from "./y.tsv"               // todos os exports nomeados de y (menos o default)
+export default function () {}         // também class, interface ou uma expressão
+```
+
+O caminho é **relativo** e termina em `.tsv`. Sem a extensão, ou com um arquivo que não
+existe, o erro cita o caminho:
+
+```text
+i.tsv:1:19: import path "./b" must end with ".tsv"; did you mean "./b.tsv"?
+```
+
+Pacotes remotos e aliases de caminho chegam na etapa 17. Os módulos da biblioteca padrão
+(`tsv:fs`, `tsv:fs/promises`, `tsv:path`, `tsv:process`...) são importados pelo nome com o
+prefixo `tsv:` (o nome simples também vale; `node:` só para módulos do Node).
+
+Um nome importado é **somente leitura** no arquivo que importa: atribuir a ele é erro.
+
+## Ciclos são proibidos
+
+Um ciclo de imports é um erro de compilação, e a mensagem mostra o ciclo inteiro:
+
+```text
+b.tsv:1:19: import cycle: a.tsv -> b.tsv -> a.tsv
+```
+
+A regra vale também para `import type`: dois arquivos cujas interfaces se referem uma à outra
+formam um ciclo, ao contrário do TS, que apaga os imports de tipo. Coloque os tipos que se
+referem mutuamente no mesmo arquivo, ou num terceiro arquivo que os dois importem.
+
+Dois `export *` que trazem o mesmo nome são ambíguos e também dão erro:
+
+```text
+star.tsv:2:15: module "./b.tsv" has already exported a member named "x"; the `export *` are ambiguous
+```
+
+Um export explícito com o mesmo nome continua vencendo o `export *`, como em ES.
+
+## `export internal`
+
+`export internal` restringe um export aos arquivos **do mesmo diretório** (um pacote é
+um diretório; quando existe um `tsv.package.json`, a raiz do pacote é o diretório dele e
+`internal` vale para todos os arquivos abaixo dessa raiz):
+
+```typescript
+export internal function secret(): number { return 42 }
+```
+
+Importá-lo de outro diretório é erro e nomeia a regra:
+
+```text
+j.tsv:1:10: "k" is 'internal' to the directory of sub/lib.tsv: an internal export can only be imported by files in the same directory
+```
+
+Re-exportar um export `internal` mantém a restrição.
+
+## Aliases de path
+
+Um `tsv.config.json` (JSONC: aceita `//`, `/* */` e vírgula final) no projeto, ou acima do
+arquivo de entrada, declara aliases com a semântica do `paths` do TS:
+
+```json
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@app/*": ["src/app/*"],
+      "@lib/*": ["src/lib/*"],
+      "@cfg": ["src/config.tsv"],
+    },
+  },
+}
+```
+
+```typescript
+import { greeting } from "@cfg"
+import { report } from "@app/report.tsv"
+```
+
+```text
+hello aliases
+7 squared is 49
+```
+
+- Um `*` no máximo; vários alvos são tentados em ordem; o padrão exato vence, depois o
+  prefixo mais longo. Dois padrões com `*` de mesmo prefixo que casam igualmente são erro de ambiguidade.
+- O import de um alias nomeia um arquivo `.tsv` (`@app/user.tsv`) ou um diretório com `index.tsv`
+  (`"@lib/"`). Sem isso: `alias "@app/*" has no existing target (tried src/app/user.tsv); an alias import names a ".tsv" file or a directory with an index.tsv`.
+- Um alvo fora da raiz do projeto, uma chave desconhecida em `compilerOptions` (com "did you mean")
+  e um erro de sintaxe no JSON dão erro com `arquivo:linha:coluna`.
+- Nada é reescrito na saída, e o mesmo resolvedor serve a `build`, `run`, `disasm` e `fmt`.
+- Os aliases valem só para o projeto atual: um pacote remoto usa o `tsv.config.json` dele.
+
+## Pacotes remotos
+
+Para publicar uma biblioteca, veja [Criar um pacote](/language/creating-packages).
+
+O manifesto `tsv.package.json` (JSON estrito) lista o nome, a versão e as dependências:
+
+```json
+{
+  "name": "app",
+  "version": "1.0.0",
+  "tsv": {
+    "dependencies": { "github.com/u/repo": "v1.2.3" },
+    "envFiles": [".env"]
+  }
+}
+```
+
+O código importa sem versão; a versão vive só no manifesto:
+
+```typescript
+import { x } from "github.com/u/repo/pkg"          // carrega pkg/index.tsv
+import { y } from "github.com/u/repo/pkg/util.tsv" // um arquivo só
+```
+
+A versão é uma tag semver exata ou um hash de commit (sem faixas nem branches). O módulo é
+`host/owner/repo` em github.com, gitlab.com e codeberg.org; outro host com ponto também
+funciona, clonado de `https://<módulo>.git`.
+
+| Comando | O que faz |
+|---|---|
+| `tsv get <módulo>[@<versão>]` | adiciona ou atualiza a dependência no manifesto e no `tsv.sum` (sem versão, a última tag) |
+| `tsv tidy` | acrescenta o que os imports pedem, remove o que não é usado e reescreve o `tsv.sum` |
+| `tsv vendor` | copia as dependências para `./vendor`; quando existe, o compilador lê dele em vez do cache |
+| `tsv mod why <módulo>` | mostra a cadeia de requisitos que exige o módulo |
+| `tsv mod graph` | mostra o grafo de requisitos (`de para`) |
+
+O `tsv.sum`, que vai para o git, tem uma linha `módulo versão h1:<hash>` por versão. O hash é o
+dirhash do Go: SHA-256 de uma lista ordenada de `sha256-do-arquivo  módulo@versão/caminho`. **Toda
+compilação verifica** o hash; arquivos adulterados no cache ou no `vendor/` são erro:
+
+```text
+m.tsv:1:19: checksum mismatch for github.com/u/repo@v1.2.3
+  expected: h1:...
+  actual:   h1:...
+```
+
+Um pacote ausente do manifesto sugere `tsv get`:
+
+```text
+m.tsv:1:19: package "github.com/u/repo" is not listed in tsv.package.json; run `tsv get github.com/u/repo@<version>`
+```
+
+Um módulo ausente do `tsv.sum` sugere `tsv get` ou `tsv tidy`.
+
+As versões seguem **Minimal Version Selection**: vale a maior versão que algum requisito do grafo
+pede, nunca uma mais nova. Um pacote remoto só importa os próprios arquivos e as próprias
+dependências (um `../` que sai da raiz é erro). O cache fica em `$TSV_CACHE`, ou `$XDG_CACHE_HOME/tsv/pkg`,
+ou `~/.cache/tsv/pkg`, somente leitura. O código remoto é compilado do fonte; nunca se baixa bytecode.
+
+### Resolução
+
+Ordem: caminho relativo, alias, biblioteca padrão, pacote remoto (de `vendor/` quando existe,
+senão do cache).
+
+### Diferenças do TS `paths` e dos módulos do Go
+
+- No TS os aliases não reescrevem a saída e exigem configurar o bundler; aqui o compilador resolve e
+  a extensão `.tsv` continua obrigatória.
+- Como no Go: `tsv.sum` com hash de árvore, MVS e `vendor/`. Diferente do Go: sem `replace`,
+  sem versões major no caminho e sem proxy; clona com `git`.
+
+## Como os arquivos se juntam
+
+- O código de topo de cada módulo roda **uma vez**, depois do código de topo de todos os
+  módulos que ele importa (percurso em profundidade, pós-ordem, como em ES modules sem ciclos).
+- Cada módulo tem os **seus** nomes: dois arquivos podem declarar `const x` ou `class K`, e
+  são coisas diferentes. No bytecode, uma variável de módulo vira o global `arquivo.tsv:nome`.
+- Mensagens de erro e rastros de pilha citam o arquivo certo, relativo ao diretório do
+  arquivo de entrada: `at boom (lib.tsv:3)`.
+
+```typescript examples/modules/main.tsv
+import greet, { Counter, add } from "./lib.tsv"
+import * as geometry from "./geometry.tsv"
+import type { Shape } from "./geometry.tsv"
+import { total } from "./reexport.tsv"
+```
+
+```text
+lib initialized
+sums initialized
+main starts
+hello modules 42 9 100 6
+area 9
+```
+
+## Arquivos que ninguém importa (`autoImport`)
+
+O programa é o arquivo de entrada **mais o que ele importa**: uma classe num arquivo que
+ninguém importa é invisível ao compilador. Isso aparece com o [DI](/stdlib/di), quando uma
+classe `@injectable() ... implements IRepo` fica num arquivo solto. Para incluir arquivos sem
+importá-los, use `tsv.autoImport` no `tsv.package.json`:
+
+```json
+{
+  "tsv": {
+    "autoImport": {
+      "include": ["src/**/*.tsv"],
+      "exclude": ["src/**/*.test.tsv"]
+    }
+  }
+}
+```
+
+Regras:
+
+- Sem `include`, nada é importado automaticamente. Os padrões são relativos ao diretório do
+  manifesto; caminho absoluto ou `..` que sai dele é erro.
+- `*` e `?` valem dentro de um segmento do caminho, `**` atravessa diretórios. Só arquivos
+  `.tsv` entram. `vendor/`, `node_modules/` e diretórios que começam com `.` são sempre
+  ignorados. Padrão que não casa com nada não é erro. Tudo é resolvido na compilação: não há
+  leitura de disco em runtime, então não precisa de `--allow-read`.
+- Arquivos `*.test.tsv` **não** são excluídos sozinhos: use `exclude`, como acima.
+- **O que casa com `exclude` é ignorado pelo autoImport**, mesmo que `include` também case.
+  Um padrão que nomeia um diretório (`src/legacy/**`) exclui tudo abaixo dele.
+- `exclude` vale só para o autoImport. Um `import "./x.tsv"` escrito de propósito num arquivo
+  continua funcionando, mesmo que `x.tsv` esteja em `exclude`.
+- Cada arquivo casado entra como se o arquivo de entrada começasse com `import "<arquivo>"`,
+  **em ordem alfabética do caminho** e **antes** dos imports do próprio arquivo de entrada.
+  O arquivo de entrada nunca é duplicado. Cada módulo roda uma vez, em pós-ordem; ciclos são
+  erro e `export internal` vale como sempre.
+- Só vale o `autoImport` do projeto raiz: o de uma dependência remota é ignorado.
+- Vale em `tsv run`, `build`, `dev` (um arquivo novo ou removido reinicia), `test`, `repl` e no
+  `tsv lsp`. O `tsv debug` não lê o manifesto.
+
+## Diferenças do TypeScript
+
+| TypeScript | TSX-VM |
+|---|---|
+| `from "./x"` | a extensão `.tsv` é obrigatória |
+| ciclos de import funcionam | são erro de compilação |
+| `import()` dinâmico | recusado: `dynamic import is not supported; use a static 'import' at the top of the file` |
+| `export * as ns from` | não suportado |
+| `import`/`export` dentro de um bloco | `'import' is only allowed at the top level of a file` |
+| `export internal` não existe | restringe o export ao diretório |

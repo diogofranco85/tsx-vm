@@ -1,0 +1,11 @@
+{
+  // Path aliases: resolved by the compiler, nothing is rewritten.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@app/*": ["src/app/*"],
+      "@lib/*": ["src/lib/*"],
+      "@cfg": ["src/config.tsv"],
+    },
+  },
+}

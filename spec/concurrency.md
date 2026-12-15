@@ -27,53 +27,57 @@ A fiber is an independent execution context:
 
 | Field | Purpose |
 |-------|---------|
-| `frames` | its own call stack, on the heap |
+| `frames` | its own call stack, on the heap; each frame is a window of `stack` |
 | `stack` | its own operand stack |
 | `state` | `Runnable`, `Running`, `Blocked`, `Done` |
-| `promise` | the `Promise<T>` that settles when it finishes |
+| `promise` | the `Promise<T>` its root frame settles |
 | `awaiting` | the promise it is blocked on, if any |
 
-The entry fiber runs the module's top-level statements. `SPAWN` creates more:
-calling an `async` function creates a fiber in `Runnable` state and returns its
-promise immediately.
+The entry fiber runs the module's top-level statements. Calling an `async`
+function does **not** create a fiber at once (owner decision, as in JS): the
+body runs immediately, on the caller's fiber, up to the first `await`.
+`console.log("a"); f(); console.log("c")`, with `f` printing "b" before its
+first `await`, prints `a b c`. Only when that `await` suspends does the
+function's frame leave the caller, with its operand stack, and become a fiber
+of its own; the caller goes on holding the call's promise. `SPAWN` creates a
+fiber explicitly, and a timer callback runs in one.
 
 Fibers never run concurrently. A fiber yields control only at an explicit
 suspension point, so there are no data races and no locks:
 
-- `AWAIT` on a pending promise;
-- `YIELD`, which the compiler inserts in loops with no other suspension point
-  so a tight loop cannot starve timers;
+- `AWAIT`, always, even on a settled promise (one microtask turn, as in JS);
+- `YIELD`, which the compiler puts at the head of every loop in a program with
+  async code. Once the step budget is spent the clock ticks; nothing else
+  runs, so it is not a suspension point;
 - returning or throwing out of the fiber's top frame.
 
-Everything between two suspension points is atomic. This is the property that
-makes the model easy to reason about, and it is worth the cost of giving up
-multi-core.
+Everything between two suspension points is atomic.
 
 ## 3. Scheduler
 
 ```
 loop:
-    while runQueue is not empty:
-        fiber = runQueue.pop()
-        run fiber until it suspends, finishes, or exhausts its step budget
-
-    if timers are pending or I/O is pending:
-        wait for the earliest timer, or for I/O
-        move the ready callbacks into runQueue
-        continue loop
-
-    if every fiber is Done:
-        exit normally
-
-    deadlock          # see §7
+    run every microtask (FIFO), then report an unhandled rejection
+    if host completions arrived:       apply them; continue
+    if a timer is due:                 run it in a new fiber; continue
+    if timers or I/O are pending:      wait for the earliest of them; continue
+    if the entry fiber is blocked:     deadlock          # see section 7
+    exit normally
 ```
 
-The run queue is FIFO, so scheduling is deterministic given the same program and
-the same timer order. Tests depend on this.
+**Microtasks run before timers** (owner decision, as in JS): every
+continuation woken by a promise runs before the next timer callback, even
+`setTimeout(fn, 0)`. `setTimeout(() => console.log("t"), 0); await
+Promise.resolve(); console.log("p")` prints `p` then `t`. A delay under 1 ms
+is 1 ms, as in Node, so equal delays fire in creation order.
 
-A **step budget** (default 10000 instructions) bounds how long one fiber holds
-control before being rescheduled. It affects fairness, never semantics: a fiber
-preempted by the budget resumes at the same instruction with the same stack.
+The microtask queue is FIFO and timers are a min-heap by due time and creation
+order, so scheduling is deterministic given the same program and clock.
+
+A **step budget** (default 10000 instructions, `Options.StepBudget`) bounds how
+long a loop runs before `YIELD` ticks a virtual clock. It never lets timers or
+microtasks in: a macrotask runs to completion, as in JavaScript, so a loop
+that waits for a timer never ends (as in Node).
 
 ## 4. Promises
 
@@ -84,22 +88,32 @@ inspect it:
 |-------|---------|
 | `state` | `Pending`, `Fulfilled`, `Rejected` |
 | `value` | the result, or the `Error` |
-| `waiters` | fibers blocked on this promise |
+| `reactions` | fibers blocked on it, and promises that adopted it, in order |
 
-- `AWAIT` on a settled promise continues immediately, with no scheduler round
-  trip. Awaiting an already-resolved promise costs almost nothing.
-- `AWAIT` on a pending promise appends the fiber to `waiters`, marks it
-  `Blocked`, and returns to the scheduler.
-- Resolving a promise moves every waiter to `Runnable`. It does **not** run
-  them inline, which keeps the "atomic between suspension points" rule true.
+- `AWAIT` on any promise puts the fiber in `Blocked` and queues it behind the
+  microtasks already waiting if the promise is settled, or appends it to
+  `reactions` if not.
+- Settling a promise queues every reaction. It does **not** run them inline,
+  which keeps "atomic between suspension points" true.
 - Awaiting a rejected promise throws the `Error` at the `await` site, so
-  `try { await f() } catch (e) { ... }` works like any other `try`.
-- A promise resolved with another promise adopts its state, matching JS.
+  `try { await f() } catch (e) { ... }` works like any other `try`, and a
+  `finally` runs across an `await`.
+- Resolving a promise with another promise adopts its state, in two
+  microtask hops, as in JS.
+- Returning `T` from an async function fulfills its `Promise<T>`; throwing
+  rejects it. An error in a fiber, a trap included, stays in that fiber.
 
-Combinators are written in the language itself (`stdlib/promise.tsv`), over
-`PROMISE_NEW` / `PROMISE_RESOLVE` / `PROMISE_REJECT`: `Promise.all`,
-`allSettled`, `race`, `any`, `resolve`, `reject`. Writing them in TSX-VM rather
-than Go is a deliberate stress test of the language.
+`.then`, `.catch`, `.finally`, `new Promise<T>((resolve, reject) => ...)`, the
+combinators `Promise.all`, `allSettled`, `race`, `any`, `resolve`, `reject`,
+and the timer functions are written in the language itself
+(`stdlib/promise.tsv`), over the opcodes `AWAIT`, `PROMISE_NEW`,
+`PROMISE_RESOLVE`, `PROMISE_REJECT` and a few natives. Writing them in TSX-VM
+rather than Go is a deliberate stress test of the language. Types of the
+combinators follow TypeScript for tuples and arrays (`spec/types.md` section
+12).
+
+`console.log` of a promise prints like Node: `Promise { <pending> }`,
+`Promise { 1 }`, `Promise { <rejected> Error: x }`.
 
 ## 5. Async natives
 
@@ -140,20 +154,40 @@ is the only reason the clock is an interface.
 ## 7. Deadlock detection
 
 The scheduler can see the whole world, so a deadlock is detectable rather than a
-hang: the run queue is empty, no timers are pending, no I/O is outstanding, and
-at least one fiber is `Blocked`.
+hang: nothing is runnable, no timers are pending, no I/O is outstanding, and
+the entry fiber is `Blocked`. (Helper fibers left blocked after the entry
+fiber finished, such as the losers of a `Promise.race`, are not an error.)
 
 ```
 deadlock: every fiber is blocked and nothing can make progress
-  fiber #1 (entry) awaiting a promise created at app.tsv:12:15
-    at main (app.tsv:12)
-  fiber #3 awaiting a promise created at worker.tsv:8:3
-    at worker (worker.tsv:8)
+  fiber #1 (entry) awaiting a promise created at <module> (main.tsv:7)
+    at <module> (main.tsv:8)
+  fiber #2 awaiting a promise created at w (main.tsv:2)
+    at g (main.tsv:5)
 ```
 
 The report names each blocked fiber, where it is blocked, and where the promise
 it waits on was created. A hang with no output is the worst possible failure
 mode for this class of bug.
+
+### 7.1 Sockets, servers and the keep-alive rule (stage 16b)
+
+The deadlock report for a local socket read that can never complete appears only while the entry fiber is still waiting (`await main()`). With a bare `main()` the program ends silently once nothing else can run, like any other leftover blocked helper.
+
+An open **listener or server** keeps the process alive: a client may still
+connect, so the loop waits for a completion and it is not a deadlock, even
+with the entry fiber finished or blocked. The program ends when the last one
+is closed (and nothing else is pending), as in Node.
+
+A **read from a socket** is pending I/O. If every pending operation is a read
+whose peer is a socket or listener **of this same program** (the VM tracks the
+local addresses it owns), no listener is open, no timer is pending and no
+signal handler could wake the loop, then nobody can ever send: the loop waits
+100 ms for bytes already in the kernel and then reports a deadlock, adding
+`N socket read(s) wait for a peer in this same program, which has nothing left
+to send`. A read from a peer **outside** the program is never a deadlock; it
+waits for the network. Closing a socket makes its `read()` resolve to `null`
+(end of stream) and an `accept()` resolve to `null`.
 
 ## 8. Error propagation
 
@@ -162,11 +196,11 @@ An error never crosses a fiber boundary implicitly:
 1. A `throw` unwinds that fiber's frames, consulting handler tables.
 2. With no handler in the fiber, its promise rejects.
 3. The rejection surfaces wherever someone awaits that promise.
-4. A rejected promise that is never awaited is reported as an **unhandled
-   rejection** when the fiber is collected, with the trace of the original
-   throw. It does not terminate other fibers.
-5. An unhandled rejection in the **entry** fiber terminates the program with a
-   non-zero exit code.
+4. A rejected promise nobody awaited or chained by the time the microtask
+   queue is empty is an **unhandled rejection**, with the trace of the
+   original throw.
+5. An unhandled rejection in **any** fiber (owner decision, as in Node) prints
+   the error and exits with code 1.
 
 Rule 4 matters: the stack that threw is long gone by the time anyone notices,
 so the trace is captured at throw time, not at report time.
@@ -178,8 +212,10 @@ so the trace is captured at throw time, not at report time.
 | multi-core parallelism | needs a thread-safe heap and GC | fibers for concurrency, not parallelism |
 | workers | needs heap isolation and message passing | one fiber per task |
 | shared mutable state across threads | nothing is shared, by construction | — |
-| preemption at arbitrary points | would break the atomicity rule | `YIELD` |
-| `async` iterators / generators | a separate suspension mechanism | arrays and `Promise.all` |
+| preemption at arbitrary points | would break the atomicity rule | none: a macrotask runs to completion; `YIELD` only ticks the virtual clock |
+| a stack trace on a rejection never thrown | `Promise.reject(new Error(...))` has no trace, unlike Node | `throw` inside an async function |
+| adopting a promise returned by a `then` callback | takes one microtask tick fewer than in JS | an async function with `return` |
+| preemption inside a generator | same atomicity rule | none |
 
 Parallelism is not blocked by this design: a future version can run several
 schedulers, each with its own heap, communicating by message passing. The
@@ -194,10 +230,113 @@ it is breaking.
 | timers fire in due order | virtual clock, no real waiting |
 | `await` on a settled promise does not yield | an instruction counter |
 | a blocked fiber does not block others | interleaving assertions |
+| `a b c` order, microtasks before timers | `vm/async_test.go`, outputs as Node prints them |
 | rejections reach their awaiter | `try`/`catch` around `await` |
 | unhandled rejection is reported once | stderr assertion |
 | deadlock is detected | two fibers awaiting each other, with a timeout as a backstop |
 | the step budget does not change results | the same program under different budgets |
-| a tight loop does not starve a timer | a `while (true)` with a pending `setTimeout` |
+| a loop never runs timers or microtasks | a long loop with a pending `setTimeout` |
 
 Every test uses the virtual clock, so the suite has no sleeps and no flakiness.
+
+## 11. Fiber context (stage 19)
+
+Each fiber carries one value, its **context**, read and written by the natives
+`Fiber.getContext` and `Fiber.setContext`. A fiber created while another runs
+(an async call that splits, `SPAWN`) starts with the creator's value, and a
+timer remembers the context of the fiber that armed it and runs its callback
+with it. The VM never looks inside the value; the collector treats it as a
+root. The standard module `"di"` keeps its request scope there, so a scope is
+inherited by child fibers and never shared between two concurrent ones.
+
+## 12. Generators (stage 21)
+
+A generator is **not** a fiber and not a compiler state machine. It is a heap
+value (`Gen`) holding one suspended frame and its window of the operand stack.
+`GEN_RESUME` (`next`, `return` or `throw`) copies the window onto the
+*resumer's* operand stack and pushes the frame on the resumer's call stack, so
+the interpreter loop keeps running in the same flat loop: resuming is a frame
+splice, never a host call. `GEN_YIELD`, a return, or a throw that leaves the
+body lifts the frame off again and leaves `done` for the resumer. Consequences:
+
+- A generator runs on whatever fiber resumes it, so it sees that fiber's
+  context (DI scope, abort signals).
+- An `await` inside an async generator suspends the fiber that resumed it. The
+  suspension moves the async frame **and the generator frames above it** to a
+  fiber of their own (`suspend` in vm/fiber.go), exactly as it does for an
+  async function called from another frame.
+- `return()` unwinds the body as a throw of the generator itself, caught only by
+  handlers flagged `finally`, so pending `finally` and `defer` blocks run. A
+  throw that leaves the body marks the generator failed; it then reports `done`.
+- A generator that is never finished is garbage once unreachable: the collector
+  roots a `Gen` through whoever references it (its saved window, upvalues and
+  pending value included), nothing else. Its `finally` does not run.
+- Resuming a running generator is a `TypeError`. An async generator has no
+  request queue: overlapping `next()` calls hit that error.
+
+A generator runs in the DI scope of whoever resumes it, not the scope where it
+was created. A finished generator repeats the value it completed with (`R`);
+one that ended with a throw has none, so `next()` on it is a `TypeError`
+(decision D-21g).
+
+## 13. Cancellation
+
+`AbortController` makes an `AbortSignal`; `abort(reason?)` aborts it once with
+`reason` (default an `AbortError`), `AbortSignal.timeout(ms)` aborts after the
+delay with a `TimeoutError` (a subclass of `AbortError`), `AbortSignal.any(list)`
+follows the first of the list and `AbortSignal.abort(reason?)` is already
+aborted. `onAbort(cb)` returns the id `offAbort(id)` takes (O(log n); slots are
+blanked and compacted, amortized O(1)). A signal made by `any` keeps a callback
+on each input until one aborts or `detach()` is called on it (there are no weak
+references); loops deriving signals from a long-lived one should `detach()`.
+`AbortSignal.timeout` counts as pending work until it fires (Node unrefs it). An aborted wait
+**rejects with the signal's reason**, an `Error`.
+
+| Where | Behavior |
+|-------|----------|
+| `sleep(ms, signal?)` | rejects at once and clears its timer |
+| `fetch(url, { signal })` | the signal's token cancels the host request and body; rejects with the reason |
+| `serve` | `req.signal` aborts when the client disconnects before the response ends (a half-close counts); the handler may be cancelled by watching it |
+| `Socket.read(signal?)` | rejects at once and interrupts the host read; bytes that arrived at that instant may be dropped |
+| `fs/promises` | best effort: `await abortable(readFile(p), signal)` stops waiting, the host operation runs to its end |
+| `select`, `Channel.send/receive(signal)` | reject with the reason and leave the channel as they found it |
+| generators | cooperative: check `signal.throwIfAborted()` between yields |
+| `taskGroup` | its signal aborts when a child fails, the group is cancelled or an outer signal aborts |
+
+## 14. Channels and `select`
+
+`new Channel<T>(capacity = 0, name?)` is a queue of promise resolvers: capacity 0
+is unbuffered (`send` waits for a receiver). `send(v)` resolves once a receiver
+or the buffer took `v` and rejects on a closed channel; `receive()` resolves to
+a value or to **`null` once closed and drained** (so a `Channel<T | null>` cannot
+tell a null value from the end); `close()` wakes waiting receivers with `null`
+and waiting senders with an error; `trySend`/`tryReceive` never wait; `for await
+(const v of ch)` reads until the end. Waiting is FIFO.
+
+`select(cases, signal?)` takes `ch.recv()`, `ch.sendCase(v)` and `after(ms)` and
+resolves to a **discriminated result** `{ kind: "recv", index, value } | { kind:
+"sent", index } | { kind: "timeout", index }`. It does the first ready case,
+starting from a **rotating position** so no case starves when several are
+ready; with none ready it waits on all and the first to fire wins (the others
+are disarmed). Why an API and not syntax: it needs no new keyword, and the
+result narrows with the same `kind` discriminant as every other union.
+
+## 15. Structured concurrency
+
+`await taskGroup(async (g) => { g.spawn((signal) => child(signal)) })` returns
+only once the body and **every child** ended: a child cannot outlive the call.
+When any child (or the body) throws, the group's signal aborts, so siblings that
+watch it stop, the group waits for all of them, and then rethrows the **first
+error** (not an AggregateError: the first error is what caused the
+cancellation, and the others are usually its echoes of `AbortError`). Children
+are fibers started inside the call, so they inherit the fiber context and with
+it the DI scope. A `signal` argument makes an outer abort cancel the group.
+
+## 16. Deadlock reports with channels
+
+A pending channel operation labels its promise (`Promise.label`), and the report
+names it: `fiber #2 awaiting channel jobs (receive) created at ...`, or
+`select over a (receive), b (receive)`. Nothing else changes: a channel waiter
+is an awaiting fiber, so it is a deadlock exactly when nothing can run, no timer
+is pending and the entry fiber is blocked.
+

@@ -1,0 +1,105 @@
+// The router of tsv:http: methods, groups, middleware, params, cookies, errors,
+// lifecycle hooks and a static mount, on a port the system picks, called with
+// fetch from the same program. Run with:
+//   tsv run --allow-net=127.0.0.1 --allow-read=examples/http_app.tsv examples/http_app.tsv
+import { http, HttpError, Key } from "tsv:http"
+
+const log: string[] = []
+const user = new Key<string>("user")
+
+const app = http.create({ prefix: "/api" })
+
+app.onRequest((ctx) => { log.push("onRequest " + ctx.req.method + " " + ctx.url.pathname); return null })
+app.onResponse((ctx, res) => { log.push("onResponse " + String(res.status)); return null })
+app.onNotFound((ctx) => ctx.json({ error: "no route", path: ctx.url.pathname }, { status: 404 }))
+app.onError((err, ctx) => ctx.json({ error: err.message }, { status: err instanceof HttpError ? err.status : 500 }))
+app.use(async (ctx, next) => { log.push("global in"); const r = await next(); log.push("global out"); return r })
+
+app.get("/hello/:name", (ctx) => ctx.text("hello " + ctx.params.name))
+app.get("/files/*path", (ctx) => ctx.text("file " + ctx.params.path))
+app.get("/items/:id(\\d+)", (ctx) => ctx.text("item#" + ctx.params.id))
+app.get("/items/new", (ctx) => ctx.text("new item"))
+app.get("/items/:slug", (ctx) => ctx.text("slug " + ctx.params.slug))
+app.get("/page/:n?", (ctx) => ctx.text("page " + (ctx.params.n ?? "first")))
+app.get("/boom", (ctx): Response => { throw new Error("kaput") })
+app.get("/forbidden", (ctx): Response => { throw new HttpError(403) })
+app.get("/denied", (ctx): Response => { throw new HttpError(403, "no entry") })
+
+app.group("/orgs/:org", (g) => {
+  g.use(async (ctx, next) => { log.push("org in"); ctx.set(user, "ana"); return await next() })
+  g.onError((err, ctx) => ctx.text("org error: " + err.message, { status: 502 }))
+  g.get("/", (ctx) => ctx.text("org " + ctx.params.org))
+  g.get("/boom", (ctx): Response => { throw new Error("org kaput") })
+  g.group("/teams/:team", (t) => {
+    t.get("/", async (ctx) => ctx.json({ org: ctx.params.org, team: ctx.params.team, user: ctx.get(user) }))
+  })
+})
+
+app.get("/crud", (ctx) => ctx.text("list"))
+app.post("/crud", async (ctx) => { const b = await ctx.req.json<{ name: string }>(); return ctx.json({ created: b.name }, { status: 201 }) })
+app.put("/crud/:id", (ctx) => ctx.text("put " + ctx.params.id))
+app.patch("/crud/:id", (ctx) => ctx.text("patch " + ctx.params.id))
+app.delete("/crud/:id", (ctx) => new Response(null, { status: 204 }))
+app.query("/search", async (ctx) => ctx.json({ q: await ctx.req.text() }))
+
+app.get("/cookies", (ctx) => {
+  ctx.setCookie("a", "1", { path: "/", httpOnly: true, sameSite: "Lax", maxAge: 60 })
+  ctx.setCookie("b", "2", { secure: true, sameSite: "None" })
+  ctx.deleteCookie("old", { path: "/" })
+  return ctx.text("seen " + String(ctx.cookies.get("sid")))
+})
+app.get("/bad-cookie", (ctx) => { ctx.setCookie("x", "a b"); return ctx.text("unreachable") })
+app.get("/redirect", (ctx) => ctx.redirect("/api/hello/redirected", 301))
+app.static("/assets", "examples/http_app_assets")
+
+async function show(label: string, res: Response): Promise<void> {
+  console.log(label, res.status, JSON.stringify(await res.text()))
+}
+
+async function main(): Promise<void> {
+  const server = app.listen({ port: 0 })
+  const base = "http://127.0.0.1:" + String(server.port) + "/api"
+  await show("hello", await fetch(base + "/hello/ana%20maria"))
+  // fetch refuses a malformed URL, so this one goes straight to the router.
+  await show("bad percent", await app.handle(new Request("http://x/api/hello/%zz")))
+  await show("catch-all", await fetch(base + "/files/a/b/c.txt"))
+  await show("static wins", await fetch(base + "/items/new"))
+  await show("constraint", await fetch(base + "/items/42"))
+  await show("falls to param", await fetch(base + "/items/abc"))
+  await show("optional absent", await fetch(base + "/page"))
+  await show("optional given", await fetch(base + "/page/7"))
+  await show("not found", await fetch(base + "/nothing"))
+  await show("error", await fetch(base + "/boom"))
+  await show("http error", await fetch(base + "/forbidden"))
+  await show("group", await fetch(base + "/orgs/acme"))
+  await show("group error", await fetch(base + "/orgs/acme/boom"))
+  await show("nested", await fetch(base + "/orgs/acme/teams/core/"))
+  await show("get", await fetch(base + "/crud"))
+  await show("post", await fetch(base + "/crud", { method: "POST", body: JSON.stringify({ name: "x" }) }))
+  await show("put", await fetch(base + "/crud/1", { method: "PUT" }))
+  await show("patch", await fetch(base + "/crud/2", { method: "PATCH" }))
+  await show("delete", await fetch(base + "/crud/3", { method: "DELETE" }))
+  await show("query", await fetch(base + "/search", { method: "QUERY", body: "find me" }))
+  const m405 = await fetch(base + "/crud/1")
+  console.log("405", m405.status, m405.headers.get("allow"))
+  const head = await fetch(base + "/hello/x", { method: "HEAD" })
+  console.log("head", head.status, head.headers.get("content-type"), JSON.stringify(await head.text()))
+  const opts = await fetch(base + "/crud", { method: "OPTIONS" })
+  console.log("options", opts.status, opts.headers.get("allow"))
+  const sent: [string, string][] = [["cookie", "sid=abc; x=1"]]
+  const ck = await fetch(base + "/cookies", { headers: sent })
+  console.log("cookies", ck.status, await ck.text(), JSON.stringify(ck.headers.getSetCookie()))
+  await show("cookie injection", await fetch(base + "/bad-cookie"))
+  const rd = await fetch(base + "/redirect", { redirect: "manual" })
+  console.log("redirect", rd.status, rd.headers.get("location"))
+  await show("static", await fetch(base + "/assets/hello.txt"))
+  await show("static missing", await fetch(base + "/assets/nope.txt"))
+  const sp = await fetch(base + "/assets/hello.txt", { method: "POST", body: "x" })
+  console.log("static post", sp.status, sp.headers.get("allow"))
+  // The lifecycle of one request that fails inside a group, from the log.
+  while (log.length > 0) { log.pop() }
+  await fetch(base + "/orgs/acme/boom")
+  console.log(log.join(" | "))
+  await app.close()
+}
+main()

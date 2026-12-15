@@ -1,0 +1,437 @@
+---
+title: "tdbc"
+description: "Acesso a bancos de dados no estilo PDO/JDBC: API tipada e assíncrona, drivers plugáveis e SQLite nativo."
+---
+
+```typescript
+import { TDBC, Connection, Statement, Row, TdbcError, Param } from "tsv:tdbc"
+```
+
+Também se importa pelo nome simples `tdbc`. TDBC (Tsv Database Connection) é uma camada **independente de
+banco**: `Connection`, `Statement`, `query<T>`, transações e `Row` são escritos uma vez em TSX-VM, em
+cima de uma interface de driver. O driver **SQLite** vem embutido; outros (Postgres, MySQL) podem ser
+escritos na própria linguagem e registrados sem mexer no TDBC.
+
+Tudo é **assíncrono**: uma consulta lenta suspende só o fiber que a pediu.
+
+## Uso
+
+```typescript
+import { TDBC, Param, TdbcError } from "tsv:tdbc"
+
+interface User { id: number; name: string; age: number | null }
+
+async function main(): Promise<void> {
+  const db = await TDBC.connect("sqlite:./app.db")      // ou "sqlite::memory:"
+  await db.exec("create table if not exists users (id integer primary key, name text not null unique, age integer)")   // um comando só
+
+  const insert = await db.prepare("insert into users (name, age) values (?, ?)")
+  const ana: Param[] = ["ana", 30]
+  const r = await insert.run(ana)                       // { changes: 1, lastInsertId: 1 }
+  await insert.close()
+
+  const min: Param[] = [18]
+  const users = await db.query<User>("select * from users where age > ?", min)   // User[]
+  const one = await db.queryOne<User>("select * from users where id = ?", [1])   // User | null
+
+  await db.transaction(async (tx) => {                  // commit se terminar, rollback se lançar
+    await tx.exec("update users set age = age + 1")
+  })
+  await db.close()
+}
+main()
+```
+
+### Parâmetros
+
+`type Param = string | number | bigint | boolean | null | Uint8Array | Date`. Passe um array (por posição)
+ou um `Map<string, Param>` (por nome, com ou sem `:`):
+
+```typescript
+const p = new Map<string, Param>()
+p.set(":name", "bob")
+p.set("age", 4)
+await db.run("insert into users (name, age) values (:name, :age)", p)
+```
+
+Um `boolean` vira 0 ou 1; um `bigint` vira inteiro de 64 bits (fora disso dá erro); um `number` é
+inteiro quando é integral e `double` quando não é; `Uint8Array` é BLOB. Um `Date` é gravado como **texto ISO 8601** (`toISOString()`, ex.: `2026-12-03T14:00:00.000Z`); um `Date` inválido dá `TdbcError` com código `TDBC_TYPE` e o índice do parâmetro. Vale também para parâmetros nomeados, para a tag `sql` e para o log (que mostra o texto ISO).
+
+```typescript
+interface Event { id: number; at: Date; doneAt: Date | null }
+await db.exec("create table events (id integer primary key, at text not null, doneAt text)")
+await db.run("insert into events (at) values (?)", [new Date()])
+const events = await db.query<Event>("select * from events")
+console.log(events[0].at.getTime(), events[0].at instanceof Date)
+```
+
+### Tipos das colunas
+
+| Coluna | Chega como |
+|---|---|
+| INTEGER | `number`, ou `bigint` quando passa de 2^53 (sem arredondar em silêncio; `Row.num` lança nesse caso e `Row.bigint` lê; `lastInsertId` segue a mesma regra) |
+| REAL | `number` |
+| TEXT | `string` |
+| BLOB | `Uint8Array` |
+| TEXT, INTEGER ou REAL em um campo `Date` | `Date`: TEXT é lido como `Date.parse` (texto que não é data dá `TDBC_TYPE`); INTEGER e REAL são milissegundos desde a época; `NULL` só em `Date \| null`. `row.date("col")` e `row.dateOrNull("col")` seguem as mesmas regras |
+| NULL | `null` |
+
+`query<T>` **valida cada linha contra `T`**, como `JSON.parse<T>`: por nome e tipo de coluna. `T` é
+uma interface de colunas (`number`, `bigint`, `string`, `boolean`, `Uint8Array`, `Date`, `null`, uniões e
+campos opcionais). Um `boolean` aceita só os inteiros 0 e 1 e `bigint` só inteiros (um REAL, mesmo `1.0`, é recusado); uma coluna a mais é ignorada; os tipos `Uint8Array` e `Date` não aceitam subclasses (`Buffer`): leia `Uint8Array` e use `Buffer.from(row.data)`. Colunas com o mesmo nome no resultado são um erro: dê apelidos (`select a as x`).
+
+```text
+row 1, column "age": expected number | null, found string
+row 0: missing column "age"
+```
+
+Para consultas dinâmicas há o `Row`, lido coluna a coluna: `str`, `num`, `bool`, `bigint`, `bytes`,
+`isNull`, `columns` e as versões que aceitam nulo (`strOrNull`, `numOrNull`...).
+
+```typescript
+for (const row of await db.rows("select id, name from users")) {
+  console.log(row.num("id"), row.str("name"))
+}
+```
+
+### Transações
+
+Duas chamadas de `transaction()` na mesma conexão são enfileiradas: a segunda espera a primeira
+terminar (uma chamada feita pelo `tx` do callback em andamento é um savepoint). Consultas comuns de
+outros fibers não esperam e rodam dentro da transação aberta, como no PDO.
+
+`transaction(fn)` devolve `void`; use `transactionOf<R>(fn)` quando o callback devolve um valor (o
+checker não infere `R` de uma arrow assíncrona). Dentro de outra transação, vira um **savepoint**.
+Há também `beginTransaction()`, `commit()` e `rollBack()`.
+
+### Erros
+
+`TdbcError` estende `Error`, com `code` e `sql`. O `code` é o nome do código do SQLite
+(`SQLITE_CONSTRAINT`, `SQLITE_BUSY`...) ou do TDBC: `TDBC_TYPE` (linha que não bate com o tipo),
+`TDBC_CLOSED`, `TDBC_NO_DRIVER`, `TDBC_PARAM`, `TDBC_ERROR`.
+
+## SQL injection
+
+Os valores vão **separados** do texto SQL. O banco primeiro compila o SQL (`prepare`) e só depois
+recebe os valores (`bind`), então um valor nunca vira SQL.
+
+```typescript
+import { TDBC, Param, sql } from "tsv:tdbc"
+
+const name = "x' or '1'='1"                       // entrada do usuário
+
+// Seguro: parâmetro posicional, nomeado ou a tag sql
+await db.query<User>("select * from users where name = ?", [name])
+await db.query<User>("select * from users where name = :n", new Map<string, Param>([[":n", name]]))
+await db.query<User>(sql`select * from users where name = ${name}`)   // vira "... = ?" + [name]
+
+// INSEGURO: concatenar a entrada no texto SQL
+await db.query<User>("select * from users where name = '" + name + "'")
+// o SQL fica  select * from users where name = 'x' or '1'='1'  e devolve TODAS as linhas
+```
+
+- `db.exec(sql, params?)` roda **um** comando e devolve as linhas alteradas. SQL com mais de um
+  comando é um `TdbcError` com código `TDBC_MULTIPLE_STATEMENTS`, então `"...'; drop table users; --"`
+  não executa. Espaço, `;` e comentários no fim são aceitos.
+- `db.execScript(sql)` roda um script de vários comandos, sem parâmetros. É só para scripts
+  **fixos** (migrations); **nunca** o monte a partir de entrada.
+- `query`, `queryOne`, `rows`, `run`, `exec` e `prepare` aceitam `(sql, params?)` ou o resultado de
+  `` sql`...` `` (um `SqlQuery`).
+- Cada `${}` da tag `sql` é sempre um **valor**, vira um `?`, e nunca deve ficar dentro de aspas no
+  SQL: `` sql`... where name = '${n}'` `` vira `'?'`, um ponto de interrogação literal, e está errado.
+  Escreva `${n}` sem aspas.
+- **Identificadores** (nomes de tabela e coluna) não podem ser parâmetros. Valide-os contra uma
+  lista fixa no código:
+
+```typescript
+const columns = ["name", "age"]
+function orderBy(col: string): string {
+  if (!columns.includes(col)) { throw new Error("coluna inválida: " + col) }
+  return col
+}
+await db.query<User>("select * from users order by " + orderBy(input))
+```
+
+A tag `sql` é uma [template tagueada](/language/syntax#templates-tagueadas): a função recebe
+os trechos de texto e os valores como um array só.
+
+## Modo debug e logger
+
+O TDBC pode registrar **cada comando e query** que passa por uma conexão: o SQL, os parâmetros, a
+duração, as linhas e o erro. Há três formas de ligar, da mais simples à mais flexível.
+
+### 1. Modo debug no terminal
+
+Passe `debug: true` ao conectar. Cada operação vira uma linha em **stderr**:
+
+```typescript
+import { TDBC } from "tsv:tdbc"
+
+const db = await TDBC.connect("sqlite:./app.db", { debug: true })
+await db.exec("create table t (x integer)")
+try { await db.exec("insert into nope values (1)") } catch (e) {}
+```
+
+```text
+[tdbc] 0.20ms prepare create table t (x integer)
+[tdbc] 0.18ms exec create table t (x integer) -> 0 rows
+[tdbc] 0.06ms prepare insert into nope values (1) ERROR SQLITE_ERROR: no such table: nope
+```
+
+Útil para desenvolvimento. Como vai para stderr, não se mistura com a saída do programa.
+
+### 2. Um logger próprio
+
+Para mandar as entradas a outro lugar (arquivo, logger estruturado, métricas), crie uma classe que
+implementa a interface `QueryLogger`. Ela tem um método só, `log`, que recebe uma `QueryLogEntry`:
+
+```typescript
+import { TDBC, QueryLogger, QueryLogEntry } from "tsv:tdbc"
+
+class ConsoleLog implements QueryLogger {
+  log(e: QueryLogEntry): void {
+    const err = e.error
+    console.log(`${e.kind} ${e.sql} ${JSON.stringify(e.params)} rows=${e.rows}` +
+      (err !== null ? ` ERR ${err}` : ""))
+  }
+}
+
+const db = await TDBC.connect("sqlite::memory:", { logger: new ConsoleLog() })
+```
+
+Com esse logger, cada operação produz:
+
+```typescript
+await db.query<User>(sql`select * from users where name = ${"ana"}`)
+await db.transaction(async (tx) => { await tx.exec("insert into users (name) values (?)", ["bia"]) })
+try { await db.exec("insert into users (name) values (?)", ["ana"]) } catch (e) {}
+```
+
+```text
+prepare select * from users where name = ? [] rows=-1
+query select * from users where name = ? ["ana"] rows=1
+begin BEGIN [] rows=-1
+prepare insert into users (name) values (?) [] rows=-1
+exec insert into users (name) values (?) ["bia"] rows=1
+commit COMMIT [] rows=-1
+prepare insert into users (name) values (?) [] rows=-1
+exec insert into users (name) values (?) ["ana"] rows=-1 ERR SQLITE_CONSTRAINT: UNIQUE constraint failed: users.name
+```
+
+Uma chamada pode gerar mais de uma entrada: `query`, `exec` e `rows` registram o `prepare` e depois a
+execução, e `transaction()` registra o `BEGIN` e o `COMMIT` ou `ROLLBACK`.
+
+### 3. Ligar, trocar ou desligar depois de conectar
+
+`db.setLogger(logger, logParams?)` troca o logger de uma conexão já aberta, e `null` desliga:
+
+```typescript
+const db = await TDBC.connect("sqlite:./app.db")
+db.setLogger(new ConsoleLog())          // a partir daqui tudo é registrado
+await db.rows("select 1")
+db.setLogger(new ConsoleLog(), false)   // mesmo logger, sem os valores dos parâmetros
+db.setLogger(null)                      // desliga
+```
+
+Útil para registrar só um trecho, por exemplo uma rota que está lenta.
+
+### A entrada (`QueryLogEntry`)
+
+| Campo | Tipo | Conteúdo |
+|---|---|---|
+| `kind` | `string` | `exec`, `execScript`, `query`, `run`, `prepare`, `begin`, `commit`, `rollback`, `savepoint`, `release`, `close` |
+| `sql` | `string` | o SQL enviado, com os `?` (os valores **não** são interpolados) |
+| `params` | `Param[]` | os valores; `[]` sem parâmetros; um parâmetro nomeado vira `"nome=valor"` |
+| `durationMs` | `number` | a duração da operação em milissegundos |
+| `rows` | `number` | linhas devolvidas ou alteradas; `-1` quando não se aplica (`prepare`, `begin`, erro) |
+| `error` | `string \| null` | `"CODE: mensagem"` quando falhou, `null` quando deu certo |
+
+### Exemplos de loggers
+
+Só as queries lentas:
+
+```typescript
+class SlowQueries implements QueryLogger {
+  constructor(private limiteMs: number) {}
+  log(e: QueryLogEntry): void {
+    if (e.durationMs >= this.limiteMs) { console.error(`lenta (${e.durationMs}ms): ${e.sql}`) }
+  }
+}
+const db = await TDBC.connect("sqlite:./app.db", { logger: new SlowQueries(100) })
+```
+
+No módulo `logger` da stdlib, em JSON, com os erros em nível `error`:
+
+```typescript
+import { createLogger } from "tsv:logger"
+
+const out = createLogger({ level: "debug" })
+
+class DbLog implements QueryLogger {
+  log(e: QueryLogEntry): void {
+    const err = e.error
+    if (err !== null) { out.error({ kind: e.kind, sql: e.sql, ms: e.durationMs, err: err }, "db") }
+    else { out.debug({ kind: e.kind, sql: e.sql, rows: e.rows, ms: e.durationMs }, "db") }
+  }
+}
+```
+
+Guardando em memória (por exemplo, para conferir as queries de um teste):
+
+```typescript
+class Captura implements QueryLogger {
+  readonly sqls: string[] = []
+  log(e: QueryLogEntry): void { if (e.kind !== "prepare") { this.sqls.push(e.sql) } }
+}
+const cap = new Captura()
+const db = await TDBC.connect("sqlite::memory:", { logger: cap })
+// ... depois: expect(cap.sqls).toContain("select * from users where id = ?")
+```
+
+### Opções
+
+| Opção | Padrão | Efeito |
+|---|---|---|
+| `debug` | `false` | uma linha por operação em stderr |
+| `logger` | `null` | um `QueryLogger`; com `debug: true` junto, **só o logger** roda |
+| `logParams` | `true` | `false` troca cada valor por `"?"`, para senhas e tokens nunca chegarem ao log |
+| `clock` | relógio da VM | uma função `() => number` em milissegundos, para testes |
+
+<Warning>Com `logParams: true` (o padrão), os valores dos parâmetros vão para o log, inclusive senhas
+e tokens. Em produção, use `logParams: false` ou um logger que filtre os campos sensíveis.</Warning>
+
+- O logger roda de forma **síncrona**, dentro da operação: mantenha-o rápido. Se ele lançar, a
+  operação **não** falha; o erro do logger é avisado uma vez em stderr.
+- Uma operação que falhou é registrada com `error` e o erro continua sendo lançado para o seu código.
+- O log fica no núcleo do TDBC, então vale para qualquer driver, inclusive os de terceiros.
+- Sem `debug` nem `logger`, nenhuma entrada é construída: não há custo.
+
+## Permissões
+
+Abrir `sqlite:./app.db` é acesso a arquivo e passa por `Host.CheckPath`, o mesmo portão do `fs`:
+**leitura** e, a menos que o DSN traga `?mode=ro`, também **escrita**. `sqlite::memory:` não pede
+nada. O SQL não escapa disso: `ATTACH`, `VACUUM INTO`, `load_extension`, `fts3_tokenizer` e os pragmas fora de uma lista de permitidos (`temp_store_directory`, `writable_schema`...) são recusados.
+
+O SQLite cria `-journal`, `-wal` e `-shm` ao lado do banco, então a permissão de escrita deve cobrir a
+**pasta** do arquivo (`--allow-write=./data`), não só o arquivo.
+
+```json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "tsv": {
+    "permissions": {
+      "read": ["./data"],
+      "write": ["./data"]
+    }
+  }
+}
+```
+
+```text
+tsv run --allow-read=./data --allow-write=./data app.tsv
+```
+
+## Escrevendo um driver
+
+Um driver é uma classe que implementa `Driver`, `DriverConnection` e `DriverStatement` (importe-as
+de `"tdbc"`). O contrato de segurança: `prepare` deve recusar SQL com mais de um comando com um
+`TdbcError` de código `TDBC_MULTIPLE_STATEMENTS` (é o que faz `exec`, `run` e `query` serem de um
+comando só), e `execScript(sql)` roda um script fixo sem parâmetros. O exemplo abaixo é completo: um banco falso em memória com uma tabela `(id, name)`.
+
+```typescript
+import { TDBC, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam } from "tsv:tdbc"
+
+class MemStatement implements DriverStatement {
+  private sql: string
+  private rows: Cell[][]
+
+  constructor(text: string, rows: Cell[][]) {
+    this.sql = text
+    this.rows = rows
+  }
+
+  // run recebe os valores (e os nomes, se o programa passou um Map) e devolve o resultado cru.
+  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
+    if (this.sql.startsWith("insert")) {
+      const name = values[0]
+      this.rows.push([this.rows.length + 1, typeof name === "string" ? name : null])
+      return { columns: [], rows: [], changes: 1, lastInsertId: this.rows.length }
+    }
+    return { columns: ["id", "name"], rows: this.rows.slice(), changes: 0, lastInsertId: 0 }
+  }
+
+  async close(): Promise<void> { }
+}
+
+class MemConnection implements DriverConnection {
+  private rows: Cell[][] = []
+
+  async prepare(text: string): Promise<DriverStatement> { return new MemStatement(text, this.rows) }
+  async execScript(text: string): Promise<number> { return 0 }
+  async begin(): Promise<void> { }
+  async commit(): Promise<void> { }
+  async rollback(): Promise<void> { }
+  async savepoint(name: string): Promise<void> { }
+  async release(name: string): Promise<void> { }
+  async rollbackTo(name: string): Promise<void> { }
+  async close(): Promise<void> { }
+}
+
+class MemDriver implements Driver {
+  readonly name: string = "mem"
+
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> {
+    return new MemConnection()
+  }
+}
+
+TDBC.registerDriver(new MemDriver())
+
+interface Person { id: number; name: string }
+
+async function main(): Promise<void> {
+  const db = await TDBC.connect("mem://qualquer")     // o esquema antes de ":" escolhe o driver
+  const p: Param[] = ["ana"]
+  await db.run("insert into people", p)
+  console.log(await db.query<Person>("select * from people"))
+}
+main()
+```
+
+```text
+[ { id: 1, name: 'ana' } ]
+```
+
+Regras do contrato:
+
+- `name` é o esquema do DSN (`sqlite:`, `postgres://`...). `connect` recebe o DSN inteiro.
+- `run` recebe `DriverParam[]`: o núcleo já converteu cada `Date` em texto ISO, o driver nunca vê um `Date`.
+- `run` devolve `columns`, `rows` (células `string | number | bigint | null | Uint8Array`), `changes` e
+  `lastInsertId`. O TDBC valida as linhas contra `T`, então o driver não precisa conhecer o tipo.
+- Os erros são `TdbcError` (importe de `"tdbc"`); o TDBC acrescenta o `sql`.
+- Transações aninhadas chegam como `savepoint`, `release` e `rollbackTo` com o nome `tdbc_sp<n>`.
+- Um driver que usa a rede importa `"net"` e herda a permissão `--allow-net`; o TDBC não abre outro
+  caminho para a máquina.
+
+## Como o SQLite roda
+
+O driver liga a `libsqlite3` do sistema por cgo, sem dependência Go nova. Cada conexão tem uma
+**goroutine** própria e uma fila: as operações de uma conexão são serializadas, na ordem em que os
+fibers as pediram, e nunca tocam a heap da VM fora do escalonador. Uma operação pendente conta como
+E/S real (não é deadlock). Uma conexão aberta é raiz do GC até o `close()`; ao fim do programa a VM
+interrompe e fecha todas.
+
+Um fiber que usa a conexão enquanto outro tem uma transação aberta roda dentro dessa transação (como
+no PDO): dê uma conexão a cada unidade de trabalho concorrente, ou serialize-as com `transaction`.
+
+Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect("sqlite:...")` lança
+`TdbcError` com "this tsv was built without the sqlite driver".
+
+## Limites
+
+- O resultado é lido por inteiro antes da primeira linha (`iterate` itera sobre a memória). O limite
+  `--max-memory` é checado quando o resultado chega, não enquanto o SQLite o monta: limite consultas
+  grandes com `limit`.
+- `prepare` aceita um comando (comentários e espaços depois dele são aceitos); use `exec` para um script. Um byte NUL no SQL é erro.
+- Sem cursores, sem `blob` incremental, sem funções definidas pelo usuário.

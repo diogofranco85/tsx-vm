@@ -1,9 +1,14 @@
 package vm
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
+	"math/big"
+	"strings"
 )
 
 // Constant is one constant pool entry. Only the field matching Kind is valid.
@@ -15,10 +20,27 @@ type Constant struct {
 	Str  string
 }
 
-// Line maps a code offset to a source line.
+// Line maps a code offset to a source position: the line and the file, an
+// index into Program.Files (0 is "no file").
 type Line struct {
 	Offset uint32
 	Line   uint32
+	File   uint32
+	// Col is the 1-based column of the statement or expression the entry
+	// starts, 0 when unknown. It exists only in an image built with debug
+	// info (version 9).
+	Col uint32
+}
+
+// LocalVar is one row of a function's locals table (debug info, version 9): a
+// source variable, its static type as written in the language, the frame slot
+// that holds it and the half-open range of code offsets where it is live.
+type LocalVar struct {
+	Name  string
+	Type  string
+	Slot  uint16
+	Start uint32
+	End   uint32
 }
 
 // Upvalue describes how a closure captures one variable.
@@ -27,6 +49,17 @@ type Upvalue struct {
 	// enclosing function's upvalue at Index.
 	FromLocal bool
 	Index     uint16
+	// Cell records that the captured slot holds a cell (shared, mutable)
+	// rather than a value copied into the closure. The interpreter does not
+	// need it; the disassembler and the stage-11 collector do.
+	Cell bool
+	// Name and Type say which variable of the enclosing function the
+	// upvalue is and its static type. Debug info (version 9): empty in a
+	// release image.
+	Name, Type string
+	// VT is the declared type of the captured variable (version 11), the
+	// value a cell holds when Cell is set.
+	VT uint32
 }
 
 // Handler is one exception handler: the protected range, where to resume, and
@@ -37,6 +70,9 @@ type Handler struct {
 	EndPC     uint32
 	HandlerPC uint32
 	TypeIndex uint32
+	// Finally marks the handler of a `finally` block (or a `defer`): the one
+	// kind of handler that also runs when a generator is closed with return().
+	Finally bool
 }
 
 // Field is one object field. Repr tells the garbage collector whether the slot
@@ -45,6 +81,9 @@ type Field struct {
 	Name string
 	Slot uint16
 	Repr Repr
+	// VT is the declared type of the field, an index into Program.VTypes
+	// (version 11); 0 in a program without declarations.
+	VT uint32
 }
 
 // Method is one vtable slot. FuncIndex 0 means abstract.
@@ -52,15 +91,22 @@ type Method struct {
 	Name      string
 	Slot      uint16
 	FuncIndex uint32
+	// Sig is the method's type without its receiver, a closure descriptor
+	// of Program.VTypes (version 11).
+	Sig uint32
 }
 
-// TypeKind distinguishes a class from an interface.
+// TypeKind distinguishes a class, an interface and an object shape.
 type TypeKind byte
 
-// Type table kinds.
+// Type table kinds. A class is nominal, with a vtable. An interface is a
+// structural view: its fields and methods are the members GET_PROP,
+// SET_PROP and INVOKE_INTERFACE address. An object is the shape of an
+// object literal; it can be created with NEW and also serves as a view.
 const (
 	TypeClass     TypeKind = 0
 	TypeInterface TypeKind = 1
+	TypeObject    TypeKind = 2
 )
 
 // TypeInfo is one entry of the type table. Index 0 of the table is reserved
@@ -73,6 +119,10 @@ type TypeInfo struct {
 	Fields     []Field
 	Methods    []Method
 	VTableSize uint16
+	// File and Line say where a class is declared (debug info, version 9):
+	// two classes of one name in different files differ in nothing else the
+	// bytecode records, and the debugger's evaluation must tell them apart.
+	File, Line uint32
 }
 
 // Function is one entry of the function table.
@@ -81,23 +131,61 @@ type Function struct {
 	ParamCount uint16
 	LocalCount uint16
 	MaxStack   uint16
-	Upvalues   []Upvalue
-	Code       []byte
-	Handlers   []Handler
-	Lines      []Line
+	// Async marks an async function: calling it creates the Promise its
+	// frame settles (spec/concurrency.md).
+	Async bool
+	// Gen marks the body of a generator: GEN_NEW makes a generator of its
+	// closure and GEN_YIELD suspends it (spec/bytecode.md, stage 21).
+	Gen      bool
+	Upvalues []Upvalue
+	Code     []byte
+	Handlers []Handler
+	Lines    []Line
+	// LocalNames names each local slot in slot order, parameters first. It is
+	// debug info: it may be empty, or shorter than LocalCount.
+	LocalNames []string
+	// Locals is the debug locals table: empty in a release image.
+	Locals []LocalVar
+	// LocalTypes declares the type of each local slot, parameters first
+	// (version 11): for a slot that a cell replaces, the type of the
+	// variable it holds. Result is what RET_VAL returns (0 for a function
+	// that returns nothing); an async function's caller gets a Promise of it.
+	LocalTypes []uint32
+	Result     uint32
+	// Hints types the instructions whose result the opcode alone does not
+	// give: NEW_ARRAY, ARRAY_LIT and PROMISE_NEW (version 11). Sorted by PC.
+	Hints []Hint
+}
+
+// Hint says what type the instruction at PC produces, an index into
+// Program.VTypes.
+type Hint struct {
+	PC uint32
+	VT uint32
 }
 
 // LineAt returns the source line for a program counter, using the last entry
 // whose offset is at or before pc.
 func (f *Function) LineAt(pc int) int {
-	line := 0
+	_, line := f.PosAt(pc)
+	return line
+}
+
+// PosAt is LineAt with the file index of the same line entry.
+func (f *Function) PosAt(pc int) (file uint32, line int) {
+	file, line, _ = f.PosColAt(pc)
+	return file, line
+}
+
+// PosColAt is PosAt with the column of the same entry (0 without debug info).
+func (f *Function) PosColAt(pc int) (file uint32, line, col int) {
 	for _, e := range f.Lines {
 		if int(e.Offset) > pc {
 			break
 		}
-		line = int(e.Line)
+		file, line, col = e.File, int(e.Line), int(e.Col)
 	}
-	return line
+	return file, line, col
 }
 
 // NativeRef is a native function this module calls. The VM resolves Name to a
@@ -107,6 +195,10 @@ type NativeRef struct {
 	Name     string
 	ArgCount uint8
 	IsAsync  bool
+	// Params and Result are the signature this call site relies on (version
+	// 11); Result 0 means the native pushes nothing.
+	Params []uint32
+	Result uint32
 }
 
 // Program is a loaded bytecode module.
@@ -114,12 +206,157 @@ type Program struct {
 	Entry int
 	// Globals names the module-level variables, addressed by index through
 	// LOAD_GLOBAL and STORE_GLOBAL. The names are for diagnostics only.
-	Globals   []string
-	Flags     uint16
+	Globals []string
+	// Files names the source files the line tables refer to; index 0 is the
+	// reserved "no file".
+	Files []string
+	Flags uint16
+	// Checksum is the hex SHA-256 trailer of the image this program was
+	// loaded from; empty for a program built in memory.
+	Checksum  string
 	Constants []Constant
 	Types     []TypeInfo
 	Functions []*Function
 	Natives   []NativeRef
+	// VTypes is the type descriptor table (version 11) that every other
+	// declaration indexes; entry 0 is "no value". GlobalTypes declares each
+	// global.
+	VTypes      []VTNode
+	GlobalTypes []uint32
+	// Classes is the metadata table (version 6, extended in 7): one entry per class with its
+	// constructor parameter types and decorator sites.
+	Classes []ClassMeta
+	// metaIdx finds a ClassMeta by type index; built on first use.
+	metaIdx map[uint32]*ClassMeta
+}
+
+// TypeRefKind is the kind of a TypeRefInfo.
+type TypeRefKind byte
+
+// Kinds of a type descriptor, in the order of the language's TypeRef.kind.
+const (
+	RefClass TypeRefKind = iota
+	RefInterface
+	RefPrimitive
+	RefArray
+	RefFunction
+	RefUnion
+	RefNull
+	refKinds
+)
+
+// MaxTypeRefDepth bounds the nesting of a type descriptor, so a hostile image
+// cannot make the loader or the flattening native recurse without limit.
+const MaxTypeRefDepth = 32
+
+// TypeRefInfo describes a static type for the runtime: its name, kind,
+// nullability, generic arguments and, for a class, its type table entry.
+type TypeRefInfo struct {
+	Name     string
+	Kind     TypeRefKind
+	Nullable bool
+	Args     []TypeRefInfo
+	// Class is the type table index of the class or of the named interface
+	// the descriptor stands for (version 7), or 0 (a primitive, `Promise`,
+	// an anonymous object type...).
+	Class uint32
+}
+
+// CtorParam is one constructor parameter: its name and static type.
+type CtorParam struct {
+	Name string
+	Type TypeRefInfo
+}
+
+// SiteTarget is what a decorator is placed on.
+type SiteTarget byte
+
+// Decorator targets.
+const (
+	SiteClass SiteTarget = iota
+	SiteMethod
+	SiteField
+	SiteParam
+	siteTargets
+)
+
+// DecoratorSite is one decorator written in the source: where it stands and
+// what it decorates. Member is empty for a class; for a parameter it is the
+// method's name ("constructor" for the constructor) and Param the index.
+type DecoratorSite struct {
+	Target SiteTarget
+	Member string
+	Static bool
+	Param  uint16
+	Name   string
+	File   uint32
+	Line   uint32
+	Col    uint32
+}
+
+// Lifecycles of a provider, in the order of the language's Lifecycle type.
+const (
+	LifeTransient byte = iota
+	LifeSingleton
+	LifeScoped
+	lifecycles
+)
+
+// DepKind says how a constructor parameter of a provider is resolved.
+type DepKind byte
+
+// Kinds of dependency (version 7): by class, by interface, by name (a string
+// token) or every implementation of an interface.
+const (
+	DepClass DepKind = iota
+	DepInterface
+	DepName
+	DepAll
+	depKinds
+)
+
+// Dep is one constructor parameter of a provider as the compiler validated
+// it: Type is the type table index of the class or interface it asks for (0
+// for a name) and Name the token name of a string token. Optional marks a
+// parameter typed `T | null`, which is null when nothing provides it.
+type Dep struct {
+	Kind     DepKind
+	Type     uint32
+	Name     string
+	Optional bool
+}
+
+// ProviderInfo is the dependency-injection entry of an injectable class
+// (version 7): its lifecycle, options as written, the interfaces it provides
+// and the dependencies of its constructor, one per parameter.
+type ProviderInfo struct {
+	Lifecycle byte
+	Scope     string
+	Name      string
+	Tags      []string
+	Eager     bool
+	Provides  []uint32
+	Deps      []Dep
+}
+
+// ClassMeta is the static metadata of one class. Provider is set only for a
+// class marked @injectable, @singleton or @scoped.
+type ClassMeta struct {
+	Type     uint32
+	Ctor     []CtorParam
+	Sites    []DecoratorSite
+	Provider *ProviderInfo
+}
+
+// classMeta finds the metadata of the class at type index t.
+func (p *Program) classMeta(t uint32) *ClassMeta {
+	if p.metaIdx == nil {
+		p.metaIdx = make(map[uint32]*ClassMeta, len(p.Classes))
+		for i := range p.Classes {
+			p.metaIdx[p.Classes[i].Type] = &p.Classes[i]
+		}
+	}
+	return p.metaIdx[t]
 }
 
 // writer appends fields in the .tsvc encoding.
@@ -153,6 +390,7 @@ func (p *Program) Marshal() ([]byte, error) {
 		return nil, fmt.Errorf("program is too large to serialize")
 	}
 
+	debug := p.Flags&FlagDebugInfo != 0
 	w := &writer{}
 	w.u32(Magic)
 	w.u16(Version)
@@ -160,6 +398,11 @@ func (p *Program) Marshal() ([]byte, error) {
 	w.u32(uint32(p.Entry))
 	w.u32(uint32(len(p.Globals)))
 	for _, name := range p.Globals {
+		w.str(name)
+	}
+
+	w.u32(uint32(len(p.Files)))
+	for _, name := range p.Files {
 		w.str(name)
 	}
 
@@ -202,11 +445,16 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.u32(m.FuncIndex)
 		}
 		w.u16(t.VTableSize)
+		if debug {
+			w.u32(t.File)
+			w.u32(t.Line)
+		}
 	}
 
 	w.u32(uint32(len(p.Functions)))
 	for _, f := range p.Functions {
 		w.str(f.Name)
+		w.u8(boolByte(f.Async) | boolByte(f.Gen)<<1)
 		w.u16(f.ParamCount)
 		w.u16(f.LocalCount)
 		w.u16(f.MaxStack)
@@ -214,6 +462,11 @@ func (p *Program) Marshal() ([]byte, error) {
 		for _, u := range f.Upvalues {
 			w.bool(u.FromLocal)
 			w.u16(u.Index)
+			w.bool(u.Cell)
+			if debug {
+				w.str(u.Name)
+				w.str(u.Type)
+			}
 		}
 		w.bytes(f.Code)
 		w.u32(uint32(len(f.Handlers)))
@@ -222,11 +475,30 @@ func (p *Program) Marshal() ([]byte, error) {
 			w.u32(h.EndPC)
 			w.u32(h.HandlerPC)
 			w.u32(h.TypeIndex)
+			w.bool(h.Finally)
 		}
 		w.u32(uint32(len(f.Lines)))
 		for _, l := range f.Lines {
 			w.u32(l.Offset)
 			w.u32(l.Line)
+			w.u32(l.File)
+			if debug {
+				w.u32(l.Col)
+			}
+		}
+		w.u32(uint32(len(f.LocalNames)))
+		for _, name := range f.LocalNames {
+			w.str(name)
+		}
+		if debug {
+			w.u32(uint32(len(f.Locals)))
+			for _, lv := range f.Locals {
+				w.str(lv.Name)
+				w.str(lv.Type)
+				w.u16(lv.Slot)
+				w.u32(lv.Start)
+				w.u32(lv.End)
+			}
 		}
 	}
 
@@ -237,7 +509,80 @@ func (p *Program) Marshal() ([]byte, error) {
 		w.bool(n.IsAsync)
 	}
 
-	return w.b, nil
+	w.u32(uint32(len(p.Classes)))
+	for _, c := range p.Classes {
+		w.u32(c.Type)
+		w.u32(uint32(len(c.Ctor)))
+		for _, prm := range c.Ctor {
+			w.str(prm.Name)
+			w.typeRef(prm.Type)
+		}
+		w.u32(uint32(len(c.Sites)))
+		for _, s := range c.Sites {
+			w.u8(byte(s.Target))
+			w.str(s.Member)
+			w.bool(s.Static)
+			w.u16(s.Param)
+			w.str(s.Name)
+			w.u32(s.File)
+			w.u32(s.Line)
+			w.u32(s.Col)
+		}
+		w.bool(c.Provider != nil)
+		if c.Provider != nil {
+			w.provider(c.Provider)
+		}
+	}
+
+	p.writeTypeInfo(w)
+
+	sum := sha256.Sum256(w.b)
+	return append(w.b, sum[:]...), nil
+}
+
+// ChecksumSize is the length of the SHA-256 trailer of a .tsvc.
+const ChecksumSize = sha256.Size
+
+// Checksum returns the SHA-256 stored in the trailer of a .tsvc image (not
+// verified; Unmarshal does that).
+func Checksum(data []byte) (string, error) {
+	if len(data) < ChecksumSize {
+		return "", fmt.Errorf("file too short for a checksum")
+	}
+	return hex.EncodeToString(data[len(data)-ChecksumSize:]), nil
+}
+
+func (w *writer) provider(p *ProviderInfo) {
+	w.u8(p.Lifecycle)
+	w.str(p.Scope)
+	w.str(p.Name)
+	w.u32(uint32(len(p.Tags)))
+	for _, t := range p.Tags {
+		w.str(t)
+	}
+	w.bool(p.Eager)
+	w.u32(uint32(len(p.Provides)))
+	for _, t := range p.Provides {
+		w.u32(t)
+	}
+	w.u32(uint32(len(p.Deps)))
+	for _, d := range p.Deps {
+		w.u8(byte(d.Kind))
+		w.u32(d.Type)
+		w.str(d.Name)
+		w.bool(d.Optional)
+	}
+}
+
+func (w *writer) typeRef(t TypeRefInfo) {
+	w.str(t.Name)
+	w.u8(byte(t.Kind))
+	w.bool(t.Nullable)
+	w.u32(t.Class)
+	w.u32(uint32(len(t.Args)))
+	for _, a := range t.Args {
+		w.typeRef(a)
+	}
 }
 
 // reader reads the bytecode format, refusing to run past the end of input.
@@ -349,10 +694,23 @@ func Unmarshal(data []byte) (*Program, error) {
 	if version != Version {
 		// v1 used int/float with different division semantics, and v2 has no
 		// global count, so reinterpreting either would change results.
-		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d", version, Version)
+		return nil, fmt.Errorf("unsupported bytecode version %d, this VM supports %d: rebuild the program with this tsv (versions before 11 have no type declarations)", version, Version)
 	}
 
-	p := &Program{}
+	// The trailer is the SHA-256 of every byte before it. It is checked before
+	// anything else is parsed, so a modified or truncated file never reaches
+	// the structural validation. It detects corruption and casual edits; it
+	// is not authentication (see spec/decisions.md).
+	if len(data) < ChecksumSize {
+		return nil, fmt.Errorf("checksum mismatch (the file was modified or is corrupt)")
+	}
+	body := data[:len(data)-ChecksumSize]
+	if sum := sha256.Sum256(body); !bytes.Equal(sum[:], data[len(body):]) {
+		return nil, fmt.Errorf("checksum mismatch (the file was modified or is corrupt)")
+	}
+	r.b = body
+
+	p := &Program{Checksum: hex.EncodeToString(data[len(body):])}
 	if p.Flags, err = r.u16(); err != nil {
 		return nil, fmt.Errorf("reading flags: %w", err)
 	}
@@ -372,16 +730,34 @@ func Unmarshal(data []byte) (*Program, error) {
 		p.Globals = append(p.Globals, name)
 	}
 
+	nFiles, err := r.count(4)
+	if err != nil {
+		return nil, fmt.Errorf("reading file count: %w", err)
+	}
+	for i := 0; i < nFiles; i++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, fmt.Errorf("reading file %d: %w", i, err)
+		}
+		p.Files = append(p.Files, name)
+	}
+
 	if p.Constants, err = readConstants(r); err != nil {
 		return nil, err
 	}
-	if p.Types, err = readTypes(r); err != nil {
+	if p.Types, err = readTypes(r, p.Flags&FlagDebugInfo != 0); err != nil {
 		return nil, err
 	}
-	if p.Functions, err = readFunctions(r); err != nil {
+	if p.Functions, err = readFunctions(r, p.Flags&FlagDebugInfo != 0); err != nil {
 		return nil, err
 	}
 	if p.Natives, err = readNatives(r); err != nil {
+		return nil, err
+	}
+	if p.Classes, err = readClasses(r); err != nil {
+		return nil, err
+	}
+	if err := p.readTypeInfo(r); err != nil {
 		return nil, err
 	}
 
@@ -432,6 +808,11 @@ func readConstants(r *reader) ([]Constant, error) {
 			if err != nil {
 				return nil, fmt.Errorf("reading string constant %d: %w", i, err)
 			}
+			if ConstKind(tag) == ConstBigint {
+				if _, err := parseBigConst(s); err != nil {
+					return nil, fmt.Errorf("constant %d: %w", i, err)
+				}
+			}
 			out = append(out, Constant{Kind: ConstKind(tag), Str: s})
 		default:
 			return nil, fmt.Errorf("unknown constant tag %d in constant %d", tag, i)
@@ -440,14 +821,14 @@ func readConstants(r *reader) ([]Constant, error) {
 	return out, nil
 }
 
-func readTypes(r *reader) ([]TypeInfo, error) {
+func readTypes(r *reader, debug bool) ([]TypeInfo, error) {
 	n, err := r.count(12)
 	if err != nil {
 		return nil, fmt.Errorf("reading type count: %w", err)
 	}
 	out := make([]TypeInfo, 0, n)
 	for i := 0; i < n; i++ {
-		t, err := readType(r)
+		t, err := readType(r, debug)
 		if err != nil {
 			return nil, fmt.Errorf("reading type %d: %w", i, err)
 		}
@@ -456,7 +837,7 @@ func readTypes(r *reader) ([]TypeInfo, error) {
 	return out, nil
 }
 
-func readType(r *reader) (TypeInfo, error) {
+func readType(r *reader, debug bool) (TypeInfo, error) {
 	var t TypeInfo
 	kind, err := r.u8()
 	if err != nil {
@@ -520,18 +901,24 @@ func readType(r *reader) (TypeInfo, error) {
 		t.Methods = append(t.Methods, m)
 	}
 
-	t.VTableSize, err = r.u16()
+	if t.VTableSize, err = r.u16(); err != nil || !debug {
+		return t, err
+	}
+	if t.File, err = r.u32(); err != nil {
+		return t, err
+	}
+	t.Line, err = r.u32()
 	return t, err
 }
 
-func readFunctions(r *reader) ([]*Function, error) {
+func readFunctions(r *reader, debug bool) ([]*Function, error) {
 	n, err := r.count(20)
 	if err != nil {
 		return nil, fmt.Errorf("reading function count: %w", err)
 	}
 	out := make([]*Function, 0, n)
 	for i := 0; i < n; i++ {
-		f, err := readFunction(r)
+		f, err := readFunction(r, debug)
 		if err != nil {
 			return nil, fmt.Errorf("reading function %d: %w", i, err)
 		}
@@ -540,12 +927,20 @@ func readFunctions(r *reader) ([]*Function, error) {
 	return out, nil
 }
 
-func readFunction(r *reader) (*Function, error) {
+func readFunction(r *reader, debug bool) (*Function, error) {
 	f := &Function{}
 	var err error
 	if f.Name, err = r.str(); err != nil {
 		return nil, err
 	}
+	flags, err := r.u8()
+	if err != nil {
+		return nil, err
+	}
+	if flags > 3 {
+		return nil, fmt.Errorf("function %q has unknown flags %#x", f.Name, flags)
+	}
+	f.Async, f.Gen = flags&1 != 0, flags&2 != 0
 	if f.ParamCount, err = r.u16(); err != nil {
 		return nil, err
 	}
@@ -556,7 +951,7 @@ func readFunction(r *reader) (*Function, error) {
 		return nil, err
 	}
 
-	nUp, err := r.count(3)
+	nUp, err := r.count(4)
 	if err != nil {
 		return nil, err
 	}
@@ -567,6 +962,17 @@ func readFunction(r *reader) (*Function, error) {
 		}
 		if u.Index, err = r.u16(); err != nil {
 			return nil, err
+		}
+		if u.Cell, err = r.bool(); err != nil {
+			return nil, err
+		}
+		if debug {
+			if u.Name, err = r.str(); err != nil {
+				return nil, err
+			}
+			if u.Type, err = r.str(); err != nil {
+				return nil, err
+			}
 		}
 		f.Upvalues = append(f.Upvalues, u)
 	}
@@ -579,7 +985,7 @@ func readFunction(r *reader) (*Function, error) {
 		return nil, err
 	}
 
-	nHandlers, err := r.count(16)
+	nHandlers, err := r.count(17)
 	if err != nil {
 		return nil, err
 	}
@@ -597,10 +1003,17 @@ func readFunction(r *reader) (*Function, error) {
 		if h.TypeIndex, err = r.u32(); err != nil {
 			return nil, err
 		}
+		if h.Finally, err = r.bool(); err != nil {
+			return nil, err
+		}
 		f.Handlers = append(f.Handlers, h)
 	}
 
-	nLines, err := r.count(8)
+	lineSize := 12
+	if debug {
+		lineSize = 16
+	}
+	nLines, err := r.count(lineSize)
 	if err != nil {
 		return nil, err
 	}
@@ -613,9 +1026,69 @@ func readFunction(r *reader) (*Function, error) {
 		if err != nil {
 			return nil, err
 		}
-		f.Lines = append(f.Lines, Line{Offset: off, Line: line})
+		file, err := r.u32()
+		if err != nil {
+			return nil, err
+		}
+		l := Line{Offset: off, Line: line, File: file}
+		if debug {
+			if l.Col, err = r.u32(); err != nil {
+				return nil, err
+			}
+		}
+		f.Lines = append(f.Lines, l)
+	}
+
+	nNames, err := r.count(4)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nNames; k++ {
+		name, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		f.LocalNames = append(f.LocalNames, name)
+	}
+	if !debug {
+		return f, nil
+	}
+	nLocals, err := r.count(18)
+	if err != nil {
+		return nil, err
+	}
+	for k := 0; k < nLocals; k++ {
+		var lv LocalVar
+		if lv.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if lv.Type, err = r.str(); err != nil {
+			return nil, err
+		}
+		if lv.Slot, err = r.u16(); err != nil {
+			return nil, err
+		}
+		if lv.Start, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if lv.End, err = r.u32(); err != nil {
+			return nil, err
+		}
+		f.Locals = append(f.Locals, lv)
 	}
 	return f, nil
+}
+
+// parseBigConst parses a bigint constant: an optional '-' and decimal digits.
+// It is stricter than big.Int.SetString, which also accepts '+' and, with
+// base 0, prefixes and underscores the format does not allow.
+func parseBigConst(s string) (*big.Int, error) {
+	digits := strings.TrimPrefix(s, "-")
+	if !isDigits(digits, 10) {
+		return nil, fmt.Errorf("malformed bigint constant %q", s)
+	}
+	b, _ := new(big.Int).SetString(s, 10)
+	return b, nil
 }
 
 func readNatives(r *reader) ([]NativeRef, error) {
@@ -638,4 +1111,212 @@ func readNatives(r *reader) ([]NativeRef, error) {
 		out = append(out, ref)
 	}
 	return out, nil
+}
+
+func readClasses(r *reader) ([]ClassMeta, error) {
+	n, err := r.count(12)
+	if err != nil {
+		return nil, fmt.Errorf("reading class metadata count: %w", err)
+	}
+	out := make([]ClassMeta, 0, n)
+	for i := 0; i < n; i++ {
+		c, err := readClassMeta(r)
+		if err != nil {
+			return nil, fmt.Errorf("reading class metadata %d: %w", i, err)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func readClassMeta(r *reader) (ClassMeta, error) {
+	var c ClassMeta
+	var err error
+	if c.Type, err = r.u32(); err != nil {
+		return c, err
+	}
+	nCtor, err := r.count(17)
+	if err != nil {
+		return c, err
+	}
+	for k := 0; k < nCtor; k++ {
+		var prm CtorParam
+		if prm.Name, err = r.str(); err != nil {
+			return c, err
+		}
+		if prm.Type, err = readTypeRef(r, 0); err != nil {
+			return c, err
+		}
+		c.Ctor = append(c.Ctor, prm)
+	}
+	nSites, err := r.count(24)
+	if err != nil {
+		return c, err
+	}
+	for k := 0; k < nSites; k++ {
+		var s DecoratorSite
+		target, err := r.u8()
+		if err != nil {
+			return c, err
+		}
+		s.Target = SiteTarget(target)
+		if s.Member, err = r.str(); err != nil {
+			return c, err
+		}
+		if s.Static, err = r.bool(); err != nil {
+			return c, err
+		}
+		if s.Param, err = r.u16(); err != nil {
+			return c, err
+		}
+		if s.Name, err = r.str(); err != nil {
+			return c, err
+		}
+		if s.File, err = r.u32(); err != nil {
+			return c, err
+		}
+		if s.Line, err = r.u32(); err != nil {
+			return c, err
+		}
+		if s.Col, err = r.u32(); err != nil {
+			return c, err
+		}
+		c.Sites = append(c.Sites, s)
+	}
+	hasProvider, err := r.bool()
+	if err != nil {
+		return c, err
+	}
+	if hasProvider {
+		if c.Provider, err = readProvider(r); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+
+func readProvider(r *reader) (*ProviderInfo, error) {
+	p := &ProviderInfo{}
+	var err error
+	if p.Lifecycle, err = r.u8(); err != nil {
+		return nil, err
+	}
+	if p.Scope, err = r.str(); err != nil {
+		return nil, err
+	}
+	if p.Name, err = r.str(); err != nil {
+		return nil, err
+	}
+	n, err := r.count(4)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i < n; i++ {
+		t, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		p.Tags = append(p.Tags, t)
+	}
+	if p.Eager, err = r.bool(); err != nil {
+		return nil, err
+	}
+	if n, err = r.count(4); err != nil {
+		return nil, err
+	}
+	for i := 0; i < n; i++ {
+		t, err := r.u32()
+		if err != nil {
+			return nil, err
+		}
+		p.Provides = append(p.Provides, t)
+	}
+	if n, err = r.count(10); err != nil {
+		return nil, err
+	}
+	for i := 0; i < n; i++ {
+		var d Dep
+		kind, err := r.u8()
+		if err != nil {
+			return nil, err
+		}
+		d.Kind = DepKind(kind)
+		if d.Type, err = r.u32(); err != nil {
+			return nil, err
+		}
+		if d.Name, err = r.str(); err != nil {
+			return nil, err
+		}
+		if d.Optional, err = r.bool(); err != nil {
+			return nil, err
+		}
+		p.Deps = append(p.Deps, d)
+	}
+	return p, nil
+}
+
+func readTypeRef(r *reader, depth int) (TypeRefInfo, error) {
+	var t TypeRefInfo
+	if depth > MaxTypeRefDepth {
+		return t, fmt.Errorf("type descriptor nested deeper than %d levels", MaxTypeRefDepth)
+	}
+	var err error
+	if t.Name, err = r.str(); err != nil {
+		return t, err
+	}
+	kind, err := r.u8()
+	if err != nil {
+		return t, err
+	}
+	t.Kind = TypeRefKind(kind)
+	if t.Nullable, err = r.bool(); err != nil {
+		return t, err
+	}
+	if t.Class, err = r.u32(); err != nil {
+		return t, err
+	}
+	n, err := r.count(14)
+	if err != nil {
+		return t, err
+	}
+	for i := 0; i < n; i++ {
+		a, err := readTypeRef(r, depth+1)
+		if err != nil {
+			return t, err
+		}
+		t.Args = append(t.Args, a)
+	}
+	return t, nil
+}
+
+// Release returns a copy of p without the debug sections: no columns, no
+// locals table and header flag bit 0 clear. What traces need (offset, line and
+// file of each entry, and the local names a trap message uses) stays, so the
+// copy runs and fails exactly as p does. p itself is not changed.
+func (p *Program) Release() *Program {
+	out := *p
+	out.Flags &^= FlagDebugInfo
+	out.Functions = make([]*Function, len(p.Functions))
+	for i, f := range p.Functions {
+		g := *f
+		g.Locals = nil
+		g.Upvalues = make([]Upvalue, len(f.Upvalues))
+		for k, u := range f.Upvalues {
+			u.Name, u.Type = "", ""
+			g.Upvalues[k] = u
+		}
+		g.Lines = make([]Line, len(f.Lines))
+		for k, l := range f.Lines {
+			l.Col = 0
+			g.Lines[k] = l
+		}
+		out.Functions[i] = &g
+	}
+	out.Types = make([]TypeInfo, len(p.Types))
+	for i, t := range p.Types {
+		t.File, t.Line = 0, 0
+		out.Types[i] = t
+	}
+	out.metaIdx = nil
+	return &out
 }

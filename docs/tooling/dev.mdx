@@ -1,0 +1,65 @@
+---
+title: "Modo dev"
+description: "tsv dev: recarrega o programa a cada mudança, mantendo o estado quando só o corpo das funções muda."
+---
+
+```sh
+tsv dev app.tsv
+tsv dev --allow-net=127.0.0.1 --env-file=.env server.tsv
+```
+
+`tsv dev` roda o programa e observa todos os arquivos do grafo de módulos, o `tsv.config.json`, o
+`tsv.package.json` e os arquivos `.env` em uso. Aceita as flags de permissão e `--env-file` de `tsv run`.
+A saída do programa passa direto; as mensagens do `tsv dev` começam com `tsv dev:` no stderr.
+
+Com um `tsv.package.json`, o `tsv dev` usa o perfil `dev` (quando existe) e o `envFiles`, então
+não precisa de flags:
+
+```json
+{
+  "tsv": {
+    "envFiles": [".env"],
+    "permissions": {
+      "net": ["127.0.0.1"],
+      "profiles": { "dev": { "env": true, "read": ["./data"], "write": ["./tmp"] } }
+    }
+  }
+}
+```
+
+```sh
+tsv dev server.tsv     # equivale a --allow-net=127.0.0.1 --allow-env --allow-read=./data --allow-write=./tmp --env-file=.env
+```
+
+Editar o `tsv.package.json` reinicia o programa já com as novas permissões. Veja
+[Permissões](/tooling/permissions).
+
+## O que acontece em cada mudança
+
+| Mudança | Resultado |
+|---|---|
+| Só o corpo de funções ou métodos | **aplicada ao vivo**: `reloaded user.tsv: 2 functions`; globais, singletons, timers e servidores continuam |
+| Erro de tipo | a versão atual **continua rodando**; o erro aparece com `arquivo:linha:coluna` |
+| Campo ou método de classe adicionado, removido ou com tipo novo; assinatura de função; tipo de um global; global novo; código de nível superior | **reinicia**: `restarting: class User changed its fields (added "email")` |
+| Valores ou membros de um `enum` (ou de um alias de literais) alterados; override adicionado ou removido (mudança no despacho da vtable) | **reinicia**: `restarting: enum Color changed its members` |
+| Construtor, `onInit` ou `onDestroy` de um provider de DI | reinicia (as instâncias vivas não podem ser refeitas com segurança) |
+| `tsv.config.json`, `tsv.package.json` ou `.env` | reinicia |
+| Arquivo novo ou removido que o `tsv.autoImport` casa | reinicia |
+
+Um `await` ou generator suspenso que continua depois da mudança só cria closures aninhadas com o corpo antigo
+(as funções aninhadas alteradas ganham um slot novo; o antigo é mantido). O reinício por mudança no código de
+nível superior nomeia o seu arquivo, não um arquivo da stdlib.
+
+Frames em execução terminam no código antigo (por exemplo, um `await` pendente continua na versão que o começou);
+chamadas novas usam o código novo. Closures criadas antes seguem a função nova quando é uma função de nível superior
+ou método, ou uma função aninhada cuja função pai não mudou; as demais mantêm o corpo antigo até serem recriadas.
+
+## Encerrando
+
+Ctrl-C (SIGINT) e SIGTERM vão, cada um como ele mesmo, primeiro aos handlers de `process.on` do programa (3 s de tolerância); depois o programa é interrompido.
+
+## Limites
+
+A recompilação é completa a cada mudança (não incremental), com o verificador completo. Edições que mantêm tamanho
+e data do arquivo no mesmo instante podem passar despercebidas. Não há suporte a `.tsvc`, nem combinação com `tsv debug`.
+O custo fora do `tsv dev` é nenhum: `tsv run` não usa indireção (veja `spec/hotreload.md`).

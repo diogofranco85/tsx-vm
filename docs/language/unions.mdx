@@ -1,0 +1,260 @@
+---
+title: "Unions e enums"
+description: "Tipos literais, unions, narrowing com typeof, unions discriminadas, switch, never e enum."
+---
+
+Desde a etapa 9c, `A | B` aceita quaisquer tipos, não só `T | null`. Um valor de union não
+carrega etiqueta: cada membro mantém a própria representação, e só `typeof`, `instanceof` e
+as comparações escolhem entre eles.
+
+## Tipos literais
+
+`"a"`, `-1`, `2.5`, `true` e `false` são tipos, quase sempre dentro de uma union. Um tipo
+literal é atribuível à sua base (`"a"` a `string`), nunca o contrário:
+
+```typescript
+type Estado = "ocioso" | "rodando" | "pronto"
+function passo(e: Estado): Estado {
+  switch (e) {
+    case "ocioso":
+      return "rodando"
+    case "rodando":
+      return "pronto"
+    case "pronto":
+      return "pronto"
+  }
+}
+let e: Estado = "ocioso"
+e = passo(e)
+console.log(e, e === "rodando")   // rodando true
+const s: string = e               // ok: literal para a base
+```
+
+```text
+const t: string = "rodando"
+e = t
+erro: cannot assign a value of type string to "e" of type "ocioso" | "pronto" | "rodando"
+```
+
+Um literal só ganha o tipo literal onde o contexto o lista (anotação, parâmetro, retorno,
+`case`, o outro lado de `===`). Fora disso é a base: `const x = 5` é `number`. Um operador
+vê o tipo literal como a base, então `k + "!"` é `string`, e `x++` num `0 | 1` é recusado.
+
+## Unions
+
+Uma union pode combinar primitivos, literais, arrays, funções, objetos e classes, além de
+`null`; só `void` fica de fora. Ela é achatada, sem repetição, e impressa numa ordem fixa;
+um literal ao lado da base some (`"a" | string` é `string`).
+
+Uma union não tem operadores nem membros até sofrer narrowing:
+
+```text
+const x: number | string = 1
+console.log(x + 1)
+erro: operator '+' cannot be applied to the union number | string; narrow it first
+```
+
+As exceções: `===`/`!==` entre membros da mesma base, identidade entre referências,
+impressão (`console.log`, e `${x}` ou `String(x)` numa union de primitivos) e ler uma
+propriedade que todo membro de uma union de objetos tem.
+
+`number` não se mistura com `i32` nem com `i64`, porque o `typeof` chama os três de
+`"number"` e nada conseguiria separá-los:
+
+```text
+let x: number | i32 = 1
+erro: union type 'number | i32' is not supported: number and i32 are both "number" to typeof, so nothing could tell them apart
+```
+
+## Narrowing com `typeof`
+
+<Warning>
+  **`typeof` só existe como teste.** `typeof x === "string"` (ou `!==`) é permitido, e faz
+  narrowing. `typeof x` sozinho, como valor, é erro, porque os tipos são estáticos:
+
+  ```text
+  console.log(typeof x)
+  erro: 'typeof' is only allowed in a comparison such as 'typeof x === "string"'; types are static
+  ```
+
+  Isso inclui `switch (typeof x)`.
+</Warning>
+
+Os tipos reconhecidos são os do JS: `"string"`, `"number"`, `"bigint"`, `"boolean"`,
+`"object"` (arrays, objetos e `null`) e `"function"`.
+
+```typescript
+function mostrar(v: number | string | boolean | null): string {
+  if (v === null) {
+    return "nada"
+  }
+  if (typeof v === "number") {
+    return `número ${v * 2}`
+  }
+  if (typeof v === "string") {
+    return `texto de ${v.length}`
+  }
+  return v ? "sim" : "não"
+}
+const vs: (number | string | boolean | null)[] = [21, "olá", true, null]
+console.log(vs.map(mostrar).join("; "))
+// número 42; texto de 3; sim; nada
+```
+
+Um teste que nunca pode dar verdadeiro é erro:
+`this comparison is always false: a value of type number is never a "string"`.
+
+O narrowing vale para variáveis, em `if`, `?:`, `&&`, `||`, `!` e depois de um `if` que
+sempre sai, e se desfaz nos mesmos casos do [narrowing de null](/language/types#narrowing).
+Para classes, use [`instanceof`](/language/classes#instanceof-e-as).
+
+## Unions discriminadas
+
+Quando todo membro tem uma propriedade de tipo literal (`kind`, `ok`...), comparar essa
+propriedade faz narrowing da **variável**:
+
+```typescript
+type Resultado = { ok: true; valor: number } | { ok: false; erro: string }
+function mostrar(r: Resultado): string {
+  if (r.ok) {
+    return `ok ${r.valor}`
+  }
+  return `erro ${r.erro}`
+}
+console.log(mostrar({ ok: true, valor: 1 }), mostrar({ ok: false, erro: "x" }))
+// ok 1 erro x
+```
+
+Um discriminante `boolean` pode ser testado sozinho: `if (r.ok)` equivale a
+`if (r.ok === true)`, e `!r.ok` ao contrário. Isso vale só para discriminantes, que já são
+`boolean`, então não é truthiness: `if (r.n)` com `n: number` continua sendo erro.
+
+## `switch`
+
+`switch` funciona sobre `number`, `string`, `boolean`, enum, union de literais ou um
+discriminante (`d.kind`), com `case`, fallthrough, `break` e `default` como no JS. O
+`default` precisa ser a última cláusula, e um `case` que nunca casa (ou repetido) é erro
+(`case "c" can never match a value of type "a" | "b"`).
+
+```typescript
+interface Circulo { kind: "circulo"; r: number }
+interface Quadrado { kind: "quadrado"; lado: number }
+interface Retangulo { kind: "retangulo"; w: number; h: number }
+type Forma = Circulo | Quadrado | Retangulo
+
+function area(f: Forma): number {
+  switch (f.kind) {
+    case "circulo":
+      return Math.PI * f.r * f.r
+    case "quadrado":
+      return f.lado * f.lado
+    case "retangulo":
+      return f.w * f.h
+  }
+}
+```
+
+Cada cláusula vê a variável já restrita aos membros que a selecionam. Veja também
+[Controle de fluxo](/language/control-flow#switch).
+
+### Exaustividade e `never`
+
+Um `switch` sobre um tipo finito cujos `case` cobrem todos os membros é exaustivo: não
+precisa de `default`, e uma função que termina nele retorna em todo caminho (como `area`
+acima). Faltando um membro, o erro só aparece quando o código depende da exaustividade:
+
+```typescript
+type S = "a" | "b" | "c"
+function f(s: S): number {
+  switch (s) {
+    case "a":
+      return 1
+    case "b":
+      return 2
+  }
+}
+// erro: switch is not exhaustive: missing "c"
+```
+
+`never` é o tipo vazio, atribuível a tudo. Uma variável tem `never` onde não sobra nenhum
+valor, o que dá a checagem clássica:
+
+```typescript
+function nome(f: Forma): string {
+  switch (f.kind) {
+    case "circulo":
+      return "círculo"
+    case "quadrado":
+      return "quadrado"
+    default:
+      const _exaustivo: never = f
+      return _exaustivo
+  }
+}
+// erro: switch is not exhaustive: missing "retangulo"
+```
+
+Código depois de um `switch` exaustivo em que toda cláusula retorna é `unreachable code`.
+
+<Note>
+  Uma função pode devolver `never` quando todo caminho dela lança; veja
+  [Exceções](/language/errors#never). Uma que pode terminar normalmente, como
+  `function falha(): never { }`, é recusada
+  (`function "falha" must return a value of type never on every path`).
+</Note>
+
+## `enum`
+
+```typescript
+function pontos(n: number): string {
+  let s = ""
+  switch (n) {
+    case 1:
+      s += "um "
+    case 2:
+      s += "dois "
+      break
+    case 3:
+      s += "três "
+      break
+    default:
+      s += "muitos "
+  }
+  return s.trim()
+}
+console.log(pontos(1), "|", pontos(2), "|", pontos(3), "|", pontos(7))
+// um dois | dois | três | muitos
+enum Dir { Cima, Baixo, Esq = 10, Dir }
+enum Cor { Vermelho = "red", Verde = "green" }
+function mover(d: Dir): string {
+  switch (d) {
+    case Dir.Cima:
+      return "norte"
+    case Dir.Baixo:
+      return "sul"
+    case Dir.Esq:
+    case Dir.Dir:
+      return "lateral"
+  }
+}
+let d = Dir.Baixo
+console.log(Dir.Cima, Dir.Dir, Cor.Verde, d, mover(Dir.Dir))
+// 0 11 green 1 lateral
+```
+
+- Um enum numérico conta a partir de 0 ou do membro anterior; um enum de strings precisa de
+  inicializador em cada membro depois de um de string. Inicializadores são literais.
+  `const enum` é igual.
+- O tipo do enum é a union dos seus membros, **nominal**: `0` não é um `E`
+  (`cannot assign a value of type number to "e" of type E`), nem os membros de outro enum.
+- Em tempo de execução, um membro é o seu valor (`number` ou `string`), e o `console.log`
+  imprime esse valor, como no TS. `let d = Dir.Baixo` infere `Dir`.
+
+<Warning>
+  **Sem mapeamento reverso.** `E[0]` é erro, e `E` não é um valor:
+
+  ```text
+  enum "E" has no reverse mapping; TSX-VM enums are not objects, so 'E[value]' does not exist
+  enum "E" cannot be used as a value; use one of its members, e.g. 'E.A'
+  ```
+</Warning>

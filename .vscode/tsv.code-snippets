@@ -1,0 +1,118 @@
+{
+  // Only constructs the TSX-VM compiler accepts today (stage 9).
+  "Function": {
+    "scope": "typescript",
+    "prefix": "fn",
+    "body": ["function ${1:name}(${2:x}: ${3:number}): ${4:void} {", "\t$0", "}"],
+    "description": "Typed function"
+  },
+  "Main": {
+    "scope": "typescript",
+    "prefix": "main",
+    "body": ["function main(): void {", "\t$0", "}", "", "main()"],
+    "description": "main function + call"
+  },
+  "Arrow function": {
+    "scope": "typescript",
+    "prefix": "af",
+    "body": ["(${1:x}: ${2:number}): ${3:number} => ${0:x}"],
+    "description": "Arrow function"
+  },
+  "Const": {
+    "scope": "typescript",
+    "prefix": "co",
+    "body": ["const ${1:name}: ${2:number} = ${0:0}"],
+    "description": "Typed const"
+  },
+  "Let": {
+    "scope": "typescript",
+    "prefix": "le",
+    "body": ["let ${1:name}: ${2:number} = ${0:0}"],
+    "description": "Typed let"
+  },
+  "If": {
+    "scope": "typescript",
+    "prefix": "if",
+    "body": ["if (${1:cond}) {", "\t$0", "}"]
+  },
+  "If else": {
+    "scope": "typescript",
+    "prefix": "ife",
+    "body": ["if (${1:cond}) {", "\t$2", "} else {", "\t$0", "}"]
+  },
+  "For": {
+    "scope": "typescript",
+    "prefix": "for",
+    "body": ["for (let ${1:i} = 0; $1 < ${2:n}; $1++) {", "\t$0", "}"]
+  },
+  "For of": {
+    "scope": "typescript",
+    "prefix": "forof",
+    "body": ["for (const ${1:item} of ${2:items}) {", "\t$0", "}"]
+  },
+  "While": {
+    "scope": "typescript",
+    "prefix": "while",
+    "body": ["while (${1:cond}) {", "\t$0", "}"]
+  },
+  "Class": {
+    "scope": "typescript",
+    "prefix": "class",
+    "body": [
+      "class ${1:Name} {",
+      "\tconstructor(${2:public x: number}) {}",
+      "",
+      "\t${3:method}(): ${4:void} {",
+      "\t\t$0",
+      "\t}",
+      "}"
+    ]
+  },
+  "Class extends": {
+    "scope": "typescript",
+    "prefix": "classx",
+    "body": [
+      "class ${1:Name} extends ${2:Base} {",
+      "\tconstructor(${3}) {",
+      "\t\tsuper(${4})",
+      "\t}",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Abstract class": {
+    "scope": "typescript",
+    "prefix": "aclass",
+    "body": [
+      "abstract class ${1:Name} {",
+      "\tabstract ${2:method}(): ${3:number}",
+      "\t$0",
+      "}"
+    ]
+  },
+  "Interface": {
+    "scope": "typescript",
+    "prefix": "iface",
+    "body": ["interface ${1:Name} {", "\t${2:field}: ${3:number}$0", "}"]
+  },
+  "Type alias": {
+    "scope": "typescript",
+    "prefix": "type",
+    "body": ["type ${1:Name} = ${0:number}"]
+  },
+  "Function type": {
+    "scope": "typescript",
+    "prefix": "ftype",
+    "body": ["type ${1:Fn} = (${2:a}: ${3:number}) => ${0:number}"]
+  },
+  "Console log": {
+    "scope": "typescript",
+    "prefix": "log",
+    "body": ["console.log($0)"]
+  },
+  "Template string log": {
+    "scope": "typescript",
+    "prefix": "logt",
+    "body": ["console.log(`${1:label}: \\${${0:value}}`)"]
+  }
+}

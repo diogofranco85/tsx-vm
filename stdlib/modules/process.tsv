@@ -1,0 +1,125 @@
+// process (stage 13). argv, cwd, platform and exit need no permission;
+// reading the environment needs --allow-env, optionally scoped by name.
+//
+// ponytail: the environment is read with process.env.get("NAME"), which
+// returns string | null, because TSX-VM has no index signatures: a property
+// read process.env.NAME cannot be checked statically. exit takes its code.
+
+native "Process.argv" function processArgv(): string[]
+native "Process.cwd" function processCwd(): string
+native "Process.platform" function processPlatform(): string
+native "Process.env" function processEnv(name: string): string | null
+native "Process.exit" function processExit(code: number): void
+native "Process.hasEnv" function processHasEnv(name: string): boolean
+native "Process.envKeys" function processEnvKeys(): string[]
+native "Process.setEnv" function processSetEnv(name: string, value: string): void
+native "Process.deleteEnv" function processDeleteEnv(name: string): void
+native "Process.on" function processOn(name: string, handler: $any): void
+native "Process.off" function processOff(name: string, handler: $any): void
+
+// ProcessEvents maps each event of process.on to its handler type. The signals
+// take no argument; "exit" and "beforeExit" take the exit code.
+export interface ProcessEvents {
+  SIGINT: () => void
+  SIGTERM: () => void
+  SIGHUP: () => void
+  exit: (code: number) => void
+  beforeExit: (code: number) => void
+}
+
+// Env is the variables of the process. Writes (set, delete) are visible to the
+// program only: the real environment of the OS process is not changed, so a
+// child process would not see them. Every access needs --allow-env.
+//
+// Typed reads name the variable in their error: required(name) is the string
+// or throws, int(name) and bool(name) parse it, and take an optional fallback
+// for an unset variable. A set but malformed value always throws.
+export final class Env {
+  /** The variable, or `null` when unset. Needs `--allow-env`. */
+  get(name: string): string | null { return processEnv(name) }
+
+  has(name: string): boolean { return processHasEnv(name) }
+
+  set(name: string, value: string): void { processSetEnv(name, value) }
+
+  delete(name: string): void { processDeleteEnv(name) }
+
+  // keys lists, sorted, the variables the program may read: the OS
+  // environment, the --env-file and dotenv values and what it set. A scoped
+  // grant (--allow-env=PORT) lists only the granted names that exist.
+  keys(): string[] { return processEnvKeys() }
+
+  // toObject is the visible variables as a Map, the form of Node's process.env.
+  toObject(): Map<string, string> {
+    const out = new Map<string, string>()
+    for (const k of processEnvKeys()) {
+      const v = processEnv(k)
+      if (v !== null) { out.set(k, v) }
+    }
+    return out
+  }
+
+  /** The variable, or an `Error` when it is not set. Needs `--allow-env`. */
+  required(name: string): string {
+    const v = processEnv(name)
+    if (v === null) { throw new Error("Missing required environment variable " + name) }
+    return v
+  }
+
+  /** The variable as an integer; `fallback` when unset, an error when malformed. */
+  int(name: string, fallback?: number): number {
+    const v = processEnv(name)
+    if (v === null) {
+      if (fallback === null) { throw new Error("Missing required environment variable " + name) }
+      return fallback
+    }
+    const n = Number(v.trim())
+    if (v.trim().length === 0 || !Number.isInteger(n)) {
+      throw new Error("Environment variable " + name + " must be an integer, found " + JSON.stringify(v))
+    }
+    return n
+  }
+
+  /** The variable as a boolean; `fallback` when unset, an error when malformed. */
+  bool(name: string, fallback?: boolean): boolean {
+    const v = processEnv(name)
+    if (v === null) {
+      if (fallback === null) { throw new Error("Missing required environment variable " + name) }
+      return fallback
+    }
+    const t = v.trim().toLowerCase()
+    if (t === "true" || t === "1" || t === "yes" || t === "on") { return true }
+    if (t === "false" || t === "0" || t === "no" || t === "off") { return false }
+    throw new Error("Environment variable " + name + " must be a boolean (true/false, 1/0, yes/no, on/off), found " + JSON.stringify(v))
+  }
+}
+
+export final class Process {
+  readonly argv: string[] = processArgv()
+  readonly env: Env = new Env()
+  readonly platform: string = processPlatform()
+
+  /** The current working directory. */
+  cwd(): string { return processCwd() }
+
+  /** Ends the program with the exit code. */
+  exit(code: number): void { processExit(code) }
+
+  /**
+   * on registers a handler for SIGINT, SIGTERM or SIGHUP; it runs in a fiber of
+   * its own. While one is registered the signal does not end the process.
+   * "beforeExit" runs when the event loop empties (more work it schedules
+   * keeps the program alive); "exit" runs when the program ends, with the exit
+   * code, and only its synchronous part counts. The name and the handler are
+   * checked against ProcessEvents.
+   */
+  on<K extends keyof ProcessEvents>(name: K, handler: ProcessEvents[K]): void { processOn(name, handler) }
+
+  /** Removes a handler added with `on`. */
+  off<K extends keyof ProcessEvents>(name: K, handler: ProcessEvents[K]): void { processOff(name, handler) }
+}
+
+/** The running program: arguments, environment, exit and signals. */
+export const process: Process = new Process()
+
+export { process as default }

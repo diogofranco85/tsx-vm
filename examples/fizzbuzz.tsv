@@ -1,23 +1,27 @@
-function label(n: number): string {
-  if (n % 15 === 0) {
-    return "FizzBuzz";
+
+  function label(n: number): string {
+    if (n % 15 === 0) {
+      return "FizzBuzz";
+    }
+    if (n % 3 === 0) {
+      return "Fizz";
+    }
+    if (n % 5 === 0) {
+      return "Buzz";
+    }
+    return "";
   }
-  if (n % 3 === 0) {
-    return "Fizz";
-  }
-  if (n % 5 === 0) {
-    return "Buzz";
-  }
-  return "";
-}
 
 function main(): void {
+
   for (let i = 1; i <= 20; i = i + 1) {
     const text = label(i);
     if (text === "") {
-      console.log(i);
+      console.log(`valor retornado ${i}`);
     } else {
-      console.log(text);
+      console.log(text, 'teste', 'teste');
     }
   }
 }
+
+main()

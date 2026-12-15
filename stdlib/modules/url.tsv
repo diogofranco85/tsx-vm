@@ -1,0 +1,221 @@
+// URL and URLSearchParams (stage 16a), the WHATWG API surface programs use.
+// The parser is host code (vm/url.go); the classes are TSX-VM.
+//
+// A URL is immutable except through its searchParams: `url.searchParams.set`
+// updates `search` and `href`. The setters of `pathname`, `hash` and the other
+// fields do not exist (TSX-VM has no accessors yet); build a new URL instead.
+// Differences in the parser are listed at the top of vm/url.go. JSON.stringify
+// does not call toJSON (stage 13), so a URL inside an object is written as its
+// fields; use `url.href` or `url.toJSON()` to get the string.
+//
+// ponytail: URLSearchParams iteration is `entries()`, a snapshot array of
+// [name, value] pairs, as for Map; there are no iterator objects yet.
+
+native "Url.parse" function urlParse(input: string, base: string | null): string[]
+native "Url.encodeForm" function urlEncodeForm(s: string): string
+native "Url.decodeForm" function urlDecodeForm(s: string): string
+
+export final class URLSearchParams {
+  private ks: string[] = []
+  private vs: string[] = []
+  readonly size: number = 0
+  private onChange: ((query: string) => void) | null = null
+
+  constructor(init?: string | [string, string][]) {
+    if (typeof init === "string") {
+      this.parse(init)
+      this.size = this.ks.length
+    } else if (init !== null) {
+      for (const pair of init) {
+        this.ks.push(pair[0])
+        this.vs.push(pair[1])
+      }
+      this.size = this.ks.length
+    }
+  }
+
+  private parse(text: string): void {
+    const q = text.startsWith("?") ? text.slice(1) : text
+    if (q.length === 0) { return }
+    for (const part of q.split("&")) {
+      if (part.length === 0) { continue }
+      const eq = part.indexOf("=")
+      if (eq < 0) {
+        this.ks.push(urlDecodeForm(part))
+        this.vs.push("")
+      } else {
+        this.ks.push(urlDecodeForm(part.slice(0, eq)))
+        this.vs.push(urlDecodeForm(part.slice(eq + 1)))
+      }
+    }
+  }
+
+  // attach links the list to the URL it came from. The link is a closure, so
+  // JSON.stringify (which skips functions) never sees a cycle URL -> params -> URL.
+  attach(notify: (query: string) => void): void { this.onChange = notify }
+
+  // reset replaces the list with the parse of text, when the URL is rebuilt.
+  reset(text: string): void {
+    this.ks = []
+    this.vs = []
+    this.parse(text)
+    this.size = this.ks.length
+  }
+
+  private changed(): void {
+    this.size = this.ks.length
+    const notify = this.onChange
+    if (notify !== null) { notify(this.toString()) }
+  }
+
+  append(name: string, value: string): void {
+    this.ks.push(name)
+    this.vs.push(value)
+    this.changed()
+  }
+
+  delete(name: string): void {
+    const ns: string[] = []
+    const vs: string[] = []
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] !== name) { ns.push(this.ks[i]); vs.push(this.vs[i]) }
+    }
+    this.ks = ns
+    this.vs = vs
+    this.changed()
+  }
+
+  get(name: string): string | null {
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] === name) { return this.vs[i] }
+    }
+    return null
+  }
+
+  getAll(name: string): string[] {
+    const out: string[] = []
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] === name) { out.push(this.vs[i]) }
+    }
+    return out
+  }
+
+  has(name: string): boolean { return this.get(name) !== null }
+
+  // set replaces the first pair called name and drops the others.
+  set(name: string, value: string): void {
+    const ns: string[] = []
+    const vs: string[] = []
+    let found = false
+    for (let i = 0; i < this.ks.length; i++) {
+      if (this.ks[i] !== name) {
+        ns.push(this.ks[i])
+        vs.push(this.vs[i])
+      } else if (!found) {
+        found = true
+        ns.push(name)
+        vs.push(value)
+      }
+    }
+    if (!found) { ns.push(name); vs.push(value) }
+    this.ks = ns
+    this.vs = vs
+    this.changed()
+  }
+
+  sort(): void {
+    // A stable insertion sort by name, in UTF-16 order as the standard says.
+    for (let i = 1; i < this.ks.length; i++) {
+      const n = this.ks[i]
+      const v = this.vs[i]
+      let j = i - 1
+      while (j >= 0 && this.ks[j] > n) {
+        this.ks[j + 1] = this.ks[j]
+        this.vs[j + 1] = this.vs[j]
+        j--
+      }
+      this.ks[j + 1] = n
+      this.vs[j + 1] = v
+    }
+    this.changed()
+  }
+
+  keys(): string[] { return this.ks.slice() }
+
+  values(): string[] { return this.vs.slice() }
+
+  entries(): [string, string][] {
+    const out: [string, string][] = []
+    for (let i = 0; i < this.ks.length; i++) { out.push([this.ks[i], this.vs[i]]) }
+    return out
+  }
+
+  forEach(f: (value: string, name: string) => void): void {
+    for (const e of this.entries()) { f(e[1], e[0]) }
+  }
+
+  toString(): string {
+    const parts: string[] = []
+    for (let i = 0; i < this.ks.length; i++) {
+      parts.push(urlEncodeForm(this.ks[i]) + "=" + urlEncodeForm(this.vs[i]))
+    }
+    return parts.join("&")
+  }
+}
+
+export final class URL {
+  readonly href: string = ""
+  readonly protocol: string = ""
+  readonly username: string = ""
+  readonly password: string = ""
+  readonly host: string = ""
+  readonly hostname: string = ""
+  readonly port: string = ""
+  readonly pathname: string = ""
+  readonly search: string = ""
+  readonly hash: string = ""
+  readonly origin: string = ""
+  readonly searchParams: URLSearchParams = new URLSearchParams()
+
+  constructor(url: string, base?: string) {
+    const p = urlParse(url, base)
+    this.href = p[0]
+    this.protocol = p[1]
+    this.username = p[2]
+    this.password = p[3]
+    this.host = p[4]
+    this.hostname = p[5]
+    this.port = p[6]
+    this.pathname = p[7]
+    this.search = p[8]
+    this.hash = p[9]
+    this.origin = p[10]
+    this.searchParams.reset(this.search)
+    this.searchParams.attach((query: string) => this.syncSearch(query))
+  }
+
+  // syncSearch is called by searchParams after a change: it rewrites search
+  // and href, keeping the fragment.
+  syncSearch(query: string): void {
+    const q = query.length === 0 ? "" : "?" + query
+    const end = this.href.indexOf("#")
+    const tail = end < 0 ? "" : this.href.slice(end)
+    const noFrag = end < 0 ? this.href : this.href.slice(0, end)
+    const mark = noFrag.indexOf("?")
+    this.href = (mark < 0 ? noFrag : noFrag.slice(0, mark)) + q + tail
+    this.search = q
+  }
+
+  toString(): string { return this.href }
+
+  toJSON(): string { return this.href }
+
+  static canParse(url: string, base?: string): boolean {
+    try {
+      urlParse(url, base)
+      return true
+    } catch (e) {
+      return false
+    }
+  }
+}

@@ -1,0 +1,916 @@
+// di (stage 19): a dependency-injection container in the style of tsyringer,
+// written in TSX-VM over the stage-18 metadata and one fiber-local slot.
+//
+// A token names what is provided: a class, an interface (the compiler knows
+// it, so a bare `Logger` where a Token<Logger> is expected becomes a token of
+// the interface, see spec/di.md) or a string. Everything is typed: resolve<T>
+// returns T and no `any` exists. A class is resolvable only when it is marked
+// @injectable, @singleton or @scoped; the compiler then emits, where the class
+// is declared, the registration that builds it from its constructor types
+// (diRegisterClass and diProvide below) and validates the whole graph.
+//
+// Every provider is an Entry<T> keyed by the token's key ("c:<type>" for a
+// class, "i:<type>" for an interface, "n:<name>" for a name). An entry is only
+// ever read back through the same T it was stored with: an alias (an interface
+// implemented by a class, a name, `useToken`) is its own entry whose factory
+// asks for the target, which is how a value of one type becomes another's
+// without a cast.
+//
+// ponytail: a transient provider with an async factory or an onInit hook can
+// only be resolved directly with resolveAsync, not as a constructor dependency
+// (its dependencies are prepared ahead, and only a cached one can be). The
+// resolution trail of a runtime error is kept per resolution, not per fiber.
+// Method injection is `container.call`, which hands the handler a Resolver;
+// @autoInjectable is not provided (it would rewrite constructors).
+
+import { process } from "tsv:process"
+import { EventEmitter } from "tsv:events"
+import { ClassDecorator, ParameterDecorator, MetadataKey, metadataOf, ClassHandle } from "tsv:decorators"
+
+native "Fiber.getContext" function fiberGet(): Scope | null
+native "Fiber.setContext" function fiberSet(s: Scope | null): void
+native "Meta.providerNums" function metaProviderNums(id: number): number[]
+native "Meta.providerStrs" function metaProviderStrs(id: number): string[]
+native "Meta.typeName" function metaTypeName(id: number): string
+
+export type Lifecycle = "transient" | "singleton" | "scoped"
+
+const LIFECYCLES: Lifecycle[] = ["transient", "singleton", "scoped"]
+
+// DiError is every error of the container; the message of a resolution error
+// starts with the chain that led to it: `A -> B -> Logger: no provider ...`.
+export class DiError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "DiError"
+  }
+}
+
+// Token is what a provider is registered and resolved by. T is the type it
+// stands for; a class or interface token is made by the compiler.
+export class TokenKey {
+  readonly key: string
+  readonly label: string
+
+  constructor(key: string, label: string) {
+    this.key = key
+    this.label = label
+  }
+}
+
+// via is set on a token the compiler built for a class where a wider type is
+// expected (`useClass: FileLogger` for a Logger): the instance is read through
+// the class's own entry, because an entry can only be read as the type it was
+// stored with.
+export final class Token<T> extends TokenKey {
+  readonly via: ((r: Resolver) => T) | null
+
+  constructor(key: string, label: string, via?: (r: Resolver) => T) {
+    super(key, label)
+    this.via = via
+  }
+}
+
+export function classToken<T>(id: number): Token<T> { return new Token<T>("c:" + String(id), metaTypeName(id)) }
+
+export function ifaceToken<T>(id: number): Token<T> { return new Token<T>("i:" + String(id), metaTypeName(id)) }
+
+export function classTokenAs<X, C>(id: number): Token<X> {
+  return new Token<X>("c:" + String(id), metaTypeName(id), (r: Resolver): X => r.cls<C>(id))
+}
+
+function nameToken<T>(name: string): Token<T> { return new Token<T>("n:" + name, JSON.stringify(name)) }
+
+function tokenOf<T>(t: Token<T> | string): Token<T> {
+  if (typeof t === "string") { return nameToken<T>(t) }
+  return t
+}
+
+// Scope is one run of a scoped lifetime (a request, a job). It lives in the
+// context of the fiber that entered it, and fibers created from that one
+// inherit it.
+export final class Scope {
+  readonly name: string
+  private cleanups: (() => void)[] = []
+  private destroyers: (() => Promise<void>)[] = []
+  private open: boolean = true
+  // parent is the scope that was active when this one was made, so a nested
+  // scope ("tx" inside "req") does not hide the outer one.
+  readonly parent: Scope | null
+
+  constructor(name: string) {
+    this.name = name
+    this.parent = fiberGet()
+  }
+
+  isOpen(): boolean { return this.open }
+
+  track(clean: (() => void) | null, destroy: (() => Promise<void>) | null): void {
+    if (clean !== null) { this.cleanups.push(clean) }
+    if (destroy !== null) { this.destroyers.push(destroy) }
+  }
+
+  // run calls fn with this scope active on the current fiber and on every
+  // fiber it creates; the caller's own scope is back before run returns.
+  run<R>(fn: () => R): R {
+    const prev = fiberGet()
+    fiberSet(this)
+    try { return fn() } finally { fiberSet(prev) }
+  }
+
+  // runAsync is run for an async function: the scope is active until the
+  // function settles, then it is disposed.
+  async runAsync<R>(fn: () => Promise<R>): Promise<R> {
+    const prev = fiberGet()
+    fiberSet(this)
+    const p = fn()
+    fiberSet(prev)
+    try { return await p } finally { await this.dispose() }
+  }
+
+  /**
+   * dispose destroys what the scope created, newest first, and forgets it.
+   */
+  async dispose(): Promise<void> {
+    if (!this.open) { return }
+    this.open = false
+    const errors: string[] = []
+    for (let i = this.destroyers.length - 1; i >= 0; i--) {
+      try { await this.destroyers[i]() } catch (e) { errors.push(e.toString()) }
+    }
+    for (const c of this.cleanups) { c() }
+    this.cleanups = []
+    this.destroyers = []
+    if (errors.length > 0) { throw new DiError("onDestroy failed in scope " + this.name + ": " + errors.join("; ")) }
+  }
+}
+
+// Trail is the chain of tokens one resolution is walking, for its errors.
+final class Trail {
+  keys: string[] = []
+  labels: string[] = []
+
+  fail(msg: string): DiError {
+    const parts: string[] = []
+    for (const l of this.labels) { parts.push(l) }
+    return new DiError(parts.length === 0 ? msg : parts.join(" -> ") + ": " + msg)
+  }
+}
+
+// Resolver is what a factory receives: it resolves the dependencies of what
+// is being built, inside the same chain.
+export final class Resolver {
+  private box: Container
+  private trail: Trail
+  private ctx: string
+
+  constructor(box: Container, trail: Trail, ctx: string) {
+    this.box = box
+    this.trail = trail
+    this.ctx = ctx
+  }
+
+  get<T>(token: Token<T> | string): T {
+    const t = tokenOf<T>(token)
+    const v = t.via
+    if (v !== null) { return v(this) }
+    return this.box.fetch<T>(t, this.trail, this.ctx)
+  }
+
+  getOrNull<T>(token: Token<T> | string): T | null {
+    const t = tokenOf<T>(token)
+    if (!this.box.has(t.key)) { return null }
+    return this.get<T>(t)
+  }
+
+  all<T>(token: Token<T>): T[] { return this.box.fetchAll<T>(token, this.trail) }
+
+  // The accessors below are what the compiler writes into the factory of an
+  // injectable class, one per constructor parameter.
+  cls<T>(id: number): T { return this.get<T>(classToken<T>(id)) }
+
+  iface<T>(id: number): T { return this.get<T>(ifaceToken<T>(id)) }
+
+  byName<T>(name: string): T { return this.get<T>(nameToken<T>(name)) }
+
+  clsOpt<T>(id: number): T | null { return this.getOrNull<T>(classToken<T>(id)) }
+
+  ifaceOpt<T>(id: number): T | null { return this.getOrNull<T>(ifaceToken<T>(id)) }
+
+  byNameOpt<T>(name: string): T | null { return this.getOrNull<T>(nameToken<T>(name)) }
+
+  allOf<T>(id: number): T[] { return this.box.fetchAll<T>(ifaceToken<T>(id), this.trail) }
+
+  // events gives an `EventEmitter<E>` parameter the container's emitter of E.
+  events<E>(): EventEmitter<E> { return this.box.events<E>() }
+}
+
+export interface Provider<T> {
+  useValue?: T
+  useFactory?: (r: Resolver) => T
+  useAsync?: (r: Resolver) => Promise<T>
+  useClass?: Token<T>
+  useToken?: Token<T> | string
+  init?: (x: T) => Promise<void>
+  destroy?: (x: T) => Promise<void>
+}
+
+export interface RegisterOptions {
+  lifecycle?: Lifecycle
+  scope?: string
+  name?: string
+  tags?: string[]
+  eager?: boolean
+}
+
+abstract class Slot {
+  readonly key: string
+  readonly label: string
+  lifecycle: number = 0
+  scopeName: string = ""
+  eager: boolean = false
+  tags: string[] = []
+  deps: string[] = []
+  home: Container
+  // derived marks the provider the compiler made for an interface a class
+  // implements; a registration of the interface itself replaces those.
+  derived: boolean = false
+
+  constructor(key: string, label: string, home: Container) {
+    this.key = key
+    this.label = label
+    this.home = home
+  }
+
+  abstract isAsync(): boolean
+  abstract warm(box: Container, trail: Trail): Promise<void>
+  abstract forget(): void
+}
+
+final class Entry<T> extends Slot {
+  make: ((r: Resolver) => T) | null = null
+  makeAsync: ((r: Resolver) => Promise<T>) | null = null
+  init: ((x: T) => Promise<void>) | null = null
+  destroy: ((x: T) => Promise<void>) | null = null
+  // wire subscribes a new instance to the container's emitters (@OnEvent),
+  // pushing the functions that undo it.
+  wire: ((x: T, box: Container, into: (() => void)[]) => void) | null = null
+  value: T | null = null
+  perScope: Map<Scope, T> = new Map<Scope, T>()
+  // pending and pendingIn are the builds in flight (the singleton's, and one
+  // per scope), so concurrent warm-ups await the same build.
+  pending: Promise<void> | null = null
+  pendingIn: Map<Scope, Promise<void>> = new Map<Scope, Promise<void>>()
+
+  override isAsync(): boolean { return this.makeAsync !== null || this.init !== null }
+
+  override forget(): void {
+    this.value = null
+    this.perScope = new Map<Scope, T>()
+  }
+
+  // cached is the instance this entry already holds for the lifecycle, null
+  // when it must be built.
+  cached(sc: Scope | null): T | null {
+    if (this.lifecycle === 1) { return this.value }
+    if (this.lifecycle === 2 && sc !== null) { return this.perScope.get(sc) }
+    return null
+  }
+
+  store(box: Container, sc: Scope | null, x: T): void {
+    const d = this.destroy
+    const w = this.wire
+    const unsub: (() => void)[] = []
+    if (w !== null) { w(x, box, unsub) }
+    let gone: (() => Promise<void>) | null = null
+    if (d !== null || unsub.length > 0) {
+      gone = async (): Promise<void> => {
+        for (const u of unsub) { u() }
+        if (d !== null) { await d(x) }
+      }
+    }
+    if (this.lifecycle === 1) {
+      this.value = x
+      box.track(gone)
+    } else if (this.lifecycle === 2 && sc !== null) {
+      const mine = sc
+      this.perScope.set(mine, x)
+      mine.track((): void => { this.perScope.delete(mine) }, gone)
+    } else {
+      // A transient made inside a scope is destroyed with it.
+      const cur = fiberGet()
+      if (gone !== null && cur !== null && cur.isOpen()) { cur.track(null, gone) } else { box.track(gone) }
+    }
+  }
+
+  build(box: Container, trail: Trail): T {
+    const mk = this.make
+    if (this.makeAsync !== null || this.init !== null) {
+      throw trail.fail(this.label + " is asynchronous (async provider or onInit); use resolveAsync")
+    }
+    if (mk === null) { throw trail.fail("provider " + this.label + " has nothing to build it") }
+    return mk(new Resolver(box, trail, this.key))
+  }
+
+  override async warm(box: Container, trail: Trail): Promise<void> {
+    const sc = box.scopeFor(this, trail)
+    if (this.lifecycle === 0 || this.cached(sc) !== null) { return }
+    if (sc === null) {
+      const cur = this.pending
+      if (cur !== null) { await cur; return }
+      const p = this.buildInto(box, trail, null)
+      this.pending = p
+      try { await p } finally { this.pending = null }
+      return
+    }
+    const cur = this.pendingIn.get(sc)
+    if (cur !== null) { await cur; return }
+    const p = this.buildInto(box, trail, sc)
+    this.pendingIn.set(sc, p)
+    try { await p } finally { this.pendingIn.delete(sc) }
+  }
+
+  // buildInto caches only a build that succeeded, so a failed onInit is retried.
+  async buildInto(box: Container, trail: Trail, sc: Scope | null): Promise<void> {
+    const x = await this.buildAsync(box, trail)
+    this.store(box, sc, x)
+  }
+
+  async buildAsync(box: Container, trail: Trail): Promise<T> {
+    const r = new Resolver(box, trail, this.key)
+    const ma = this.makeAsync
+    const mk = this.make
+    let x: T | null = null
+    if (ma !== null) {
+      x = await ma(r)
+    } else if (mk !== null) {
+      x = mk(r)
+    }
+    if (x === null) { throw trail.fail("provider " + this.label + " has nothing to build it") }
+    const i = this.init
+    if (i !== null) { await i(x) }
+    return x
+  }
+}
+
+// Binding is `when(Consumer).needs(Token)`: what Consumer is given for Token.
+export final class Binding<T> {
+  private box: Container
+  private consumer: string
+  private need: Token<T>
+
+  constructor(box: Container, consumer: string, need: Token<T>) {
+    this.box = box
+    this.consumer = consumer
+    this.need = need
+  }
+
+  give(provider: Provider<T>): void {
+    this.box.add<T>(this.consumer + "|" + this.need.key, this.need.label, provider, { lifecycle: "transient" }, false)
+  }
+}
+
+export final class Consumer {
+  private box: Container
+  private key: string
+
+  constructor(box: Container, key: string) {
+    this.box = box
+    this.key = key
+  }
+
+  needs<T>(token: Token<T>): Binding<T> { return new Binding<T>(this.box, this.key, token) }
+}
+
+// Registration is one entry of a @registry list, applied to the root
+// container when its class is declared.
+export final class Registration {
+  private apply: (box: Container) => void
+
+  constructor(apply: (box: Container) => void) { this.apply = apply }
+
+  into(box: Container): void { this.apply(box) }
+}
+
+export function provide<T>(token: Token<T> | string, provider: Provider<T>): Registration {
+  return new Registration((box: Container): void => { box.register<T>(token, provider) })
+}
+
+export function provideWith<T>(token: Token<T> | string, provider: Provider<T>, options: RegisterOptions): Registration {
+  return new Registration((box: Container): void => { box.register<T>(token, provider, options) })
+}
+
+export final class Container {
+  private entries: Map<string, Slot[]> = new Map<string, Slot[]>()
+  private eagers: Slot[] = []
+  private parent: Container | null
+  private destroyers: (() => Promise<void>)[] = []
+  private closed: boolean = false
+  private emitters: Map<number, EmitterSlot> = new Map<number, EmitterSlot>()
+
+  constructor(parent?: Container) { this.parent = parent }
+
+  // events is the emitter of the event map E: the nearest container that has
+  // one (see useEvents), else one made in the root container, so a child
+  // sees its parent's events. Services marked @OnEvent<E> are subscribed to
+  // it when the container creates them.
+  events<E>(): EventEmitter<E> {
+    const id = typeIndex<E>()
+    let at: Container = this
+    while (true) {
+      const s = at.emitters.get(id)
+      if (s !== null) { return cast<EmitterHolder<E>>(s).emitter }
+      const p = at.parent
+      if (p === null) { break }
+      at = p
+    }
+    const fresh = new EventEmitter<E>()
+    at.emitters.set(id, new EmitterHolder<E>(fresh))
+    return fresh
+  }
+
+  // useEvents makes emitter the one of E for this container and its children.
+  useEvents<E>(emitter: EventEmitter<E>): void {
+    this.emitters.set(typeIndex<E>(), new EmitterHolder<E>(emitter))
+  }
+
+  // --- registration ---
+
+  private slotsOf(key: string): Slot[] {
+    const cur = this.entries.get(key)
+    if (cur !== null) { return cur }
+    const fresh: Slot[] = []
+    this.entries.set(key, fresh)
+    return fresh
+  }
+
+  // add registers provider under key. visible is false for a contextual
+  // binding, which is only found through its consumer.
+  add<T>(key: string, label: string, provider: Provider<T>, options: RegisterOptions | null, visible: boolean): Entry<T> {
+    if (this.closed) { throw new DiError("the container is disposed") }
+    const e = new Entry<T>(key, label, this)
+    const o = options
+    if (o !== null) {
+      const l = o.lifecycle
+      if (l !== null) { e.lifecycle = LIFECYCLES.indexOf(l) }
+      const s = o.scope
+      if (s !== null) { e.scopeName = s }
+      const t = o.tags
+      if (t !== null) { e.tags = t }
+      const g = o.eager
+      if (g !== null) { e.eager = g }
+    }
+    if (e.lifecycle === 2 && e.scopeName === "") { throw new DiError("a scoped provider needs a scope name: " + label) }
+    const v = provider.useValue
+    const f = provider.useFactory
+    const a = provider.useAsync
+    const tk = provider.useToken
+    const cl = provider.useClass
+    if (v !== null) {
+      e.make = (r: Resolver): T => v
+      if (o === null || o.lifecycle === null) { e.lifecycle = 1 }
+    } else if (f !== null) {
+      e.make = f
+    } else if (a !== null) {
+      e.makeAsync = a
+      if (o === null || o.lifecycle === null) { e.lifecycle = 1 }
+    } else if (tk !== null) {
+      e.make = (r: Resolver): T => r.get<T>(tk)
+      e.deps.push(tokenOf<T>(tk).key)
+    } else if (cl !== null) {
+      e.make = (r: Resolver): T => r.get<T>(cl)
+      e.deps.push(cl.key)
+    } else {
+      throw new DiError("provider " + label + " needs one of useValue, useFactory, useAsync, useToken or useClass")
+    }
+    e.init = provider.init
+    e.destroy = provider.destroy
+    this.slotsOf(key).push(e)
+    if (e.eager && e.lifecycle === 1) { this.eagers.push(e) }
+    return e
+  }
+
+  /**
+   * Registers a provider for `token`.
+   * @param token a `Token<T>` or a string name
+   * @param provider how to build the value (`useClass`, `useFactory`, `useValue`, `useToken`)
+   * @param options lifecycle, name, tags, lazy, eager
+   */
+  register<T>(token: Token<T> | string, provider: Provider<T>, options?: RegisterOptions): void {
+    const t = tokenOf<T>(token)
+    this.add<T>(t.key, t.label, provider, options, true)
+    const n = options === null ? null : options.name
+    if (n !== null) { this.add<T>("n:" + n, JSON.stringify(n), { useToken: t }, { lifecycle: "transient" }, true) }
+  }
+
+  /** Registers a provider whose value is built once and shared. */
+  registerSingleton<T>(token: Token<T> | string, provider: Provider<T>): void {
+    this.register<T>(token, provider, { lifecycle: "singleton" })
+  }
+
+  /** Registers a value that already exists. */
+  registerInstance<T>(token: Token<T> | string, value: T): void {
+    this.register<T>(token, { useValue: value }, { lifecycle: "singleton" })
+  }
+
+  isRegistered<T>(token: Token<T> | string): boolean { return this.has(tokenOf<T>(token).key) }
+
+  has(key: string): boolean {
+    const cur = this.entries.get(key)
+    if (cur !== null && cur.length > 0) { return true }
+    const p = this.parent
+    return p !== null && p.has(key)
+  }
+
+  /**
+   * override replaces what is registered for token, here and in this
+   * container only, so a test can put a fake in place.
+   */
+  override<T>(token: Token<T> | string, provider: Provider<T>): void {
+    const t = tokenOf<T>(token)
+    this.entries.set(t.key, [])
+    this.add<T>(t.key, t.label, provider, { lifecycle: "singleton" }, true)
+  }
+
+  /**
+   * swap is override that returns the function that puts back what was there.
+   */
+  swap<T>(token: Token<T> | string, provider: Provider<T>): () => void {
+    const t = tokenOf<T>(token)
+    const before = this.entries.get(t.key)
+    this.override<T>(t, provider)
+    return (): void => { this.entries.set(t.key, before === null ? [] : before) }
+  }
+
+  // snapshot returns the function that puts the registrations back as they
+  // are now: `tsv test` uses it so an override never outlives its test.
+  // ponytail: an instance a test made from an existing singleton provider
+  // stays cached; use testContainer() for a test that needs a fresh one.
+  snapshot(): () => void {
+    const kept = new Map<string, Slot[]>()
+    for (const k of this.entries.keys()) {
+      const l = this.entries.get(k)
+      if (l !== null) { kept.set(k, l.slice()) }
+    }
+    const eagers = this.eagers.slice()
+    return (): void => {
+      this.entries = kept
+      this.eagers = eagers
+    }
+  }
+
+  when<C>(consumer: Token<C>): Consumer { return new Consumer(this, consumer.key) }
+
+  createChildContainer(): Container { return new Container(this) }
+
+  // clearInstances forgets every cached instance, here and in the parents'
+  // entries this container registered; the registrations stay.
+  clearInstances(): void {
+    for (const key of this.entries.keys()) {
+      const list = this.entries.get(key)
+      if (list !== null) { for (const s of list) { s.forget() } }
+    }
+    this.destroyers = []
+  }
+
+  track(gone: (() => Promise<void>) | null): void {
+    if (gone !== null) { this.destroyers.push(gone) }
+  }
+
+  // --- resolution ---
+
+  // find is the entry for key, nearest container first; the last registered
+  // wins, as in tsyringer.
+  private find(key: string): Slot | null {
+    const cur = this.entries.get(key)
+    if (cur !== null && cur.length > 0) { return cur[cur.length - 1] }
+    const p = this.parent
+    if (p === null) { return null }
+    return p.find(key)
+  }
+
+  // findAll is what the nearest container that registered key holds.
+  private findAll(key: string): Slot[] {
+    const cur = this.entries.get(key)
+    if (cur !== null && cur.length > 0) { return cur }
+    const p = this.parent
+    if (p === null) { return [] }
+    return p.findAll(key)
+  }
+
+  // ownerOf is the container that creates, tracks and disposes what e makes:
+  // the one that registered a singleton, so a child's overrides are never
+  // captured in it, and the resolving one for any other lifecycle.
+  ownerOf(e: Slot): Container { return e.lifecycle === 1 ? e.home : this }
+
+  scopeFor(e: Slot, trail: Trail): Scope | null {
+    if (e.lifecycle !== 2) { return null }
+    let at = fiberGet()
+    while (at !== null && at.name !== e.scopeName) { at = at.parent }
+    if (at === null || !at.isOpen()) {
+      throw trail.fail("no active scope " + JSON.stringify(e.scopeName) + " to create " + e.label + "; run the code inside container.scope(" + JSON.stringify(e.scopeName) + ", ...)")
+    }
+    return at
+  }
+
+  // fetch resolves one token for the class ctx (a contextual binding for
+  // that consumer wins) and checks the chain for a cycle.
+  fetch<T>(token: Token<T>, trail: Trail, ctx: string): T {
+    trail.labels.push(token.label)
+    if (trail.keys.includes(token.key)) { throw trail.fail("circular dependency") }
+    trail.keys.push(token.key)
+    try {
+      const e = this.pick<T>(token, trail, ctx)
+      const sc = this.scopeFor(e, trail)
+      const hit = e.cached(sc)
+      if (hit !== null) { return hit }
+      const owner = this.ownerOf(e)
+      const x = e.build(owner, trail)
+      e.store(owner, sc, x)
+      return x
+    } finally {
+      trail.keys.pop()
+      trail.labels.pop()
+    }
+  }
+
+  private pick<T>(token: Token<T>, trail: Trail, ctx: string): Entry<T> {
+    let s = this.find(ctx + "|" + token.key)
+    if (s === null) {
+      const all = this.findAll(token.key)
+      if (all.length > 1 && token.key.startsWith("i:") && all[all.length - 1].derived) {
+        const names: string[] = []
+        for (const x of all) { names.push(x.label) }
+        throw trail.fail("several implementations of " + token.label + " are registered (" + names.join(", ") + "); use @inject(Class) or @inject(\"name\")")
+      }
+      s = all.length === 0 ? null : all[all.length - 1]
+    }
+    if (s === null) {
+      const what = token.key.startsWith("i:") ? "no implementation registered for interface " + token.label
+        : token.key.startsWith("n:") ? "no provider registered for " + token.label
+        : "no provider registered for " + token.label + " (mark the class @injectable)"
+      throw trail.fail(what)
+    }
+    return this.entryOf<T>(s, trail)
+  }
+
+  private entryOf<T>(s: Slot, trail: Trail): Entry<T> {
+    try {
+      return s as Entry<T>
+    } catch (e) {
+      throw trail.fail(s.label + " was registered with a different type")
+    }
+  }
+
+  fetchAll<T>(token: Token<T>, trail: Trail): T[] {
+    const v = token.via
+    if (v !== null) { return [v(new Resolver(this, trail, ""))] }
+    const out: T[] = []
+    for (const s of this.findAll(token.key)) {
+      const e = this.entryOf<T>(s, trail)
+      const sc = this.scopeFor(e, trail)
+      const hit = e.cached(sc)
+      if (hit !== null) { out.push(hit); continue }
+      const owner = this.ownerOf(e)
+      trail.labels.push(e.label)
+      try {
+        const x = e.build(owner, trail)
+        e.store(owner, sc, x)
+        out.push(x)
+      } finally { trail.labels.pop() }
+    }
+    return out
+  }
+
+  /**
+   * Builds (or fetches) the value registered for `token`; throws `DiError` when it is missing or the graph has a cycle.
+   * @param token a `Token<T>` or a string name
+   * @returns the value
+   * @example
+   * const mailer = container.resolve<Mailer>("mailer")
+   */
+  resolve<T>(token: Token<T> | string): T {
+    this.checkOpen()
+    return new Resolver(this, new Trail(), "").get<T>(token)
+  }
+
+  /** Resolves every registration of `token`, in registration order. */
+  resolveAll<T>(token: Token<T>): T[] {
+    this.checkOpen()
+    return this.fetchAll<T>(token, new Trail())
+  }
+
+  private checkOpen(): void {
+    if (this.closed) { throw new DiError("the container is disposed") }
+  }
+
+  // --- async ---
+
+  // prepare builds, ahead of a resolution, every cached async provider or
+  // onInit class the token needs, dependencies first.
+  private async prepare(key: string, trail: Trail, seen: string[]): Promise<void> {
+    if (seen.includes(key)) { return }
+    seen.push(key)
+    const s = this.find(key)
+    if (s === null) { return }
+    for (const d of s.deps) { await this.prepare(d, trail, seen) }
+    if (s.isAsync()) { await s.warm(this.ownerOf(s), trail) }
+  }
+
+  /** Like `resolve`, for providers with async initializers (`@init`). */
+  async resolveAsync<T>(token: Token<T> | string): Promise<T> {
+    this.checkOpen()
+    const t = tokenOf<T>(token)
+    const trail = new Trail()
+    await this.prepare(t.key, trail, [])
+    const r = new Resolver(this, trail, "")
+    const v = t.via
+    if (v !== null) { return v(r) }
+    const s = this.find(t.key)
+    if (s !== null && s.isAsync() && s.lifecycle === 0) {
+      const e = s as Entry<T>
+      const x = await e.buildAsync(this, trail)
+      e.store(this, null, x)
+      return x
+    }
+    return r.get<T>(t)
+  }
+
+  // start builds every eager singleton, awaiting its onInit.
+  async start(): Promise<void> {
+    this.checkOpen()
+    const trail = new Trail()
+    for (const e of this.eagers) {
+      await this.prepare(e.key, trail, [])
+      if (!e.isAsync()) { await e.warm(this, trail) }
+    }
+  }
+
+  // scope runs fn inside a new scope called name and disposes it after.
+  async scope(name: string, fn: () => Promise<void>): Promise<void> {
+    const sc = new Scope(name)
+    const prev = fiberGet()
+    fiberSet(sc)
+    const p = fn()
+    fiberSet(prev)
+    try { await p } finally { await sc.dispose() }
+  }
+
+  // scopeOf is scope for a function that returns a value.
+  scopeOf<R>(name: string, fn: () => Promise<R>): Promise<R> { return new Scope(name).runAsync<R>(fn) }
+
+  // call is method injection: handler gets a Resolver and returns its result.
+  call<R>(handler: (r: Resolver) => R): R {
+    this.checkOpen()
+    return handler(new Resolver(this, new Trail(), ""))
+  }
+
+  // dispose destroys every instance this container created, newest first,
+  // awaiting each onDestroy; one that throws does not stop the rest.
+  async dispose(): Promise<void> {
+    if (this.closed) { return }
+    this.closed = true
+    const errors: string[] = []
+    for (let i = this.destroyers.length - 1; i >= 0; i--) {
+      try { await this.destroyers[i]() } catch (e) { errors.push(e.toString()) }
+    }
+    this.destroyers = []
+    if (errors.length > 0) { throw new DiError("onDestroy failed: " + errors.join("; ")) }
+  }
+}
+
+/** The default container. */
+export const container: Container = new Container()
+
+abstract class EmitterSlot {}
+
+final class EmitterHolder<E> extends EmitterSlot {
+  emitter: EventEmitter<E>
+  constructor(emitter: EventEmitter<E>) {
+    super()
+    this.emitter = emitter
+  }
+}
+
+// diWire subscribes x to the emitter of E in box, for the instances of a class
+// with @OnEvent<E> methods; the compiler writes the call.
+export function diWire<T, E>(x: T, box: Container, into: (() => void)[]): void {
+  into.push(box.events<E>().subscribe<T>(x))
+}
+
+// --- what the compiler calls for an injectable class ---
+
+// diRegisterClass is the registration of one injectable class: its lifecycle,
+// scope, name, tags and eagerness come from the providers table of the
+// bytecode, its dependencies' keys from the same entry.
+export function diRegisterClass<T>(id: number, make: (r: Resolver) => T, init: ((x: T) => Promise<void>) | null, destroy: ((x: T) => Promise<void>) | null, wire: ((x: T, box: Container, into: (() => void)[]) => void) | null): void {
+  const nums = metaProviderNums(id)
+  const strs = metaProviderStrs(id)
+  const label = metaTypeName(id)
+  const e = container.add<T>("c:" + String(id), label, { useFactory: make, init: init, destroy: destroy },
+    { lifecycle: LIFECYCLES[nums[0]], scope: strs[0] === "" ? null : strs[0], eager: nums[1] === 1 }, true)
+  e.wire = wire
+  const nTags = nums[2]
+  const nProv = nums[3]
+  const nDeps = nums[4]
+  for (let i = 0; i < nTags; i++) { e.tags.push(strs[2 + i]) }
+  for (let i = 0; i < nDeps; i++) {
+    const at = 5 + nProv + i * 3
+    const kind = nums[at]
+    if (kind === 0) { e.deps.push("c:" + String(nums[at + 1])) }
+    else if (kind === 1 || kind === 3) { e.deps.push("i:" + String(nums[at + 1])) }
+    else { e.deps.push("n:" + strs[2 + nTags + i]) }
+  }
+  if (strs[1] !== "") {
+    const n = strs[1]
+    container.add<T>("n:" + n, JSON.stringify(n), { useToken: new Token<T>("c:" + String(id), label) },
+      { lifecycle: "transient" }, true)
+  }
+}
+
+// diProvide makes the class at id answer to an interface it implements.
+export function diProvide<I>(ifaceId: number, implId: number, make: (r: Resolver) => I): void {
+  const e = container.add<I>("i:" + String(ifaceId), metaTypeName(implId), { useFactory: make }, { lifecycle: "transient" }, true)
+  e.derived = true
+  e.deps.push("c:" + String(implId))
+}
+
+// --- decorators ---
+
+export interface InjectableOptions {
+  lifecycle?: Lifecycle
+  implements?: TokenKey | TokenKey[]
+  scope?: string
+  name?: string
+  tags?: string[]
+  lazy?: boolean
+  eager?: boolean
+}
+
+const Marker = new MetadataKey<string>("di:lifecycle")
+const Param = new MetadataKey<string>("di:inject")
+
+/**
+ * The decorators only record what they were written with; the compiler reads
+ * the same arguments from the source to build the providers table.
+ * @param options lifecycle, `implements`, name, tags, lazy, eager
+ */
+export function injectable(options?: InjectableOptions): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => { ctx.metadata.set(Marker, "transient") }
+}
+
+/** Decorator: like `@injectable`, with one shared instance. */
+export function singleton(options?: InjectableOptions): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => { ctx.metadata.set(Marker, "singleton") }
+}
+
+/** Decorator: one instance per scope named `scopeName`. */
+export function scoped(scopeName: string, options?: InjectableOptions): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => { ctx.metadata.set(Marker, "scoped:" + scopeName) }
+}
+
+/** Parameter decorator: injects the registration of `token` (a `Token` or a name) instead of the type. */
+export function inject(token: TokenKey | string): (ctx: ParameterDecorator) => void {
+  return (ctx: ParameterDecorator): void => { ctx.metadata.set(Param, typeof token === "string" ? "n:" + token : token.key) }
+}
+
+export function injectAll(token: TokenKey): (ctx: ParameterDecorator) => void {
+  return (ctx: ParameterDecorator): void => { ctx.metadata.set(Param, token.key) }
+}
+
+export function registry(items: Registration[]): (ctx: ClassDecorator) => void {
+  return (ctx: ClassDecorator): void => {
+    for (const r of items) { r.into(container) }
+  }
+}
+
+// --- typed configuration ---
+
+export final class Config {
+  string(name: string, fallback?: string): string {
+    const v = process.env.get(name)
+    if (v !== null) { return v }
+    if (fallback === null) { throw new Error("Missing required environment variable " + name) }
+    return fallback
+  }
+
+  required(name: string): string { return process.env.required(name) }
+
+  int(name: string, fallback?: number): number { return process.env.int(name, fallback) }
+
+  bool(name: string, fallback?: boolean): boolean { return process.env.bool(name, fallback) }
+}
+
+export const config: Config = new Config()
+
+// fromEnv are providers for a container.register of a named value:
+// `container.register<number>("PORT", fromEnv.int("PORT", 8080))`.
+export final class FromEnv {
+  string(name: string, fallback?: string): Provider<string> { return { useFactory: (r: Resolver): string => config.string(name, fallback) } }
+
+  int(name: string, fallback?: number): Provider<number> { return { useFactory: (r: Resolver): number => config.int(name, fallback) } }
+
+  bool(name: string, fallback?: boolean): Provider<boolean> { return { useFactory: (r: Resolver): boolean => config.bool(name, fallback) } }
+}
+
+export const fromEnv: FromEnv = new FromEnv()

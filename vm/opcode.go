@@ -11,7 +11,7 @@ import "fmt"
 // Opcode is the byte identifying an instruction.
 type Opcode byte
 
-// Bytecode v2 opcodes. See spec/bytecode.md for stack effects and traps.
+// Bytecode v9 opcodes. See spec/bytecode.md for stack effects and traps.
 const (
 	// Stack and constants, 0x00-0x0F.
 	OpHalt      Opcode = 0x00
@@ -32,6 +32,9 @@ const (
 	OpStoreUpvalue Opcode = 0x13
 	OpLoadGlobal   Opcode = 0x14
 	OpStoreGlobal  Opcode = 0x15
+	OpNewCell      Opcode = 0x16
+	OpLoadCell     Opcode = 0x17
+	OpStoreCell    Opcode = 0x18
 
 	// Arithmetic on number (float64), 0x20-0x27.
 	OpAddNum Opcode = 0x20
@@ -157,6 +160,9 @@ const (
 	OpSetField Opcode = 0xb2
 	OpIsType   Opcode = 0xb3
 	OpCast     Opcode = 0xb4
+	OpGetProp  Opcode = 0xb5
+	OpSetProp  Opcode = 0xb6
+	OpTypeofIs Opcode = 0xb7
 
 	// Arrays, 0xC0-0xCF.
 	OpNewArray  Opcode = 0xc0
@@ -178,6 +184,12 @@ const (
 	OpPromiseResolve Opcode = 0xe3
 	OpPromiseReject  Opcode = 0xe4
 	OpYield          Opcode = 0xe5
+	OpGenResume      Opcode = 0xe6
+	OpGenYield       Opcode = 0xe7
+
+	// Debugging, 0xF0. Never in an image: the debugger patches it over the
+	// first byte of an instruction in its own copy of the code.
+	OpBreak Opcode = 0xf0
 )
 
 // Stage marks when an opcode becomes reachable from source code. The whole
@@ -193,6 +205,8 @@ const (
 	StageObjects    Stage = 9  // classes, interfaces, enums, closures
 	StageExceptions Stage = 10 // try/catch/finally
 	StageAsync      Stage = 12 // fibers, promises, await
+	StageFlow       Stage = 21 // generators
+	StageDebug      Stage = 24 // the debugger's BREAK
 )
 
 // opInfo describes an opcode: its mnemonic, how many immediate bytes follow,
@@ -226,6 +240,9 @@ var opTable = map[Opcode]opInfo{
 	OpStoreUpvalue: {"STORE_UPVALUE", 2, StageObjects},
 	OpLoadGlobal:   {"LOAD_GLOBAL", 4, StageCore},
 	OpStoreGlobal:  {"STORE_GLOBAL", 4, StageCore},
+	OpNewCell:      {"NEW_CELL", 2, StageObjects},
+	OpLoadCell:     {"LOAD_CELL", 0, StageObjects},
+	OpStoreCell:    {"STORE_CELL", 0, StageObjects},
 
 	OpAddNum: {"ADD_NUM", 0, StageCore},
 	OpSubNum: {"SUB_NUM", 0, StageCore},
@@ -289,8 +306,8 @@ var opTable = map[Opcode]opInfo{
 	OpNeBool: {"NE_BOOL", 0, StageCore},
 	OpEqStr:  {"EQ_STR", 0, StageCore},
 	OpNeStr:  {"NE_STR", 0, StageCore},
-	OpEqRef:  {"EQ_REF", 0, StageObjects},
-	OpNeRef:  {"NE_REF", 0, StageObjects},
+	OpEqRef:  {"EQ_REF", 0, StageStdlib},
+	OpNeRef:  {"NE_REF", 0, StageStdlib},
 	OpEqNull: {"EQ_NULL", 0, StageCore},
 	OpNeNull: {"NE_NULL", 0, StageCore},
 	OpLtStr:  {"LT_STR", 0, StageStdlib},
@@ -324,7 +341,7 @@ var opTable = map[Opcode]opInfo{
 
 	OpCall:            {"CALL", 5, StageCore},
 	OpCallClosure:     {"CALL_CLOSURE", 1, StageObjects},
-	OpInvokeVirtual:   {"INVOKE_VIRTUAL", 3, StageObjects},
+	OpInvokeVirtual:   {"INVOKE_VIRTUAL", 7, StageObjects},
 	OpInvokeInterface: {"INVOKE_INTERFACE", 7, StageObjects},
 	// CALL_NATIVE is core, not stage 8: console.log is a native from stage 1,
 	// because output has to exist before anything else can be demonstrated.
@@ -334,10 +351,13 @@ var opTable = map[Opcode]opInfo{
 	OpMakeClosure: {"MAKE_CLOSURE", 4, StageObjects},
 
 	OpNew:      {"NEW", 4, StageObjects},
-	OpGetField: {"GET_FIELD", 2, StageObjects},
-	OpSetField: {"SET_FIELD", 2, StageObjects},
+	OpGetField: {"GET_FIELD", 6, StageObjects},
+	OpSetField: {"SET_FIELD", 6, StageObjects},
 	OpIsType:   {"IS_TYPE", 4, StageObjects},
 	OpCast:     {"CAST", 4, StageObjects},
+	OpGetProp:  {"GET_PROP", 6, StageObjects},
+	OpSetProp:  {"SET_PROP", 6, StageObjects},
+	OpTypeofIs: {"TYPEOF_IS", 1, StageObjects},
 
 	OpNewArray:  {"NEW_ARRAY", 1, StageStdlib},
 	OpArrayLit:  {"ARRAY_LIT", 5, StageStdlib},
@@ -350,12 +370,18 @@ var opTable = map[Opcode]opInfo{
 	OpRethrow: {"RETHROW", 0, StageExceptions},
 	OpEndTry:  {"END_TRY", 0, StageExceptions},
 
-	OpAwait:          {"AWAIT", 0, StageAsync},
+	OpAwait:          {"AWAIT", 1, StageAsync},
 	OpSpawn:          {"SPAWN", 1, StageAsync},
 	OpPromiseNew:     {"PROMISE_NEW", 0, StageAsync},
 	OpPromiseResolve: {"PROMISE_RESOLVE", 0, StageAsync},
 	OpPromiseReject:  {"PROMISE_REJECT", 0, StageAsync},
 	OpYield:          {"YIELD", 0, StageAsync},
+	OpGenResume:      {"GEN_RESUME", 1, StageFlow},
+	OpGenYield:       {"GEN_YIELD", 0, StageFlow},
+
+	// BREAK is not Implemented: the loader refuses it, so it can only come
+	// from the debugger's own patching (vm/debug.go).
+	OpBreak: {"BREAK", 0, StageDebug},
 }
 
 // Name returns the opcode mnemonic, or a hex form when unknown.
@@ -398,9 +424,11 @@ func Opcodes() []Opcode {
 // File format constants.
 const (
 	Magic   uint32 = 0x56535400
-	Version uint16 = 3
+	Version uint16 = 11
 
-	// FlagDebugInfo marks an image that carries line tables and local names.
+	// FlagDebugInfo marks an image that carries columns in the line tables
+	// and the locals table; without it (a release image) the line table holds
+	// only offset, line and file, which is what stack traces need.
 	FlagDebugInfo uint16 = 1 << 0
 
 	// MaxFrames bounds one fiber's call stack. Frames live on the VM heap, so
@@ -424,12 +452,27 @@ const (
 	ConstBigint ConstKind = 4
 )
 
+// TypeofKind is the TYPEOF_IS immediate: the JavaScript typeof result it
+// tests for.
+type TypeofKind byte
+
+// typeof results, in TYPEOF_IS order.
+const (
+	TypeofString   TypeofKind = 0
+	TypeofNumber   TypeofKind = 1
+	TypeofBigint   TypeofKind = 2
+	TypeofBoolean  TypeofKind = 3
+	TypeofObject   TypeofKind = 4
+	TypeofFunction TypeofKind = 5
+)
+
 // Repr is how a value is stored in a field or array slot. The garbage
 // collector needs this to find pointers without consulting type information.
 type Repr byte
 
 // Slot representations.
 const (
-	ReprValue Repr = 0 // number, i32, i64, boolean
-	ReprPtr   Repr = 1 // string, object, array, closure, promise, bigint
+	ReprValue  Repr = 0 // number, i32, i64, boolean
+	ReprPtr    Repr = 1 // string, object, array, closure, promise, bigint
+	ReprNumber Repr = 2 // number only; ARRAY_LIT builds an unboxed []float64
 )

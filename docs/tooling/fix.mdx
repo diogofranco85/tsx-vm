@@ -1,0 +1,22 @@
+---
+title: tsv fix
+description: "Converte os imports node: da stdlib para o prefixo canônico tsv:."
+---
+
+```bash
+tsv fix [--check] [--bare] [caminhos...]
+```
+
+Reescreve `"node:x"` para `"tsv:x"` em `import ... from`, `import "..."` e
+`export ... from`. Só o texto do especificador muda: as aspas e o resto do arquivo ficam
+como estão. Strings e comentários que contêm `"node:x"` não são tocados.
+
+- O caminho padrão é `.`; `vendor/` e diretórios ocultos são ignorados, como no `tsv fmt`.
+- Os arquivos alterados são impressos. Com `--check` nada é escrito e o código de saída é 1 se
+  algo mudaria.
+- Um arquivo com erro de sintaxe é relatado e pulado, nunca escrito.
+- A escrita é atômica (arquivo temporário e `rename`) e preserva o modo do arquivo.
+- `--bare` também troca os nomes simples (`"fs"` por `"tsv:fs"`). Por padrão não troca: os
+  nomes simples continuam válidos.
+
+Veja a [regra do prefixo](/stdlib/overview#prefixo-tsv) e `spec/fix.md`.

@@ -1,0 +1,112 @@
+import { test, describe, expect } from "tsv:test"
+import { TDBC, Param, Params, sql, TdbcError, QueryLogger, QueryLogEntry } from "tsv:tdbc"
+
+class Capture implements QueryLogger {
+  entries: QueryLogEntry[] = []
+  log(entry: QueryLogEntry): void { this.entries.push(entry) }
+  kinds(): string { return this.entries.map((e: QueryLogEntry): string => e.kind).join(",") }
+}
+
+class Boom implements QueryLogger {
+  log(entry: QueryLogEntry): void { throw new Error("logger broke") }
+}
+
+let ticks = 0
+function clock(): number { ticks += 2; return ticks }
+
+describe("query logging", () => {
+  test("every operation reaches the logger with kind, sql, params, rows and duration", async () => {
+    const cap = new Capture()
+    const db = await TDBC.connect("sqlite::memory:", { logger: cap, clock: clock })
+    await db.execScript("create table u (id integer primary key, name text)")
+    await db.exec("insert into u (name) values (?)", ["ana"])
+    await db.run("insert into u (name) values (:n)", new Map<string, Param>([[":n", "bob"]]))
+    const rows = await db.query<{ id: number }>(sql`select id from u where name = ${"ana"}`)
+    expect(rows.length).toBe(1)
+    await db.close()
+    expect(cap.kinds()).toBe("execScript,prepare,exec,prepare,run,prepare,query,close")
+    const ex = cap.entries[2]
+    expect(ex.sql).toBe("insert into u (name) values (?)")
+    expect(ex.params).toEqual(["ana"])
+    expect(ex.rows).toBe(1)
+    expect(ex.durationMs).toBe(2)
+    expect(ex.error).toBeNull()
+    expect(cap.entries[4].params).toEqual([":n=\"bob\""])
+    expect(cap.entries[6].params).toEqual(["ana"])
+    expect(cap.entries[6].rows).toBe(1)
+    expect(cap.entries[0].rows).toBe(0)
+  })
+
+  test("logParams false hides every value", async () => {
+    const cap = new Capture()
+    const db = await TDBC.connect("sqlite::memory:", { logger: cap, logParams: false })
+    await db.execScript("create table u (name text)")
+    await db.exec("insert into u (name) values (?)", ["s3cret"])
+    await db.run("insert into u (name) values (:n)", new Map<string, Param>([[":n", "t0ken"]]))
+    await db.close()
+    const all = cap.entries.map((e: QueryLogEntry): string => e.params.join("|")).join(";")
+    expect(all.includes("s3cret") || all.includes("t0ken")).toBe(false)
+    expect(cap.entries[2].params).toEqual(["?"])
+    expect(cap.entries[4].params).toEqual([":n=?"])
+  })
+
+  test("a failed operation is logged with its error and rethrown", async () => {
+    const cap = new Capture()
+    const db = await TDBC.connect("sqlite::memory:", { logger: cap })
+    await db.execScript("create table u (name text unique)")
+    await db.exec("insert into u values ('a')")
+    let code = ""
+    try { await db.exec("insert into u values ('a')") } catch (e) { code = (e as TdbcError).code }
+    expect(code).toBe("SQLITE_CONSTRAINT")
+    const last = cap.entries[cap.entries.length - 1]
+    expect(last.kind).toBe("exec")
+    expect(last.rows).toBe(-1)
+    const err = last.error
+    expect(err !== null && err.startsWith("SQLITE_CONSTRAINT: ")).toBe(true)
+    await db.close()
+  })
+
+  test("transactions log begin, commit, rollback and savepoints", async () => {
+    const cap = new Capture()
+    const db = await TDBC.connect("sqlite::memory:", { logger: cap })
+    await db.execScript("create table u (name text)")
+    cap.entries = []
+    await db.transaction(async (tx) => { await tx.exec("insert into u values ('a')") })
+    expect(cap.kinds()).toBe("begin,prepare,exec,commit")
+    cap.entries = []
+    try {
+      await db.transaction(async (tx) => {
+        try { await tx.transaction(async (inner) => { throw new Error("inner") }) } catch (e) {}
+        throw new Error("outer")
+      })
+    } catch (e) {}
+    expect(cap.kinds()).toBe("begin,savepoint,rollback,release,rollback")
+    expect(cap.entries.map((e: QueryLogEntry): string => e.sql).join("|")).toBe("BEGIN|SAVEPOINT tdbc_sp1|ROLLBACK TO tdbc_sp1|RELEASE tdbc_sp1|ROLLBACK")
+    await db.close()
+  })
+
+  test("a logger that throws does not break queries", async () => {
+    const db = await TDBC.connect("sqlite::memory:", { logger: new Boom() })
+    await db.execScript("create table u (name text)")
+    expect(await db.exec("insert into u values ('a')")).toBe(1)
+    expect((await db.query<{ name: string }>("select * from u")).length).toBe(1)
+    await db.close()
+  })
+
+  test("setLogger attaches and detaches, and the logger wins over debug", async () => {
+    const db = await TDBC.connect("sqlite::memory:")
+    const cap = new Capture()
+    await db.execScript("create table u (name text)")
+    db.setLogger(cap)
+    await db.exec("insert into u values ('a')")
+    db.setLogger(null)
+    await db.exec("insert into u values ('b')")
+    expect(cap.kinds()).toBe("prepare,exec")
+    const both = new Capture()
+    const db2 = await TDBC.connect("sqlite::memory:", { debug: true, logger: both })
+    await db2.execScript("select 1")
+    expect(both.entries.length).toBe(1)
+    await db.close()
+    await db2.close()
+  })
+})

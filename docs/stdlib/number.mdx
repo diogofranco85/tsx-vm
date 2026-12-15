@@ -1,0 +1,116 @@
+---
+title: "Number e conversões"
+description: "Number, parseInt, parseFloat, isNaN, isFinite, toFixed e BigInt."
+---
+
+As conversões entre tipos são sempre explícitas. A tabela completa, com os casos que param o
+programa, está em [Tipos](/language/types#conversoes). Esta página lista as funções da
+biblioteca.
+
+## `Number(x)`
+
+| Argumento | Resultado |
+|---|---|
+| `number` | o próprio valor |
+| `i32`, `i64` | o valor; acima de 2^53 arredonda |
+| `bigint` | o float64 mais próximo, ou `Infinity` |
+| `string` | as regras do `Number(s)` do JS: espaços nas pontas são ignorados, `""` é `0`, `0x`, `0o` e `0b` valem, texto inválido é `NaN` |
+
+```typescript
+console.log(Number("42"), Number(" 1.5 "), Number(""), Number("0x10"), Number("abc"), Number(10n))
+// 42 1.5 0 16 NaN 10
+console.log(Number(2n ** 53n + 1n), Number(2n ** 1100n))
+// 9007199254740992 Infinity
+```
+
+`Number(true)` e `Number(null)` são erros (`cannot convert boolean to number with
+Number()`).
+
+## `parseInt`, `parseFloat`, `isNaN`, `isFinite`
+
+Existem como globais e como `Number.parseInt` etc., com o mesmo comportamento do JS, exceto
+que **não convertem o argumento**: `isNaN("x")` é erro (`argument 1 of "isNaN" expects
+number, found string`), e `parseInt(10)` também.
+
+| Função | Assinatura |
+|---|---|
+| `parseInt(s, radix?)` | `(string, number?) => number` |
+| `parseFloat(s)` | `(string) => number` |
+| `isNaN(x)`, `isFinite(x)` | `(number) => boolean` |
+| `Number.isInteger(x)`, `Number.isSafeInteger(x)` | `(number) => boolean` |
+
+```typescript
+console.log(parseInt("42px"), parseInt("ff", 16), parseInt("  -0x1F"), parseInt("abc"))
+// 42 255 -31 NaN
+console.log(parseFloat("3.14abc"), parseFloat(".5"), parseFloat("1e3"))
+// 3.14 0.5 1000
+console.log(isNaN(NaN), isNaN(1), isFinite(1 / 0), isFinite(2))
+// true false false true
+console.log(Number.isInteger(5), Number.isInteger(5.5), Number.isSafeInteger(2 ** 53))
+// true false false
+```
+
+## Constantes
+
+| Constante | Valor |
+|---|---|
+| `Number.MAX_SAFE_INTEGER` | `9007199254740991` |
+| `Number.MIN_SAFE_INTEGER` | `-9007199254740991` |
+| `Number.EPSILON` | `2.220446049250313e-16` |
+| `Number.MAX_VALUE` | `1.7976931348623157e+308` |
+| `Number.MIN_VALUE` | `5e-324` |
+| `Number.POSITIVE_INFINITY`, `Number.NEGATIVE_INFINITY` | `Infinity`, `-Infinity` |
+| `Number.NaN` | `NaN` |
+
+Os globais `NaN` e `Infinity` também existem.
+
+## `toFixed` e `toString`
+
+`x.toFixed(d?)` formata com `d` casas decimais (padrão `0`), como no JS. Fora de `0..100`
+o programa para (`Number.toFixed: toFixed() digits argument must be between 0 and 100`).
+A partir de `1e21` a saída é exponencial.
+
+```typescript
+console.log((3.14159).toFixed(2), (2.5).toFixed(), (1e21).toFixed(2), (0.000001).toFixed(7))
+// 3.14 3 1e+21 0.0000010
+console.log((42).toString(), String(1.5), String(-0), String(null))
+// 42 1.5 0 null
+```
+
+`x.toString()` existe para todo primitivo, mas não aceita a base: `(255).toString(16)` é
+erro (`"toString" expects 0 argument(s), found 1`).
+
+## `BigInt(x)`
+
+| Argumento | Resultado |
+|---|---|
+| `number` | o inteiro; **trap** se não for inteiro (`cannot convert 1.5 to bigint: it is not an integer`) |
+| `i32`, `i64` | o valor, sempre exato |
+| `string` | o inteiro decimal, ou em `0x`/`0o`/`0b`; espaços nas pontas são ignorados e `""` é `0n`; **trap** com texto inválido |
+
+```typescript
+console.log(BigInt(42), BigInt("123456789012345678901234567890"), BigInt(i32(7)), BigInt(i64(5)))
+// 42n 123456789012345678901234567890n 7n 5n
+console.log(BigInt(" 12 "), BigInt("0x1f"), BigInt(""))
+// 12n 31n 0n
+```
+
+```text
+runtime error: BigInt.fromString: cannot convert "12x" to bigint
+	at <module> (line 1)
+```
+
+## `i32(x)` e `i64(x)`
+
+Produzem os tipos inteiros, que nenhum literal produz. Param o programa em vez de truncar:
+
+```typescript
+const a: i32 = i32(41)
+console.log(i64(10n), i32(10n), i32(Math.trunc(1.7)))
+// 10 10 1
+```
+
+```text
+runtime error: cannot convert 3000000000 to i32: it is not an integer in range
+	at <module> (line 1)
+```

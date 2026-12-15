@@ -2,10 +2,43 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "TSX-VM",
+  "description": "Sintaxe de TypeScript, tipos estáticos e sólidos, bytecode e VM próprios.",
   "colors": {
     "primary": "#2F6FEB",
     "light": "#5B8EF0",
     "dark": "#1F4FB0"
+  },
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg",
+    "href": "/"
+  },
+  "favicon": "/favicon.svg",
+  "appearance": {
+    "default": "system"
+  },
+  "background": {
+    "decoration": "gradient"
+  },
+  "styling": {
+    "eyebrows": "breadcrumbs"
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Roadmap",
+        "href": "/roadmap"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/diogofranco85/tsx-vm"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/diogofranco85/tsx-vm"
+    }
   },
   "navigation": {
     "tabs": [
@@ -14,7 +47,12 @@
         "groups": [
           {
             "group": "Começando",
-            "pages": ["index", "quickstart", "roadmap"]
+            "pages": [
+              "index",
+              "quickstart",
+              "examples",
+              "roadmap"
+            ]
           },
           {
             "group": "Referência da linguagem",
@@ -24,12 +62,66 @@
               "language/operators",
               "language/control-flow",
               "language/functions",
+              "language/closures",
+              "language/classes",
+              "language/unions",
+              "language/generics",
+              "language/errors",
+              "language/async",
+              "language/generators",
+              "language/concurrency",
+              "language/modules",
+              "language/creating-packages",
+              "language/decorators",
+              "language/result-match",
+              "language/expressions",
+              "language/traits-extensions",
               "language/diagnostics"
             ]
           },
           {
             "group": "Biblioteca padrão",
-            "pages": ["stdlib/overview", "stdlib/console"]
+            "pages": [
+              "stdlib/overview",
+              "stdlib/console",
+              "stdlib/string",
+              "stdlib/array",
+              "stdlib/math",
+              "stdlib/number",
+              "stdlib/collections",
+              "stdlib/json",
+              "stdlib/date",
+              "stdlib/process",
+              "stdlib/fs",
+              "stdlib/path",
+              "stdlib/bytes",
+              "stdlib/crypto",
+              "stdlib/url",
+              "stdlib/net",
+              "stdlib/http",
+              "stdlib/tdbc",
+              "stdlib/logger",
+              "stdlib/dotenv",
+              "stdlib/di",
+              "stdlib/events",
+              "stdlib/test"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Ferramentas",
+        "groups": [
+          {
+            "group": "Ferramentas",
+            "pages": [
+              "tooling/debug",
+              "tooling/dev",
+              "tooling/lsp",
+              "tooling/repl",
+              "tooling/permissions",
+              "tooling/fix"
+            ]
           }
         ]
       },

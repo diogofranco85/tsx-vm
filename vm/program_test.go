@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"math"
 	"strings"
@@ -17,7 +19,7 @@ func TestDisassembleShape(t *testing.T) {
 	out := p.Disassemble()
 
 	for _, want := range []string{
-		"TSX-VM bytecode v3  entry=<module>  globals=0",
+		"TSX-VM bytecode v11  entry=<module>  globals=0",
 		"constants:",
 		`#0   number 10`,
 		`#1   string "fib("`,
@@ -70,6 +72,53 @@ func TestDisassembleEmptyPool(t *testing.T) {
 	}
 }
 
+func TestChecksumDetectsAnyChange(t *testing.T) {
+	img := validImage(t)
+	p, err := Unmarshal(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := Checksum(img)
+	if p.Checksum != want || !strings.Contains(p.Disassemble(), "checksum sha256:"+want) {
+		t.Errorf("checksum not exposed: %q vs %q", p.Checksum, want)
+	}
+	for i := range img { // a flipped byte anywhere, trailer included
+		bad := append([]byte(nil), img...)
+		bad[i] ^= 1
+		if _, err := Unmarshal(bad); err == nil {
+			t.Fatalf("flipping byte %d was accepted", i)
+		}
+	}
+	for n := 0; n < len(img); n++ { // every truncation
+		if _, err := Unmarshal(img[:n]); err == nil {
+			t.Fatalf("truncation to %d bytes was accepted", n)
+		}
+	}
+	bad := append([]byte(nil), img...)
+	bad[len(bad)/2] ^= 1
+	if _, err := Unmarshal(bad); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Errorf("want checksum mismatch, got %v", err)
+	}
+}
+
+func TestChecksumIsContentDerived(t *testing.T) {
+	a, b := validImage(t), validImage(t)
+	if !bytes.Equal(a, b) {
+		t.Fatal("same program gave different bytes")
+	}
+	p := &Program{Constants: []Constant{num(2)}, Functions: []*Function{{Name: "<module>", LocalCount: 1, MaxStack: 1,
+		Code: asm(OpPushConst, u32b(0), OpStoreLocal, u16b(0), OpRet)}}}
+	c, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := Checksum(a)
+	cc, _ := Checksum(c)
+	if ca == cc {
+		t.Error("different programs share a checksum")
+	}
+}
+
 func TestMarshalRejectsBadEntry(t *testing.T) {
 	p := &Program{Entry: 5, Functions: []*Function{{Name: "<module>", Code: asm(OpRet)}}}
 	if _, err := p.Marshal(); err == nil {
@@ -88,6 +137,17 @@ func validImage(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// reseal recomputes the checksum trailer after a test edited the body, so the
+// structural checks behind the checksum stay reachable.
+func reseal(b []byte) []byte {
+	if len(b) < ChecksumSize {
+		return b
+	}
+	body := b[:len(b)-ChecksumSize]
+	sum := sha256.Sum256(body)
+	return append(append([]byte(nil), body...), sum[:]...)
 }
 
 func TestUnmarshalRejectsBadImages(t *testing.T) {
@@ -138,7 +198,7 @@ func TestUnmarshalRejectsBadImages(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		_, err := Unmarshal(c.mutate(validImage(t)))
+		_, err := Unmarshal(reseal(c.mutate(validImage(t))))
 		if err == nil {
 			t.Errorf("%s: Unmarshal accepted an invalid image", c.name)
 			continue
@@ -184,6 +244,11 @@ func TestValidateRejectsStructurallyBrokenCode(t *testing.T) {
 				Code: asm(OpCallNative, u32b(3), byte(0), OpRet)}}},
 			"native index 3 out of range"},
 
+		{"native argument count differs from the table",
+			&Program{Entry: 0, Natives: []NativeRef{{Name: "Math.abs", ArgCount: 1}}, Functions: []*Function{{Name: "f",
+				Code: asm(OpCallNative, u32b(0), byte(9), OpRet)}}},
+			"passes 9 argument(s) to \"Math.abs\", which takes 1"},
+
 		// A jump into the middle of an instruction would desynchronize the
 		// decoder, which is why the loader walks boundaries first.
 		{"jump into the middle of an instruction",
@@ -207,17 +272,10 @@ func TestValidateRejectsStructurallyBrokenCode(t *testing.T) {
 				Lines: []Line{{Offset: 1, Line: 2}, {Offset: 0, Line: 3}}}}},
 			"not sorted"},
 
-		// An opcode from a later roadmap stage must be rejected at load time,
-		// so "the compiler emits it" and "the VM runs it" cannot drift apart.
-		{"opcode from an unimplemented stage",
+		{"AWAIT mode out of range",
 			&Program{Entry: 0, Functions: []*Function{{Name: "f",
-				Code: asm(OpArrayLen, OpRet)}}},
-			"does not implement yet"},
-
-		{"async opcode from an unimplemented stage",
-			&Program{Entry: 0, Functions: []*Function{{Name: "f",
-				Code: asm(OpAwait, OpRet)}}},
-			"stage 12"},
+				Code: asm(OpAwait, 2, OpRet)}}},
+			"unknown mode 2"},
 	}
 
 	for _, c := range cases {
@@ -249,10 +307,10 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 		},
 		Types: []TypeInfo{
 			{Name: "<none>"},
-			{Kind: TypeClass, Name: "Point", VTableSize: 2,
+			{Kind: TypeClass, Name: "Point", VTableSize: 2, Interfaces: []uint32{2},
 				Fields:  []Field{{Name: "x", Slot: 0, Repr: ReprValue}, {Name: "label", Slot: 1, Repr: ReprPtr}},
 				Methods: []Method{{Name: "norm", Slot: 0, FuncIndex: 0}}},
-			{Kind: TypeInterface, Name: "Shape", VTableSize: 1, Interfaces: []uint32{1}},
+			{Kind: TypeInterface, Name: "Shape", VTableSize: 1, Methods: []Method{{Name: "norm", Slot: 0}}},
 		},
 		Natives: []NativeRef{
 			{Name: "console.log", ArgCount: 2},
@@ -260,10 +318,13 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 		},
 		Functions: []*Function{{
 			Name: "<module>", ParamCount: 0, LocalCount: 2, MaxStack: 4,
-			Upvalues: []Upvalue{{FromLocal: true, Index: 1}, {FromLocal: false, Index: 0}},
 			Code:     asm(OpPushConst, u32b(0), OpStoreLocal, u16b(0), OpRet),
 			Handlers: []Handler{{StartPC: 0, EndPC: 5, HandlerPC: 0, TypeIndex: 1}},
 			Lines:    []Line{{Offset: 0, Line: 1}, {Offset: 5, Line: 2}},
+		}, {
+			Name: "inner", LocalCount: 0,
+			Upvalues: []Upvalue{{FromLocal: true, Index: 1, Cell: true}, {FromLocal: false, Index: 0}},
+			Code:     asm(OpRet),
 		}},
 	}
 
@@ -303,10 +364,11 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 		t.Errorf("native table did not survive: %+v", reloaded.Natives)
 	}
 
-	f := reloaded.Functions[0]
-	if len(f.Upvalues) != 2 || !f.Upvalues[0].FromLocal || f.Upvalues[1].FromLocal {
-		t.Errorf("upvalues did not survive: %+v", f.Upvalues)
+	inner := reloaded.Functions[1]
+	if u := inner.Upvalues; len(u) != 2 || !u[0].FromLocal || !u[0].Cell || u[1].FromLocal {
+		t.Errorf("upvalues did not survive: %+v", u)
 	}
+	f := reloaded.Functions[0]
 	if len(f.Handlers) != 1 || f.Handlers[0].TypeIndex != 1 {
 		t.Errorf("handlers did not survive: %+v", f.Handlers)
 	}
@@ -373,5 +435,30 @@ func TestDecodeVariableWidthInstruction(t *testing.T) {
 	// A count that does not fit must be refused rather than read past the end.
 	if _, err := decode(asm(OpSwitchI32, u32b(9999)), 0); err == nil {
 		t.Error("decode accepted a jump table that does not fit")
+	}
+}
+
+// The v8 fields survive a round trip: the generator flag of a function and
+// the finally flag of a handler, which a version-7 reader would misparse.
+func TestGeneratorFlagsAndFinallyHandlerRoundTrip(t *testing.T) {
+	p := &Program{Entry: 0, Files: []string{""}, Functions: []*Function{
+		{Name: "<module>", Code: []byte{byte(OpRet)}},
+		{Name: "body", Gen: true, Async: true, Code: []byte{byte(OpPushNull), byte(OpPop), byte(OpEndTry), byte(OpPushNull), byte(OpRethrow)},
+			MaxStack: 2, Handlers: []Handler{{StartPC: 0, EndPC: 3, HandlerPC: 3, Finally: true}}},
+	}}
+	b, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := Unmarshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := q.Functions[1]
+	if !f.Gen || !f.Async || len(f.Handlers) != 1 || !f.Handlers[0].Finally {
+		t.Fatalf("round trip lost a flag: %+v", f)
+	}
+	if !strings.Contains(q.Disassemble(), "finally") {
+		t.Error("disassembly does not show the finally handler")
 	}
 }

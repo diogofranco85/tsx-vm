@@ -1,0 +1,1214 @@
+// tsv:http (stage 36 and 37). The transport (Headers, Request, Response, fetch,
+// serve, serveStatic) lives in tsv:http/core and is re-exported here untouched;
+// this file is the router on top of it: the module-level `http` object.
+//
+//   import { http } from "tsv:http"
+//   http.get("/users/:id", (ctx) => ctx.json({ id: ctx.params.id }))
+//   http.listen({ port: 3000 })
+//
+// ctx.params is typed from the route string literal at compile time: `$route`
+// (a pseudo-bound only the library may write, like `$fn`) makes a type
+// parameter keep the literal of its argument, `$cat<A, B>` joins two literals
+// (a group prefix and a route) and `$params<R>` is the object type
+// { name: string; opt: string | null } of a route (compiler/check_route.go).
+// `routeParams<R>(map)` builds that object from the map the router captured.
+// An unknown key is an ordinary "no property" error, and a route that is not a
+// literal is a compile error. No bytecode change.
+//
+// Matching is a segment trie: static, then constrained (tsv:regex NFA, built
+// once at registration, linear time), then plain, then catch-all, with
+// backtracking, so a failed constraint just continues the search.
+//
+// ponytail: one process, one thread: no per-route timeouts, body limits,
+// compression, WebSocket or graceful shutdown on signals (call http.close()
+// from process.on("SIGTERM")). A `use` applies to every route of its scope,
+// whatever the order of the calls. Params are typed only for routes written in
+// a group or on the router as literals; the global prefix cannot hold params.
+
+// ponytail: standard modules share one set of assigned names (compiler/check.go,
+// assignKey): a `let x` here turns a `const x` of tsv:di into a "reassigned"
+// name and loses its narrowing. Keep `let` names in this file unlike di's (v, f, a...).
+// Class names are global too, hence RouteScope, RouteEntry, TrieNode and so on.
+
+import { Request, Response, ResponseInit, Headers, StaticOptions, ServeOptions, Server, serve, serveStatic, isToken } from "tsv:http/core"
+import { Regex } from "tsv:regex"
+import { createHmac, timingSafeEqual } from "tsv:crypto"
+
+export { Headers, Body, Request, Response, RequestInit, ResponseInit, PemSource, FetchTls, fetch, HttpProtocol, ServeTls, ServeOptions, Server, serve, StaticOptions, serveStatic } from "tsv:http/core"
+
+// ---- errors ----
+
+// HttpError is what a handler throws to answer with a given status: the
+// default error handler sends `status` and the message.
+export class HttpError extends Error {
+  status: number
+  constructor(status: number, message?: string) {
+    super(message ?? statusText(status))
+    this.name = "HttpError"
+    this.status = status
+  }
+}
+
+function statusText(status: number): string {
+  if (status === 400) { return "Bad Request" }
+  if (status === 401) { return "Unauthorized" }
+  if (status === 403) { return "Forbidden" }
+  if (status === 404) { return "Not Found" }
+  if (status === 405) { return "Method Not Allowed" }
+  if (status === 409) { return "Conflict" }
+  if (status === 422) { return "Unprocessable Entity" }
+  if (status === 429) { return "Too Many Requests" }
+  if (status >= 500) { return "Internal Server Error" }
+  return "Error"
+}
+
+// ---- cookies ----
+
+export type SameSite = "Strict" | "Lax" | "None"
+
+export interface CookieOptions {
+  path?: string
+  domain?: string
+  // maxAge is in seconds; an integer.
+  maxAge?: number
+  expires?: Date
+  httpOnly?: boolean
+  secure?: boolean
+  sameSite?: SameSite
+}
+
+// Cookie values: RFC 6265 cookie-octets only (no space, comma, semicolon,
+// backslash, double quote, controls, non-ASCII). The library never encodes for
+// you; encodeCookieValue/decodeCookieValue percent-encode arbitrary text.
+function isCookieOctet(c: number): boolean {
+  return c === 33 || (c >= 35 && c <= 43) || (c >= 45 && c <= 58) || (c >= 60 && c <= 91) || (c >= 93 && c <= 126)
+}
+
+function checkCookieValue(value: string): void {
+  for (let i = 0; i < value.length; i++) {
+    if (!isCookieOctet(value.charCodeAt(i))) {
+      throw new TypeError("cookie value has an invalid character at " + String(i) + "; use encodeCookieValue() for arbitrary text")
+    }
+  }
+}
+
+function checkAttr(what: string, v: string): void {
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i)
+    if (c < 32 || c === 127 || c === 59) { throw new TypeError("cookie " + what + " has an invalid character at " + String(i)) }
+  }
+}
+
+const HEX: string = "0123456789ABCDEF"
+const PRINT: string = "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+// encodeCookieValue percent-encodes the UTF-8 bytes of text that a cookie
+// value cannot hold ("%" itself too, so decodeCookieValue is exact).
+export function encodeCookieValue(text: string): string {
+  let out = ""
+  const bytes = new TextEncoder().encode(text).values()
+  for (const b of bytes) {
+    if (b !== 37 && isCookieOctet(b)) { out += PRINT.charAt(b - 33) } else { out += "%" + HEX.charAt(Math.floor(b / 16)) + HEX.charAt(b % 16) }
+  }
+  return out
+}
+
+function hexVal(c: number): number {
+  if (c >= 48 && c <= 57) { return c - 48 }
+  if (c >= 65 && c <= 70) { return c - 55 }
+  if (c >= 97 && c <= 102) { return c - 87 }
+  return -1
+}
+
+// pctDecode decodes %XX sequences as UTF-8; null for a malformed sequence
+// (a "%" not followed by two hex digits, or bytes that are not UTF-8).
+function pctDecode(s: string): string | null {
+  if (!s.includes("%")) { return s }
+  const parts = s.split("%")
+  const bytes: number[] = new TextEncoder().encode(parts[0]).values()
+  for (let i = 1; i < parts.length; i++) {
+    const p = parts[i]
+    if (p.length < 2) { return null }
+    const hi = hexVal(p.charCodeAt(0))
+    const lo = hexVal(p.charCodeAt(1))
+    if (hi < 0 || lo < 0) { return null }
+    bytes.push(hi * 16 + lo)
+    for (const b of new TextEncoder().encode(p.slice(2)).values()) { bytes.push(b) }
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(bytes))
+  } catch (e) {
+    return null
+  }
+}
+
+// decodeCookieValue is the inverse of encodeCookieValue; null when malformed.
+export function decodeCookieValue(value: string): string | null { return pctDecode(value) }
+
+// Cookies is the parsed Cookie header of a request. get returns the first
+// cookie of that name, raw (not percent-decoded); a surrounding pair of double
+// quotes is removed. Names that are not tokens are skipped.
+export final class Cookies {
+  private ns: string[] = []
+  private vs: string[] = []
+
+  constructor(header: string | null) {
+    if (header === null) { return }
+    for (const part of header.split(";")) {
+      const kv = part.trim()
+      const eq = kv.indexOf("=")
+      if (eq <= 0) { continue }
+      const name = kv.slice(0, eq).trim()
+      if (!isToken(name)) { continue }
+      let cookieValue = kv.slice(eq + 1).trim()
+      if (cookieValue.length >= 2 && cookieValue.startsWith("\"") && cookieValue.endsWith("\"")) { cookieValue = cookieValue.slice(1, cookieValue.length - 1) }
+      this.ns.push(name)
+      this.vs.push(cookieValue)
+    }
+  }
+
+  get(name: string): string | null {
+    const i = this.ns.indexOf(name)
+    return i < 0 ? null : this.vs[i]
+  }
+
+  has(name: string): boolean { return this.ns.includes(name) }
+
+  getAll(): [string, string][] {
+    const out: [string, string][] = []
+    for (let i = 0; i < this.ns.length; i++) { out.push([this.ns[i], this.vs[i]]) }
+    return out
+  }
+
+  // getSigned returns the value of a cookie written with setSignedCookie when
+  // its signature checks out under secret, else null.
+  getSigned(name: string, secret: string): string | null {
+    const raw = this.get(name)
+    if (raw === null) { return null }
+    const dot = raw.lastIndexOf(".")
+    if (dot < 0) { return null }
+    const value = raw.slice(0, dot)
+    const want = sign(name, value, secret)
+    const got = raw.slice(dot + 1)
+    if (got.length !== want.length) { return null }
+    const enc = new TextEncoder()
+    return timingSafeEqual(enc.encode(got), enc.encode(want)) ? value : null
+  }
+}
+
+// The signature covers the name too, so a signed value cannot be moved to
+// another cookie.
+function sign(name: string, value: string, secret: string): string {
+  return createHmac("sha256", secret).update(name + "=" + value).digest("base64url")
+}
+
+const DAYS: string[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS: string[] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+function two(n: number): string { return n < 10 ? "0" + String(n) : String(n) }
+
+function httpDateOf(d: Date): string {
+  if (Number.isNaN(d.getTime())) { throw new TypeError("cookie expires is an invalid Date") }
+  return DAYS[d.getUTCDay()] + ", " + two(d.getUTCDate()) + " " + MONTHS[d.getUTCMonth()] + " " + String(d.getUTCFullYear()) + " " + two(d.getUTCHours()) + ":" + two(d.getUTCMinutes()) + ":" + two(d.getUTCSeconds()) + " GMT"
+}
+
+// serializeCookie builds one Set-Cookie value, validating everything.
+export function serializeCookie(name: string, value: string, opts?: CookieOptions): string {
+  if (!isToken(name)) { throw new TypeError("cookie name \"" + name + "\" is not a valid token") }
+  checkCookieValue(value)
+  let out = name + "=" + value
+  const secure = opts === null ? false : (opts.secure ?? false)
+  const path = opts === null ? null : opts.path
+  const domain = opts === null ? null : opts.domain
+  if (name.startsWith("__Secure-") && !secure) { throw new TypeError("a __Secure- cookie needs secure: true") }
+  if (name.startsWith("__Host-")) {
+    if (!secure || (path ?? "") !== "/" || domain !== null) { throw new TypeError("a __Host- cookie needs secure: true, path \"/\" and no domain") }
+  }
+  if (path !== null) {
+    if (!path.startsWith("/")) { throw new TypeError("cookie path must start with \"/\"") }
+    checkAttr("path", path)
+    out += "; Path=" + path
+  }
+  if (domain !== null) {
+    if (domain.length === 0) { throw new TypeError("cookie domain is empty") }
+    for (let i = 0; i < domain.length; i++) {
+      const c = domain.charCodeAt(i)
+      const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 46
+      if (!ok) { throw new TypeError("cookie domain has an invalid character at " + String(i)) }
+    }
+    out += "; Domain=" + domain
+  }
+  if (opts !== null) {
+    const age = opts.maxAge
+    if (age !== null) {
+      if (!Number.isInteger(age)) { throw new TypeError("cookie maxAge must be an integer number of seconds") }
+      out += "; Max-Age=" + String(age)
+    }
+    const exp = opts.expires
+    if (exp !== null) { out += "; Expires=" + httpDateOf(exp) }
+    if (opts.httpOnly ?? false) { out += "; HttpOnly" }
+    if (secure) { out += "; Secure" }
+    const ss = opts.sameSite
+    if (ss !== null) {
+      if (ss === "None" && !secure) { throw new TypeError("sameSite \"None\" needs secure: true") }
+      out += "; SameSite=" + ss
+    }
+  }
+  return out
+}
+
+// ---- context ----
+
+// Key names a typed slot of the per-request store: ctx.set(key, value) and
+// ctx.get(key) agree on T, and two keys are never the same slot, whatever
+// their names.
+let keyCount = 0
+
+export final class Key<T> {
+  readonly id: number
+  readonly name: string
+  constructor(name: string) {
+    keyCount++
+    this.id = keyCount
+    this.name = name
+  }
+}
+
+abstract class SlotBase {}
+
+class SlotBox<T> extends SlotBase {
+  value: T
+  constructor(value: T) {
+    super()
+    this.value = value
+  }
+}
+
+// NoParams is the params of a context that no route typed (middleware, hooks).
+export interface NoParams {}
+
+// ReqState is what the handlers of one request share; every Ctx is a view of it.
+class ReqState {
+  req: Request
+  url: URL
+  caps: Map<string, string> = new Map<string, string>()
+  store: Map<number, SlotBase> = new Map<number, SlotBase>()
+  setCookies: string[] = []
+  cookieKeys: string[] = []
+  jar: Cookies | null = null
+  constructor(req: Request) {
+    this.req = req
+    this.url = new URL(req.url)
+  }
+}
+
+function paramReq(m: Map<string, string>, name: string): string { return m.get(name) ?? "" }
+
+function paramOpt(m: Map<string, string>, name: string): string | null { return m.get(name) }
+
+function respond(body: string | null, init: ResponseInit | null, type: string): Response {
+  const res = new Response(body, init)
+  if (init === null) { res.headers.set("content-type", type); return res }
+  const hs = init.headers
+  if (hs === null || !headerGiven(hs, "content-type")) { res.headers.set("content-type", type) }
+  return res
+}
+
+function headerGiven(h: [string, string][] | Headers, name: string): boolean {
+  if (h instanceof Headers) { return h.has(name) }
+  for (const p of h) { if (p[0].toLowerCase() === name) { return true } }
+  return false
+}
+
+export final class Ctx<P> {
+  readonly req: Request
+  readonly params: P
+  private s: ReqState
+
+  constructor(s: ReqState, params: P) {
+    this.s = s
+    this.req = s.req
+    this.params = params
+  }
+
+  /**
+   * url is the parsed request URL; query its search parameters.
+   */
+  get url(): URL { return this.s.url }
+
+  /** The search parameters of the request URL. */
+  get query(): URLSearchParams { return this.s.url.searchParams }
+
+  /**
+   * param reads a path parameter by name, untyped: null when the route has no
+   * such parameter (or an optional one was left out).
+   * @param name the parameter name
+   */
+  param(name: string): string | null { return this.s.caps.get(name) }
+
+  /** The cookies of the request. */
+  get cookies(): Cookies {
+    const j = this.s.jar ?? new Cookies(this.s.req.headers.get("cookie"))
+    this.s.jar = j
+    return j
+  }
+
+  // set and get are the typed per-request store: a Key<T> carries the type.
+  set<T>(key: Key<T>, value: T): void { this.s.store.set(key.id, new SlotBox<T>(value)) }
+
+  get<T>(key: Key<T>): T | null {
+    const e = this.s.store.get(key.id)
+    if (e === null) { return null }
+    return cast<SlotBox<T>>(e).value
+  }
+
+  /**
+   * setCookie queues a Set-Cookie header (one per cookie, never combined);
+   * setting the same name, path and domain again replaces the earlier one.
+   * @param name cookie name
+   * @param value cookie value
+   * @param opts path, domain, maxAge, secure, httpOnly, sameSite...
+   */
+  setCookie(name: string, value: string, opts?: CookieOptions): void {
+    this.queue(name, serializeCookie(name, value, opts), opts)
+  }
+
+  /**
+   * setSignedCookie stores value.signature (HMAC-SHA256 under secret); read it
+   * back with ctx.cookies.getSigned(name, secret).
+   */
+  setSignedCookie(name: string, value: string, secret: string, opts?: CookieOptions): void {
+    checkCookieValue(value)
+    this.setCookie(name, value + "." + sign(name, value, secret), opts)
+  }
+
+  /**
+   * deleteCookie expires a cookie; path and domain must match the ones it was set with.
+   */
+  deleteCookie(name: string, opts?: CookieOptions): void {
+    const o: CookieOptions = {
+      path: opts === null ? null : opts.path, domain: opts === null ? null : opts.domain,
+      secure: opts === null ? null : opts.secure, httpOnly: opts === null ? null : opts.httpOnly,
+      sameSite: opts === null ? null : opts.sameSite, maxAge: 0, expires: new Date(0)
+    }
+    this.queue(name, serializeCookie(name, "", o), opts)
+  }
+
+  private queue(name: string, line: string, opts: CookieOptions | null): void {
+    const key = name + "\n" + (opts === null ? "" : (opts.path ?? "")) + "\n" + (opts === null ? "" : (opts.domain ?? ""))
+    const at = this.s.cookieKeys.indexOf(key)
+    if (at >= 0) { this.s.setCookies[at] = line } else { this.s.cookieKeys.push(key); this.s.setCookies.push(line) }
+  }
+
+  /**
+   * Answers with `data` serialized as JSON (`application/json`).
+   * @param init status and headers
+   */
+  json<T>(data: T, init?: ResponseInit): Response { return respond(JSON.stringify(data), init, "application/json") }
+
+  /**
+   * Answers with a plain text body.
+   * @param init status and headers
+   */
+  text(body: string, init?: ResponseInit): Response { return respond(body, init, "text/plain;charset=UTF-8") }
+
+  /**
+   * Answers with an HTML body.
+   * @param init status and headers
+   */
+  html(body: string, init?: ResponseInit): Response { return respond(body, init, "text/html;charset=UTF-8") }
+
+  /**
+   * redirect answers with a Location header (a path or an absolute URL);
+   * status is 302 unless it is 301, 303, 307 or 308.
+   * @param url a path or an absolute URL
+   * @param status 301, 302, 303, 307 or 308
+   */
+  redirect(url: string, status?: number): Response {
+    const code = status ?? 302
+    if (code !== 301 && code !== 302 && code !== 303 && code !== 307 && code !== 308) {
+      throw new RangeError("ctx.redirect: invalid status code " + String(code))
+    }
+    const res = new Response(null, { status: code })
+    res.headers.set("location", url)
+    return res
+  }
+}
+
+export type Context = Ctx<NoParams>
+
+export type Middleware = (ctx: Ctx<NoParams>, next: () => Promise<Response>) => Promise<Response>
+export type ErrorHandler = (err: Error, ctx: Ctx<NoParams>) => Response | Promise<Response>
+export type RequestHook = (ctx: Ctx<NoParams>) => Response | null | Promise<Response | null>
+export type ResponseHook = (ctx: Ctx<NoParams>, res: Response) => Response | null | Promise<Response | null>
+export type NotFoundHandler = (ctx: Ctx<NoParams>) => Response | Promise<Response>
+
+async function settle<H extends Response | Promise<Response>>(r: H): Promise<Response> {
+  const x: Response | Promise<Response> = r
+  if (x instanceof Response) { return x }
+  return await x
+}
+
+async function settleU(r: Response | Promise<Response>): Promise<Response> {
+  if (r instanceof Response) { return r }
+  return await r
+}
+
+async function settleOpt(r: Response | null | Promise<Response | null>): Promise<Response | null> {
+  if (r === null) { return null }
+  if (r instanceof Response) { return r }
+  return await r
+}
+
+// ---- route patterns ----
+
+// splitPattern splits on "/" except inside a constraint ("(...)", with its
+// bracket classes and escapes), as compiler/check_route.go does.
+function splitPattern(route: string): string[] {
+  const segs: string[] = []
+  let from = 0
+  let i = 0
+  while (i < route.length) {
+    const c = route.charAt(i)
+    if (c === "/") { segs.push(route.slice(from, i)); from = i + 1 }
+    else if (c === "\\") { i++ }
+    else if (c === "(") {
+      const end = closeParen(route, i)
+      if (end > 0) { i = end - 1 }
+    }
+    i++
+  }
+  segs.push(route.slice(from))
+  return segs
+}
+
+// closeParen returns the index after the ")" matching the "(" at i, or -1.
+function closeParen(s: string, start: number): number {
+  let depth = 0
+  let inClass = false
+  let i = start
+  while (i < s.length) {
+    const c = s.charAt(i)
+    if (c === "\\") { i++ }
+    else if (inClass) { inClass = c !== "]" }
+    else if (c === "[") { inClass = true }
+    else if (c === "(") { depth++ }
+    else if (c === ")") {
+      depth--
+      if (depth === 0) { return i + 1 }
+    }
+    i++
+  }
+  return -1
+}
+
+function isName(s: string): boolean {
+  if (s.length === 0) { return false }
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    const ok = c === 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (i > 0 && c >= 48 && c <= 57)
+    if (!ok) { return false }
+  }
+  return true
+}
+
+const KIND_STATIC = 0
+const KIND_PARAM = 1
+const KIND_CON = 2
+const KIND_REST = 3
+
+class RouteSeg {
+  kind: number
+  text: string
+  name: string
+  optional: boolean
+  re: Regex | null
+  constructor(kind: number, text: string, name: string, optional: boolean, re: Regex | null) {
+    this.kind = kind
+    this.text = text
+    this.name = name
+    this.optional = optional
+    this.re = re
+  }
+}
+
+function fail(route: string, msg: string): never {
+  throw new Error("invalid route \"" + route + "\": " + msg)
+}
+
+function parsePattern(route: string): RouteSeg[] {
+  if (!route.startsWith("/")) { fail(route, "a route must start with \"/\"") }
+  const raw = splitPattern(route).slice(1)
+  const segs: RouteSeg[] = []
+  if (raw.length === 1 && raw[0] === "") { return segs }
+  const names: string[] = []
+  for (let i = 0; i < raw.length; i++) {
+    const seg = raw[i]
+    const last = i === raw.length - 1
+    if (seg.startsWith(":")) {
+      let name = seg.slice(1)
+      let rest = ""
+      const cut = firstOf(name, "(?")
+      if (cut >= 0) { rest = name.slice(cut); name = name.slice(0, cut) }
+      if (!isName(name)) { fail(route, "invalid parameter name in segment \"" + seg + "\"") }
+      let re: Regex | null = null
+      if (rest.startsWith("(")) {
+        const end = closeParen(rest, 0)
+        if (end < 0) { fail(route, "unclosed constraint in segment \"" + seg + "\"") }
+        const src = rest.slice(1, end - 1)
+        try { re = new Regex(src) } catch (e) { fail(route, e instanceof Error ? e.message : "bad constraint") }
+        rest = rest.slice(end)
+      }
+      let optional = false
+      if (rest === "?") {
+        if (!last) { fail(route, "optional parameter \":" + name + "?\" is only allowed as the last segment") }
+        optional = true
+      } else if (rest !== "") {
+        fail(route, "unexpected text after the parameter in segment \"" + seg + "\"")
+      }
+      if (names.includes(name)) { fail(route, "duplicate parameter name \"" + name + "\"") }
+      names.push(name)
+      segs.push(new RouteSeg(re === null ? KIND_PARAM : KIND_CON, re === null ? "" : seg.slice(1 + name.length), name, optional, re))
+    } else if (seg.startsWith("*")) {
+      const name = seg.slice(1)
+      if (!isName(name)) { fail(route, "a catch-all needs a name, as in \"*rest\"") }
+      if (!last) { fail(route, "the catch-all \"" + seg + "\" is only allowed as the last segment") }
+      if (names.includes(name)) { fail(route, "duplicate parameter name \"" + name + "\"") }
+      names.push(name)
+      segs.push(new RouteSeg(KIND_REST, "", name, false, null))
+    } else {
+      if (seg.includes(":") || seg.includes("*")) { fail(route, "a parameter must be a whole segment, found \"" + seg + "\"") }
+      if (seg === "" && !last) { fail(route, "empty segment") }
+      const text = pctDecode(seg)
+      if (text === null) { fail(route, "malformed percent-encoding in segment \"" + seg + "\"") }
+      segs.push(new RouteSeg(KIND_STATIC, text, "", false, null))
+    }
+  }
+  return segs
+}
+
+function firstOf(s: string, chars: string): number {
+  for (let i = 0; i < s.length; i++) { if (chars.includes(s.charAt(i))) { return i } }
+  return -1
+}
+
+// ---- the trie ----
+
+class RouteEntry {
+  method: string
+  pattern: string
+  names: string[]
+  run: (s: ReqState) => Promise<Response>
+  scope: RouteScope
+  constructor(method: string, pattern: string, names: string[], run: (s: ReqState) => Promise<Response>, scope: RouteScope) {
+    this.method = method
+    this.pattern = pattern
+    this.names = names
+    this.run = run
+    this.scope = scope
+  }
+}
+
+class ConEdge {
+  source: string
+  re: Regex
+  node: TrieNode
+  constructor(source: string, re: Regex, node: TrieNode) {
+    this.source = source
+    this.re = re
+    this.node = node
+  }
+}
+
+class TrieNode {
+  statics: Map<string, TrieNode> = new Map<string, TrieNode>()
+  cons: ConEdge[] = []
+  param: TrieNode | null = null
+  rest: TrieNode | null = null
+  leaf: Map<string, RouteEntry> = new Map<string, RouteEntry>()
+}
+
+class RouteHit {
+  route: RouteEntry | null = null
+  caps: string[] = []
+  allow: string[] = []
+}
+
+export class RouteScope {
+  parent: RouteScope | null
+  mws: Middleware[] = []
+  onErr: ErrorHandler | null = null
+  constructor(parent: RouteScope | null) { this.parent = parent }
+}
+
+class StaticMount {
+  prefix: string
+  serve: (req: Request) => Promise<Response | null>
+  scope: RouteScope
+  constructor(prefix: string, serve: (req: Request) => Promise<Response | null>, scope: RouteScope) {
+    this.prefix = prefix
+    this.serve = serve
+    this.scope = scope
+  }
+}
+
+const METHODS: string[] = ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "QUERY", "OPTIONS"]
+
+function insert(root: TrieNode, segs: RouteSeg[], route: RouteEntry): void {
+  let node = root
+  for (let i = 0; i < segs.length; i++) {
+    const sg = segs[i]
+    if (sg.optional) { put(node, route) }
+    if (sg.kind === KIND_STATIC) {
+      const n = node.statics.get(sg.text) ?? new TrieNode()
+      node.statics.set(sg.text, n)
+      node = n
+    } else if (sg.kind === KIND_PARAM) {
+      const n = node.param ?? new TrieNode()
+      node.param = n
+      node = n
+    } else if (sg.kind === KIND_CON) {
+      let found = new TrieNode()
+      let have = false
+      for (const e of node.cons) { if (e.source === sg.text) { found = e.node; have = true } }
+      if (!have) { node.cons.push(new ConEdge(sg.text, sg.re ?? new Regex("."), found)) }
+      node = found
+    } else {
+      const n = node.rest ?? new TrieNode()
+      node.rest = n
+      node = n
+    }
+  }
+  put(node, route)
+}
+
+function put(node: TrieNode, route: RouteEntry): void {
+  const prev = node.leaf.get(route.method)
+  if (prev !== null) {
+    throw new Error("duplicate route: " + route.method + " " + route.pattern + " conflicts with " + prev.method + " " + prev.pattern)
+  }
+  node.leaf.set(route.method, route)
+}
+
+function pick(node: TrieNode, method: string, hit: RouteHit): boolean {
+  let r = node.leaf.get(method)
+  if (r === null && method === "HEAD") { r = node.leaf.get("GET") }
+  if (r !== null) { hit.route = r; return true }
+  for (const k of node.leaf.keys()) { if (!hit.allow.includes(k)) { hit.allow.push(k) } }
+  return false
+}
+
+function search(node: TrieNode, segs: string[], i: number, method: string, hit: RouteHit): boolean {
+  if (i === segs.length) { return pick(node, method, hit) }
+  const seg = segs[i]
+  const st = node.statics.get(seg)
+  if (st !== null) {
+    if (search(st, segs, i + 1, method, hit)) { return true }
+  }
+  if (seg.length > 0) {
+    for (const e of node.cons) {
+      if (e.re.test(seg)) {
+        hit.caps.push(seg)
+        if (search(e.node, segs, i + 1, method, hit)) { return true }
+        hit.caps.pop()
+      }
+    }
+    const p = node.param
+    if (p !== null) {
+      hit.caps.push(seg)
+      if (search(p, segs, i + 1, method, hit)) { return true }
+      hit.caps.pop()
+    }
+    const rest = node.rest
+    if (rest !== null) {
+      hit.caps.push(segs.slice(i).join("/"))
+      if (pick(rest, method, hit)) { return true }
+      hit.caps.pop()
+    }
+  }
+  return false
+}
+
+// ---- the router ----
+
+class RouterCore {
+  root: TrieNode = new TrieNode()
+  scope: RouteScope = new RouteScope(null)
+  prefix: string = ""
+  routes: number = 0
+  statics: StaticMount[] = []
+  onRequest: RequestHook[] = []
+  onResponse: ResponseHook[] = []
+  notFound: NotFoundHandler | null = null
+  server: Server | null = null
+}
+
+function defaultError(err: Error): Response {
+  let status = 500
+  if (err instanceof HttpError) { status = err.status }
+  if (status >= 500) { console.error("http: " + (err.stack === "" ? err.toString() : err.stack)) }
+  const res = new Response(status >= 500 ? "Internal Server Error" : err.message, { status: status })
+  return res
+}
+
+function errorOf(e: Error | null): Error { return e ?? new Error("a non-Error value was thrown") }
+
+function newCore(options: HttpOptions | null): RouterCore {
+  const core = new RouterCore()
+  if (options !== null && options.prefix !== null) { core.prefix = checkPrefix(options.prefix ?? "") }
+  return core
+}
+
+export interface HttpOptions {
+  // prefix is put before every route, group and static mount ("/api"). It
+  // cannot hold parameters.
+  prefix?: string
+}
+
+function checkPrefix(p: string): string {
+  if (p === "") { return "" }
+  if (!p.startsWith("/") || p.includes(":") || p.includes("*") || p.includes("(")) {
+    throw new Error("invalid prefix \"" + p + "\": it must start with \"/\" and cannot hold parameters")
+  }
+  return p.endsWith("/") ? p.slice(0, p.length - 1) : p
+}
+
+export class Router<P> {
+  protected core: RouterCore
+  private scope: RouteScope
+  private base: string
+
+  constructor(core: RouterCore, scope: RouteScope | null, base: string) {
+    this.core = core
+    this.scope = scope ?? core.scope
+    this.base = base
+  }
+
+  private add<R extends $route, H extends Response | Promise<Response>>(method: string, route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): void {
+    const full = this.join(route)
+    const segs = parsePattern(full)
+    const names: string[] = []
+    for (const sg of segs) { if (sg.kind !== KIND_STATIC) { names.push(sg.name) } }
+    const run = (s: ReqState): Promise<Response> => {
+      const ctx = new Ctx<$params<$cat<P, R>>>(s, routeParams<$cat<P, R>>(s.caps))
+      return settle<H>(handler(ctx))
+    }
+    insert(this.core.root, segs, new RouteEntry(method, full, names, run, this.scope))
+    this.core.routes++
+  }
+
+  private join(route: string): string {
+    const tail = route === "/" && this.base !== "" ? "" : route
+    const full = this.core.prefix + this.base + tail
+    return full === "" ? "/" : full
+  }
+
+  /**
+   * Registers a handler for GET requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   * @example
+   * app.get("/users/:id", (ctx) => ctx.json({ id: ctx.params.id }))
+   */
+  get<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("GET", route, handler)
+    return this
+  }
+
+  /**
+   * Registers a handler for POST requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  post<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("POST", route, handler)
+    return this
+  }
+
+  /**
+   * Registers a handler for PUT requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  put<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("PUT", route, handler)
+    return this
+  }
+
+  /**
+   * Registers a handler for DELETE requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  delete<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("DELETE", route, handler)
+    return this
+  }
+
+  /**
+   * Registers a handler for PATCH requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  patch<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("PATCH", route, handler)
+    return this
+  }
+
+  /**
+   * query is the HTTP QUERY method: a safe request that carries a body.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  query<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("QUERY", route, handler)
+    return this
+  }
+
+  /**
+   * Registers a handler for HEAD requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  head<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("HEAD", route, handler)
+    return this
+  }
+
+  /**
+   * Registers a handler for OPTIONS requests on `route`.
+   * Path parameters (`/users/:id`) are typed in `ctx.params`; the handler returns a `Response` or a promise of one.
+   * @param route the path pattern, with `:name`, `:name?` and `:name(\d+)` parameters
+   * @param handler receives the typed `Ctx` of the request
+   * @returns the router, to chain calls
+   */
+  options<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("OPTIONS", route, handler)
+    return this
+  }
+
+  /**
+   * all registers the handler for GET, POST, PUT, DELETE, PATCH and QUERY
+   * (not HEAD, which falls back to GET, nor OPTIONS, which answers Allow).
+   * @param route the path pattern
+   * @param handler receives the typed `Ctx`
+   */
+  all<R extends $route, H extends Response | Promise<Response>>(route: R, handler: (ctx: Ctx<$params<$cat<P, R>>>) => H): Router<P> {
+    this.add<R, H>("GET", route, handler)
+    this.add<R, H>("POST", route, handler)
+    this.add<R, H>("PUT", route, handler)
+    this.add<R, H>("DELETE", route, handler)
+    this.add<R, H>("PATCH", route, handler)
+    this.add<R, H>("QUERY", route, handler)
+    return this
+  }
+
+  /**
+   * use adds a middleware to this scope: every route of the router or group
+   * and of its child groups goes through it, outermost scope first.
+   * @param mw `(ctx, next) => Response`; call `await next()` to continue
+   * @example
+   * app.use(async (ctx, next) => {
+   *   const res = await next()
+   *   return res
+   * })
+   */
+  use(mw: Middleware): Router<P> {
+    this.scope.mws.push(mw)
+    return this
+  }
+
+  /**
+   * onError sets the error handler of this scope, which child groups inherit.
+   * @param handler turns a thrown `Error` into a `Response`
+   */
+  onError(handler: ErrorHandler): Router<P> {
+    this.scope.onErr = handler
+    return this
+  }
+
+  /**
+   * group runs f with a router whose routes share prefix. The prefix may hold
+   * parameters (/orgs/:org), which the routes inside see in ctx.params.
+   * @param prefix the shared path prefix, starting with `/`
+   * @param f registers the routes of the group
+   * @example
+   * app.group("/api", (g) => {
+   *   g.get("/ping", (ctx) => ctx.text("pong"))
+   * })
+   */
+  group<Q extends $route>(prefix: Q, f: (g: Router<$cat<P, Q>>) => void): Router<P> {
+    const p: string = prefix
+    if (!p.startsWith("/")) { fail(p, "a group prefix must start with \"/\"") }
+    const child = new RouteScope(this.scope)
+    f(new Router<$cat<P, Q>>(this.core, child, this.base + (p === "/" ? "" : p)))
+    return this
+  }
+
+  /**
+   * static serves the files of root under the URL prefix (GET and HEAD). A
+   * path no mount finds is a 404 (after the routes); other methods under the
+   * prefix are 405 with Allow: GET, HEAD.
+   * @param prefix URL prefix, such as `/assets`; no parameters allowed
+   * @param root directory to serve (needs `--allow-read`)
+   * @param options cache and index options
+   */
+  static(prefix: string, root: string, options?: StaticOptions): Router<P> {
+    if (!prefix.startsWith("/") || prefix.includes(":") || prefix.includes("*")) {
+      throw new Error("invalid static prefix \"" + prefix + "\": it must start with \"/\" and cannot hold parameters")
+    }
+    let p = this.core.prefix + this.base + prefix
+    if (p.endsWith("/")) { p = p.slice(0, p.length - 1) }
+    this.core.statics.push(new StaticMount(p, serveStatic(root, options), this.scope))
+    return this
+  }
+}
+
+function methodsAllowed(allow: string[]): string {
+  const out: string[] = []
+  for (const m of METHODS) {
+    if (allow.includes(m) || (m === "HEAD" && allow.includes("GET")) || m === "OPTIONS") { out.push(m) }
+  }
+  for (const m of allow) { if (!out.includes(m)) { out.push(m) } }
+  return out.join(", ")
+}
+
+const NONE: NoParams = {}
+
+export final class App extends Router<""> {
+  constructor(options?: HttpOptions) {
+    super(newCore(options), null, "")
+  }
+
+  // create returns an independent router: its own routes, hooks and server.
+  create(options?: HttpOptions): App { return new App(options) }
+
+  // prefix sets the global prefix; only before the first route.
+  prefix(p: string): App {
+    if (this.core.routes > 0 || this.core.statics.length > 0) { throw new Error("http.prefix must be called before any route is registered") }
+    this.core.prefix = checkPrefix(p)
+    return this
+  }
+
+  // onRequest runs before routing, in registration order; a Response ends the
+  // request there (onResponse hooks still run).
+  onRequest(hook: RequestHook): App {
+    this.core.onRequest.push(hook)
+    return this
+  }
+
+  // onResponse runs on every response, whatever made it; a Response replaces it.
+  onResponse(hook: ResponseHook): App {
+    this.core.onResponse.push(hook)
+    return this
+  }
+
+  onNotFound(handler: NotFoundHandler): App {
+    this.core.notFound = handler
+    return this
+  }
+
+  // handle runs one request through the whole lifecycle without a socket; it
+  // is what listen serves, and what tests call.
+  async handle(req: Request): Promise<Response> {
+    const s = new ReqState(req)
+    let res: Response = new Response(null, { status: 500 })
+    try {
+      res = await this.pipeline(s)
+    } catch (e) {
+      res = await this.recover(errorOf(e instanceof Error ? e : null), this.core.scope, s)
+    }
+    for (const hook of this.core.onResponse) {
+      try {
+        const r = await settleOpt(hook(new Ctx<NoParams>(s, NONE), res))
+        if (r !== null) { res = r }
+      } catch (e) {
+        console.error("http: an onResponse hook threw, ignored: " + (e instanceof Error ? e.stack : "unknown error"))
+      }
+    }
+    for (const line of s.setCookies) { res.headers.append("set-cookie", line) }
+    return res
+  }
+
+  private async pipeline(s: ReqState): Promise<Response> {
+    for (const hook of this.core.onRequest) {
+      const r = await settleOpt(hook(new Ctx<NoParams>(s, NONE)))
+      if (r !== null) { return r }
+    }
+    const raw = s.url.pathname.split("/").slice(1)
+    const segs: string[] = raw.length === 1 && raw[0] === "" ? [] : raw
+    // A trailing slash is ignored: /users/ is /users (a lone "/" is the root).
+    if (segs.length > 0 && segs[segs.length - 1] === "") { segs.pop() }
+    for (let i = 0; i < segs.length; i++) {
+      const d = pctDecode(segs[i])
+      if (d === null) { return new Response("Bad Request", { status: 400 }) }
+      segs[i] = d
+    }
+    const method = s.req.method
+    const hit = new RouteHit()
+    const found = search(this.core.root, segs, 0, method, hit)
+    const route = hit.route
+    if (found && route !== null) {
+      for (let i = 0; i < route.names.length && i < hit.caps.length; i++) { s.caps.set(route.names[i], hit.caps[i]) }
+      let res = await this.chain(s, route.scope, route.run)
+      if (method === "HEAD" && route.method === "GET") { res = stripBody(res) }
+      return res
+    }
+    const mount = this.mounted(s.url.pathname)
+    if (mount !== null) {
+      if (method === "GET" || method === "HEAD") {
+        return await this.chain(s, mount.scope, (st: ReqState): Promise<Response> => this.serveMounts(st))
+      }
+      if (hit.allow.length === 0) {
+        return this.methodNotAllowed("GET, HEAD")
+      }
+    }
+    if (hit.allow.length > 0) {
+      const allow = methodsAllowed(hit.allow)
+      if (method === "OPTIONS") {
+        const r = new Response(null, { status: 204 })
+        r.headers.set("allow", allow)
+        return r
+      }
+      return this.methodNotAllowed(allow)
+    }
+    return await this.chain(s, this.core.scope, (st: ReqState): Promise<Response> => this.missing(st))
+  }
+
+  private methodNotAllowed(allow: string): Response {
+    const r = new Response("Method Not Allowed", { status: 405 })
+    r.headers.set("allow", allow)
+    return r
+  }
+
+  private async missing(s: ReqState): Promise<Response> {
+    const h = this.core.notFound
+    if (h === null) { return new Response("Not Found", { status: 404 }) }
+    return await settleU(h(new Ctx<NoParams>(s, NONE)))
+  }
+
+  private mounted(path: string): StaticMount | null {
+    for (const m of this.core.statics) {
+      if (path === m.prefix || path.startsWith(m.prefix + "/") || m.prefix === "") { return m }
+    }
+    return null
+  }
+
+  private async serveMounts(s: ReqState): Promise<Response> {
+    const path = s.url.pathname
+    for (const m of this.core.statics) {
+      if (!(path === m.prefix || path.startsWith(m.prefix + "/") || m.prefix === "")) { continue }
+      let rest = path.slice(m.prefix.length)
+      if (rest === "") { rest = "/" }
+      const inner = new Request("http://localhost" + rest + s.url.search, { method: s.req.method, headers: s.req.headers })
+      const r = await m.serve(inner)
+      if (r !== null) {
+        const loc = r.headers.get("location")
+        if (r.status === 301 && loc !== null && loc.startsWith("/")) { r.headers.set("location", m.prefix + loc) }
+        return r
+      }
+    }
+    return await this.missing(s)
+  }
+
+  // chain runs the middleware of scope (outermost first) around terminal. An
+  // error in a step goes to the nearest onError and the steps outside see the
+  // Response it made.
+  private async chain(s: ReqState, scope: RouteScope, terminal: (s: ReqState) => Promise<Response>): Promise<Response> {
+    const chain: RouteScope[] = []
+    let sc: RouteScope | null = scope
+    while (sc !== null) { chain.unshift(sc); sc = sc.parent }
+    const steps: Middleware[] = []
+    const owners: RouteScope[] = []
+    for (const c of chain) { for (const m of c.mws) { steps.push(m); owners.push(c) } }
+    return await this.step(s, steps, owners, 0, terminal, scope)
+  }
+
+  private async step(s: ReqState, steps: Middleware[], owners: RouteScope[], i: number, terminal: (s: ReqState) => Promise<Response>, scope: RouteScope): Promise<Response> {
+    if (i === steps.length) {
+      try {
+        return await terminal(s)
+      } catch (e) {
+        return await this.recover(errorOf(e instanceof Error ? e : null), scope, s)
+      }
+    }
+    const mw = steps[i]
+    try {
+      return await mw(new Ctx<NoParams>(s, NONE), (): Promise<Response> => this.step(s, steps, owners, i + 1, terminal, scope))
+    } catch (e) {
+      return await this.recover(errorOf(e instanceof Error ? e : null), owners[i], s)
+    }
+  }
+
+  private async recover(err: Error, scope: RouteScope, s: ReqState): Promise<Response> {
+    let sc: RouteScope | null = scope
+    while (sc !== null) {
+      const h = sc.onErr
+      if (h !== null) {
+        try {
+          return await settleU(h(err, new Ctx<NoParams>(s, NONE)))
+        } catch (e) {
+          console.error("http: the error handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
+          return defaultError(err)
+        }
+      }
+      sc = sc.parent
+    }
+    return defaultError(err)
+  }
+
+  /**
+   * listen serves the router with serve(): everything ServeOptions takes
+   * (port, hostname, tls, protocols, h2c). Routes added later apply to the
+   * next request.
+   * @returns the running `Server`
+   * @example
+   * http.get("/", (ctx) => ctx.text("hello"))
+   * http.listen({ port: 3000 })
+   */
+  listen(options?: ServeOptions): Server {
+    if (this.core.server !== null) { throw new Error("http.listen: this router is already listening") }
+    const server = serve<Promise<Response>>(options, (req: Request): Promise<Response> => this.handle(req))
+    this.core.server = server
+    return server
+  }
+
+  /**
+   * close stops the server started by listen and waits for the requests in flight.
+   */
+  async close(): Promise<void> {
+    const s = this.core.server
+    if (s === null) { return }
+    this.core.server = null
+    await s.close()
+  }
+}
+
+// stripBody answers a HEAD request from a GET route: same status and headers,
+// no body.
+function stripBody(res: Response): Response {
+  res.body.cancel()
+  return new Response(null, { status: res.status, statusText: res.statusText, headers: res.headers })
+}
+
+/**
+ * http is the default router; http.create() makes another one.
+ * @example
+ * import { http } from "tsv:http"
+ * http.get("/", (ctx) => ctx.text("hi"))
+ * http.listen({ port: 3000 })
+ */
+export const http: App = new App()

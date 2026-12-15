@@ -1,0 +1,80 @@
+// Stage 9a: functions as values, closures, callbacks and optional chaining.
+
+// A counter factory: each call gets its own n, shared by its closure.
+function makeCounter(): () => number {
+  let n = 0
+  return () => {
+    n++
+    return n
+  }
+}
+const a = makeCounter()
+const b = makeCounter()
+a()
+console.log("counters", a(), b(), a)
+
+// Like JavaScript's let, each loop iteration has its own i.
+const getters: (() => number)[] = []
+for (let i = 0; i < 3; i++) {
+  getters.push(() => i)
+}
+console.log("per-iteration", getters.map(g => g()))
+
+// Contextual typing, inferred returns and function types.
+type BinOp = (a: number, b: number) => number
+const ops: BinOp[] = [(x, y) => x + y, (x, y) => x * y, (x, y) => x - y]
+console.log("identity", ops[0] === ops[0], ops[0] === ops[1])
+console.log("ops", ops.map(op => op(6, 3)))
+
+function double(x: number): number {
+  return x * 2
+}
+const twice = (f: (n: number) => number, x: number) => f(f(x))
+console.log("twice", twice(double, 5), [1, 2, 3].map(double), double)
+
+// Nested functions are hoisted, so they can call each other.
+function parity(n: number): string {
+  function isEven(k: number): boolean {
+    return k === 0 ? true : isOdd(k - 1)
+  }
+  function isOdd(k: number): boolean {
+    return k === 0 ? false : isEven(k - 1)
+  }
+  return isEven(n) ? "even" : "odd"
+}
+const fact = function f(n: number): number {
+  return n <= 1 ? 1 : n * f(n - 1)
+}
+console.log("recursion", parity(7), fact(10))
+
+// The callback methods.
+const xs = [5, 3, 8, 1]
+console.log("filter", xs.filter(x => x > 2), xs.find(x => x > 6), xs.find(x => x > 9))
+console.log("index", xs.findIndex(x => x === 8), xs.findLast(x => x < 5), xs.findLastIndex(x => x > 9))
+console.log("tests", xs.some(x => x > 7), xs.every(x => x > 0))
+console.log("reduce", xs.reduce((s, x) => s + x), xs.reduce((s, x) => s + String(x), ">"))
+console.log("reduceRight", xs.reduceRight((s, x) => s + String(x), "<"), xs.flatMap(x => [x, -x]))
+let seen = ""
+xs.forEach((x, i) => {
+  seen += `${i}:${x} `
+})
+console.log("forEach", seen)
+
+// sort(cmp) is in place and stable: equal keys keep their order.
+const names = ["ana", "bia", "caio", "duda", "edu"]
+const ages = [30, 25, 30, 25, 20]
+const order = [0, 1, 2, 3, 4]
+order.sort((p, q) => ages[p] - ages[q])
+console.log("sorted", order.map(i => names[i]).join(" "))
+
+// Optional chaining short-circuits the whole chain to null.
+function lookup(key: string): string | null {
+  return key === "hi" ? "hello" : null
+}
+const found = lookup("hi")
+const missing = lookup("bye")
+console.log("chain", found?.toUpperCase().length, missing?.toUpperCase().length, missing?.length ?? 0)
+let maybe: ((n: number) => number) | null = null
+console.log("call", maybe?.(1))
+maybe = double
+console.log("call", maybe?.(21))

@@ -1,0 +1,132 @@
+---
+title: "process e permissões"
+description: "argv, cwd, platform, exit, env e sinais, e o modelo de permissões negadas por padrão."
+---
+
+`process` é global.
+
+| | Permissão |
+|---|---|
+| `process.argv` | nenhuma: o programa e seus argumentos |
+| `process.cwd()`, `process.platform`, `process.exit(code)` | nenhuma |
+| `process.env.get("NOME")` | `--allow-env`; devolve `string \| null` |
+| `process.env.set`, `has`, `delete`, `required`, `int`, `bool`, `keys`, `toObject` | `--allow-env`; veja [dotenv](/stdlib/dotenv#process-env) |
+| `process.on(nome, fn)`, `process.off(nome, fn)` | nenhuma |
+
+A linguagem não tem assinaturas de índice, então o ambiente se lê com `get`, e não com
+`process.env.NOME`: uma leitura de propriedade não poderia ser conferida pelo checker nem
+devolver `null`.
+
+## Permissões
+
+`fs`, `process.env` e a rede são **negados por padrão**. Cada permissão aceita um escopo:
+
+```bash
+tsv run --allow-read=./data,./config --allow-write=./out --allow-env=PORT,HOME app.tsv
+tsv run --allow-all app.tsv
+```
+
+| Flag | Libera |
+|---|---|
+| `--allow-read[=caminhos]` | leitura (`readFile`, `readdir`, `stat`, `exists`) |
+| `--allow-write[=caminhos]` | escrita (`writeFile`, `appendFile`, `mkdir`, `rm`) |
+| `--allow-env[=nomes]` | `process.env` (leitura e escrita) |
+| `--allow-net[=destinos]` | rede: `net`, `fetch` e `serve` ([detalhes](/stdlib/net#permissao)) |
+| `--allow-all` | tudo |
+
+Um escopo de caminho vale para o caminho e para tudo dentro dele, depois de resolver `..` e o
+diretório de trabalho (`./dat` **não** cobre `./data`). Os argumentos depois do arquivo
+`.tsv` pertencem ao programa.
+
+Uma operação negada lança `PermissionDenied`, um `Error` que dá para capturar, e a mensagem
+diz a permissão e a flag exata:
+
+```typescript
+import { readFileSync } from "tsv:fs"
+try { readFileSync("./secret.txt") } catch (e) { console.log(e.name + ": " + e.message) }
+try { process.env.get("HOME") } catch (e) { console.log(e.message) }
+```
+
+```text
+PermissionDenied: read access to "./secret.txt" denied; run with --allow-read=./secret.txt
+env access to "HOME" denied; run with --allow-env=HOME
+```
+
+Toda E/S passa por um único ponto de verificação na VM (`Host.CheckPath` e `Host.CheckEnv`).
+
+### No tsv.package.json
+
+As mesmas permissões podem ficar no manifesto do projeto, sem flags. Cada chave corresponde a
+uma flag: `true` libera o tipo inteiro e uma lista restringe.
+
+```json
+{
+  "name": "app",
+  "version": "0.1.0",
+  "tsv": {
+    "permissions": {
+      "read": ["./data", "./config"],
+      "write": ["./out"],
+      "env": ["PORT", "HOME"],
+      "net": ["127.0.0.1:8080"],
+      "profiles": {
+        "dev": { "env": true, "write": ["./tmp"] },
+        "prod": { "net": ["0.0.0.0:8080"] }
+      }
+    }
+  }
+}
+```
+
+| Chave | Flag |
+|---|---|
+| `read`, `write` | `--allow-read`, `--allow-write` (caminhos relativos ao manifesto) |
+| `env` | `--allow-env` |
+| `net` | `--allow-net` ([exemplos](/stdlib/net#no-tsv-package-json)) |
+| `import` | `--allow-import` |
+| `all` | `--allow-all` |
+| `profiles.<nome>` | `--permission-profile=<nome>`; soma à base |
+
+Com manifesto, a negação cita também a chave:
+`env access to "HOME" denied; run with --allow-env=HOME or add it to permissions.env in tsv.package.json`.
+Uma flag na linha de comando substitui o que o manifesto dava àquele tipo. Veja
+[Permissões](/tooling/permissions) para a precedência e o comando `tsv permissions`.
+
+## Sinais
+
+`process.on("SIGTERM", fn)` registra um tratador para `SIGINT`, `SIGTERM` ou `SIGHUP`; `fn` não
+recebe argumentos e roda num fiber próprio, na vez do scheduler. Enquanto houver um tratador
+o sinal **não mata** o processo; sem nenhum, vale o comportamento padrão do sistema. `off`
+remove o tratador. Como no Node, um tratador sozinho não mantém o programa vivo: algo mais
+(um timer, um servidor) precisa estar pendente.
+
+```typescript
+process.on("SIGTERM", () => { console.log("shutting down") })
+const keep = setInterval(() => { }, 1000)
+```
+
+`process.on` é tipado pelo mapa de eventos `ProcessEvents`: um nome desconhecido
+(`process.on("SIGUSR9", ...)`) é erro de compilação, e o tratador é conferido contra o tipo do evento.
+
+## Eventos `beforeExit` e `exit`
+
+```typescript
+process.on("beforeExit", (code) => { console.log("loop vazio", code) })
+process.on("exit", (code) => { console.log("saindo com", code) })
+```
+
+| Evento | Quando | Código |
+|---|---|---|
+| `beforeExit` | o laço de eventos esvaziou, antes de um fim normal | `0` |
+| `exit` | o programa termina: fim normal, `process.exit(n)` ou erro não tratado | o código de saída (`1` após erro) |
+
+- `beforeExit` pode agendar mais trabalho (um `setTimeout`, por exemplo): o programa continua e o
+  evento dispara de novo quando o laço esvaziar outra vez. **Não** dispara em `process.exit()` nem
+  após um erro não tratado.
+- `exit` roda uma vez, só código síncrono: timers e microtarefas deixados por ele não rodam.
+  `process.exit(m)` dentro de um tratador de `exit` termina na hora com `m`, sem rodar os demais
+  nem repetir o evento. Após um erro não tratado o `exit` roda com `1` e o erro continua sendo
+  reportado. Uma interrupção (Ctrl+C sem tratador) termina sem `exit`.
+- Os sinais entregues antes do esvaziamento rodam antes de `beforeExit`.
+- O tratador pode declarar zero ou um parâmetro (o código).
+- `process.exitCode` não existe ainda: use `process.exit(n)`.

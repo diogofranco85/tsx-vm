@@ -1,0 +1,210 @@
+---
+title: "Async, Promise e timers"
+description: "async/await, Promise<T>, fibers, setTimeout e a ordem de execução."
+---
+
+`async`/`await` e `Promise<T>` têm a sintaxe e a semântica do TypeScript. Por baixo não há
+máquina de estados: cada função `async` é uma função comum cujo quadro (frame) vive na heap
+da VM, e um `await` só guarda esse quadro e passa a vez a outro. Tudo roda em **uma thread**,
+de forma cooperativa; entre dois pontos de suspensão o código é atômico.
+
+## Funções async
+
+O tipo de retorno é obrigatório e precisa ser `Promise<T>`; o corpo devolve um `T`.
+
+```typescript
+async function f(): Promise<void> {
+  console.log("b")
+  await Promise.resolve(0)
+  console.log("d")
+}
+console.log("a")
+f()
+console.log("c")
+// a
+// b
+// c
+// d
+```
+
+Como no JS, chamar uma função `async` **executa o corpo na hora**, na fibra de quem chamou,
+até o primeiro `await` que de fato espera. Só então o resto continua numa fibra própria, e quem
+chamou segue com a `Promise`. `await` aceita só uma `Promise` e vale dentro de função `async`
+e no topo do módulo, como em módulos ES. `async` também vale em setas, funções anônimas e
+métodos de classe.
+
+## Ordem: microtarefas antes de timers
+
+Tudo que uma promise acorda roda antes do próximo callback de timer, mesmo de
+`setTimeout(fn, 0)`:
+
+```typescript
+setTimeout(() => console.log("t"), 0)
+await Promise.resolve(0)
+console.log("p")
+// p
+// t
+```
+
+Um atraso menor que 1 ms vale 1 ms, como no Node, então timers de mesmo atraso disparam na
+ordem em que foram criados. Até um `await` de promise já resolvida cede a vez uma vez.
+
+## Rejeições
+
+Esperar uma promise rejeitada lança o erro no ponto do `await`, então `try`, `catch` e
+`finally` funcionam através de `await`:
+
+```typescript
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    setTimeout(() => resolve(), ms)
+  })
+}
+async function load(id: number): Promise<string> {
+  await sleep(30 - id * 10)
+  if (id === 3) {
+    throw new Error("sem usuário 3")
+  }
+  return "user" + String(id)
+}
+async function main(): Promise<void> {
+  console.log(await Promise.all([load(1), load(2)]))
+  try {
+    await load(3)
+  } catch (e) {
+    console.log("erro:", e.message)
+  } finally {
+    console.log("fim")
+  }
+}
+main()
+// [ 'user1', 'user2' ]
+// erro: sem usuário 3
+// fim
+```
+
+Um erro, ou um trap como índice fora do limite, fica na fibra onde aconteceu e rejeita a
+promise dela; as outras fibras seguem. Uma rejeição que ninguém tratou até a fila de
+microtarefas esvaziar derruba o programa, **em qualquer fibra**, como no Node: imprime o erro
+com o rastro do `throw` original e sai com código 1. O rastro atravessa o `await`:
+
+```text
+Uncaught Error: x
+    at inner (app.tsv:3)
+    at async outer (app.tsv:6)
+```
+
+## Promise
+
+| API | Tipo |
+|---|---|
+| `p.then(f)` | `Promise<R>`; `f` recebe o valor e devolve `R` ou `Promise<R>` |
+| `p.catch(f)` | `Promise<T>` (ou `Promise<R>` depois de `Promise.reject`); `f` recebe um `Error` |
+| `p.finally(f)` | `Promise<T>` |
+| `new Promise<T>((resolve, reject) => ...)` | `Promise<T>`; o argumento de tipo é obrigatório |
+| `Promise.resolve(v)`, `Promise.reject(e)` | `Promise<T>`, `Promise<never>` |
+| `Promise.all`, `allSettled`, `race`, `any` | como no TS, para arrays e tuplas |
+
+```typescript
+const t = await Promise.all([Promise.resolve(1), Promise.resolve("s")])
+console.log(t[0] + 1, t[1] + "!")
+const first = await Promise.race([Promise.resolve(1), Promise.resolve("s")])
+console.log(first)
+const n = await Promise.any([Promise.reject(new Error("a")), Promise.resolve(7)])
+console.log(n)
+const r = Promise.resolve(1).then((v: number): string => "v=" + String(v))
+console.log(await r)
+// 2 s!
+// 1
+// 7
+// v=1
+```
+
+Uma tupla de promises de tipos diferentes dá uma tupla (`[number, string]`); um array dá um
+array. Um array de callbacks `async` (`xs.map(async ...)`) dá um array de promises, pronto
+para `Promise.all`. `console.log` de uma promise imprime como o Node:
+
+```typescript
+console.log(new Promise<number>((resolve, reject) => { }))
+console.log(Promise.resolve(1))
+// Promise { <pending> }
+// Promise { 1 }
+```
+
+Uma rejeitada aparece como `Promise { <rejected> Error: x }`.
+
+## Timers
+
+`setTimeout`, `setInterval`, `clearTimeout` e `clearInterval` têm a API do JS, mas o handle é
+tipado: `Timeout`, uma classe, e os `clear*` aceitam `Timeout | null`. O callback roda numa
+fibra, depois de todas as microtarefas, na ordem do prazo.
+
+`tsv run` usa o relógio real. Com `tsv run --virtual-clock`, cada timer dispara no seu instante
+sem espera real: um programa que dorme 10 segundos termina na hora, e a ordem dos timers não
+depende da carga da máquina. É o que os testes usam.
+
+## Deadlock
+
+Se a fibra principal espera algo que nada mais pode acordar, o programa não trava: a VM
+detecta, imprime quem está bloqueado, onde, e onde a promise esperada foi criada, e sai com
+código 1.
+
+```typescript
+const p = new Promise<number>((resolve, reject) => { })
+console.log(await p)
+```
+
+```text
+deadlock: every fiber is blocked and nothing can make progress
+  fiber #1 (entry) awaiting a promise created at <module> (app.tsv:1)
+    at <module> (app.tsv:2)
+```
+
+## Narrowing e `await`
+
+`await` suspende a fibra, e outro código pode mudar o estado nesse intervalo. Por isso, depois
+de um `await`, o checker esquece o que sabia sobre globais mutáveis e variáveis que alguma
+closure atribui, como depois de qualquer chamada:
+
+```typescript
+let g: string | null = "x"
+async function f(): Promise<number> {
+  if (g !== null) {
+    await Promise.resolve(0)
+    return g.length
+  }
+  return 0
+}
+```
+
+```text
+5:12: 'g' is possibly null; check it with '!== null' or use '??' before reading 'length'
+```
+
+Um `let` local que ninguém mais atribui mantém o refinamento.
+
+## Diagnósticos
+
+| Fonte | Mensagem |
+|---|---|
+| `await` fora de função `async` | `'await' is only allowed in an async function or at the top level of the module` |
+| `async function f(): number` | `an async function must return a Promise: declare its return type as 'Promise<number>', not 'number'` |
+| `await 5` | `'await' expects a Promise, found number` |
+| `Promise<Promise<number>>` | `a Promise cannot hold a Promise: 'Promise<Promise<number>>' is 'Promise<number>'` |
+| `new Promise(...)` sem tipo | `cannot infer the type of the Promise; write 'new Promise<T>(...)'` |
+
+## Limites e diferenças do Node
+
+- `then` recebe um callback só; trate a rejeição com `catch`.
+- `new Promise<T>` exige o argumento de tipo, e `resolve` recebe um `T`, não uma promise.
+- As entradas de `Promise.all` e companhia precisam ser promises, não valores soltos. Um
+  elemento `void` vira `null` numa tupla, e `Promise.all` de `Promise<void>[]` é uma
+  `Promise<void>`.
+- A razão de uma rejeição é sempre um `Error`.
+- Uma tarefa roda até o fim antes de qualquer timer ou microtarefa, como no Node: um laço
+  que espera um timer nunca termina.
+- `Promise.reject(new Error(...))` sem tratamento não mostra o rastro de pilha (só `throw` mostra).
+- Um `then` cujo callback devolve uma promise a adota um tick de microtarefa mais cedo que o JS.
+- `console.log` escreve sempre numa linha só, e `Promise<void>` aparece como `Promise { null }`.
+- Fibras que sobraram bloqueadas depois que a principal terminou (as perdedoras de um
+  `Promise.race`) não são deadlock.

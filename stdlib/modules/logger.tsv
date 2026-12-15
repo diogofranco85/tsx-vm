@@ -1,0 +1,106 @@
+// logger (stage 16a), pino style: createLogger({ level }) and
+// log.info({ userId: 1 }, "login") writes one JSON line to stdout:
+//   {"level":30,"time":1700000000000,"msg":"login","userId":1}
+// The level is pino's number (trace 10, debug 20, info 30, warn 40, error 50,
+// fatal 60) and `time` is epoch milliseconds from the injectable `clock`
+// (default Date.now), so tests are deterministic. `write` replaces stdout.
+//
+// An Error passed as the first argument is written under "err" with its type,
+// message and stack, as pino's serializer does. An Error nested inside the
+// object is written by JSON.stringify as its fields (name, message, stack).
+//
+// ponytail: no pid/hostname fields, no transports, no redaction, no pretty
+// printing; the object is serialized with JSON.stringify, so a field value
+// that JSON cannot represent (bigint) throws.
+
+// kind classifies the first argument of a log call: ["s", text] for a string,
+// ["e", name, message, stack] for an Error, ["o"] for an object, ["p"] for anything else (no fields). Generic
+// bodies are checked per instance, so `typeof` cannot branch on T here.
+native "Logger.kind" function loggerKind(x: $any): string[]
+
+export interface LoggerOptions {
+  level?: string
+  clock?: () => number
+  write?: (line: string) => void
+}
+
+const LEVELS: string[] = ["trace", "debug", "info", "warn", "error", "fatal"]
+const LEVEL_VALUES: number[] = [10, 20, 30, 40, 50, 60]
+
+function levelValue(name: string): number {
+  if (name === "silent") { return 1000 }
+  const i = LEVELS.indexOf(name)
+  if (i < 0) { throw new Error("Unknown level: " + JSON.stringify(name) + ". Use trace, debug, info, warn, error, fatal or silent.") }
+  return LEVEL_VALUES[i]
+}
+
+// inner is the text of a JSON object between its braces.
+function inner(json: string): string { return json.slice(1, json.length - 1) }
+
+function errorJson(name: string, message: string, stack: string): string {
+  return "{\"type\":" + JSON.stringify(name) + ",\"message\":" + JSON.stringify(message) + ",\"stack\":" + JSON.stringify(stack) + "}"
+}
+
+export final class Logger {
+  readonly level: string
+  private threshold: number
+  private bindings: string
+  private clock: () => number
+  private sink: (line: string) => void
+
+  constructor(level: string, bindings: string, clock: () => number, sink: (line: string) => void) {
+    this.level = level
+    this.threshold = levelValue(level)
+    this.bindings = bindings
+    this.clock = clock
+    this.sink = sink
+  }
+
+  isLevelEnabled(level: string): boolean { return levelValue(level) >= this.threshold }
+
+  // child returns a logger that adds bindings to every line.
+  child<T>(bindings: T): Logger {
+    const extra = inner(JSON.stringify(bindings))
+    const all = this.bindings.length === 0 ? extra : extra.length === 0 ? this.bindings : this.bindings + "," + extra
+    return new Logger(this.level, all, this.clock, this.sink)
+  }
+
+  private emit(value: number, fields: string, msg: string | null): void {
+    if (value < this.threshold) { return }
+    let line = "{\"level\":" + String(value) + ",\"time\":" + String(this.clock())
+    if (msg !== null) { line = line + ",\"msg\":" + JSON.stringify(msg) }
+    if (this.bindings.length > 0) { line = line + "," + this.bindings }
+    if (fields.length > 0) { line = line + "," + fields }
+    this.sink(line + "}")
+  }
+
+  private log<T>(value: number, obj: T, msg: string | null): void {
+    if (value < this.threshold) { return }
+    const k = loggerKind(obj)
+    if (k[0] === "s") {
+      this.emit(value, "", k[1])
+    } else if (k[0] === "e") {
+      this.emit(value, "\"err\":" + errorJson(k[1], k[2], k[3]), msg ?? k[2])
+    } else if (k[0] === "o") {
+      this.emit(value, inner(JSON.stringify(obj)), msg)
+    } else {
+      this.emit(value, "", msg)
+    }
+  }
+
+  trace<T>(obj: T, msg?: string): void { this.log(10, obj, msg) }
+  debug<T>(obj: T, msg?: string): void { this.log(20, obj, msg) }
+  info<T>(obj: T, msg?: string): void { this.log(30, obj, msg) }
+  warn<T>(obj: T, msg?: string): void { this.log(40, obj, msg) }
+  error<T>(obj: T, msg?: string): void { this.log(50, obj, msg) }
+  fatal<T>(obj: T, msg?: string): void { this.log(60, obj, msg) }
+}
+
+function stdout(line: string): void { console.log(line) }
+
+function wallClock(): number { return Date.now() }
+
+export function createLogger(options?: LoggerOptions): Logger {
+  if (options === null) { return new Logger("info", "", wallClock, stdout) }
+  return new Logger(options.level ?? "info", "", options.clock ?? wallClock, options.write ?? stdout)
+}

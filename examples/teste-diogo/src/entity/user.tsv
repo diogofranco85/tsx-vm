@@ -1,0 +1,8 @@
+export class User {
+
+   constructor(private readonly name: string, private readonly age: number){}
+
+   get getAge() : number{
+    return this.age;
+   }
+}

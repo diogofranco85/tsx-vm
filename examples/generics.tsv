@@ -1,0 +1,64 @@
+// Generics: functions, classes, interfaces, aliases, constraints, defaults.
+interface Sized { size: number }
+
+class Bag {
+  constructor(public size: number) {}
+}
+
+class Box<T> {
+  constructor(public value: T) {}
+
+  map<U>(f: (v: T) => U): Box<U> {
+    return new Box(f(this.value))
+  }
+}
+
+class Stack<T> {
+  private items: T[] = []
+
+  push(v: T): void {
+    this.items.push(v)
+  }
+
+  pop(): T | null {
+    return this.items.length === 0 ? null : this.items.pop()
+  }
+}
+
+interface Pair<A, B = A> {
+  first: A
+  second: B
+}
+
+type List<T> = T[]
+
+function id<T>(x: T): T {
+  return x
+}
+
+const twice = <T>(x: T): T[] => [x, x]
+
+function sizeOf<T extends Sized>(x: T): number {
+  return x.size
+}
+
+function mapAll<T, U>(xs: T[], f: (x: T) => U): U[] {
+  const out: U[] = []
+  for (const x of xs) {
+    out.push(f(x))
+  }
+  return out
+}
+
+console.log(id(1), id("a"), id<boolean>(true), twice(2))
+console.log(new Box(3).map(x => x * 2).value, new Box<string>("s").value)
+
+const stack = new Stack<number>()
+stack.push(1)
+stack.push(2)
+console.log(stack.pop(), stack.pop(), stack.pop())
+
+const p: Pair<number> = { first: 1, second: 2 }
+const names: List<string> = ["a", "b"]
+console.log(p.first + p.second, names, sizeOf(new Bag(3)), sizeOf({ size: 4 }))
+console.log(mapAll([1, 2, 3], x => `n${x}`))

@@ -1,0 +1,57 @@
+---
+title: "Map e Set"
+description: "Map<K, V> e Set<T>, escritos em TSX-VM sobre uma primitiva de hash do host."
+---
+
+`Map` e `Set` são **globais**, como em JS. Estão escritos na própria linguagem
+(`stdlib/modules/collections.tsv`) sobre duas primitivas do host: `Hash.code`, um hash
+consistente com SameValueZero, e `Hash.same`, o próprio SameValueZero.
+
+```typescript
+const stock = new Map<string, number>([["apple", 3], ["pear", 5]])
+stock.set("apple", 4)
+stock.delete("pear")
+stock.set("pear", 6)
+for (const entry of stock) {
+  console.log(entry[0], entry[1])
+}
+console.log(stock.get("kiwi") ?? -1, stock.size, stock.has("pear"))
+```
+
+```text
+apple 4
+pear 6
+-1 2 true
+```
+
+## Semântica
+
+- **Igualdade das chaves**: SameValueZero para primitivos (`NaN` é igual a `NaN`, `-0` é
+  igual a `0`) e **identidade** para objetos.
+- **Ordem**: a de inserção. Remover e inserir de novo manda a chave para o fim; atualizar
+  uma chave existente não muda a posição.
+- `get` devolve `V | null`, e o checker obriga a tratar o `null`.
+- `set` e `add` devolvem a própria coleção, então encadeiam.
+
+| `Map<K, V>` | |
+|---|---|
+| `new Map(entries?)` | `entries` é um array de tuplas `[K, V]` |
+| `get`, `set`, `has`, `delete`, `clear`, `size` | como em JS |
+| `keys()`, `values()`, `entries()` | devolvem **arrays** (um instantâneo) |
+| `forEach((value, key) => ...)` | visita um instantâneo |
+| `iterator()` | um iterador (generator) sobre as entradas, que pula as removidas no meio do caminho |
+| `for (const e of map)` | usa `iterator()`: `e[0]` é a chave e `e[1]` o valor |
+
+`Set<T>` tem `add`, `has`, `delete`, `clear`, `size`, `values()`, `keys()`, `entries()` e
+`forEach`; `for (const v of set)` percorre os valores.
+
+## Diferenças do JavaScript
+
+| JavaScript | TSX-VM |
+|---|---|
+| `map.get(k)` sem a chave dá `undefined` | `null` |
+| `keys()` devolve um iterador | devolve um array; o iterador é `iterator()` ([generators](/language/generators)) |
+| um item adicionado dentro de `forEach` é visitado | não é: o laço visita um instantâneo |
+| `add` dentro de `for...of` é visitado | não é: o laço percorre um instantâneo tirado no início; um item removido no meio **é pulado** |
+| `new Map(iterável)` | só um array de tuplas |
+| `Map` e `Set` são subclassáveis | são `final` |

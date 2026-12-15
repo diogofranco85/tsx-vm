@@ -10,16 +10,18 @@ Da mais fraca para a mais forte:
 | Nível | Operadores | Associatividade |
 |---|---|---|
 | 1 | `=` `+=` `-=` `*=` `/=` `%=` `**=` `&&=` `\|\|=` `??=` | direita |
-| 2 | `??` | esquerda |
-| 3 | `\|\|` | esquerda |
-| 4 | `&&` | esquerda |
-| 5 | `===` `!==` | esquerda |
-| 6 | `<` `<=` `>` `>=` | esquerda |
-| 7 | `+` `-` | esquerda |
-| 8 | `*` `/` `%` | esquerda |
-| 9 | `**` | **direita** |
-| 10 | `!` `-` `+` (unários) | prefixo |
-| 11 | chamada `f(...)`, acesso `console.log` | esquerda |
+| 2 | `? :` (ternário) | direita |
+| 3 | `??` | esquerda |
+| 4 | `\|\|` | esquerda |
+| 5 | `&&` | esquerda |
+| 6 | `===` `!==` | esquerda |
+| 7 | `<` `<=` `>` `>=` `instanceof` `as` | esquerda |
+| 8 | `+` `-` | esquerda |
+| 9 | `*` `/` `%` | esquerda |
+| 10 | `**` | **direita** |
+| 11 | `!` `-` `+` `++` `--` `typeof` (prefixos) | prefixo |
+| 12 | `++` `--` (pós-fixos) | pós-fixo |
+| 13 | chamada `f(...)`, membro `s.length`, índice `xs[i]`, `?.`, `new C(...)` | esquerda |
 
 ```typescript
 1 + 2 * 3        // 7
@@ -31,14 +33,22 @@ a || b && c      // a || (b && c)
 
 | Operador | Operandos | Resultado |
 |---|---|---|
-| `+` | dois `number`, `i32`, `i64` ou dois `string` | o mesmo tipo |
-| `-` `*` `/` `%` | dois de um tipo numérico | o mesmo tipo |
-| `**` | dois `number` | `number` |
-| `<` `<=` `>` `>=` | dois numéricos do mesmo tipo, ou duas `string` | `boolean` |
-| `===` `!==` | dois do mesmo tipo (não `void`) | `boolean` |
+| `+` | dois `number`, `i32`, `i64`, `bigint` ou dois `string` | o mesmo tipo |
+| `-` `*` `/` `%` | dois de um tipo numérico (`bigint` incluído) | o mesmo tipo |
+| `**` | dois `number` ou dois `bigint` | o mesmo tipo |
+| `<` `<=` `>` `>=` | dois `number`, `i32`, `i64`, `bigint` ou `string` do mesmo tipo | `boolean` |
+| `===` `!==` | dois do mesmo tipo (não `void`), um anulável e `null`, membros de uma union de mesma base, ou objetos relacionados | `boolean` |
+| `typeof x === "k"` | qualquer variável; só em comparação | `boolean` |
+| `x instanceof C` | um objeto e um nome de classe | `boolean` |
+| `x as C` | um objeto de uma base de `C` | `C` |
+| `a?.b` | `a` anulável | `T \| null` |
+| `? :` | condição `boolean`, dois ramos do mesmo tipo | o tipo dos ramos |
+| `++` `--` | variável ou elemento `number`, `i32` ou `i64` | o mesmo tipo |
+| `??` | um `T \| null` e um `T` | `T` |
 | `&&` `\|\|` | dois `boolean` | `boolean` |
 | `!` | `boolean` | `boolean` |
-| `-` `+` unários | numérico | o mesmo tipo |
+| `-` unário | numérico | o mesmo tipo |
+| `+` unário | `number`, `i32` ou `i64` | o mesmo tipo |
 
 `&&` e `||` só aceitam `boolean`, porque não há truthiness. Eles fazem curto-circuito: o lado
 direito nem é avaliado quando o esquerdo já decide o resultado.
@@ -46,10 +56,97 @@ direito nem é avaliado quando o esquerdo já decide o resultado.
 `%` é o resto do JavaScript, definido também para float: `7.5 % 2` é `1.5`, e `-7 % 2` é `-1`.
 A divisão de `number` por zero dá `Infinity`, `-Infinity` ou `NaN`, como no JS.
 
-<Warning>
-  `<`, `<=`, `>` e `>=` entre strings passam no checker, mas hoje a VM para com
-  `opcode LT_STR is not implemented by this VM`. A comparação de strings chega na etapa 8.
-</Warning>
+Nenhum operador aceita um valor `T | null` sem antes provar que ele não é `null`, com
+exceção de `===`/`!==` contra `null` e de `??`. Veja [narrowing](/language/types#narrowing).
+
+## Ordem de strings
+
+`<`, `<=`, `>` e `>=` comparam strings pelas unidades de código UTF-16, exatamente como o
+JavaScript (não pelos bytes UTF-8). Por isso maiúsculas vêm antes de minúsculas, e um
+emoji, que é um par de surrogates, fica antes de `"\uFFFF"`:
+
+```typescript
+console.log("10" < "9", "Z" < "a", "é" > "z", "😀" > "\uFFFF")
+// true true true false
+```
+
+Os dois lados precisam ser `string`: `"a" < 1` é erro (`operator '<' cannot be applied to
+string and number`).
+
+## `bigint`
+
+`bigint` tem `+`, `-`, `*`, `/`, `%`, `**`, o `-` unário e as comparações, sempre com os dois
+lados `bigint`:
+
+```typescript
+console.log(2n ** 10n, 10n - 3n, 3n * 4n, 10n > 9n, -(5n))
+// 1024n 7n 12n true -5n
+```
+
+A divisão trunca em direção a zero (`-7n / 2n` é `-3n`). `x / 0n` e `x % 0n` param com
+`bigint division by zero`, e um expoente negativo com `bigint exponent must be
+non-negative`. O `+` unário é recusado (`operator '+' cannot be applied to bigint; use
+Number(x)`), e `1n < 2` também (`operator '<' cannot be applied to bigint and number`).
+
+## Igualdade de arrays
+
+Para arrays, `===` e `!==` comparam **identidade**, como no JS: dois literais iguais são
+arrays diferentes.
+
+```typescript
+const xs = [1, 2]
+const ys = xs
+ys.push(3)
+console.log(xs, xs === ys, [1] === [1])
+// [ 1, 2, 3 ] true false
+let zs: number[] | null = null
+console.log(zs === null)
+// true
+```
+
+Os dois lados precisam ter o mesmo tipo: `[1] === ["a"]` é erro (`operator '===' cannot be
+applied to number[] and string[]`).
+
+## Ternário `? :`
+
+A condição precisa ser `boolean`, e os dois ramos precisam ter um tipo só. Um `null` num
+dos ramos torna o resultado anulável. Cada ramo enxerga o narrowing da condição, como os
+operandos de `&&` e `||`.
+
+```typescript
+let n = 5
+const s = n > 3 ? "grande" : "pequeno"
+console.log(s)                        // grande
+const r: string | null = n > 9 ? "x" : null
+console.log(r ?? "nada")              // nada
+```
+
+```text
+1 < 2 ? "a" : 3     erro: the branches of '?:' must have one type, found string and number
+1 ? 1 : 2           erro: '?:' condition must be boolean, found number
+```
+
+## `++` e `--`
+
+Valem para uma variável `let` ou um elemento de array do tipo `number`, `i32` ou `i64`. A
+forma prefixa devolve o valor novo; a pós-fixa, o antigo. O operando é avaliado uma vez só,
+então `xs[k++] += 5` incrementa `k` uma única vez.
+
+```typescript
+let i = 0
+const a = i++
+const b = ++i
+console.log(a, b, i)       // 0 2 2
+const xs = [10, 20]
+let k = 0
+xs[k++] += 5
+console.log(xs, k)         // [ 15, 20 ] 1
+```
+
+Como no JavaScript, um `++` pós-fixo precisa estar na mesma linha do operando: `i` numa
+linha e `++i` na seguinte são duas instruções. `"a"++` e `2++` são erros
+(`the operand of '++' must be a variable or an array element`), e `++` numa `string` ou num
+`bigint` também (`operator '++' requires number, i32 or i64, found string`).
 
 ## `**` e o menos unário
 
@@ -77,14 +174,51 @@ let ok = true
 ok &&= n > 0
 ```
 
-O alvo precisa ser uma variável `let`: `1 += 2` é erro de sintaxe, e atribuir a uma `const`
-é erro de tipo. Uma atribuição também é uma expressão e devolve o valor atribuído.
+O alvo precisa ser uma variável `let` ou um elemento de array (`grid[1][0] += 10`): `1 += 2`
+é erro de sintaxe, e atribuir a uma `const` é erro de tipo. Num elemento, o array e o índice
+são avaliados uma vez só. Uma atribuição também é uma expressão e devolve o valor atribuído.
+
+## Encadeamento opcional `?.`
+
+`a?.b`, `a?.m(x)`, `a?.[i]` e `f?.(x)` exigem um receptor anulável. Um `null` interrompe a
+cadeia inteira, como no TS: `a?.b.c` só lê `.c` quando `a` não é `null`. O tipo do resultado
+é `T | null`.
+
+```typescript
+function achar(k: string): string | null {
+  return k === "oi" ? "olá" : null
+}
+const a = achar("oi")
+const b = achar("tchau")
+console.log(a?.toUpperCase().length, b?.toUpperCase().length, b?.length ?? 0)
+// 3 null 0
+const xs: number[] | null = [1, 2]
+console.log(xs?.[1])   // 2
+```
+
+Num tipo que nunca é `null`, `?.` é erro:
+`the left side of '?.' has type number, which is never null; use '.' instead`.
+
+## `typeof`, `instanceof` e `as`
+
+- `typeof x === "string"` (e `!==`) é **só um teste de narrowing**. `typeof x` como valor é
+  erro (`'typeof' is only allowed in a comparison such as 'typeof x === "string"'; types are
+  static`). Veja [Unions](/language/unions#narrowing-com-typeof).
+- `x instanceof C` testa a cadeia de classes e faz narrowing; o lado direito precisa ser o
+  nome de uma classe (`the right side of 'instanceof' must be a non-generic class name`).
+- `x as C` é um downcast checado para uma subclasse, que para o programa se o objeto for de
+  outra classe. Não serve para converter nem para escolher um membro de union primitiva.
+  Veja [Objetos e classes](/language/classes#instanceof-e-as).
+
+## Igualdade de objetos e funções
+
+Objetos, instâncias e funções também comparam por **identidade** com `===` e `!==`.
 
 ## Ausentes de propósito
 
 | Operador | Motivo |
 |---|---|
 | `==` `!=` | sem igualdade frouxa; use `===` e `!==` |
-| `typeof` `instanceof` `in` | tipos são estáticos; `instanceof` chega na etapa 9 |
-| `++` `--` | etapa 8 |
-| `?.` | etapa 9 (encadeamento opcional) |
+| `typeof x` como valor | tipos são estáticos; só `typeof x === "..."` |
+| `in` | `the 'in' operator is not available; object shapes are static` |
+| spread `...` | só em arrays (`[...xs]`); em chamadas e objetos, ainda não |

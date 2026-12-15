@@ -1,0 +1,255 @@
+// crypto (stage 16a), the Node API over host primitives (vm/crypto.go):
+// createHash, createHmac, randomBytes, randomUUID, randomInt, timingSafeEqual,
+// getRandomValues, and the two password functions hashPassword and
+// verifyPassword (Argon2id, PHC string format), and the Snowflake id
+// generator (stage 29).
+//
+// ponytail: createHash().update() keeps the chunks and hashes them at digest(),
+// so streaming a very large input holds all of it in memory; the supported
+// algorithms are sha256, sha512, sha1 and md5, with no `crypto.subtle`.
+
+native "Crypto.hash" function cryptoHash(alg: string, data: Uint8Array): $any
+native "Crypto.hmac" function cryptoHmac(alg: string, key: Uint8Array, data: Uint8Array): $any
+native "Crypto.randomBytes" function cryptoRandomBytes(n: number): $any
+native "Crypto.fillRandom" function cryptoFillRandom(u: Uint8Array): void
+native "Crypto.randomInt" function cryptoRandomInt(min: number, max: number): number
+native "Crypto.uuid" function cryptoUuid(): string
+native "Crypto.timingSafeEqual" function cryptoTimingSafeEqual(a: Uint8Array, b: Uint8Array): boolean
+native "Crypto.argon2id" function cryptoArgon2id(password: Uint8Array, salt: Uint8Array, time: number, memory: number, threads: number, length: number): Promise<$any>
+
+// The OWASP defaults for Argon2id: 19 MiB, two passes, one lane.
+const ARGON_MEMORY: number = 19456
+const ARGON_TIME: number = 2
+const ARGON_THREADS: number = 1
+const ARGON_SALT: number = 16
+const ARGON_KEY: number = 32
+const ARGON_VERSION: number = 19
+
+function bytesOfData(data: string | Uint8Array, encoding: string | null): Uint8Array {
+  if (typeof data === "string") { return Buffer.from(data, encoding) }
+  return data
+}
+
+export final class Hash {
+  private alg: string
+  private chunks: Uint8Array[] = []
+  private done: boolean = false
+
+  constructor(alg: string) { this.alg = alg }
+
+  update(data: string | Uint8Array, inputEncoding?: string): Hash {
+    if (this.done) { throw new Error("Digest already called") }
+    this.chunks.push(bytesOfData(data, inputEncoding))
+    return this
+  }
+
+  // digest() returns a Buffer and digest("hex") a string: the checker calls
+  // digest$text when an encoding is given (see Checker.textSibling).
+  digest(): Buffer {
+    if (this.done) { throw new Error("Digest already called") }
+    this.done = true
+    return Buffer.wrap(cryptoHash(this.alg, Buffer.concat(this.chunks)))
+  }
+
+  digest$text(encoding: string): string {
+    return this.digest().toString(encoding)
+  }
+}
+
+export final class Hmac {
+  private alg: string
+  private key: Uint8Array
+  private chunks: Uint8Array[] = []
+  private done: boolean = false
+
+  constructor(alg: string, key: Uint8Array) {
+    this.alg = alg
+    this.key = key
+  }
+
+  update(data: string | Uint8Array, inputEncoding?: string): Hmac {
+    if (this.done) { throw new Error("Digest already called") }
+    this.chunks.push(bytesOfData(data, inputEncoding))
+    return this
+  }
+
+  digest(): Buffer {
+    if (this.done) { throw new Error("Digest already called") }
+    this.done = true
+    return Buffer.wrap(cryptoHmac(this.alg, this.key, Buffer.concat(this.chunks)))
+  }
+
+  digest$text(encoding: string): string {
+    return this.digest().toString(encoding)
+  }
+}
+
+/**
+ * Starts a hash (`sha1`, `sha256`, `sha512`, `md5`, `blake2b`...).
+ * @example
+ * const hex = createHash("sha256").update("abc").digest().toString("hex")
+ */
+export function createHash(algorithm: string): Hash {
+  cryptoHash(algorithm, new Uint8Array(0)) // an unsupported algorithm fails here, as in Node
+  return new Hash(algorithm)
+}
+
+/** Starts an HMAC with `key`. */
+export function createHmac(algorithm: string, key: string | Uint8Array): Hmac {
+  cryptoHash(algorithm, new Uint8Array(0))
+  return new Hmac(algorithm, bytesOfData(key, null))
+}
+
+/** Cryptographically secure random bytes. */
+export function randomBytes(size: number): Buffer { return Buffer.wrap(cryptoRandomBytes(size)) }
+
+/** A random version 4 UUID. */
+export function randomUUID(): string { return cryptoUuid() }
+
+/** A random integer in `[min, max)`. */
+export function randomInt(min: number, max: number): number { return cryptoRandomInt(min, max) }
+
+export function getRandomValues(array: Uint8Array): Uint8Array {
+  cryptoFillRandom(array)
+  return array
+}
+
+/** Compares two buffers in constant time. */
+export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean { return cryptoTimingSafeEqual(a, b) }
+
+/**
+ * hashPassword returns a PHC string: $argon2id$v=19$m=19456,t=2,p=1$salt$hash,
+ * with the salt and the hash in base64 without padding.
+ * @returns a PHC string: `$argon2id$v=19$m=...,t=...,p=...$salt$hash`
+ */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(ARGON_SALT)
+  const key = Buffer.wrap(await cryptoArgon2id(Buffer.from(password), salt, ARGON_TIME, ARGON_MEMORY, ARGON_THREADS, ARGON_KEY))
+  return "$argon2id$v=" + String(ARGON_VERSION) + "$m=" + String(ARGON_MEMORY) + ",t=" + String(ARGON_TIME) + ",p=" +
+    String(ARGON_THREADS) + "$" + stripPadding(salt.toString("base64")) + "$" + stripPadding(key.toString("base64"))
+}
+
+function stripPadding(s: string): string {
+  let end = s.length
+  while (end > 0 && s.charAt(end - 1) === "=") { end-- }
+  return s.slice(0, end)
+}
+
+function malformed(why: string): Error { return new Error("Malformed password hash: " + why) }
+
+// parseNumber reads a decimal field of a PHC string, which Number() would
+// also accept in forms a hash never has ("", " 1", "1e3").
+function parseNumber(text: string, what: string): number {
+  if (text.length === 0 || text.length > 9 || (text.length > 1 && text.startsWith("0"))) { throw malformed("bad " + what) }
+  let n = 0
+  for (let i = 0; i < text.length; i++) {
+    const d = text.charCodeAt(i) - 48
+    if (d < 0 || d > 9) { throw malformed("bad " + what) }
+    n = n * 10 + d
+  }
+  return n
+}
+
+function field(parts: string[], i: number): string {
+  if (i >= parts.length) { throw malformed("missing field") }
+  return parts[i]
+}
+
+function param(text: string, name: string): number {
+  if (!text.startsWith(name + "=")) { throw malformed("expected " + name + "=") }
+  return parseNumber(text.slice(name.length + 1), name)
+}
+
+// derive runs Argon2id; a cost outside the supported range is a hash this
+// module cannot check, so it is reported as a malformed hash.
+async function derive(password: string, salt: Buffer, time: number, memory: number, threads: number, length: number): Promise<Buffer> {
+  try {
+    return Buffer.wrap(await cryptoArgon2id(Buffer.from(password), salt, time, memory, threads, length))
+  } catch (e) {
+    if (e instanceof RangeError) { throw malformed(e.message) }
+    throw e
+  }
+}
+
+/**
+ * verifyPassword checks a password against a PHC Argon2id string. It throws
+ * an Error for a hash it cannot parse, and compares in constant time.
+ * @returns whether the password matches
+ * @throws Error for a hash it cannot parse
+ */
+export async function verifyPassword(password: string, hash: string): Promise<boolean> {
+  const parts = hash.split("$")
+  if (parts.length !== 6 || parts[0] !== "" || parts[1] !== "argon2id") { throw malformed("not an argon2id PHC string") }
+  if (param(field(parts, 2), "v") !== ARGON_VERSION) { throw malformed("unsupported argon2 version") }
+  const costs = field(parts, 3).split(",")
+  if (costs.length !== 3) { throw malformed("expected m, t and p") }
+  const memory = param(costs[0], "m")
+  const time = param(costs[1], "t")
+  const threads = param(costs[2], "p")
+  const salt = Buffer.from(field(parts, 4), "base64")
+  const want = Buffer.from(field(parts, 5), "base64")
+  if (stripPadding(salt.toString("base64")) !== parts[4] || stripPadding(want.toString("base64")) !== parts[5]) {
+    throw malformed("the salt or the hash is not base64")
+  }
+  return timingSafeEqual(await derive(password, salt, time, memory, threads, want.length), want)
+}
+
+/**
+ * Snowflake (stage 29) makes 64-bit ids in the Twitter layout: 41 bits of
+ * milliseconds since `epoch`, 10 bits of `machineId`, 12 bits of sequence.
+ * The clock is logical: when the sequence of a millisecond runs out, or the
+ * wall clock steps back by up to maxBackwardMs, the generator carries on from
+ * the last timestamp, so ids never repeat and never decrease, and next()
+ * stays synchronous. A larger step back throws.
+ * @example
+ * const ids = new Snowflake(1)
+ * const id: bigint = ids.next()
+ */
+export final class Snowflake {
+  static readonly maxBackwardMs: number = 5000
+  private last: number = -1
+  private seq: number = 0
+  private readonly clock: () => number
+
+  /**
+   * clock defaults to Date.now; tests pass their own.
+   * @param machineId integer from 0 to 1023, unique per process
+   * @param epoch start of the id clock, in ms since 1970
+   * @param clock replaces `Date.now`; tests pass their own
+   */
+  constructor(readonly machineId: number = 0, readonly epoch: number = 1577836800000, clock: (() => number) | null = null) {
+    this.clock = clock ?? ((): number => Date.now())
+    if (!Number.isInteger(machineId) || machineId < 0 || machineId > 1023) {
+      throw new RangeError(`Snowflake machineId must be an integer from 0 to 1023, got ${machineId}`)
+    }
+    if (!Number.isInteger(epoch) || epoch < 0) {
+      throw new RangeError(`Snowflake epoch must be a non-negative integer of milliseconds, got ${epoch}`)
+    }
+  }
+
+  /** The next id; throws if the clock moved back more than `maxBackwardMs` or the epoch is in the future. */
+  next(): bigint {
+    let ts = Math.floor(this.clock()) - this.epoch
+    if (ts < 0) { throw new RangeError(`Snowflake epoch ${this.epoch} is in the future`) }
+    if (ts < this.last) {
+      if (this.last - ts > Snowflake.maxBackwardMs) {
+        throw new Error(`Snowflake: the clock moved back ${this.last - ts} ms; refusing to generate ids`)
+      }
+      ts = this.last
+    }
+    if (ts === this.last) {
+      this.seq++
+      if (this.seq > 4095) {
+        ts++
+        this.seq = 0
+      }
+    } else {
+      this.seq = 0
+    }
+    if (ts > 2199023255551) { throw new RangeError(`Snowflake: the 41-bit timestamp ran out for epoch ${this.epoch}`) }
+    this.last = ts
+    return BigInt(ts) * 4194304n + BigInt(this.machineId) * 4096n + BigInt(this.seq)
+  }
+
+  nextString(): string { return this.next().toString() }
+}

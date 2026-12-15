@@ -1,0 +1,316 @@
+---
+title: "Objetos e classes"
+description: "Tipos de objeto, interfaces, literais de objeto e classes."
+---
+
+Desde a etapa 9b, a linguagem tem objetos. A forma de um objeto é fixa desde o `new` ou o
+literal: não existe adicionar nem remover propriedades em tempo de execução. É isso que
+permite compilar o acesso a um campo como um deslocamento constante, sem busca por nome.
+
+## Tipos de objeto e interfaces
+
+Um tipo literal de objeto, um `type` e uma `interface` são **estruturais**: qualquer valor
+com os membros certos serve. Uma interface pode estender outras com `extends`.
+
+```typescript
+interface Ponto {
+  x: number
+  y: number
+}
+interface Ponto3 extends Ponto {
+  z: number
+}
+type Rotulo = { readonly texto: string; nota?: string }
+const p: Ponto3 = { x: 1, y: 2, z: 3 }
+const q: Ponto = p
+const r: Rotulo = { texto: "origem" }
+const x = 5
+const y = 6
+console.log(q, r, { x, y })
+// { x: 1, y: 2, z: 3 } { texto: 'origem', nota: null } { x: 5, y: 6 }
+console.log(r.nota ?? "sem nota")   // sem nota
+```
+
+Uma propriedade opcional `p?: T` tem tipo `T | null` e, omitida, guarda `null`. Uma
+propriedade nunca sofre narrowing: depois de `if (o.x !== null)`, `o.x` continua anulável,
+porque outro nome do mesmo objeto pode escrevê-la. Copie para uma `const`.
+
+## Literais de objeto
+
+`{ x: 1, y }` (com abreviação) infere um tipo anônimo, ou é checado contra o tipo que o
+contexto espera. Contra um tipo esperado, propriedade desconhecida e propriedade obrigatória
+faltando são erros, como no TS:
+
+```text
+const p: P = { x: 1, y: 2, z: 3 }
+erro: object literal may only specify known properties: 'z' does not exist in type P
+const p: P = { x: 1 }
+erro: property 'y' is missing in the object literal; type P requires it
+```
+
+Um método de interface é dado no literal como propriedade que guarda uma função
+(`{ saudar: n => "oi " + n }`); a sintaxe de método dentro de um literal é recusada
+(`methods in object literals are not supported; use an arrow function property`).
+
+<Warning>
+  **Propriedades opcionais são estritas.** Um tipo de objeto sem `nota` não satisfaz
+  `{ nota?: string }`, ao contrário do TS. Assim, toda visão de um mesmo objeto concorda
+  sobre os membros que ele tem.
+
+  ```typescript
+  interface N { nota?: string }
+  const o = { rotulo: "x" }
+  const n: N = o
+  // erro: cannot assign a value of type { rotulo: string } to "n" of type N
+  ```
+
+  Um literal escrito direto contra `N` pode omitir `nota`; o problema é só converter um
+  objeto que já existe sem ela.
+</Warning>
+
+## Classes
+
+Campos, construtor, propriedades de parâmetro, métodos, `this`, `new`, `extends`, `super`,
+`abstract`, `override`, `final`, `static`, `private`, `protected`, `readonly` e `implements` funcionam como no TS:
+
+```typescript
+abstract class Forma {
+  static total = 0
+  constructor(readonly nome: string) {
+    Forma.total++
+  }
+  abstract area(): number
+  descrever(): string {
+    return `${this.nome}: ${this.area().toFixed(2)}`
+  }
+}
+class Circulo extends Forma {
+  constructor(private r: number) {
+    super("círculo")
+  }
+  override area(): number {
+    return Math.PI * this.r * this.r
+  }
+}
+class Retangulo extends Forma {
+  w: number
+  h: number
+  constructor(w: number, h: number) {
+    super("retângulo")
+    this.w = w
+    this.h = h
+  }
+  override area(): number {
+    return this.w * this.h
+  }
+}
+class Quadrado extends Retangulo {
+  constructor(lado: number) {
+    super(lado, lado)
+  }
+  override descrever(): string {
+    return "quadrado, " + super.descrever()
+  }
+}
+const formas: Forma[] = [new Circulo(1), new Retangulo(2, 3), new Quadrado(2)]
+for (const f of formas) {
+  console.log(f.descrever())
+}
+console.log(Forma.total, formas[0])
+// círculo: 3.14
+// retângulo: 6.00
+// quadrado, retângulo: 4.00
+// 3 Circulo { nome: 'círculo', r: 1 }
+```
+
+- **Campos** têm tipo, inicializador ou os dois; sem anotação, o tipo vem de um literal ou
+  de `new C(...)`. Inicializadores rodam logo depois do `super(...)`, na ordem dos campos.
+- **Herança** é simples; `implements` aceita várias interfaces e é checado estruturalmente.
+  Veja **`override` e `final`** abaixo.
+- **`static`** cria uma global `C.x` (precisa de inicializador) ou uma função `C.m()`.
+- **`private` e `protected`** são checados pelo compilador e não existem em tempo de
+  execução. **`readonly`** só pode ser atribuído pelo construtor da classe que o declara.
+- **`abstract`**: a classe não pode ser instanciada, e uma subclasse concreta precisa
+  implementar todo método abstrato.
+- **`override`** é obrigatório ao substituir um método da base, abstrato ou não, e é erro
+  quando não há o que substituir ou quando o método só satisfaz uma `interface`. O override
+  aceita parâmetros mais largos e retorna um subtipo, e pode ampliar a visibilidade
+  (`protected` para público), nunca reduzir. Isso vale só para métodos; tipos de função
+  continuam exatos.
+- **`final`** num método proíbe sobrescrevê-lo; numa classe, proíbe estendê-la. Métodos
+  `final` (ou nunca sobrescritos) viram `CALL` direto; os demais usam `INVOKE_VIRTUAL`.
+- **Construtor e `this`**: chamar por `this`, no construtor, um método que uma subclasse
+  poderia sobrescrever é erro, pois os campos da subclasse ainda não existem. Métodos
+  `final` ou `private`, e qualquer método de uma classe `final`, são permitidos.
+- **`super.m()`** chama o método da base; `super.x` é erro (use `this.x`).
+
+<Warning>
+  **`super(...)` vem primeiro.** O construtor de uma classe derivada precisa começar com
+  `super(...)`: `the constructor of "C" must call super(...) as its first statement`. Sem
+  construtor, um é sintetizado repassando os argumentos à base.
+</Warning>
+
+### Atribuição definida
+
+Um campo sem inicializador precisa ser atribuído por um `this.x = v` no nível de cima do
+construtor, antes de qualquer uso de `this` e de qualquer `return`. Até todos os campos
+estarem atribuídos, `this` só aparece como `this.x` num campo já atribuído; chamar um método
+ou passar `this` adiante é erro. Isso é mais estrito que o TS, que deixa `this` escapar.
+
+```text
+erro: field 'x' is read before it is assigned
+erro: field 'x' has no initializer and is not definitely assigned in the constructor
+```
+
+### Classes são nominais
+
+<Warning>
+  Uma classe é **nominal**: duas classes com os mesmos campos são tipos diferentes, e um
+  literal de objeto nunca tem tipo de classe.
+
+  ```text
+  class A { x = 1 }
+  class B { x = 1 }
+  const b: B = new A()
+  erro: cannot assign a value of type A to "b" of type B
+  const o: A = { x: 1 }
+  erro: an object literal cannot have the class type A; classes are nominal, use 'new'
+  ```
+</Warning>
+
+Uma instância serve onde se espera um tipo estrutural com os mesmos membros públicos:
+
+```typescript
+class Ponto {
+  constructor(public x: number, public y: number) {}
+}
+interface Coord {
+  x: number
+  y: number
+}
+const c: Coord = new Ponto(1, 2)
+console.log(c, c.x + c.y)   // Ponto { x: 1, y: 2 } 3
+```
+
+## `instanceof` e `as`
+
+`x instanceof C` testa a cadeia de classes e faz narrowing da variável, também numa union de
+classes. `x as C` é um downcast **checado**: para o programa se o objeto não for um `C`.
+Qualquer outro uso de `as` é erro (`cannot convert C to A with 'as'; 'as' only narrows to a
+subclass`).
+
+```typescript
+class Gato {
+  constructor(public vidas: number) {}
+}
+class Peixe {
+  nadadeiras = 2
+}
+function descrever(pet: Gato | Peixe): string {
+  if (pet instanceof Gato) {
+    return `gato com ${pet.vidas} vidas`
+  }
+  return `peixe com ${pet.nadadeiras} nadadeiras`
+}
+console.log([new Gato(7), new Peixe()].map(descrever))
+// [ 'gato com 7 vidas', 'peixe com 2 nadadeiras' ]
+class A {}
+class B extends A {
+  extra = 1
+}
+const a: A = new B()
+console.log((a as B).extra, a instanceof B)   // 1 true
+const outro: A = new A()
+console.log((outro as B).extra)
+// runtime error: cannot convert an instance of A to B
+```
+
+## `this`
+
+<Note>
+  **Não existe `this` dinâmico.** Dentro de um método ou do construtor, `this` é um parâmetro
+  tipado e imutável. Fora de uma classe ele não existe (`'this' is only available inside a
+  class`), e também não existe num método `static`. `self = this` e `.bind()` não têm razão
+  de existir.
+</Note>
+
+### Métodos como valores
+
+`obj.m` usado como valor é uma closure **ligada** a `obj`, avaliado uma vez: `xs.map(p.formatar)`
+funciona e mantém o `this`. No JS, o mesmo código perderia o `this`.
+
+```typescript
+class Contador {
+  private n = 0
+  proximo(): number {
+    this.n++
+    return this.n
+  }
+}
+const c = new Contador()
+const tick = c.proximo
+tick()
+tick()
+console.log(c.proximo(), tick)   // 3 [Function: bound proximo]
+```
+
+## Impressão, templates e igualdade
+
+`console.log` imprime objetos como o Node, com o nome da classe para uma instância e
+`[Circular]` para um ciclo. Um template ou `String(o)` chama `o.toString()` quando o tipo
+declara `toString(): string`, e é erro caso contrário. `===` entre objetos é identidade.
+
+```typescript
+class V {
+  constructor(public x: number) {}
+  toString(): string {
+    return `V(${this.x})`
+  }
+}
+class No {
+  prox: No | null = null
+  valor = 1
+}
+const v = new V(3)
+const n = new No()
+n.prox = n
+console.log(`${v}`, String(v), v, n)
+// V(3) V(3) V { x: 3 } No { prox: [Circular], valor: 1 }
+```
+
+## Getters e setters
+
+`get x()` e `set x(v)` fazem `obj.x` e `obj.x = v` chamarem código. Funcionam com `static`,
+`private`, `protected`, `override`, `final` e `abstract get x(): T` em classes abstratas.
+
+```ts
+class Temperatura {
+  private celsius = 0
+  get fahrenheit(): number { return this.celsius * 9 / 5 + 32 }
+  set fahrenheit(f: number) { this.celsius = (f - 32) * 5 / 9 }
+}
+
+const t = new Temperatura()
+t.fahrenheit = 212
+t.fahrenheit += 18 // lê pelo getter, grava pelo setter; `t` é avaliado uma vez
+console.log(t.fahrenheit) // 230
+```
+
+Regras:
+
+- O getter declara o tipo de retorno; o setter recebe um único parâmetro simples e não retorna
+  nada.
+- Só getter: somente leitura (`cannot assign to 'x': it has a getter but no setter`). Só setter:
+  somente escrita (`cannot read 'x': it has a setter but no getter`).
+- Com os dois, os tipos precisam ser **iguais** (o TS 5.1 aceita tipos diferentes, aqui não) e a
+  visibilidade também.
+- Um acessor não pode ter o nome de um campo ou método, nem na classe nem numa base. Sobrescrever
+  exige `override`, como num método; sobrescrever só o getter herda o setter da base.
+- O valor de um getter nunca é estreitado: `if (o.x !== null) o.x.length` é erro, porque o getter
+  pode devolver outro valor a cada leitura. Copie para uma `const`.
+- Acessores são métodos escondidos (`get$x`, `set$x`), não campos: `console.log`,
+  `JSON.stringify` e o depurador mostram só os campos, e o depurador nunca chama getters sozinho.
+- Uma classe com acessor **não** satisfaz uma `interface` ou tipo de objeto que declara essa
+  propriedade; use um campo ou um método. Uma interface pode escrever `get x(): number`
+  (somente leitura) e `set x(v: number)`.
+- Decoradores em acessores são recusados; decore um campo ou um método.

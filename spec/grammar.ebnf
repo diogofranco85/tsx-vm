@@ -10,9 +10,10 @@
    non-nesting) are skipped. Semicolons are optional: see "Semicolon
    insertion" at the end of this file.
 
-   Sections marked [stage N] are not accepted by the parser until that stage
-   of the roadmap lands. The grammar is written whole so the shape of the
-   language is fixed up front and later stages only remove restrictions.
+   Productions marked "not supported yet" are part of the grammar but the
+   parser refuses them, most with a dedicated diagnostic (labels, `&` types and
+   a trailing comma in an array literal only fail with a generic syntax
+   error); a later stage removes the restriction.
 *)
 
 (* ======================================================================
@@ -24,13 +25,13 @@ program            = { statementListItem } ;
 statementListItem  = declaration | statement ;
 
 declaration        = functionDecl
-                   | classDecl              (* [stage 9] *)
-                   | interfaceDecl          (* [stage 9] *)
+                   | classDecl              (* top level only *)
+                   | interfaceDecl          (* top level only *)
                    | typeAliasDecl
-                   | enumDecl               (* [stage 9] *)
+                   | enumDecl
                    | lexicalDecl
-                   | importDecl             (* [stage 13] *)
-                   | exportDecl ;           (* [stage 13] *)
+                   | importDecl             (* top level only *)
+                   | exportDecl ;           (* top level only *)
 
 (* ======================================================================
    Declarations
@@ -40,8 +41,8 @@ lexicalDecl        = ( "let" | "const" ) bindingList ";" ;
 bindingList        = binding { "," binding } ;
 binding            = bindingTarget [ ":" type ] [ "=" expression ] ;
 bindingTarget      = identifier
-                   | arrayPattern           (* [stage 9] *)
-                   | objectPattern ;        (* [stage 9] *)
+                   | arrayPattern           (* not supported yet *)
+                   | objectPattern ;        (* not supported yet *)
 
 (* A `const` binding and a `let` without a type annotation both require an
    initializer: there is no `undefined` to fall back on. *)
@@ -55,13 +56,20 @@ objectPattern      = "{" [ propPatterns ] "}" ;
 propPatterns       = propPattern { "," propPattern } [ "," restElement ] ;
 propPattern        = propertyName [ ":" bindingTarget ] [ "=" expression ] ;
 
-functionDecl       = [ "async" ] "function" identifier [ typeParams ]
+functionDecl       = [ "async" ] "function" [ "*" ] identifier [ typeParams ]
                      "(" [ params ] ")" ":" type block ;
 
 params             = param { "," param } [ "," restParam ] ;
-param              = [ paramModifier ] identifier [ "?" ] ":" type [ "=" expression ] ;
-restParam          = "..." identifier ":" type ;
-paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* [stage 9] ctor only *)
+(* A rest parameter is allowed on declared functions and methods only
+   (stage 34a): not on function types, arrows, function expressions or
+   constructors. spec/types.md section 19. *)
+param              = { decorator } [ paramModifier ] identifier [ "?" ] ":" type [ "=" literal ] ;
+(* A default is a number, string, boolean, bigint or null literal, and a
+   parameter cannot have both "?" and a default. A required parameter cannot
+   follow an optional one or one with a default. Function types and object
+   types take neither (stage 20). *)
+restParam          = "..." identifier ":" type ;   (* an array or tuple type *)
+paramModifier      = "public" | "private" | "protected" | "readonly" ;  (* constructor only *)
 
 typeParams         = "<" typeParam { "," typeParam } ">" ;
 typeParam          = identifier [ "extends" type ] [ "=" type ] ;
@@ -74,30 +82,54 @@ typeRefList        = typeRef { "," typeRef } ;
 
 enumDecl           = [ "const" ] "enum" identifier "{" [ enumMembers ] "}" ;
 enumMembers        = enumMember { "," enumMember } [ "," ] ;
-enumMember         = propertyName [ "=" expression ] ;
+enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | numberLiteral ) ]
+                   | identifier "(" [ params ] ")" ;           (* a variant with data (stage 20) *)
+(* An enum is top level only. A member without an initializer counts up
+   from the member before it, or from 0; after a string member it needs one. *)
 
-classDecl          = [ "abstract" ] "class" identifier [ typeParams ]
+classDecl          = { decorator } [ "abstract" | "final" ] "class" identifier [ typeParams ]
                      [ "extends" typeRef ] [ "implements" typeRefList ] classBody ;
 classBody          = "{" { classMember } "}" ;
-classMember        = [ "static" ] [ accessModifier ] [ "abstract" ] [ "readonly" ]
+classMember        = { decorator } [ "static" ] [ accessModifier ] [ "abstract" ] [ "override" ] [ "final" ] [ "readonly" ]
                      ( fieldDef | methodDef | accessorDef | ctorDef ) ;
 accessModifier     = "public" | "private" | "protected" ;
 fieldDef           = propertyName [ "?" ] [ ":" type ] [ "=" expression ] ";" ;
 methodDef          = [ "async" ] propertyName [ typeParams ]
                      "(" [ params ] ")" ":" type ( block | ";" ) ;
-accessorDef        = ( "get" propertyName "(" ")" ":" type block )
-                   | ( "set" propertyName "(" param ")" block ) ;
+accessorDef        = ( "get" propertyName "(" ")" ":" type ( block | ";" ) )
+                   | ( "set" propertyName "(" param ")" [ ":" "void" ] ( block | ";" ) ) ;
+                                                       (* ";" only when "abstract"; see spec/types.md §8 *)
+(* "abstract", "override", "final", "static", the access modifiers, "readonly", "get", "set" and
+   "implements" are contextual. A field needs a type or an initializer; an
+   abstract method ends in ";". A method with type parameters is not
+   virtual and cannot be abstract (spec/types.md section 6). *)
 ctorDef            = "constructor" "(" [ params ] ")" block ;
 
-importDecl         = "import" importClause "from" stringLiteral ";" ;
-importClause       = namedImports | identifier [ "," namedImports ] | namespaceImport ;
+(* Decorators (stage 18). A decorator is a call of a function that takes the
+   context of its target; without arguments it names the function itself.
+   They stand before a class (also `export @d class`), a method, a field, or
+   a parameter of a method or constructor, and nowhere else. Not on a
+   constructor, a function, a variable, an interface, nor inside a generic
+   class. A plain function's parameter cannot be decorated either. *)
+decorator          = "@" identifier { "." identifier } [ "(" [ arguments ] ")" ] ;
+
+(* Modules. A path is relative ("./x.tsv", "../y.tsv", ".tsv"
+   mandatory) or the name of a standard module, with the "tsv:" prefix, bare, or "node:" for Node modules. *)
+importDecl         = "import" [ "type" ] ( importClause "from" stringLiteral | stringLiteral ) ";" ;
+importClause       = namedImports | identifier [ "," ( namedImports | namespaceImport ) ] | namespaceImport ;
 namedImports       = "{" [ importSpec { "," importSpec } [ "," ] ] "}" ;
-importSpec         = identifier [ "as" identifier ] ;
+importSpec         = [ "type" ] name [ "as" identifier ] ;
 namespaceImport    = "*" "as" identifier ;
 
-exportDecl         = "export" ( declaration | "default" expression ";" | namedExports ) ;
+exportDecl         = "export" ( [ "internal" ] declaration
+                              | "default" ( functionDecl | classDecl | interfaceDecl | expression ";" )
+                              | [ "type" ] namedExports
+                              | "*" "from" stringLiteral ";" ) ;
 namedExports       = "{" [ exportSpec { "," exportSpec } [ "," ] ] "}" [ "from" stringLiteral ] ";" ;
-exportSpec         = identifier [ "as" identifier ] ;
+exportSpec         = name [ "as" name ] ;
+
+(* A type or a class written through a namespace import: `ns.Shape`. *)
+qualifiedName      = identifier { "." identifier } ;
 
 (* ======================================================================
    Statements
@@ -108,12 +140,13 @@ statement          = block
                    | exprStmt
                    | ifStmt
                    | iterationStmt
-                   | switchStmt            (* [stage 9] *)
+                   | switchStmt
                    | continueStmt
                    | breakStmt
                    | returnStmt
-                   | throwStmt             (* [stage 10] *)
-                   | tryStmt ;             (* [stage 10] *)
+                   | throwStmt
+                   | tryStmt
+                   | deferStmt ;
 
 block              = "{" { statementListItem } "}" ;
 emptyStmt          = ";" ;
@@ -123,17 +156,33 @@ ifStmt             = "if" "(" expression ")" statement [ "else" statement ] ;
 
 iterationStmt      = whileStmt | doWhileStmt | forStmt | forOfStmt ;
 whileStmt          = "while" "(" expression ")" statement ;
-doWhileStmt        = "do" statement "while" "(" expression ")" ";" ;
+doWhileStmt        = "do" statement "while" "(" expression ")" [ ";" ] ;
+(* The ";" after a do-while may always be omitted, as JavaScript allows. *)
 forStmt            = "for" "(" [ forInit ] ";" [ expression ] ";" [ expression ] ")" statement ;
 forInit            = ( "let" | "const" ) bindingList | expression ;
-forOfStmt          = "for" "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
+forOfStmt          = "for" [ "await" ] "(" ( "let" | "const" ) bindingTarget "of" expression ")" statement ;
+(* for-of walks an array by index (re-reading .length each iteration), a
+   string by UTF-16 code unit, or any value with an iterator() method (an
+   asyncIterator() method for "for await"): spec/types.md section 17. "of" is
+   contextual. Destructuring targets: not supported yet. *)
 
-continueStmt       = "continue" [ identifier ] ";" ;   (* labels: [stage 9] *)
+deferStmt          = "defer" ( block | expression ";" ) ;
+(* "defer" is contextual: it starts a statement only when a name, "await",
+   "this", "new", "super" or "{" follows it on the same line. The statements
+   after it in the block are the body of a try whose finally is the deferred
+   code, so deferred code runs last-in first-out on return, throw, break and
+   continue. spec/types.md section 17. *)
+
+continueStmt       = "continue" [ identifier ] ";" ;   (* labels: not supported yet *)
 breakStmt          = "break" [ identifier ] ";" ;
 returnStmt         = "return" [ expression ] ";" ;
 throwStmt          = "throw" expression ";" ;
+(* As in JavaScript, the expression must start on the line of "throw". The
+   value must be an Error (spec/types.md §10). *)
 
 switchStmt         = "switch" "(" expression ")" "{" { caseClause } [ defaultClause ] "}" ;
+(* A default, when present, is the last clause. "break" inside a switch
+   leaves it; "continue" belongs to the enclosing loop. *)
 caseClause         = "case" expression ":" { statementListItem } ;
 defaultClause      = "default" ":" { statementListItem } ;
 
@@ -141,6 +190,7 @@ tryStmt            = "try" block
                      ( catchClause [ finallyClause ] | finallyClause ) ;
 catchClause        = "catch" [ "(" identifier [ ":" type ] ")" ] block ;
 finallyClause      = "finally" block ;
+(* The catch binding has type Error; the only annotation allowed is ": Error". *)
 
 (* ======================================================================
    Expressions
@@ -153,94 +203,139 @@ finallyClause      = "finally" block ;
    Operators deliberately absent, and the diagnostics the parser gives
    instead:
      ==  !=      -> "use '===' instead of '=='; TSX-VM has no loose equality"
-     typeof      -> "'typeof' is not available; types are static"
-     instanceof  -> [stage 9] narrowing on class types
+     typeof      -> only in "typeof x === 'kind'" (or "!=="), a narrowing
+                    test; anywhere else "'typeof' is only allowed in a
+                    comparison such as 'typeof x === \"string\"'"
+     instanceof  -> binds like "<"; narrowing on class types
      in          -> objects have a fixed shape, so membership is static
      void  with  -> no equivalent construct
-     ++  --      -> [stage 8] (sequence points are a whole design question)
    ====================================================================== *)
 
 expression         = assignmentExpr ;
 
 assignmentExpr     = arrowFunction
+                   | yieldExpr
                    | conditionalExpr [ assignmentOp assignmentExpr ] ;
 assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
                    | "&&=" | "||=" | "??=" ;
 
-(* The assignment target must be an lvalue: an identifier, a member access or
+(* The assignment target must be an lvalue: an identifier, a property or
    an element access. The parser rejects anything else at the operator's
    position. *)
 
-arrowFunction      = [ "async" ] arrowParams "=>" ( block | assignmentExpr ) ;
+arrowFunction      = [ "async" ] arrowParams "=>" ( block | assignmentExpr )
+                   | genericArrow ;
+genericArrow       = typeParams "(" [ params ] ")" ":" type "=>" ( block | assignmentExpr ) ;
+(* A genericArrow is only valid as the initializer of a top-level
+   `const name = ...` and needs the return type; function types and
+   expressions elsewhere take no type parameters. *)
 arrowParams        = identifier
-                   | "(" [ params ] ")" [ ":" type ] ;
+                   | "(" [ arrowParamList ] ")" [ ":" type ] ;
+arrowParamList     = arrowParam { "," arrowParam } ;
+arrowParam         = identifier [ ":" type ] ;
+
+(* An arrow's parameters may omit their types when the context gives them
+   (contextual typing, spec/types.md §5), and its return type is inferred
+   unless annotated. "(a, b)" is only an arrow's parameter list when "=>"
+   follows; the parser tries that reading first and backs off otherwise. *)
 
 conditionalExpr    = nullishExpr [ "?" assignmentExpr ":" assignmentExpr ] ;
+(* The condition must be boolean; both branches share one type, except that
+   null on one side makes the result T | null. Each branch is narrowed by the
+   condition, like the operands of && and ||. *)
 
 nullishExpr        = logicalOrExpr { "??" logicalOrExpr } ;
 logicalOrExpr      = logicalAndExpr { "||" logicalAndExpr } ;
 logicalAndExpr     = equalityExpr { "&&" equalityExpr } ;
 equalityExpr       = relationalExpr { ( "===" | "!==" ) relationalExpr } ;
-relationalExpr     = additiveExpr { ( "<" | "<=" | ">" | ">=" ) additiveExpr } ;
+relationalExpr     = additiveExpr { ( "<" | "<=" | ">" | ">=" | "instanceof" ) additiveExpr
+                                  | "as" type } ;
 additiveExpr       = multiplicativeExpr { ( "+" | "-" ) multiplicativeExpr } ;
 multiplicativeExpr = exponentExpr { ( "*" | "/" | "%" ) exponentExpr } ;
 exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associative *)
                    | unaryExpr ;
 (* As in TypeScript, a unary operator cannot be the left operand of "**":
    -a ** b is an error ("add parentheses"); (-a) ** b and -(a ** b) are fine.
-   "**" and "**=" apply to number only.
+   "**" and "**=" apply to number and bigint only.
 
-   Compound assignment "x op= e" means "x = x op e". The MVP desugars it in
-   the parser, which is exact while targets are plain variables. *)
+   Compound assignment "x op= e" means "x = x op e", except that the target
+   is evaluated once: in "a[f()] += 1" the array and f() are computed a
+   single time. *)
 
-unaryExpr          = ( "!" | "-" | "+" | "await" ) unaryExpr   (* await: [stage 12] *)
+unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr
+                   | ( "++" | "--" ) unaryExpr
                    | postfixExpr ;
 
-postfixExpr        = primaryExpr { postfixOp } ;
+postfixExpr        = primaryExpr { postfixOp } [ "++" | "--" ] ;
 postfixOp          = "." identifier
-                   | "?." identifier                           (* [stage 9] *)
+                   | "?." identifier
                    | "?." "(" [ arguments ] ")"
                    | "?." "[" expression "]"
-                   | "[" expression "]"                        (* [stage 8] *)
-                   | [ typeArgs ] "(" [ arguments ] ")"
-                   | "as" type ;                               (* narrowing only, no casts *)
+                   | "[" expression "]"
+                   | [ typeArgs ] "(" [ arguments ] ")" ;
+
+
+(* "++" and "--" apply to an lvalue (a variable, a property or an element) of type
+   number, i32 or i64; the prefix form yields the new value, the postfix
+   form the old one. A postfix operator must be on its operand's line, as
+   in JavaScript: "a\n++b" is two statements. The operand of a prefix form
+   is evaluated once, so "++a[f()]" calls f a single time.
+
+   A call's callee may be any expression of function type. A chain holding
+   a "?." short-circuits as a whole: in "a?.b.c" a null a skips ".c" and the
+   chain is null. "?." needs a nullable left side. *)
 
 arguments          = argument { "," argument } ;
-argument           = expression | "..." expression ;           (* spread: [stage 8] *)
+argument           = expression | "..." expression ;           (* spread: only into an array rest parameter *)
 typeArgs           = "<" type { "," type } ">" ;
 
 primaryExpr        = literal
                    | identifier
-                   | "this"                                    (* [stage 9] *)
-                   | "super"                                   (* [stage 9] *)
-                   | arrayLiteral                              (* [stage 8] *)
-                   | objectLiteral                             (* [stage 9] *)
+                   | "this"
+                   | "super"                                   (* "super(...)" or "super.m(...)" *)
+                   | arrayLiteral
+                   | objectLiteral
                    | templateString
-                   | newExpr                                   (* [stage 9] *)
+                   | newExpr
                    | functionExpr
                    | "(" expression ")" ;
 
 newExpr            = "new" typeRef [ typeArgs ] "(" [ arguments ] ")" ;
-functionExpr       = [ "async" ] "function" [ identifier ] "(" [ params ] ")" ":" type block ;
-arrayLiteral       = "[" [ argument { "," argument } [ "," ] ] "]" ;
+functionExpr       = [ "async" ] "function" [ identifier ] "(" [ arrowParamList ] ")" ":" type block ;
+(* A function declaration may appear in any block, not only at top level, and
+   is hoisted to the start of that block. A function expression keeps the
+   mandatory return type; its parameters may take their types from the
+   context, like an arrow's. *)
+arrayLiteral       = "[" [ arrayElement { "," arrayElement } ] "]" ;   (* trailing ",": not supported yet *)
+arrayElement       = expression | "..." expression ;           (* spread: anything for...of accepts; spec/types.md *)
 objectLiteral      = "{" [ objectEntry { "," objectEntry } [ "," ] ] "}" ;
 objectEntry        = propertyName ":" expression
                    | identifier                                (* shorthand *)
-                   | "..." expression ;                        (* spread *)
+                   | "..." expression ;                        (* spread: not yet *)
+(* A property name may be any identifier or keyword, also after "." and
+   "?.". "{" at the start of a statement opens a block, as in JavaScript. *)
 
 literal            = numberLiteral | bigintLiteral | stringLiteral
                    | "true" | "false" | "null" ;
 propertyName       = identifier | stringLiteral | numberLiteral ;
 
-(* ======================================================================
+(* Not supported yet, each refused with a dedicated diagnostic rather than a
+   generic parse error: spread ("..." in object literals; array literals and
+   the arguments of a rest parameter accept it), destructuring patterns in declarations,
+   parameters and catch. Optional parameters ("x?: T") are accepted in
+   constructors only, where an omitted argument is null.
+
+   ======================================================================
    Types
    ====================================================================== *)
 
 type               = unionType ;
 unionType          = intersectionType { "|" intersectionType } ;
-intersectionType   = postfixType { "&" postfixType } ;          (* [stage 9] *)
-postfixType        = primaryType { "[" "]" } ;                  (* T[] *)
-primaryType        = typeRef
+intersectionType   = postfixType { "&" postfixType } ;          (* not supported yet *)
+postfixType        = "keyof" postfixType                        (* spec/types.md section 19 *)
+                   | primaryType { "[" "]" | "[" type "]" } ;   (* T[], and T[K] indexed access *)
+primaryType        = "Array" "<" type ">"                       (* same as T[] *)
+                   | typeRef
                    | literalType
                    | tupleType
                    | objectTypeBody
@@ -248,10 +343,13 @@ primaryType        = typeRef
                    | "(" type ")" ;
 
 typeRef            = identifier [ typeArgs ] ;
-literalType        = stringLiteral | numberLiteral | "true" | "false" | "null" ;
+literalType        = stringLiteral | [ "-" ] numberLiteral | "true" | "false" | "null" ;
 tupleType          = "[" [ tupleElement { "," tupleElement } ] "]" ;
-tupleElement       = [ identifier ":" ] type ;
-functionType       = [ typeParams ] "(" [ typeParamList ] ")" "=>" type ;
+tupleElement       = [ identifier ":" ] type ;          (* optional and rest elements: not yet *)
+functionType       = "(" [ typeParamList ] ")" "=>" type ;
+(* The return type extends as far as a type can: "() => number | null"
+   returns a nullable number; write "(() => number) | null" for a nullable
+   function. Function types are invariant (spec/types.md §7). *)
 typeParamList      = typeParamEntry { "," typeParamEntry } ;
 typeParamEntry     = [ "..." ] identifier [ "?" ] ":" type ;
 
@@ -319,7 +417,7 @@ templateSub        = "${" expression "}" ;
 
 punctuator         = "**=" | "&&=" | "||=" | "??=" | "===" | "!=="
                    | "**" | "+=" | "-=" | "*=" | "/=" | "%=" | "?."
-                   | "<=" | ">=" | "&&" | "||" | "??" | "=>"
+                   | "++" | "--" | "<=" | ">=" | "&&" | "||" | "??" | "=>"
                    | "=" | "<" | ">" | "!" | "+" | "-" | "*" | "/" | "%"
                    | "(" | ")" | "{" | "}" | "[" | "]" | "," | ";" | ":"
                    | "." | "?" ;              (* longest match wins *)
@@ -333,14 +431,55 @@ reservedWord       = "abstract" | "as" | "async" | "await" | "break" | "case"
                    | "if" | "implements" | "import" | "interface" | "let"
                    | "new" | "null" | "of" | "private" | "protected" | "public"
                    | "readonly" | "return" | "set" | "static" | "super"
-                   | "switch" | "this" | "throw" | "true" | "try" | "type"
+                   | "switch" | "this" | "throw" | "true" | "try" | "type" | "typeof" | "instanceof"
                    | "while" ;
 
 (* Reserved for future use, rejected with an explanatory message rather than
    silently treated as an identifier: *)
-futureReserved     = "undefined" | "typeof" | "instanceof" | "in" | "void"
-                   | "with" | "eval" | "var" | "yield" | "namespace"
+futureReserved     = "undefined" | "in" | "void"
+                   | "with" | "eval" | "var" | "namespace"
                    | "declare" | "module" | "any" | "unknown" | "symbol" ;
+
+(* ======================================================================
+   Stage 20: types and expressiveness
+
+   Each form departs from TypeScript for the reason in spec/types.md
+   section 15.
+   ====================================================================== *)
+
+traitDecl          = "trait" identifier "{" { traitMethod } "}" ;
+traitMethod        = propertyName "(" [ params ] ")" ":" type ( block | ";" ) ;
+implDecl           = "impl" typeRef "for" identifier "{" { methodDef } "}" ;
+extensionDecl      = "extension" type "{" { methodDef } "}" ;   (* "this" is the receiver *)
+operatorDef        = "operator" ( "+" | "-" | "*" | "/" | "%" | "<" | "<=" | ">" | ">=" )
+                     "(" param ")" ":" type block ;             (* a classMember *)
+
+(* A type may be "readonly" type "[]", and "ReadonlyArray<T>" and
+   "Readonly<T>" are library names. "as const" follows an array or object
+   literal. *)
+readonlyType       = "readonly" type "[]" ;
+asConst            = expression "as" "const" ;
+
+(* Calls take named arguments after the positional ones. *)
+arguments          = argument { "," argument } ;
+argument           = [ identifier ":" ] expression ;
+
+(* Expressions, from loosest to tightest around the new forms:
+     assignment > pipe > conditional > binary > unary > postfix > primary *)
+pipe               = conditional { "|>" conditional } ;        (* "%" is the topic *)
+topic              = "%" ;                                      (* only inside a pipe step *)
+tryExpr            = postfix "?" ;                              (* no space before "?", no operand after it *)
+blockExpr          = "do" "{" { statement } expression "}" ;
+ifExpr             = "if" "(" expression ")" blockExpr "else" ( ifExpr | blockExpr ) ;
+
+matchExpr          = "match" "(" expression ")" "{" { matchArm } "}" ;
+matchArm           = ( "when" pattern [ "if" "(" expression ")" ] | "default" ) ":" expression [ ";" | "," ] ;
+pattern            = literal                                    (* number, string, boolean, null *)
+                   | identifier                                 (* binds; "_" binds nothing *)
+                   | identifier "." identifier [ "(" [ pattern { "," pattern } ] ")" ]
+                   | [ identifier ] "{" [ propPattern { "," propPattern } ] "}"
+                   | "[" [ pattern { "," pattern } ] "]" ;
+propPattern        = propertyName [ ":" pattern ] ;
 
 (* ======================================================================
    Semicolon insertion
@@ -369,3 +508,16 @@ futureReserved     = "undefined" | "typeof" | "instanceof" | "in" | "void"
       the compiler warns when a "return" is followed by an expression on the
       next line.
    ====================================================================== *)
+
+(* ======================================================================
+   Stage 21: generators
+
+   "yield" is a keyword. A "function*" (or a class method "*name" and
+   "async *name") is a generator; "yield" is valid only directly in its
+   body. "yield* it" is a statement, the delegation to another iterable. The
+   operand of a yield is required and starts on the line of the keyword. *)
+
+yieldExpr          = "yield" [ "*" ] assignmentExpr ;
+(* Lowest precedence, like assignment; the value of "yield e" is what the
+   consumer passed to next(v), an N or null. *)
+generatorMethod    = [ "async" ] "*" identifier [ typeParams ] "(" [ paramList ] ")" ":" type block ;

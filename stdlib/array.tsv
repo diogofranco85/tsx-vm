@@ -1,0 +1,130 @@
+// The callback methods of Array<T>, written in TSX-VM. Each is a generic
+// function the compiler instantiates per element type and callback type F
+// (spec/types.md section 6); a call `xs.map(f)` compiles to a call of
+// `map<T, U, F>(xs, f)`. T is the element type, U the callback's result (or
+// its element, for flatMap), A the accumulator and F the callback's type.
+//
+// A callback may take fewer parameters than the calls below pass, as in
+// JavaScript: in this code only, a call through a function value drops the
+// arguments the value's type does not take.
+//
+// reduceFirst and reduceLast are natives that pick the seed of a reduce
+// without an initial value, trapping on an empty array.
+
+function forEach<T, F>(xs: T[], f: F): void {
+  const n = xs.length
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; f(v, i, xs) }
+}
+
+function map<T, U, F>(xs: T[], f: F): U[] {
+  const n = xs.length
+  const out: U[] = []
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; out.push(f(v, i, xs)) }
+  return out
+}
+
+function flatMap<T, U, F>(xs: T[], f: F): U[] {
+  const n = xs.length
+  const out: U[] = []
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; for (const y of f(v, i, xs)) { out.push(y) } }
+  return out
+}
+
+function filter<T, F>(xs: T[], f: F): T[] {
+  const n = xs.length
+  const out: T[] = []
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(v, i, xs)) { out.push(v) } }
+  return out
+}
+
+function find<T, F>(xs: T[], f: F): T | null {
+  const n = xs.length
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(v, i, xs)) { return v } }
+  return null
+}
+
+function findIndex<T, F>(xs: T[], f: F): number {
+  const n = xs.length
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(v, i, xs)) { return i } }
+  return -1
+}
+
+function findLast<T, F>(xs: T[], f: F): T | null {
+  const n = xs.length
+  for (let i = n - 1; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; if (f(v, i, xs)) { return v } } }
+  return null
+}
+
+function findLastIndex<T, F>(xs: T[], f: F): number {
+  const n = xs.length
+  for (let i = n - 1; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; if (f(v, i, xs)) { return i } } }
+  return -1
+}
+
+function some<T, F>(xs: T[], f: F): boolean {
+  const n = xs.length
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (f(v, i, xs)) { return true } }
+  return false
+}
+
+function every<T, F>(xs: T[], f: F): boolean {
+  const n = xs.length
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; if (!f(v, i, xs)) { return false } }
+  return true
+}
+
+function reduce<T, A, F>(xs: T[], f: F, init: A): A {
+  const n = xs.length
+  let acc: A = init
+  for (let i = 0; i < n && i < xs.length; i++) { const v = xs[i]; acc = f(acc, v, i, xs) }
+  return acc
+}
+
+function reduceNoSeed<T, F>(xs: T[], f: F): T {
+  const n = xs.length
+  let acc: T = reduceFirst(xs)
+  for (let i = 1; i < n && i < xs.length; i++) { const v = xs[i]; acc = f(acc, v, i, xs) }
+  return acc
+}
+
+function reduceRight<T, A, F>(xs: T[], f: F, init: A): A {
+  const n = xs.length
+  let acc: A = init
+  for (let i = n - 1; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; acc = f(acc, v, i, xs) } }
+  return acc
+}
+
+function reduceRightNoSeed<T, F>(xs: T[], f: F): T {
+  const n = xs.length
+  let acc: T = reduceLast(xs)
+  for (let i = n - 2; i >= 0; i--) { if (i < xs.length) { const v = xs[i]; acc = f(acc, v, i, xs) } }
+  return acc
+}
+
+// A bottom-up merge sort: stable and O(n log n). The left run wins unless the
+// comparator says it is strictly greater, so equal keys keep their order and
+// a NaN result counts as equal, as in JavaScript.
+function sort<T, F>(xs: T[], f: F): T[] {
+  const n = xs.length
+  if (n < 2) { return xs }
+  let src: T[] = xs.slice()
+  let dst: T[] = xs.slice()
+  for (let width = 1; width < n; width *= 2) {
+    for (let lo = 0; lo < n; lo += 2 * width) {
+      const mid = Math.min(lo + width, n)
+      const hi = Math.min(lo + 2 * width, n)
+      let i = lo
+      let j = mid
+      for (let k = lo; k < hi; k++) {
+        let left = i < mid
+        if (left && j < hi) { const a = src[i]; const b = src[j]; left = !(f(a, b) > 0) }
+        if (left) { dst[k] = src[i]; i++ } else { dst[k] = src[j]; j++ }
+      }
+    }
+    const t = src
+    src = dst
+    dst = t
+  }
+  for (let k = 0; k < n; k++) { xs[k] = src[k] }
+  return xs
+}

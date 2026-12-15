@@ -1,0 +1,14 @@
+import { User } from "../entity/user.tsv";
+import { IUserRepository } from "../repository/user.repository.interface.tsv";
+import { injectable } from "tsv:di"
+
+@injectable()
+export class UserController{
+
+    constructor(private userRepository: IUserRepository){}
+
+    show() : User[]{
+        return this.userRepository.find();
+    }
+
+}

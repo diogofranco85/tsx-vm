@@ -1,0 +1,46 @@
+// testClient (stage 22): calls a `serve` handler in-process, so a test needs
+// no socket and no --allow-net. It returns the handler's own Response.
+//
+// ponytail: the request body is a string or bytes handed over whole (a
+// streaming upload is not simulated), and the handler runs in the caller's
+// fiber, not a fiber of its own as under `serve`.
+
+import { Request, RequestInit, Response } from "tsv:http/core"
+
+export final class TestClient {
+  private handler: (req: Request) => Promise<Response>
+
+  constructor(handler: (req: Request) => Promise<Response>) { this.handler = handler }
+
+  // request calls the handler with a request for path (a path or a full URL;
+  // a path is resolved against http://localhost).
+  async request(path: string, init?: RequestInit): Promise<Response> {
+    const url = path.startsWith("/") ? "http://localhost" + path : path
+    return await this.handler(new Request(url, init))
+  }
+
+  get(path: string, init?: RequestInit): Promise<Response> { return this.send("GET", path, null, init) }
+
+  post(path: string, body?: string | Uint8Array, init?: RequestInit): Promise<Response> { return this.send("POST", path, body, init) }
+
+  put(path: string, body?: string | Uint8Array, init?: RequestInit): Promise<Response> { return this.send("PUT", path, body, init) }
+
+  patch(path: string, body?: string | Uint8Array, init?: RequestInit): Promise<Response> { return this.send("PATCH", path, body, init) }
+
+  delete(path: string, init?: RequestInit): Promise<Response> { return this.send("DELETE", path, null, init) }
+
+  private send(method: string, path: string, body: string | Uint8Array | null, init: RequestInit | null): Promise<Response> {
+    const h = init === null ? null : init.headers
+    return this.request(path, { method: method, body: body, headers: h })
+  }
+}
+
+// testClient wraps a handler written like serve's: (req) => Response or
+// Promise<Response>.
+export function testClient<R extends Response | Promise<Response>>(handler: (req: Request) => R): TestClient {
+  return new TestClient(async (req: Request): Promise<Response> => {
+    const r: Response | Promise<Response> = handler(req)
+    if (r instanceof Response) { return r }
+    return await r
+  })
+}

@@ -1,0 +1,139 @@
+// net (stage 16b): TCP over the host's sockets (vm/net.go). The API is a
+// minimal promise-based one, not Node's event emitters: TSX-VM has no event
+// loop objects to hang `on("data")` handlers on, and a loop of
+// `await socket.read()` reads the same in a fiber while keeping one owner of
+// every byte. A socket is a number on the host side; the Socket object holds
+// it and is a GC root until it is closed.
+//
+// ponytail: no TLS, no UDP, no half-close (`end()`), no socket timeouts
+// (use read(signal) with AbortSignal.timeout) and no backpressure beyond
+// `write` resolving once the kernel took the bytes. An aborted read may drop
+// the bytes that arrived in the same instant.
+
+native "Net.connect" function netConnect(host: string, port: number): Promise<string[]>
+import { AbortSignal, abortable } from "tsv:flow"
+
+native "Net.read" function netRead(id: number): Promise<$any>
+native "Net.interrupt" function netInterrupt(id: number): void
+native "Net.write" function netWrite(id: number, data: Uint8Array): Promise<void>
+native "Net.listen" function netListen(host: string, port: number): string[]
+native "Net.accept" function netAccept(id: number): Promise<string[]>
+native "Net.close" function netClose(id: number): void
+native "Net.closeListener" function netCloseListener(id: number): void
+native "Net.hold" function netHold(id: number, owner: $any): void
+
+export interface ConnectOptions {
+  host: string
+  port: number
+}
+
+export interface ListenOptions {
+  port?: number
+  hostname?: string
+}
+
+export final class Socket {
+  readonly remoteAddress: string
+  readonly remotePort: number
+  private id: number
+  private open: boolean = true
+
+  // info is what the host answered: [id, remoteAddress, remotePort]. Only
+  // connect and accept make sockets.
+  constructor(info: string[]) {
+    this.id = Number(info[0])
+    this.remoteAddress = info[1]
+    this.remotePort = Number(info[2])
+    netHold(this.id, this)
+  }
+
+  // read resolves to the next bytes that arrived, or null at the end of the
+  // stream (the peer closed, or this socket was closed).
+  // With a signal, an abort ends the wait with the signal's reason and cuts
+  // the read short on the host side.
+  async read(signal?: AbortSignal): Promise<Uint8Array | null> {
+    if (!this.open) { return null }
+    if (signal === null) { return await this.next() }
+    signal.throwIfAborted()
+    const id = this.id
+    const cut = signal.onAbort(() => { netInterrupt(id) })
+    try {
+      return await abortable<Uint8Array | null>(this.next(), signal)
+    } finally {
+      signal.offAbort(cut)
+    }
+  }
+
+  private async next(): Promise<Uint8Array | null> {
+    if (!this.open) { return null }
+    const chunk = Buffer.wrap(await netRead(this.id))
+    if (chunk.length === 0) { return null }
+    return chunk
+  }
+
+  // asyncIterator makes `for await (const chunk of socket)` read until the end.
+  async *asyncIterator(): AsyncIterableIterator<Uint8Array> {
+    while (true) {
+      const c = await this.read()
+      if (c === null) { return }
+      yield c
+    }
+  }
+
+  // write resolves once the bytes were handed to the system.
+  async write(data: string | Uint8Array): Promise<void> {
+    if (!this.open) { throw new NetError("ERR_SOCKET_CLOSED: socket closed, write") }
+    await netWrite(this.id, typeof data === "string" ? Buffer.from(data) : data)
+  }
+
+  close(): void {
+    if (!this.open) { return }
+    this.open = false
+    netClose(this.id)
+  }
+}
+
+export final class Listener {
+  readonly port: number
+  readonly hostname: string
+  private id: number
+  private open: boolean = true
+
+  constructor(info: string[]) {
+    this.id = Number(info[0])
+    this.port = Number(info[1])
+    this.hostname = info[2]
+    netHold(this.id, this)
+  }
+
+  // accept resolves to the next connection, or null once the listener is
+  // closed (also for an accept that was waiting when close was called).
+  async accept(): Promise<Socket | null> {
+    if (!this.open) { return null }
+    const info = await netAccept(this.id)
+    if (info.length === 0) { return null }
+    return new Socket(info)
+  }
+
+  close(): void {
+    if (!this.open) { return }
+    this.open = false
+    netCloseListener(this.id)
+  }
+}
+
+export async function connect(options: ConnectOptions): Promise<Socket> {
+  return new Socket(await netConnect(options.host, options.port))
+}
+
+// listen binds at once (a denied or busy address throws here) and returns the
+// listener. A port of 0, the default, lets the system choose; `port` tells which.
+export function listen(options?: ListenOptions): Listener {
+  let port = 0
+  let hostname = "127.0.0.1"
+  if (options !== null) {
+    port = options.port ?? 0
+    hostname = options.hostname ?? "127.0.0.1"
+  }
+  return new Listener(netListen(hostname, port))
+}

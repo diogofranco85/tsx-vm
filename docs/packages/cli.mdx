@@ -1,6 +1,6 @@
 ---
 title: "cli"
-description: "O binário tsv: run, build e disasm."
+description: "O binário tsv: run, build, disasm, fmt, test, lsp e repl."
 ---
 
 O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador e a VM.
@@ -9,15 +9,69 @@ O pacote `cli` (`package main`) gera o binário `tsv`, que contém o compilador 
 make build    # gera bin/tsv
 ```
 
+## `tsv --version`
+
+```bash
+tsv --version        # também: tsv -v, tsv version
+```
+
+```text
+tsv 0.1.0 (commit 9481395, built 2026-12-14T14:42:41Z, go1.22.2 linux/amd64)
+```
+
+A versão vem do arquivo `VERSION` na raiz do repositório e a data é a do build (UTC); as duas
+entram no binário por `make build` (`-ldflags -X`). O commit vem do carimbo que o Go grava no
+binário, com `-dirty` quando havia mudanças não commitadas. Um `go build` direto mostra `dev` e a
+data do commit; `go run` mostra `dev`, `commit unknown` e `built unknown`. Para lançar uma versão
+nova, altere `VERSION` e faça o build.
+
+## `tsv test`
+
+```bash
+tsv test [flags] [caminhos...]
+```
+
+Roda os `*.test.tsv` e os doctests sob os caminhos (padrão `.`). Flags: `-t <nome>`, `--only`, `--no-doctests`, `--pass-with-no-tests`, `--real-clock`, `--reporter=json` e as flags `--allow-*` do `run`. Detalhes em [test](/stdlib/test).
+
+## `tsv lsp` e `tsv repl`
+
+```bash
+tsv lsp                      # servidor de linguagem (LSP) em stdio
+tsv repl [flags --allow-*]   # sessão interativa; mesmas flags de permissão do run
+```
+
+Veja [servidor de linguagem](/tooling/lsp) e [REPL](/tooling/repl).
+
 ## `tsv run`
 
 ```bash
-tsv run <arquivo.tsv|arquivo.tsvc>
+tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 ```
 
-Compila se preciso e executa. A escolha é pela extensão: um `.tsvc` é carregado direto, sem
+| Flag | Efeito |
+|---|---|
+| `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | libera `fs`, opcionalmente só sob os caminhos (`--allow-read=./data,./config`) |
+| `--allow-env[=nomes]` | libera `process.env` (leitura e escrita), opcionalmente só os nomes |
+| `--allow-net[=destinos]` | libera a rede (`net`, `fetch`, `serve`), opcionalmente só `host` ou `host:porta` (`--allow-net=api.example.com:443,127.0.0.1`); veja [net](/stdlib/net#permissao) |
+| `--allow-import[=hosts]` | libera pacotes remotos só destes hosts (`github.com`); veja [permissões](/tooling/permissions) |
+| `--permission-profile=<nome>` | soma um perfil de `permissions` do `tsv.package.json` à base; as flags vencem o manifesto |
+| `--allow-all` | libera tudo |
+| `--env-file=<arquivo>` | carrega um `.env` antes do programa (sem a flag, vale o `envFiles` do `tsv.package.json`); repetível; o ambiente do processo vence os arquivos e o último arquivo vence os anteriores ([dotenv](/stdlib/dotenv#env-file)) |
+| `--gc-stats`, `--max-memory <bytes>` | estatísticas do GC e limite de memória |
+| `--virtual-clock` | timers disparam na ordem certa sem esperar o tempo real; para programas cuja saída depende da ordem dos timers, e para testes |
+
+As permissões são **negadas por padrão** ([detalhes](/stdlib/process#permissoes)). Todas as
+flags acima, menos `--gc-stats`, `--max-memory` e `--virtual-clock`, também podem ficar no
+`tsv.package.json` (`tsv.permissions` e `tsv.envFiles`); veja
+[Permissões: no manifesto](/tooling/permissions#no-manifesto). O que vem
+depois do arquivo `.tsv` são os argumentos do programa (`process.argv`).
+
+Compila se preciso e executa. O arquivo é a **entrada** do programa: os `import`s são
+seguidos e tudo vira uma imagem só ([módulos](/language/modules)). A escolha é pela extensão: um `.tsvc` é carregado direto, sem
 passar pelo compilador. A saída do programa vai para stdout, e `console.error`,
 `console.warn` e os erros vão para stderr.
+
+Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perfil de CPU da execução para `go tool pprof`.
 
 ## `tsv build`
 
@@ -49,6 +103,41 @@ function fib/1  locals=1 maxStack=3
   0009  line 4    JUMP_IF_FALSE    0018
 ```
 
+## `tsv fmt`
+
+```bash
+tsv fmt [--check] [caminho...]
+tsv fmt -
+```
+
+Formata arquivos `.tsv` num layout canônico, **sem opções**: o mesmo programa sempre gera o
+mesmo texto, formatar um texto já formatado não muda nada, e o AST não muda. Os comentários
+são preservados. Um caminho pode ser um arquivo ou um diretório (procura `*.tsv`, ignora
+`*.d.tsv` e diretórios ocultos); sem caminho usa `.`. Com `-`, lê a entrada padrão e escreve
+na saída padrão.
+
+```text
+$ tsv fmt --check src
+src/a.tsv
+$ echo $?
+1
+$ tsv fmt src
+src/a.tsv
+$ tsv fmt --check src
+$ echo $?
+0
+```
+
+Sem `--check`, cada arquivo que muda é reescrito e seu caminho é impresso. Com `--check`,
+nada é escrito: os caminhos que mudariam são impressos e o código de saída é `1`. Um arquivo
+com erro de sintaxe imprime o diagnóstico no stderr (`b.tsv:1:9: expected an expression, found ')'`),
+não é tocado e faz o código de saída ser `1`.
+
+As regras estão em `spec/format.md`. Em resumo: indentação de 2 espaços, aspas duplas, um
+espaço em volta de operadores binários, `;` de fim de instrução removido quando a omissão é
+segura, linhas em branco repetidas viram uma, e **as quebras de linha são mantidas como
+estão** (não há largura máxima de linha).
+
 ## Saída e código de retorno
 
 | Situação | stderr | código |
@@ -66,3 +155,16 @@ mensagens fiquem curtas e estáveis nos testes.
 O script na raiz encontra um Go instalado (no `PATH` ou nos locais de instalação comuns) e
 oferece atalhos: `./tsv.sh test`, `./tsv.sh examples` e `./tsv.sh demo <arquivo>`, que
 desmonta, compila e roda o programa a partir do bytecode.
+
+## `tsv get`, `tidy`, `vendor` e `mod`
+
+```bash
+tsv get <módulo>[@<versão>]
+tsv tidy
+tsv vendor
+tsv mod why <módulo>
+tsv mod graph
+```
+
+Gerenciam os pacotes remotos do projeto que contém o diretório atual ([detalhes](/language/modules#pacotes-remotos)).
+Os comandos usam o `git` do sistema e, sem argumentos válidos, mostram uma linha `usage: ...`.

@@ -1,0 +1,96 @@
+---
+title: "test"
+description: "Test runner embutido: API no estilo Vitest, doctests, cliente HTTP em processo e isolamento do container de DI."
+---
+
+`tsv test` roda os arquivos `*.test.tsv` e os doctests. A API é o módulo padrão `"test"`, escrito em TSX-VM, e cada matcher é conferido na compilação.
+
+```typescript
+import { test, describe, expect, beforeEach } from "tsv:test"
+
+describe("soma", () => {
+  let n = 0
+  beforeEach(() => { n = 1 })
+
+  test("soma", () => { expect(n + 1).toBe(2) })
+  test("compara por estrutura", () => { expect({ a: [1, 2] }).toEqual({ a: [1, 2] }) })
+  test("erro", () => { expect(() => { throw new Error("boom") }).toThrow("boom") })
+})
+```
+
+```bash
+tsv test                      # tudo sob .
+tsv test src -t "soma"        # só testes cujo nome completo contém "soma"
+tsv test --only               # só os marcados com .only
+tsv test --reporter=json      # saída para máquinas
+```
+
+## Matchers
+
+`toBe` (Object.is), `toEqual`, `toStrictEqual`, `toBeNull`, `toBeTruthy`/`toBeFalsy` (só `boolean`), `toBeGreaterThan`, `toBeGreaterThanOrEqual`, `toBeLessThan`, `toBeLessThanOrEqual`, `toBeCloseTo`, `toContain`, `toHaveLength`, `toMatch` (substring; não existe RegExp), `toThrow(mensagem?)`, `toThrowError<TypeError>()`, `.not`, `rejects.toThrow` e `resolves.toBe`.
+
+Os tipos valem: `expect(1).toBe("a")` e `expect(1).toThrow()` são erros de compilação.
+
+## Isolamento e tempo
+
+Cada teste roda numa fiber própria e no relógio virtual: `setTimeout(..., 3000)` é instantâneo. O timeout padrão é 5000 ms de tempo virtual (`test(nome, fn, { timeout: 100 })`), com um limite real de 10 s para um teste que nunca devolve o controle. `--real-clock` usa o relógio real. Um erro, uma rejeição sem tratamento ou um deadlock reprovam só aquele teste.
+
+Se o arquivo importa `"di"`, o container global é restaurado depois de cada teste, e `testContainer()` (de `"test/di"`) dá um container filho.
+
+## Doctests
+
+```typescript
+/**
+ * ```tsv
+ * import { dobro } from "./mat.tsv"
+ * dobro(2)
+ * //=> 4
+ * ```
+ */
+export function dobro(n: number): number { return n * 2 }
+```
+
+Uma linha `//=>` afirma o valor impresso da expressão da linha de cima. O teste se chama `arquivo:linha doctest`. `--no-doctests` desliga.
+
+## HTTP sem rede
+
+```typescript
+import { testClient } from "tsv:test/http"
+import { Response } from "tsv:http"
+
+const res = await testClient((req) => new Response("oi")).get("/x")
+```
+
+Sem socket e sem `--allow-net`. Veja também a especificação em `spec/testing.md`.
+
+## Permissões e saída
+
+Negadas por padrão, com as mesmas flags `--allow-*` do `run`. No `tsv.package.json`, o perfil
+`test` é usado automaticamente pelo `tsv test` (outro perfil se escolhe com
+`--permission-profile`), e o `envFiles` é carregado antes dos testes:
+
+```json
+{
+  "tsv": {
+    "envFiles": [".env.test"],
+    "permissions": {
+      "read": ["./fixtures"],
+      "profiles": { "test": { "env": true, "write": ["./tmp"] } }
+    }
+  }
+}
+```
+
+Uma flag na linha de comando substitui o que o manifesto dava àquele tipo. Todos os caminhos
+de uma execução precisam pertencer ao mesmo `tsv.package.json`. O código de saída é 0 se tudo passa e 1 se algo falha, se um arquivo não compila ou se nenhum teste roda (a menos que haja `--pass-with-no-tests`).
+
+## Não incluído
+
+Mocks (`fn()`), snapshots, `test.each` e RegExp em `toMatch`.
+
+## Limites conhecidos
+
+- O estado global (variáveis de módulo, singletons) é compartilhado pelos testes de um arquivo e não é reiniciado, como no Vitest.
+- `Date.now()` segue o relógio virtual e continua avançando entre testes; meça diferenças.
+- Os nomes internos da biblioteca (`test$skip` e irmãos com `$`, `Expect`, `testScope`, `docEq`, `docCheck`, `container.snapshot()`) são exportados e chamáveis por nome: a linguagem ainda não tem exports privados de módulo. Não os use.
+- `--max-memory <bytes>` é aceito, como em `tsv run`.

@@ -1,0 +1,49 @@
+---
+title: "logger"
+description: "Log estruturado em JSON, no estilo do pino."
+---
+
+```typescript
+import { createLogger } from "tsv:logger"
+const log = createLogger({ level: "debug", clock: () => 1700000000000 })
+log.info({ userId: 1 }, "login")
+const req = log.child({ reqId: "r1" })
+req.warn({ ms: 420 }, "slow")
+log.trace("hidden")
+```
+
+```text
+{"level":30,"time":1700000000000,"msg":"login","userId":1}
+{"level":40,"time":1700000000000,"msg":"slow","reqId":"r1","ms":420}
+```
+
+Cada chamada escreve **uma linha JSON** na saída padrão, com o número de nível do pino e
+`time` em milissegundos desde a época.
+
+| Nível | Valor |
+|---|---|
+| `trace` | 10 |
+| `debug` | 20 |
+| `info` (padrão) | 30 |
+| `warn` | 40 |
+| `error` | 50 |
+| `fatal` | 60 |
+
+`silent` desliga tudo. Uma chamada abaixo do nível não escreve nada.
+
+- `log.info(obj, msg?)` ou `log.info("só a mensagem")`.
+- `log.child(bindings)` devolve um logger que repete os `bindings` em toda linha.
+- Um `Error` como primeiro argumento vai em `"err": { type, message, stack }`; sem `msg`, a
+  mensagem do erro é usada.
+- `createLogger({ level, clock, write })`: `clock` é o relógio (`Date.now` por padrão) e
+  `write` substitui a saída, o que torna os testes determinísticos.
+- `log.isLevelEnabled(nivel)` e `log.level`.
+
+## Diferenças em relação ao pino
+
+Não há `pid` nem `hostname`, transportes, `redact` nem formatação legível. O objeto é
+serializado com `JSON.stringify`, então um campo `bigint` lança.
+
+Um primeiro argumento que não é objeto nem string (número, booleano, `null`, array) não
+acrescenta campos: só a mensagem é escrita. Um `Error` que nunca foi lançado tem `"stack":""`,
+porque `stack` só é preenchido ao lançar.

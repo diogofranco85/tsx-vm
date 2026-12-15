@@ -16,20 +16,40 @@ Linguagem de programação com **sintaxe o mais parecida possível com TypeScrip
 /stdlib     declarações (.d.tsv) dos nativos + código escrito na própria linguagem
 /spec       gramática (EBNF), sistema de tipos, bytecode, modelo de concorrência
 /examples   programas .tsv de exemplo
-/tests      unitários e e2e
-/cli        comandos: build, run, disasm
+(testes ficam junto de cada pacote)
+/cli        comandos: build, run, disasm, fmt
 ```
  
 ## Comandos
-Ajuste conforme o `package.json` quando existir.
 ```
-npm install
-npm test            # vitest (unitários e e2e)
-npm run build       # compila o projeto
-npm run tsv -- build <arquivo.tsv>   # gera .tsvc
-npm run tsv -- run <arquivo.tsv>     # compila e executa
-npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
+./bin/tsv --version            # versão (arquivo VERSION), commit e data do build
+make build                      # compila bin/tsv (compilador + VM); precisa de cgo e libsqlite3.so.0 (ou -tags nosqlite)
+make test                       # go test ./...
+make check                      # gofmt + go vet + testes
+make examples                   # roda todos os programas de examples/
+./bin/tsv test [caminhos]       # roda *.test.tsv e os doctests (spec/testing.md)
+make bench                      # tempo, CPU e memória de bench/*.tsv no tsv, Node, Python e Go
+make docs                       # documentação Mintlify em http://localhost:3000
+./bin/tsv build <arquivo.tsv>   # gera .tsvc
+./bin/tsv run <arquivo.tsv>     # compila e executa (--verify prova o bytecode antes; um .tsvc é sempre verificado)
+./bin/tsv run --gc-stats --max-memory <bytes> <arquivo.tsv>  # estatísticas do GC / limite de memória
+./bin/tsv run --env-file=.env --allow-env app.tsv   # carrega um .env antes do programa (repetível; o ambiente do processo vence)
+./bin/tsv run --allow-read=./data --allow-write=./out --allow-env=PORT <arquivo.tsv> [args]  # permissões (negadas por padrão); --allow-all libera tudo
+./bin/tsv run --permission-profile=prod --allow-import=github.com app.tsv   # perfil do tsv.package.json + permissão de import; as flags vencem o manifesto
+./bin/tsv permissions list|show|describe|check <arquivo.tsv>  # perfis, permissões efetivas, o que o programa alcança
+./bin/tsv run --allow-net=127.0.0.1,api.example.com:443 <arquivo.tsv>  # rede (net, fetch, serve): host ou host:porta; sem valor libera tudo (cobre o UDP do HTTP/3); certificados e serveStatic pedem --allow-read
+./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
+./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
+./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando
+./bin/tsv disasm <arquivo.tsvc> # mostra o bytecode legível
+./bin/tsv dev [flags] arquivo.tsv   # roda e recarrega a cada mudança (spec/hotreload.md)
+./bin/tsv fix [--check] [--bare] [caminho...]  # troca imports node: por tsv: (spec/fix.md)
+./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
+./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion, signature help, docs `/** */` (spec/lsp.md)
+./bin/tsv repl [--allow-...]    # REPL numa VM persistente; .help, .type <expr>, .exit (spec/repl.md)
 ```
+Rode a suíte com timeout (`go test ./... -timeout 120s`): um laço infinito num teste
+esgota a memória e derruba a sessão.
  
 ## Princípios de design da linguagem
 - Sintaxe e API de biblioteca **iguais às do TS/JS** sempre que possível.
@@ -49,13 +69,15 @@ npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
 - Fonte da verdade: `/spec/bytecode.md`. **Qualquer mudança em opcodes ou no formato do arquivo exige atualizar a spec, o serializador, o disassembler e os testes no mesmo commit.**
 - Header com magic number e versão; constant pool; tabela de funções (params, locals, pilha máxima, código, tabela offset→linha); tabela de tipos/classes; tabela de handlers de exceção.
 - Todo programa deve poder ser inspecionado com o `disasm`.
+- Todo `.tsvc` carregado de arquivo passa por `vm.Verify` (pilha, tipos declarados, índices) antes de rodar; mudança de opcode ou de declaração de tipo atualiza o verificador e `compiler/codegen_vt.go` junto. O teste `TestEveryCompiledProgramVerifies` verifica tudo que o compilador gera.
+- O `.tsvc` termina com um trailer SHA-256 (bytecode v10) verificado no carregamento; detecta corrupção e edições casuais, **não** é autenticação (`spec/bytecode.md`).
 ## Stdlib
-- Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`.
+- Mesma API do JS/TS: `console`, `Math`, métodos de `string` e `Array<T>`, `Map`, `Set`, `JSON`, `Date`, `Promise`, `setTimeout`, `process`, `fs`, `path`. Fora da API do JS, `tdbc` (acesso a bancos de dados, driver SQLite nativo).
 - Nativos (I/O, fs, rede, math, hashing, operações básicas) ficam no host, registrados por `CALL_NATIVE id`, com assinaturas em `.d.tsv`.
 - O que puder ser escrito **na própria linguagem** (`map`, `filter`, `Set` sobre `Map`, `JSON`...) deve ser, para estressar o compilador.
 ## Convenções de código
-- TypeScript strict. **Sem `any`** no código do projeto. Prefira unions discriminadas para tokens, AST e instruções.
-- Funções pequenas e tipadas. Sem dependências pesadas; `vitest` para testes.
+- Go idiomático (`gofmt`, `go vet`). **Sem `any`/`interface{}` solto** no código do projeto. Prefira unions discriminadas para tokens, AST e instruções.
+- Funções pequenas e tipadas. Sem dependências pesadas; testes com o pacote `testing` do Go.
 - Mensagens de erro (sintaxe, tipo, runtime) **sempre com arquivo, linha e coluna**. Erros de runtime incluem stack trace por fiber, usando a tabela de linhas.
 - Não deixe código morto, TODOs soltos ou `console.log` de debug commitados.
 ## Testes
@@ -69,6 +91,7 @@ npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
 - Ao final de cada etapa: resuma em poucas linhas o que foi feito e proponha a próxima.
 - Não avance para a próxima etapa sem a etapa atual estar com testes passando.
 - Atualize `/spec` junto com o código quando o comportamento mudar.
+- Sintaxe nova no parser exige atualizar `compiler/format.go` e `spec/format.md`; o teste de round-trip (`TestFormatRoundTripAndIdempotence`) cobre `examples/`, `stdlib/` e `compiler/testdata/fmt/`.
 ## Roadmap
 1. Repo, config e `/spec`.
 2. Lexer.
@@ -80,15 +103,54 @@ npm run tsv -- disasm <arquivo.tsvc> # mostra o bytecode legível
 8. Arrays, strings, `Math`, stdlib Fase 1.
 9. Classes, interfaces, enums, closures.
 10. Exceções.
-11. Heap + GC mark-and-sweep.
-12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop.
-13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos.
-14. Exemplos maiores e revisão final da spec.
+11. Heap + GC mark-and-sweep. *(concluída: `vm/heap.go`, `tsv run --gc-stats --max-memory`)*
+12. Fibers, scheduler, `Promise`, `async/await`, `setTimeout`, event loop. *(concluída: `vm/fiber.go`, `vm/promise.go`, `stdlib/promise.tsv`)*
+13. Stdlib Fase 2 (`Map`, `Set`, `JSON`, `Date`, `fs`, `process`) e módulos. *(concluída: `compiler/module.go`, `stdlib/modules/*.tsv`, permissões em `vm/host.go`, bytecode v5)*
+11b. Generics por monomorfização. *(feito; os métodos de callback de array vivem em `stdlib/array.tsv`)*
+11c. Representação de valores e frames sem alocação. *(feito: `vm/value.go`, `make bench`)*
+11d. Arrays de `number` compactos. *(feito: `repr 2`, `vm/array.go`, `bench/numeric.tsv`)*
+14. Exemplos maiores e revisão final da spec. *(feito: `examples/interpreter/`, `inventory.tsv`, `jobs.tsv`)*
+15. `override` obrigatório e regras de herança. *(feito)*
+16. Stdlib nativa (net, http, JSON, URL, fs, path, process, crypto, Date, Buffer, logger) e `.env`. *(16a concluída: `Uint8Array`/`Buffer`, `crypto` com Argon2id, `URL`, logger, dotenv, `--env-file`, sinais; 16b concluída: `net` TCP, `fetch`, `serve`, `Headers`/`Request`/`Response`, `--allow-net`)*
+17. Imports de módulos, aliases de path nativos e pacotes remotos (estilo Go). *(concluída: `compiler/project.go`, `compiler/fetch.go`, `compiler/remote.go`, `compiler/pkgcmd.go`, `tsv get`/`tidy`/`vendor`/`mod`, `tsv.sum`)*
+18. Decorators nativos. *(concluída: `compiler/check_decorators.go`, `compiler/codegen_decorators.go`, `stdlib/modules/decorators.tsv`, `vm/meta.go`, bytecode v6)*
+19. Container de injeção de dependências (estilo Nest/tsyringer, sem AppModule). *(concluída: `compiler/check_di.go`, `stdlib/modules/di.tsv`, `vm/fibercontext.go`, `spec/di.md`, bytecode v7)*
+20. Features de tipos e expressividade (`Result` + `?`, `match`, ADTs, `|>`, extension methods, traits...). *(concluída: `compiler/check_match.go`, `check_expr.go`, `check_adt.go`, `check_trait.go`, `check_operator.go`, `check_readonly.go`, `check_args.go`, `stdlib/modules/result.tsv`, sem mudança de bytecode)*
+21. Features de fluxo e concorrência (`defer`, generators, structured concurrency, cancelamento, channels). *(concluída: `compiler/check_gen.go`, `stdlib/modules/iter.tsv`, `stdlib/modules/flow.tsv`, `vm/generator.go`, `examples/concurrency.tsv`, bytecode v8)*
+22. Test runner embutido (`tsv test`). *(concluída: `cli/test.go`, `stdlib/modules/test.tsv`, `test_http.tsv`, `test_di.tsv`, `vm/testnatives.go`, `spec/testing.md`, sem mudança de bytecode)*
+23. Formatter embutido (`tsv fmt`). *(feito)*
+24. Debug (tabelas de debug, DAP, REPL de debug). *(concluída: `vm/debug.go`, `vm/debug_inspect.go`, `debugger/`, `compiler/eval.go`, `editors/vscode/`, `spec/debug.md`, bytecode v9)*
+25. Hot reload no modo dev (`tsv dev`). *(concluída: `dev/`, `vm/hotreload.go`, `compiler/image.go`, `spec/hotreload.md`, sem mudança de bytecode)*
+26. Tooling (LSP, REPL) e permissões estilo Deno. *(concluída: 26a permissões no manifesto, perfis, `--permission-profile`, `import`, `tsv permissions`, `compiler/permissions.go`, `cli/perms.go`, `spec/permissions.md`; 26b `tsv lsp` e `tsv repl`: `lsp/`, `repl/`, `compiler/analysis.go`, `compiler/session.go`, `vm/repl.go`, `spec/lsp.md`, `spec/repl.md`, sem mudança de bytecode)*
+27. Marco: API de exemplo real.
+28. Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:`. *(concluída: `compiler/fix.go`, `cli/fix.go`, `spec/fix.md`, sem mudança de bytecode)*
+29. IDs Snowflake no pacote `crypto`. *(concluída: classe `Snowflake` em `stdlib/modules/crypto.tsv`, `examples/snowflake/`, sem mudança de bytecode)*
+30. TDBC (estilo PDO/JDBC) com driver SQLite nativo. *(concluída: `stdlib/modules/tdbc*.tsv`, `vm/db.go`, `vm/sqlite/`, `spec/tdbc.md`, `examples/tdbc/`, sem mudança de bytecode)*
+31. Primitivas nativas para drivers escritos em TSV: leitura e escrita binária no `Buffer` (`readInt32BE`, `writeUInt16BE`, `readBigInt64BE`, `readDoubleBE`...), `pbkdf2` no `crypto`, TLS no `net` (`connect({ tls })`, `socket.startTls()`) e um leitor de mensagens com prefixo de tamanho. Permite a etapa 32 sem cgo.
+32. Driver Postgres para o TDBC escrito em TSV sobre `net` (protocolo estendido, SCRAM-SHA-256, tipos principais, TLS).
+33. Operadores `?:`, `??` e `||`/`&&` como no TS: truthiness controlado em `||`, `&&`, `!`, `if`, `while`, `?:` e `||=`/`&&=` (falsos: `null`, `false`, `""`, `0`, `-0`, `NaN`, `0n`; objetos e arrays continuam erro) e ramos de tipos diferentes viram union.
+34. Biblioteca de eventos `tsv:events`: `EventEmitter<Events>` tipado por um mapa de eventos (exige `keyof` e tipos indexados `E["k"]` na linguagem), decorators no core (`@OnEvent("nome")` em métodos, inscritos sozinhos ao resolver a classe pelo DI ou com `emitter.subscribe(obj)`) e os eventos `exit`/`beforeExit` da VM em `process.on`. *(concluída: 34a keyof, T[K], parâmetros rest, Parameters<F>; 34b EventEmitter tipado, exit/beforeExit; 34c `@OnEvent` e `subscribe`: `compiler/check_events.go`, `stdlib/modules/events.tsv`, integração em `stdlib/modules/di.tsv`, `spec/types.md` §21, sem mudança de bytecode)*
+
+35. `tsv.autoImport` no manifesto (`include`/`exclude` com globs): arquivos que ninguém importa entram no programa como se o arquivo de entrada os importasse, em ordem alfabética e antes dos imports dele; `exclude` sempre vence e só vale para o autoImport. *(concluída: `compiler/autoimport.go`, dica no erro de DI em `compiler/check_di.go`, reinício no `tsv dev`, `spec/types.md`, sem mudança de bytecode)*
+36. Transporte HTTP: HTTP/1.1, HTTP/2, HTTP/3, TLS e arquivos estáticos. *(concluída: `serve({ tls, protocols, h2c })`, `request.httpVersion`, `fetch(url, { tls: { ca } })`, `serveStatic`; `vm/http_transport.go`, `vm/http3.go`, `vm/http_static.go`, `stdlib/modules/http_core.tsv`, dependência quic-go, `docs/stdlib/http.mdx`, sem mudança de bytecode)*
+37. Roteador `http` sobre `serve` (`import { http } from "tsv:http"`): métodos (`get`, `post`, `put`, `patch`, `delete`, `query`...), grupos, middleware, `onError`, ciclo de vida (`onRequest`/`onResponse`/`onNotFound`), cookies, `prefix`, `static`, `listen`, `ctx.params` tipado pelo literal da rota e restrições `:id(\d+)` num subconjunto de regex em TSX-VM. *(concluída: `stdlib/modules/http.tsv` (roteador), `http_core.tsv` (transporte, `tsv:http/core`), `regex.tsv` (`tsv:regex`, NFA linear), `compiler/check_route.go` (`$route`, `$cat`, `$params`, `routeParams<R>`), `examples/http_app.tsv`, `examples/http_app.test.tsv`, `docs/stdlib/http.mdx`, sem mudança de bytecode)*
+38. (futuro) Decorators estilo Lombok/Spring.
+39. Bibliotecas compiladas (`.tsvl`): distribuir um pacote sem o fonte. 39a verificador de bytecode na VM; 39b formato `.tsvl`, `tsv build --lib`, declarações num `.d.tsv` em texto (como o `.d.ts`, com a documentação `/** */`, conferido contra o bytecode no link) para o LSP (hover, completion, signature help), genéricos numa forma intermediária tipada e link num único `.tsvc`; 39c assinatura ed25519 opcional com chaves confiáveis no manifesto, `tsv get` e `tsv.sum`. Decisões em `spec/decisions.md`. (39a concluída: verificador de bytecode `vm/verify.go`, `verify_flow.go`, `verify_func.go`, `verify_lattice.go`, `vm/vtype.go`, declarações de tipo no bytecode v11, `compiler/codegen_vt.go`, `tsv run --verify`/`TSV_VERIFY=1`, `spec/bytecode.md` "Verification")
+
+As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
+Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
+## Módulos e permissões
+- `import`/`export` ES, caminhos relativos com `.tsv` obrigatório; ciclos são erro; `export internal` só é importável no mesmo diretório. O programa vira **um** `.tsvc` (`spec/types.md` §13). Arquivos que ninguém importa entram pelo `tsv.autoImport` (`include`/`exclude`) do `tsv.package.json` raiz; `exclude` vence e só vale para o autoImport.
+- `fs`, `process.env`, escrita e rede exigem `--allow-read`, `--allow-write`, `--allow-env`, `--allow-net` (com escopo opcional) ou `--allow-all`. **Todo** native de E/S passa por `Host.CheckPath`/`Host.CheckEnv`/`Host.CheckNet` em `vm/host.go`; não crie outro caminho de acesso à máquina.
+- `Uint8Array`/`Buffer` guardam os bytes num `*Bytes` do host (`vm/bytes.go`) rastreado pelo GC; `readFileSync(path)` devolve `Buffer` e `readFileSync(path, enc)` uma `string` (o checker escolhe o irmão `nome$text` pelo número de argumentos). Sinais (`process.on`) entram pela fila de conclusões (`Machine.Signal`); testes injetam sinais, nunca enviam sinais reais, exceto um e2e.
+- Imports da stdlib usam o prefixo `tsv:` (`import { readFileSync } from "tsv:fs"`). Toda biblioteca nova da stdlib é importada como `tsv:nome`; `node:` só existe por compatibilidade, para os módulos que o Node tem.
+- Módulos da stdlib vivem em `stdlib/modules/*.tsv` e declaram seus natives com `native "Chave" function f(...): T;`.
+
 ## O que NÃO fazer
 - Não transpilar para JS nem delegar execução a V8/QuickJS.
 - Não introduzir `any`, `undefined`, coerções implícitas ou protótipos na linguagem.
 - Não acoplar a VM ao compilador (só via formato de bytecode).
-- Não adicionar dependências grandes sem alinhar antes.
+- Não adicionar dependências grandes sem alinhar antes. As dependências externas autorizadas são `golang.org/x/crypto` (argon2 e blake2b), que traz `golang.org/x/sys` (só para `cpu`) como dependência indireta, e, por decisão do dono (etapa 36), `github.com/quic-go/quic-go` v0.45.2 (HTTP/3) com o que ela traz (`quic-go/qpack`, `golang.org/x/net` para `h2c`, `golang.org/x/text`, `golang.org/x/exp` e outras indiretas); `-tags noquic` compila sem ela. Por decisão do dono, a `libsqlite3` do sistema é ligada via cgo (`vm/sqlite`, sem módulo Go novo e sem `sqlite3.h`); `-tags nosqlite` ou `CGO_ENABLED=0` compilam sem ela (`spec/tdbc.md`).
 - Não mudar a spec do bytecode sem atualizar serializador, disassembler e testes.
 
 Apos cada implementação finalizada se necessario atualize a documentação em ./docs

@@ -1,0 +1,150 @@
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { TDBC, Connection, Param, TdbcError } from "tsv:tdbc"
+
+interface Id { id: number }
+interface Flag { v: boolean }
+interface Wide { v: bigint }
+interface Pair { a: number; b: number }
+interface Raw { v: Uint8Array }
+
+let db: Connection = await TDBC.connect("sqlite::memory:")
+
+async function count(): Promise<number> {
+  return (await db.rows("select count(*) as n from t"))[0].num("n")
+}
+
+describe("sql isolation", () => {
+  beforeEach(async () => { db = await TDBC.connect("sqlite::memory:") })
+  afterEach(async () => { await db.close() })
+
+  test("fts3_tokenizer and writable_schema are refused, the built-in tokenizer works", async () => {
+    for (const sql of ["select fts3_tokenizer('simple', x'4141414141414141')", "pragma writable_schema=1"]) {
+      let err: TdbcError | null = null
+      try { await db.exec(sql) } catch (e) { err = e as TdbcError }
+      expect(err !== null).toBe(true)
+    }
+    await db.exec("create virtual table v using fts3(x, tokenize=simple)")
+    await db.exec("insert into v values ('hello')")
+  })
+
+  test("pragmas that choose a directory are refused", async () => {
+    for (const sql of ["pragma temp_store_directory='/nonexistent-tdbc'", "pragma data_store_directory='/tmp'"]) {
+      let msg = ""
+      try { await db.exec(sql) } catch (e) { msg = (e as Error).message }
+      expect(msg).toContain("authorized")
+    }
+    await db.exec("pragma foreign_keys=1")
+  })
+
+  test("prepare accepts a trailing comment and refuses NUL bytes", async () => {
+    const st = await db.prepare("select 1 as a -- done\n; /* x */")
+    expect((await st.rows())[0].num("a")).toBe(1)
+    let msg = ""
+    try { await db.prepare("select 1;\u0000 select 2") } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("NUL")
+  })
+
+  test("run reports 0 changes after DDL", async () => {
+    await db.exec("create table t (a)")
+    await db.run("insert into t values (1)")
+    expect((await db.run("create table u (b)")).changes).toBe(0)
+    expect((await db.run("pragma user_version=3")).changes).toBe(0)
+  })
+})
+
+describe("concurrent transactions", () => {
+  beforeEach(async () => {
+    db = await TDBC.connect("sqlite::memory:")
+    await db.exec("create table t (x)")
+  })
+  afterEach(async () => { await db.close() })
+
+  test("two transaction() calls on one connection run one after the other", async () => {
+    const a = db.transaction(async (tx) => {
+      await tx.exec("insert into t values (1)")
+      await tx.exec("insert into t values (11)")
+    })
+    const b = db.transaction(async (tx) => { await tx.exec("insert into t values (2)") })
+    await a
+    await b
+    expect(await count()).toBe(3)
+    expect(db.inTransaction()).toBe(false)
+  })
+
+  test("the second one rolling back leaves the first one's work", async () => {
+    const a = db.transaction(async (tx) => {
+      await tx.exec("insert into t values (1)")
+      await tx.exec("insert into t values (11)")
+    })
+    const b = db.transaction(async (tx) => {
+      await tx.exec("insert into t values (2)")
+      throw new Error("b fails")
+    })
+    let msg = ""
+    try { await b } catch (e) { msg = (e as Error).message }
+    await a
+    expect(msg).toBe("b fails")
+    expect(await count()).toBe(2)
+    expect(db.inTransaction()).toBe(false)
+  })
+
+  test("a failed first transaction does not stop the next one", async () => {
+    try { await db.transaction(async (tx) => { throw new Error("no") }) } catch (e) {}
+    await db.transaction(async (tx) => { await tx.exec("insert into t values (1)") })
+    expect(await count()).toBe(1)
+  })
+})
+
+describe("integers", () => {
+  beforeEach(async () => { db = await TDBC.connect("sqlite::memory:") })
+  afterEach(async () => { await db.close() })
+
+  test("lastInsertId is a bigint past 2^53", async () => {
+    await db.exec("create table t (id integer primary key)")
+    const big: Param[] = [9007199254740993n]
+    const r = await db.run("insert into t (id) values (?)", big)
+    expect(r.lastInsertId).toBe(9007199254740993n)
+    expect(db.lastInsertId()).toBe(9007199254740993n)
+    const small = await db.run("insert into t (id) values (5)")
+    expect(small.lastInsertId).toBe(5)
+  })
+
+  test("Row.num throws on an unsafe integer and bigint() works", async () => {
+    const row = (await db.rows("select 9007199254740993 as v"))[0]
+    expect(() => { row.num("v") }).toThrow("does not fit a number exactly")
+    expect(row.bigint("v")).toBe(9007199254740993n)
+  })
+
+  test("a REAL is refused by boolean and bigint targets, even a whole one", async () => {
+    let m1 = ""
+    try { await db.query<Flag>("select 1.0 as v") } catch (e) { m1 = (e as Error).message }
+    expect(m1).toBe("row 0, column \"v\": expected boolean, found number")
+    let m2 = ""
+    try { await db.query<Wide>("select 3.0 as v") } catch (e) { m2 = (e as Error).message }
+    expect(m2).toBe("row 0, column \"v\": expected bigint, found number")
+    expect((await db.query<Flag>("select 1 as v"))[0].v).toBe(true)
+    expect((await db.query<Wide>("select 3 as v"))[0].v).toBe(3n)
+  })
+})
+
+describe("duplicate columns", () => {
+  beforeEach(async () => { db = await TDBC.connect("sqlite::memory:") })
+  afterEach(async () => { await db.close() })
+
+  test("a row type with a duplicated column is an error naming it", async () => {
+    let msg = ""
+    try { await db.query<Pair>("select 1 as a, 2 as a, 3 as b") } catch (e) { msg = (e as Error).message }
+    expect(msg).toContain("column \"a\" appears 2 times")
+  })
+
+  test("Row throws on an ambiguous column and still reads the others", async () => {
+    const row = (await db.rows("select 1 as a, 2 as a, 3 as b"))[0]
+    expect(() => { row.num("a") }).toThrow("appears more than once")
+    expect(row.num("b")).toBe(3)
+  })
+
+  test("a plain Uint8Array column still works", async () => {
+    const rows = await db.query<Raw>("select x'0102' as v")
+    expect(rows[0].v.length).toBe(2)
+  })
+})

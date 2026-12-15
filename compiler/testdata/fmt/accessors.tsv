@@ -1,0 +1,9 @@
+interface HasX { get x(): number; set x(v: number) }
+interface RO { get y(): number }
+abstract class A {
+  private _v:number=1
+  get v():number{return this._v}
+  set v(n:number){this._v=n}
+  static   get   s():number{return 1}
+  protected   abstract   get z(): number;
+}

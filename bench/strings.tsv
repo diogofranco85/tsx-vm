@@ -1,0 +1,11 @@
+// Benchmark: template strings, split, indexOf, length, startsWith and String().
+let total = 0
+for (let i = 0; i < 20000; i++) {
+  const s = `key-${i}-${i * 2}`
+  const parts = s.split("-")
+  total += s.length + parts[2].length + s.indexOf(String(i))
+  if (parts[2].startsWith("1")) {
+    total += 1
+  }
+}
+console.log(total)

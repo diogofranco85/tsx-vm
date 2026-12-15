@@ -1,0 +1,51 @@
+// @OnEvent with DI (stage 34c): a service subscribed to the container's
+// emitter when it is resolved, once, prepend, and dispose unsubscribing.
+import { injectable, singleton, container } from "tsv:di"
+import { OnEvent, EventEmitter } from "tsv:events"
+
+interface AppEvents {
+  "user.created": (name: string, id: number) => void
+  "app.stop": () => void
+}
+
+@singleton()
+class Mailer {
+  @OnEvent<AppEvents>("user.created")
+  welcome(name: string, id: number): void { console.log("mail: welcome " + name + " #" + String(id)) }
+
+  @OnEvent<AppEvents>("user.created", { once: true })
+  first(name: string): void { console.log("mail: first user was " + name) }
+
+  @OnEvent<AppEvents>("app.stop")
+  bye(): void { console.log("mail: bye") }
+}
+
+@injectable()
+class Audit {
+  @OnEvent<AppEvents>("user.created", { prepend: true })
+  log(name: string): void { console.log("audit: " + name) }
+}
+
+const bus = container.events<AppEvents>()
+container.resolve(Mailer)
+const audit = container.resolve(Audit)
+console.log(bus.emit("user.created", "ana", 1))
+console.log(bus.emit("user.created", "bo", 2))
+console.log(bus.listenerCount("user.created"))
+
+// Without DI: subscribe an object by hand.
+class Plain {
+  @OnEvent<AppEvents>("app.stop")
+  stop(): void { console.log("plain: stop") }
+}
+const own = new EventEmitter<AppEvents>()
+const off = own.subscribe(new Plain())
+own.emit("app.stop")
+off()
+console.log(own.emit("app.stop"))
+
+async function main(): Promise<void> {
+  await container.dispose()
+  console.log(bus.listenerCount("user.created"), bus.emit("app.stop"))
+}
+main()

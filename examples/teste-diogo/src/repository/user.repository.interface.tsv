@@ -1,0 +1,6 @@
+import { User } from "../entity/user.tsv";
+
+export interface IUserRepository{
+    find() : User[];
+    add(user: User) : boolean;
+}

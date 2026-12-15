@@ -13,7 +13,7 @@ main.tsv:1:44: operator '+' cannot be applied to string and number
 main.tsv:1:40: 'if' condition must be boolean, found number
 main.tsv:1:38: cannot assign to constant "x"
 main.tsv:1:10: function "f" must return a value of type number on every path
-main.tsv:1:1: missing entry point: declare 'function main(): void'
+main.tsv:3:10: 'nome' is possibly null; check it with '!== null' or use '??' before '+'
 ```
 
 Quando o erro vem de um hábito do JS ou do TS, a mensagem diz o que usar no lugar:
@@ -23,21 +23,143 @@ main.tsv:1:39: use '===' instead of '=='; TSX-VM has no loose equality
 main.tsv:1:33: there is no 'undefined' in TSX-VM; use 'null'
 ```
 
+### Funções, objetos e unions
+
+Um exemplo completo, com a posição apontando o `switch`:
+
+```typescript main.tsv
+type S = "a" | "b" | "c"
+function f(s: S): number {
+  switch (s) {
+    case "a":
+      return 1
+    case "b":
+      return 2
+  }
+}
+```
+
+```text
+main.tsv:3:3: switch is not exhaustive: missing "c"
+```
+
+Outros erros novos da etapa 9:
+
+| Programa | Erro |
+|---|---|
+| `switch` sobre `"a" \| "b" \| "c"` sem `case "c"`, numa função `number` | `switch is not exhaustive: missing "c"` |
+| `n?.toString()` com `n: number` | `the left side of '?.' has type number, which is never null` |
+| `s.length` com `s: string \| null` | `'s' is possibly null; ... before reading 'length'` |
+| `new A().x` com `private x` | `property 'x' is private and only accessible within class 'A'` |
+| `new A()` com `abstract class A` | `cannot create an instance of the abstract class "A"` |
+| método que substitui outro sem `override` | `method "m" overrides a method of "A" and must be declared 'override'` |
+| `override` sem método na base | `method "m" is marked 'override' but base class has no such method` |
+| sobrescrever um método `final` | `method "m" is final in "A" and cannot be overridden` |
+| `extends` de uma `final class A` | `cannot extend the final class "A"` |
+| override com visibilidade menor | `method "m" cannot be less visible than it is in "A"` |
+| override de um método `private` | `method "m" cannot override the private method of "A"` |
+| modificador repetido | `'final' modifier already seen` |
+| `abstract final class` | `a class cannot be both 'abstract' and 'final'` |
+| `this.m()` no construtor, `m` sobrescrevível | `method 'm' can be overridden and is called through 'this' in a constructor; make it 'final' or 'private', or the class 'final'` |
+| `console.log(this.x)` antes de `this.x = 1` no construtor | `field 'x' is read before it is assigned` |
+| uma instrução depois de `return` | `unreachable code` |
+| `console.log(typeof x)` | `'typeof' is only allowed in a comparison ...` |
+| `const f = (x) => x` | `parameter "x" needs a type annotation` |
+| `xs.filter(x => x)` com `xs: number[]` | `the callback of "filter" must return boolean, found number` |
+
+### Exceções, tuplas e construções ainda não suportadas
+
+Erros novos da etapa 10:
+
+| Programa | Erro |
+|---|---|
+| `throw "x"` | `only an Error can be thrown, found string; use 'throw new Error("x")'` |
+| `throw 42` | `only an Error can be thrown, found number; use 'throw new Error(...)'` |
+| `catch (e: TypeError)` | `a catch variable can only be annotated as 'Error', found TypeError; narrow it with 'instanceof'` |
+| `class Error {}` | `cannot redeclare the built-in class "Error"` |
+| `t[2]` com `t: [number, string]` | `index 2 is out of range for the tuple [number, string] of length 2` |
+| `const t: [number, string] = [1]` | `the tuple [number, string] needs 2 element(s), found 1` |
+| `[...n]` com `n: number` | `cannot spread number: only arrays, tuples, strings and iterables can be spread` |
+| `{ ...o }` | `spread syntax '...' is not supported yet` |
+| `function f(...xs: number[], y: number)` | `a rest parameter must be the last parameter` |
+| `Ev["x"]` com `x` fora de `Ev` | `"x" is not a property of Ev` |
+| `on(s, ...)` com `s: string` e `K extends keyof Ev` | `type parameter "K" of ... must be a string literal that is a key of Ev (...); a value of type string cannot be proved to be one` |
+| `const [a, b] = [1, 2]` | `destructuring is not supported yet; declare each variable on its own` |
+| `function f({ x }: P)` | `destructuring is not supported yet; take the value as one parameter` |
+| `catch ({ message })` | `destructuring is not supported yet; bind the error to a name` |
+| `function f<T>(): T[] { return [] }` e `f()` | `cannot infer type argument "T" of "f" from the arguments; write the type arguments explicitly` |
+| `class A<T extends number>` e `A<string>` | `type string does not satisfy the constraint number of type parameter "T" in class "A"` |
+| `const g = id` com `id` genérica | `generic function "id" cannot be used as a value; call it, e.g. 'id<number>(...)'` |
+| `f<T>` chamando `f<T[]>` | `recursive instantiation of "function f" would expand without end: f<number> -> f<number[]>` |
+| `class A<T> { static n = 1 }` | `a generic class cannot declare static members; declare them outside the class` |
+
 ## Erros de execução
 
-Um erro em tempo de execução (trap) termina o programa e imprime um stack trace montado a
-partir da tabela de linhas do bytecode:
+Um erro em tempo de execução (trap) é uma exceção: dentro de um `try` ele vira um
+`RangeError`, `TypeError`, `ReferenceError`, `SyntaxError` ou `Error` e pode ser capturado
+(veja [Traps viram exceções](/language/errors#traps-viram-excecoes)). Sem um `catch`, termina
+o programa e imprime um stack trace montado a partir da tabela de linhas do bytecode:
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
-	at f (line 1)
-	at main (line 2)
+	at f (app.tsv:2)
+	at f (app.tsv:2)
+	...
+	at <module> (app.tsv:4)
 ```
 
-Hoje o trap que um programa consegue disparar é o estouro da pilha de chamadas (e a
-comparação de strings com `<`, que a VM ainda não implementa). A VM também já trata a divisão
-inteira por zero e as conversões fora da faixa, que passam a ser alcançáveis quando
-`i32(x)` chegar, na etapa 8. Depois da etapa 12, um trap rejeita a `Promise` do fiber atual em vez de derrubar o
-programa inteiro.
+Os traps que um programa consegue disparar hoje:
+
+| Situação | Mensagem |
+|---|---|
+| índice de array fora da faixa | `index 3 is out of range for an array of length 3` |
+| índice de array fracionário | `index 1.5 is not an integer` |
+| índice de string fora da faixa | `String.index: index 5 is out of range for a string of length 3` |
+| `reduce`/`reduceRight` sem valor inicial num array vazio | `Array.reduce: reduce of an empty array with no initial value` |
+| downcast `as` para a classe errada | `cannot convert an instance of A to B` |
+| `i32(x)` / `i64(x)` de um `number` inválido | `cannot convert 1.5 to i32: it is not an integer in range` |
+| `i32(x)` / `i64(x)` de um inteiro grande demais | `cannot convert 1099511627776 to i32: out of range` |
+| `BigInt(x)` de um `number` fracionário | `cannot convert 1.5 to bigint: it is not an integer` |
+| `BigInt(s)` de um texto inválido | `BigInt.fromString: cannot convert "12x" to bigint` |
+| divisão ou resto inteiro (`i32`, `i64`) por zero | `integer division by zero`, `integer remainder by zero` |
+| divisão ou resto `bigint` por `0n` | `bigint division by zero` |
+| expoente `bigint` negativo | `bigint exponent must be non-negative` |
+| argumento inválido para um nativo | `String.repeat: invalid count value: -1`, `Number.toFixed: toFixed() digits argument must be between 0 and 100` |
+| global lida antes da declaração | `cannot access "x" before its declaration runs` |
+| recursão sem fim | `call stack overflow (more than 10000 frames); check for runaway recursion` |
+
+Um erro reportado por um nativo começa com o nome dele (`String.repeat: ...`). O trace mostra
+cada frame, com o arquivo e a linha (`arquivo.tsv:linha`; num programa de vários módulos, cada frame
+cita o arquivo da função, como em `at boom (lib.tsv:3)`):
+
+```text
+runtime error: index 1 is out of range for an array of length 1
+	at f (app.tsv:2)
+	at <module> (app.tsv:4)
+```
+
+Os métodos com callback são funções geradas pelo compilador, com o nome
+`<Array.método:tipo do callback>` e sem tabela de linhas própria, então aparecem no trace sem
+linha:
+
+```text
+runtime error: Array.reduce: reduce of an empty array with no initial value
+	at <Array.reduce:(number, number) => number>
+	at soma (app.tsv:3)
+	at <module> (app.tsv:5)
+```
+
+Um `Error` lançado com `throw` e não capturado sai em outro formato, como no Node:
+
+```text
+Uncaught RangeError: bad
+    at f (app.tsv:2)
+    at <module> (app.tsv:4)
+```
+
+Dentro de uma função `async`, um trap ou um `throw` sem handler rejeita a `Promise` dela em
+vez de derrubar o programa; a rejeição só encerra o programa, com este mesmo formato e saída
+1, se ninguém a tratar. Veja [Async, Promise e timers](/language/async). Um deadlock imprime
+`deadlock: every fiber is blocked and nothing can make progress` e a lista das fibras.
 
 O código de saída do `tsv` é `1` em qualquer erro, de compilação ou de execução.

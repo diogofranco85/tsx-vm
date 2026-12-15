@@ -1,0 +1,285 @@
+package compiler
+
+import (
+	"bufio"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// The remote-package set of one build (stage 17): the requirement graph,
+// Minimal Version Selection, tsv.sum and the trees on disk.
+
+// node is one module at one version; the zero node is the project itself.
+type node struct{ mod, ver string }
+
+func (n node) String() string { return n.mod + "@" + n.ver }
+
+// graph is the requirement graph reachable from the project's manifest.
+type graph struct {
+	nodes    []node // in discovery order, the project excluded
+	edges    map[node][]node
+	selected map[string]string // module -> the version MVS chose
+}
+
+type remoteSet struct {
+	root *Manifest // the project's manifest; nil when there is none
+	// learn records the hash of a tree that tsv.sum does not list yet (tsv get
+	// and tsv tidy); a build leaves it false and treats that as an error.
+	learn bool
+	// offline: never download a missing tree (the language server).
+	offline bool
+	sum     map[string]string // "module version" -> h1:...
+	loaded  bool
+	dirty   bool
+	vendor  string // <root>/vendor when it exists; trees are read from there
+	trees   map[node]string
+	mans    map[node]*Manifest
+	g       *graph
+}
+
+func newRemoteSet(root *Manifest, learn bool) *remoteSet {
+	r := &remoteSet{root: root, learn: learn, trees: map[node]string{}, mans: map[node]*Manifest{}}
+	if root != nil {
+		if st, err := os.Stat(filepath.Join(root.Dir, "vendor")); err == nil && st.IsDir() {
+			r.vendor = filepath.Join(root.Dir, "vendor")
+		}
+	}
+	return r
+}
+
+func (r *remoteSet) sumPath() string { return filepath.Join(r.root.Dir, "tsv.sum") }
+
+// ensure reads tsv.sum once.
+func (r *remoteSet) ensure() error {
+	if r.loaded {
+		return nil
+	}
+	r.loaded = true
+	r.sum = map[string]string{}
+	f, err := os.Open(r.sumPath())
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for line := 1; sc.Scan(); line++ {
+		if strings.TrimSpace(sc.Text()) == "" {
+			continue
+		}
+		fields := strings.Fields(sc.Text())
+		if len(fields) != 3 || !strings.HasPrefix(fields[2], "h1:") {
+			return newError("tsv.sum", line, 1, "malformed line: expected \"<module> <version> h1:<hash>\"")
+		}
+		r.sum[fields[0]+" "+fields[1]] = fields[2]
+	}
+	return sc.Err()
+}
+
+// writeSum stores tsv.sum with one sorted line per module@version.
+func (r *remoteSet) writeSum() error {
+	keys := make([]string, 0, len(r.sum))
+	for k := range r.sum {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for _, k := range keys {
+		b.WriteString(k + " " + r.sum[k] + "\n")
+	}
+	if b.Len() == 0 {
+		if err := os.Remove(r.sumPath()); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(r.sumPath(), []byte(b.String()), 0o644)
+}
+
+// location is where the tree of n lives: vendor/ when it exists, else the
+// global cache.
+func (r *remoteSet) location(n node) (string, error) {
+	if r.vendor != "" {
+		return filepath.Join(r.vendor, filepath.FromSlash(n.mod)+"@"+n.ver), nil
+	}
+	c, err := cacheRoot()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(c, filepath.FromSlash(n.mod)+"@"+n.ver), nil
+}
+
+// tree returns the directory of n after checking it against tsv.sum. This is
+// the only door to remote code, so every build verifies what it compiles.
+func (r *remoteSet) tree(n node) (string, error) {
+	if d, ok := r.trees[n]; ok {
+		return d, nil
+	}
+	if err := r.ensure(); err != nil {
+		return "", err
+	}
+	key := n.mod + " " + n.ver
+	want, listed := r.sum[key]
+	if !listed && !r.learn {
+		return "", errorf("%s is not in tsv.sum; run `tsv get %s` or `tsv tidy` to record it", n, n)
+	}
+	dir, err := r.location(n)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(dir); err != nil {
+		if r.vendor != "" {
+			return "", errorf("vendor/ has no copy of %s; run `tsv vendor`", n)
+		}
+		if r.offline {
+			return "", errorf("%s is not in the cache; run `tsv get` (the language server never downloads)", n)
+		}
+		if err := download(n.mod, n.ver, dir); err != nil {
+			return "", err
+		}
+	}
+	got, err := dirHash(n.mod, n.ver, dir)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case !listed:
+		r.sum[key], r.dirty = got, true
+	case got != want:
+		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache or vendor/ is stale, delete that copy and run `tsv get` again", n, want, got, dir)
+	}
+	r.trees[n] = dir
+	return dir, nil
+}
+
+// manifest is the tsv.package.json of the tree of n, nil when it has none.
+func (r *remoteSet) manifest(n node) (*Manifest, error) {
+	if m, ok := r.mans[n]; ok {
+		return m, nil
+	}
+	dir, err := r.tree(n)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, manifestFile)
+	var m *Manifest
+	if _, serr := os.Stat(path); serr == nil {
+		if m, err = loadManifestWith(path, n.mod+"/"+manifestFile, false); err != nil {
+			return nil, err
+		}
+		m.Dir = dir
+	}
+	r.mans[n] = m
+	return m, nil
+}
+
+// graph builds the requirement graph and runs Minimal Version Selection once.
+func (r *remoteSet) graph() (*graph, error) {
+	if r.g != nil {
+		return r.g, nil
+	}
+	g := &graph{edges: map[node][]node{}, selected: map[string]string{}}
+	if r.root != nil {
+		if err := r.walk(g); err != nil {
+			return nil, err
+		}
+	}
+	r.g = g
+	return g, nil
+}
+
+func requirements(m *Manifest) []node {
+	if m == nil {
+		return nil
+	}
+	var out []node
+	for mod, ver := range m.TSV.Dependencies {
+		out = append(out, node{mod, ver})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].mod < out[j].mod })
+	return out
+}
+
+func (r *remoteSet) walk(g *graph) error {
+	seen := map[node]bool{}
+	queue := requirements(r.root)
+	g.edges[node{}] = queue
+	versions := map[string][]string{}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		g.nodes = append(g.nodes, n)
+		versions[n.mod] = append(versions[n.mod], n.ver)
+		m, err := r.manifest(n)
+		if err != nil {
+			return err
+		}
+		g.edges[n] = requirements(m)
+		queue = append(queue, g.edges[n]...)
+	}
+	for mod, vs := range versions {
+		v, err := r.pick(mod, vs)
+		if err != nil {
+			return err
+		}
+		g.selected[mod] = v
+	}
+	return nil
+}
+
+// pick is the MVS choice among the versions required of mod: the highest
+// semver tag. Commit hashes cannot be ordered, so two different versions with
+// a hash among them are a conflict, unless the project's own manifest names
+// the module, which settles it.
+func (r *remoteSet) pick(mod string, vs []string) (string, error) {
+	best, hashed := vs[0], false
+	for _, v := range vs {
+		hashed = hashed || !semverRe.MatchString(v)
+		if v != best && semverRe.MatchString(v) && semverRe.MatchString(best) && cmpVersion(v, best) > 0 {
+			best = v
+		}
+	}
+	distinct := map[string]bool{}
+	for _, v := range vs {
+		distinct[v] = true
+	}
+	if !hashed || len(distinct) == 1 {
+		return best, nil
+	}
+	if v, ok := r.root.TSV.Dependencies[mod]; ok {
+		return v, nil
+	}
+	sort.Strings(vs)
+	return "", errorf("conflicting versions of %s (%s): a commit hash cannot be compared with another version; pin one in tsv.package.json", mod, strings.Join(vs, ", "))
+}
+
+// selectedTree is the directory of the version of mod that MVS chose.
+func (r *remoteSet) selectedTree(mod string) (string, string, error) {
+	g, err := r.graph()
+	if err != nil {
+		return "", "", err
+	}
+	ver, ok := g.selected[mod]
+	if !ok {
+		return "", "", errorf("%s is not required by tsv.package.json", mod)
+	}
+	dir, err := r.tree(node{mod, ver})
+	return dir, ver, err
+}
+
+// retain drops from tsv.sum every line that is not a node of the graph.
+func (r *remoteSet) retain(g *graph) {
+	keep := map[string]string{}
+	for _, n := range g.nodes {
+		k := n.mod + " " + n.ver
+		keep[k] = r.sum[k]
+	}
+	r.sum, r.dirty = keep, true
+}

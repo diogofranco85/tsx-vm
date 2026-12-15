@@ -1,0 +1,415 @@
+// regex (stage 37): a small regular-expression subset, written in TSX-VM, for
+// the constraints of tsv:http routes (`:id(\d+)`). The language has no regex
+// literal, so this is a class: `new Regex("[a-z0-9-]+").test("abc-1")`.
+//
+// Matching is a Thompson/Pike simulation of an NFA: one pass over the input,
+// O(input length x program size), no backtracking, so no pattern can be made
+// exponential (`(a+)+b` against "aaaa...a" is as cheap as `a+b`).
+//
+// Supported: literals; `.` (any code point but \n \r    ); classes
+// `[a-z0-9-]` and `[^...]`, with `\d \w \s \D \W \S` and escapes inside; the
+// escapes `\d \D \w \W \s \S \n \r \t \f \v \0`, and `\` before any punctuation;
+// quantifiers `* + ? {n} {n,} {n,m}` (greedy; n and m up to 1000, and the
+// expanded program up to 20000 instructions); alternation `a|b`; groups
+// `( ... )` and `(?: ... )` for grouping, which may be quantified. The match
+// is anchored: the whole input must match.
+//
+// Not supported, each a SyntaxError that names it: `^` and `$` (the match is
+// always anchored), `\b \B`, back references, lazy and possessive
+// quantifiers, lookahead, lookbehind, named groups, flags, `\x \u \p \k`,
+// and captures (a group groups; nothing is captured).
+//
+// ponytail: `\d`, `\w`, `\s` are ASCII only; the input is read per Unicode
+// code point (a lone surrogate counts as one). No captures, no search (only
+// test of the whole string); upgrade path: a Pike VM with capture slots.
+
+const CHAR = 0
+const ANY = 1
+const CLASS = 2
+const SPLIT = 3
+const JMP = 4
+const MATCH = 5
+
+const N_CHAR = 0
+const N_ANY = 1
+const N_CLASS = 2
+const N_CAT = 3
+const N_ALT = 4
+const N_REP = 5
+
+const MAX_COUNT = 1000
+const MAX_PROGRAM = 20000
+const MAX_CP = 1114111
+
+class RxNode {
+  kind: number
+  cp: number = 0
+  cls: number = 0
+  kids: RxNode[] = []
+  min: number = 0
+  max: number = 0
+  constructor(kind: number) { this.kind = kind }
+}
+
+function complement(ranges: number[]): number[] {
+  // ranges is a flat list lo, hi, lo, hi...; the result is its complement.
+  const pairs: number[][] = []
+  for (let i = 0; i < ranges.length; i += 2) { pairs.push([ranges[i], ranges[i + 1]]) }
+  pairs.sort((a: number[], b: number[]): number => a[0] - b[0])
+  const out: number[] = []
+  let next = 0
+  for (const p of pairs) {
+    if (p[0] > next) { out.push(next); out.push(p[0] - 1) }
+    if (p[1] + 1 > next) { next = p[1] + 1 }
+  }
+  if (next <= MAX_CP) { out.push(next); out.push(MAX_CP) }
+  return out
+}
+
+function escapeRanges(c: number): number[] | null {
+  // \d \w \s and their negations.
+  const lower = c >= 65 && c <= 90 ? c + 32 : c
+  let r: number[] = []
+  if (lower === 100) { r = [48, 57] }
+  else if (lower === 119) { r = [48, 57, 65, 90, 95, 95, 97, 122] }
+  else if (lower === 115) { r = [9, 13, 32, 32] }
+  else { return null }
+  return c < 97 ? complement(r) : r
+}
+
+class RxParser {
+  src: string
+  cps: number[] = []
+  chars: string[] = []
+  pos: number = 0
+  classes: number[][] = []
+  negs: boolean[] = []
+
+  constructor(src: string) {
+    this.src = src
+    for (const ch of src) { this.cps.push(ch.codePointAt(0) ?? 0); this.chars.push(ch) }
+  }
+
+  // ch is the pattern character at index i, for messages.
+  ch(i: number): string { return i >= 0 && i < this.chars.length ? this.chars[i] : "?" }
+
+  fail(msg: string): never {
+    throw new SyntaxError("regex \"" + this.src + "\": " + msg)
+  }
+
+  more(): boolean { return this.pos < this.cps.length }
+  peek(): number { return this.cps[this.pos] }
+  eat(c: number): boolean {
+    if (this.more() && this.cps[this.pos] === c) { this.pos++; return true }
+    return false
+  }
+
+  parse(): RxNode {
+    const n = this.alt()
+    if (this.more()) { this.fail("unmatched ')'") }
+    return n
+  }
+
+  alt(): RxNode {
+    const first = this.cat()
+    if (!(this.more() && this.peek() === 124)) { return first }
+    const n = new RxNode(N_ALT)
+    n.kids.push(first)
+    while (this.eat(124)) { n.kids.push(this.cat()) }
+    return n
+  }
+
+  cat(): RxNode {
+    const n = new RxNode(N_CAT)
+    while (this.more() && this.peek() !== 124 && this.peek() !== 41) {
+      n.kids.push(this.quant(this.atom()))
+    }
+    return n
+  }
+
+  number(): number {
+    let n = -1
+    while (this.more() && this.peek() >= 48 && this.peek() <= 57) {
+      n = (n < 0 ? 0 : n) * 10 + (this.peek() - 48)
+      this.pos++
+      if (n > MAX_COUNT) { this.fail("a repeat count above " + String(MAX_COUNT) + " is not supported") }
+    }
+    return n
+  }
+
+  quant(atom: RxNode): RxNode {
+    if (!this.more()) { return atom }
+    const c = this.peek()
+    let min = 0
+    let max = 0
+    if (c === 42) { this.pos++; min = 0; max = -1 }
+    else if (c === 43) { this.pos++; min = 1; max = -1 }
+    else if (c === 63) { this.pos++; min = 0; max = 1 }
+    else if (c === 123) {
+      this.pos++
+      min = this.number()
+      if (min < 0) { this.fail("invalid quantifier: write {n}, {n,} or {n,m}") }
+      max = min
+      if (this.eat(44)) { max = this.number() }
+      if (!this.eat(125)) { this.fail("invalid quantifier: write {n}, {n,} or {n,m}") }
+      if (max >= 0 && max < min) { this.fail("quantifier {" + String(min) + "," + String(max) + "} is out of order") }
+    } else { return atom }
+    if (this.more()) {
+      const d = this.peek()
+      if (d === 63) { this.fail("lazy quantifiers are not supported") }
+      if (d === 43) { this.fail("possessive quantifiers are not supported") }
+      if (d === 42 || d === 123) { this.fail("nothing to repeat") }
+    }
+    const r = new RxNode(N_REP)
+    r.kids.push(atom)
+    r.min = min
+    r.max = max
+    return r
+  }
+
+  literal(cp: number): RxNode {
+    const n = new RxNode(N_CHAR)
+    n.cp = cp
+    return n
+  }
+
+  classNode(ranges: number[], neg: boolean): RxNode {
+    const n = new RxNode(N_CLASS)
+    n.cls = this.classes.length
+    this.classes.push(ranges)
+    this.negs.push(neg)
+    return n
+  }
+
+  // escape reads what follows a backslash, outside or inside a class. It
+  // returns a code point, or a negative number -1 - k when the escape is a
+  // class whose ranges were left in this.last.
+  last: number[] = []
+  escape(inClass: boolean): number {
+    if (!this.more()) { this.fail("a pattern cannot end with a backslash") }
+    const c = this.peek()
+    this.pos++
+    const r = escapeRanges(c)
+    if (r !== null) { this.last = r; return -1 }
+    if (c === 110) { return 10 }
+    if (c === 114) { return 13 }
+    if (c === 116) { return 9 }
+    if (c === 102) { return 12 }
+    if (c === 118) { return 11 }
+    if (c === 48) { return 0 }
+    if (c === 98 || c === 66) { if (inClass && c === 98) { return 8 } this.fail("word boundaries (\\b, \\B) are not supported") }
+    if (c >= 49 && c <= 57) { this.fail("back references (\\" + this.ch(this.pos - 1) + ") are not supported") }
+    if (c === 120 || c === 117 || c === 112 || c === 80 || c === 107 || c === 99) {
+      this.fail("the escape \\" + this.ch(this.pos - 1) + " is not supported")
+    }
+    const alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if (alnum) { this.fail("unknown escape \\" + this.ch(this.pos - 1)) }
+    return c
+  }
+
+  atom(): RxNode {
+    const c = this.peek()
+    this.pos++
+    if (c === 40) { return this.group() }
+    if (c === 91) { return this.bracket() }
+    if (c === 46) { return new RxNode(N_ANY) }
+    if (c === 92) {
+      const e = this.escape(false)
+      if (e < 0) { return this.classNode(this.last, false) }
+      return this.literal(e)
+    }
+    if (c === 94 || c === 36) { this.fail("'" + this.ch(this.pos - 1) + "' is not needed: the whole value must match, always") }
+    if (c === 42 || c === 43 || c === 63 || c === 123) { this.fail("nothing to repeat") }
+    return this.literal(c)
+  }
+
+  group(): RxNode {
+    if (this.eat(63)) {
+      if (this.eat(58)) { return this.closeGroup() }
+      if (this.eat(61) || this.eat(33)) { this.fail("lookahead is not supported") }
+      if (this.eat(60)) {
+        if (this.more() && (this.peek() === 61 || this.peek() === 33)) { this.fail("lookbehind is not supported") }
+        this.fail("named groups are not supported")
+      }
+      this.fail("this group syntax is not supported (only (...) and (?:...))")
+    }
+    return this.closeGroup()
+  }
+
+  closeGroup(): RxNode {
+    const n = this.alt()
+    if (!this.eat(41)) { this.fail("missing ')'") }
+    return n
+  }
+
+  bracket(): RxNode {
+    const neg = this.eat(94)
+    let ranges: number[] = []
+    let first = true
+    while (true) {
+      if (!this.more()) { this.fail("missing ']'") }
+      let c = this.peek()
+      if (c === 93 && !first) { this.pos++; break }
+      first = false
+      this.pos++
+      if (c === 91) { c = 91 }
+      let lo = c
+      if (c === 92) {
+        lo = this.escape(true)
+        if (lo < 0) { ranges = ranges.concat(this.last); continue }
+      }
+      let hi = lo
+      if (this.more() && this.peek() === 45 && this.pos + 1 < this.cps.length && this.cps[this.pos + 1] !== 93) {
+        this.pos++
+        let h = this.peek()
+        this.pos++
+        if (h === 92) {
+          h = this.escape(true)
+          if (h < 0) { this.fail("a range cannot end with a class escape") }
+        }
+        hi = h
+        if (hi < lo) { this.fail("a range of the class is out of order") }
+      }
+      ranges.push(lo)
+      ranges.push(hi)
+    }
+    return this.classNode(ranges, neg)
+  }
+}
+
+export final class Regex {
+  readonly source: string
+  private op: number[] = []
+  private ax: number[] = []
+  private ay: number[] = []
+  private classes: number[][] = []
+  private negs: boolean[] = []
+  private mark: number[] = []
+  private stamp: number = 0
+
+  constructor(source: string) {
+    this.source = source
+    const p = new RxParser(source)
+    const root = p.parse()
+    this.classes = p.classes
+    this.negs = p.negs
+    this.emit(root, p)
+    this.put(MATCH, 0, 0)
+    for (let i = 0; i < this.op.length; i++) { this.mark.push(0) }
+  }
+
+  private put(op: number, x: number, y: number): number {
+    if (this.op.length >= MAX_PROGRAM) {
+      throw new SyntaxError("regex \"" + this.source + "\": the pattern is too large (more than " + String(MAX_PROGRAM) + " instructions after expanding repeats)")
+    }
+    this.op.push(op)
+    this.ax.push(x)
+    this.ay.push(y)
+    return this.op.length - 1
+  }
+
+  private emit(n: RxNode, p: RxParser): void {
+    if (n.kind === N_CHAR) { this.put(CHAR, n.cp, 0) }
+    else if (n.kind === N_ANY) { this.put(ANY, 0, 0) }
+    else if (n.kind === N_CLASS) { this.put(CLASS, n.cls, 0) }
+    else if (n.kind === N_CAT) { for (const k of n.kids) { this.emit(k, p) } }
+    else if (n.kind === N_ALT) {
+      const jumps: number[] = []
+      for (let i = 0; i < n.kids.length; i++) {
+        if (i < n.kids.length - 1) {
+          const s = this.put(SPLIT, 0, 0)
+          this.ax[s] = this.op.length
+          this.emit(n.kids[i], p)
+          jumps.push(this.put(JMP, 0, 0))
+          this.ay[s] = this.op.length
+        } else {
+          this.emit(n.kids[i], p)
+        }
+      }
+      for (const j of jumps) { this.ax[j] = this.op.length }
+    } else { this.repeat(n, p) }
+  }
+
+  private repeat(n: RxNode, p: RxParser): void {
+    const atom = n.kids[0]
+    for (let i = 0; i < n.min; i++) {
+      if (n.max < 0 && i === n.min - 1) {
+        // x{n,}: the last required copy loops back to itself.
+        const start = this.op.length
+        this.emit(atom, p)
+        const s = this.put(SPLIT, start, 0)
+        this.ay[s] = this.op.length
+        return
+      }
+      this.emit(atom, p)
+    }
+    if (n.max < 0) {
+      // x*: split, body, jump back.
+      const s = this.put(SPLIT, 0, 0)
+      this.ax[s] = this.op.length
+      this.emit(atom, p)
+      this.put(JMP, s, 0)
+      this.ay[s] = this.op.length
+      return
+    }
+    // x{n,m}: m - n optional copies, each skipping to the common end.
+    const splits: number[] = []
+    for (let i = n.min; i < n.max; i++) {
+      const s = this.put(SPLIT, 0, 0)
+      this.ax[s] = this.op.length
+      splits.push(s)
+      this.emit(atom, p)
+    }
+    for (const s of splits) { this.ay[s] = this.op.length }
+  }
+
+  private inClass(idx: number, cp: number): boolean {
+    const r = this.classes[idx]
+    let hit = false
+    for (let i = 0; i < r.length; i += 2) {
+      if (cp >= r[i] && cp <= r[i + 1]) { hit = true; break }
+    }
+    return hit !== this.negs[idx]
+  }
+
+  // add follows the empty transitions from pc and puts the states that wait
+  // for a character (and MATCH) in list; gen stamps a state as seen this step.
+  private add(list: number[], pc: number, gen: number): void {
+    const stack: number[] = [pc]
+    while (stack.length > 0) {
+      const q = stack.pop() ?? 0
+      if (this.mark[q] === gen) { continue }
+      this.mark[q] = gen
+      const o = this.op[q]
+      if (o === JMP) { stack.push(this.ax[q]) }
+      else if (o === SPLIT) { stack.push(this.ay[q]); stack.push(this.ax[q]) }
+      else { list.push(q) }
+    }
+  }
+
+  // test reports whether the whole of text matches.
+  test(text: string): boolean {
+    this.stamp++
+    let gen = this.stamp
+    let cur: number[] = []
+    this.add(cur, 0, gen)
+    for (const ch of text) {
+      const cp = ch.codePointAt(0) ?? 0
+      this.stamp++
+      gen = this.stamp
+      const next: number[] = []
+      for (const q of cur) {
+        const o = this.op[q]
+        let ok = false
+        if (o === CHAR) { ok = this.ax[q] === cp }
+        else if (o === ANY) { ok = cp !== 10 && cp !== 13 && cp !== 8232 && cp !== 8233 }
+        else if (o === CLASS) { ok = this.inClass(this.ax[q], cp) }
+        if (ok) { this.add(next, q + 1, gen) }
+      }
+      if (next.length === 0) { return false }
+      cur = next
+    }
+    for (const q of cur) { if (this.op[q] === MATCH) { return true } }
+    return false
+  }
+}

@@ -1,0 +1,113 @@
+---
+title: "Traits, extensões e operadores"
+description: "Traits com métodos padrão, extension methods por import, sobrecarga controlada de operadores e imutabilidade opt-in."
+---
+
+## Traits
+
+`trait` é uma interface cujos métodos podem ter corpo. A classe implementa com `implements` ou
+com um bloco `impl Trait for Classe`; ela recebe uma **cópia** de cada método padrão que não
+definiu, então a chamada é estática.
+
+```typescript
+trait Mostrar {
+  rotulo(): string
+  faixa(): string { return `[${this.rotulo()}]` }
+}
+class Ponto implements Mostrar {
+  constructor(public x: number, public y: number) {}
+  rotulo(): string { return `${this.x},${this.y}` }
+}
+class Marca { constructor(public texto: string) {} }
+impl Mostrar for Marca {
+  rotulo(): string { return this.texto }
+}
+const itens: Mostrar[] = [new Ponto(1, 2), new Marca("marca")]
+for (const i of itens) { console.log(i.faixa()) }
+```
+
+```text
+[1,2]
+[marca]
+```
+
+Um `impl` precisa estar no módulo da classe, e só traz métodos. Trait genérico e métodos padrão
+em classe genérica ficam para depois. Um método abstrato não implementado é o erro de sempre:
+`class "C" does not implement "T": property 'a' is missing`.
+
+## Extension methods
+
+```typescript
+extension string {
+  grita(): string { return this.toUpperCase() + "!" }
+}
+extension number[] {
+  total(): number { let t = 0; for (const v of this) { t += v } return t }
+}
+console.log("oi".grita(), [1, 2, 3].total())
+```
+
+```text
+OI! 6
+```
+
+`this` é o receptor. Cada método vira uma função de nível superior e a chamada é reescrita para
+ela, então o despacho é **estático**. Para valer em outros arquivos, `export extension` e
+`import "./grita.tsv"` (o import só de efeito basta): **sem o import, a extensão não existe**
+(`property 'grita' does not exist on type string`). Um método real do tipo sempre vence, e duas
+extensões importadas com o mesmo método no mesmo tipo são erro:
+`extension method "grita" of string is provided by both a.tsv and b.tsv; import only one of them`.
+Veja `examples/extensions/`.
+
+## Sobrecarga de operadores
+
+```typescript
+class Vec {
+  constructor(public x: number, public y: number) {}
+  operator +(o: Vec): Vec { return new Vec(this.x + o.x, this.y + o.y) }
+  operator *(k: number): Vec { return new Vec(this.x * k, this.y * k) }
+  operator <(o: Vec): boolean { return this.x < o.x }
+}
+```
+
+Só `+ - * / %` e `< <= > >=`; os de comparação devolvem `boolean`. Vale quando o operando da
+esquerda é uma instância da classe; nunca em primitivos, e `===` é sempre identidade:
+
+| Programa | Erro |
+|---|---|
+| `operator ===(...)` | `operator '===' cannot be overloaded: '===' is always identity` |
+| `operator &(...)` | `unexpected character '&'` |
+| `a + b` sem `operator +` | `operator '+' cannot be applied to V: the class defines no 'operator +'` |
+| `1 + new V()` | `operator '+' cannot be applied to number and V` |
+
+## Imutabilidade opt-in
+
+`let` e campos continuam mutáveis como em TS; você pede o travamento no tipo:
+
+```typescript
+const fixo: readonly number[] = [1, 2, 3]
+const origem: Readonly<{ x: number; y: number }> = { x: 0, y: 0 }
+const config = { host: "h", porta: 80 } as const
+console.log(fixo.length, fixo.slice(1), origem.x, config.host)
+```
+
+```text
+3 [ 2, 3 ] 0 h
+```
+
+`readonly T[]` (ou `ReadonlyArray<T>`) lê, `map`, `filter`, `slice` e `for...of`; `push`, `pop`,
+`shift`, `unshift`, `reverse`, `fill`, `sort` e `xs[i] = v` são erros, e ele não é atribuível a
+`T[]`. `Readonly<T>` e `as const` tornam as propriedades somente leitura (um nível). Nada é
+congelado em tempo de execução. Uma `extension number[]` não se aplica a `readonly number[]`.
+
+| Programa | Erro |
+|---|---|
+| `xs.push(2)` em `readonly number[]` | `cannot call 'push' on readonly number[]: it would change a readonly array; copy it first with 'slice()'` |
+| `xs[0] = 2` | `cannot assign to an element of readonly number[]: the array is readonly` |
+| atribuir a `number[]` | `cannot assign a value of type readonly number[] to "m" of type number[]` |
+| `p.x = 2` com `Readonly<...>` | `cannot assign to 'x' because it is a read-only property` |
+
+## Diferenças do TypeScript
+
+Nenhuma destas formas existe em TS; as justificativas estão em `spec/types.md`, seção 15:
+`extension`, `trait`/`impl`, `operator +`, argumentos nomeados `f(x, y: 2)`, `|>` com `%`.

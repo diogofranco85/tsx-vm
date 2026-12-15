@@ -1,0 +1,16 @@
+// Result<T, E> (stage 20): a discriminated union, so `r.ok` narrows it,
+// `match` is exhaustive over it and the postfix `?` unwraps it.
+//
+// Ok and Err return the single member they build, not the whole union, so
+// `Ok(1)` fits a Result<number, string> and `Err("x")` a Result<number, string>
+// without a never-typed error. There is no Option: `T | null` is one.
+
+export type Result<T, E> = { ok: true, value: T } | { ok: false, error: E }
+
+export function Ok<T>(value: T): { ok: true, value: T } { return { ok: true, value: value } }
+
+export function Err<E>(error: E): { ok: false, error: E } { return { ok: false, error: error } }
+
+export function unwrapOr<T, E>(r: Result<T, E>, fallback: T): T {
+  return match (r) { when { ok: true, value }: value; default: fallback }
+}

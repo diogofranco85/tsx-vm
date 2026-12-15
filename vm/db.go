@@ -1,0 +1,625 @@
+package vm
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"math/big"
+	"strings"
+	"sync"
+
+	"github.com/diogofranco85/tsx-vm/vm/sqlite"
+)
+
+// TDBC natives (spec/tdbc.md): the SQLite driver's side. The driver-agnostic
+// layer is TSX-VM (stdlib/modules/tdbc_core.tsv); the natives below are only
+// what stdlib/modules/tdbc_sqlite.tsv needs.
+//
+// Threads: a SQLite connection is not safe for concurrent use, so each one
+// owns a goroutine that runs its jobs in the order they were queued. A job
+// sees only Go values (copies of the parameters, plain results); the VM heap
+// is touched on the scheduler's turn, in the completion the job hands back.
+// Handles (connections, statements, result sets) are numbers into the tables
+// of dbState, which only the scheduler's thread reads and writes.
+
+// dbConn is an open connection and its job queue.
+type dbConn struct {
+	db      *sqlite.DB // set by the open job; read by Interrupt under mu
+	mu      sync.Mutex
+	queue   []func()
+	wake    chan struct{}
+	closing bool
+	done    chan struct{}
+	owner   Value
+}
+
+type dbStmt struct {
+	conn *dbConn
+	st   *sqlite.Stmt
+}
+
+type dbState struct {
+	next    int
+	conns   map[int]*dbConn
+	stmts   map[int]*dbStmt
+	results map[int]*sqlite.Result
+}
+
+func newDBState() *dbState {
+	return &dbState{conns: map[int]*dbConn{}, stmts: map[int]*dbStmt{}, results: map[int]*sqlite.Result{}}
+}
+
+func (s *dbState) id() int { s.next++; return s.next }
+
+// roots visits the TSX Connection of every open handle: it stays alive until
+// the program closes it.
+func (s *dbState) roots(visit func(Value)) {
+	for _, c := range s.conns {
+		visit(c.owner)
+	}
+}
+
+// startConn makes the connection and its goroutine at once, on the
+// scheduler's turn, so the program's end always finds it and joins it; opening
+// the file is the first job.
+func startConn() *dbConn {
+	c := &dbConn{wake: make(chan struct{}, 1), done: make(chan struct{})}
+	go c.loop()
+	return c
+}
+
+func (c *dbConn) setDB(db *sqlite.DB) {
+	c.mu.Lock()
+	c.db = db
+	c.mu.Unlock()
+}
+
+// closeDB runs on the connection's goroutine.
+func (c *dbConn) exec(sql string) (int64, error) {
+	if c.db == nil {
+		return 0, sqlite.ErrClosed
+	}
+	return c.db.Exec(sql)
+}
+
+func (c *dbConn) closeDB() {
+	if c.db != nil {
+		c.db.Close()
+	}
+}
+
+func (c *dbConn) loop() {
+	defer close(c.done)
+	for {
+		c.mu.Lock()
+		if len(c.queue) == 0 {
+			if c.closing {
+				c.mu.Unlock()
+				return
+			}
+			c.mu.Unlock()
+			<-c.wake
+			continue
+		}
+		job := c.queue[0]
+		c.queue[0] = nil
+		c.queue = c.queue[1:]
+		c.mu.Unlock()
+		job()
+	}
+}
+
+// submit queues a job; it never blocks the scheduler.
+func (c *dbConn) submit(job func()) {
+	c.mu.Lock()
+	c.queue = append(c.queue, job)
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// abort drops the jobs not yet started: the program is ending, nobody awaits them.
+func (c *dbConn) abort() {
+	c.mu.Lock()
+	c.queue = nil
+	c.mu.Unlock()
+}
+
+// shut closes the connection after the queued jobs and ends the goroutine.
+func (c *dbConn) shut() {
+	c.submit(c.closeDB)
+	c.mu.Lock()
+	c.closing = true
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// stopDB ends every connection when the program ends: a running statement is
+// interrupted and each goroutine is joined, so none outlives the run.
+func (m *Machine) stopDB() {
+	for id, c := range m.db.conns {
+		c.abort() // before the interrupt, so no queued job starts after it
+		c.mu.Lock()
+		if c.db != nil {
+			c.db.Interrupt()
+		}
+		c.mu.Unlock()
+		c.shut()
+		<-c.done
+		delete(m.db.conns, id)
+	}
+	m.db.stmts = map[int]*dbStmt{}
+	m.db.results = map[int]*sqlite.Result{}
+}
+
+// dbError maps an error of the binding to the TdbcError a program catches.
+func dbError(err error) error {
+	var se *sqlite.Error
+	if errors.As(err, &se) {
+		return &kindError{kind: "TdbcError", code: se.Code, plain: true, msg: se.Msg}
+	}
+	return &kindError{kind: "TdbcError", code: "TDBC_ERROR", plain: true, msg: err.Error()}
+}
+
+func dbFail(code, format string, a ...any) error {
+	e := plainError("TdbcError", format, a...).(*kindError)
+	e.code = code
+	return e
+}
+
+// param converts the Param a program passed to a cell, copying what it needs
+// so the goroutine never reads VM memory.
+func param(v Value) (sqlite.Cell, error) {
+	switch kindOf(v) {
+	case KindNull:
+		return sqlite.Cell{}, nil
+	case KindBool:
+		if asBool(v) {
+			return sqlite.Cell{Kind: sqlite.Int, I: 1}, nil
+		}
+		return sqlite.Cell{Kind: sqlite.Int}, nil
+	case KindNumber:
+		x := asNum(v)
+		if x == math.Trunc(x) && math.Abs(x) < 1<<63 {
+			return sqlite.Cell{Kind: sqlite.Int, I: int64(x)}, nil
+		}
+		return sqlite.Cell{Kind: sqlite.Float, F: x}, nil
+	case KindBigint:
+		b := asBig(v)
+		if !b.IsInt64() {
+			return sqlite.Cell{}, plainError(KindRangeError, "the bigint %s does not fit a 64-bit integer column", b.String())
+		}
+		return sqlite.Cell{Kind: sqlite.Int, I: b.Int64()}, nil
+	case KindString:
+		return sqlite.Cell{Kind: sqlite.Text, S: asStr(v)}, nil
+	case KindObject:
+		if bs, _, ok := bytesJSON(asObj(v)); ok {
+			return sqlite.Cell{Kind: sqlite.Blob, B: append([]byte{}, bs.B...)}, nil
+		}
+	}
+	return sqlite.Cell{}, dbFail("TDBC_PARAM", "a parameter must be a string, number, bigint, boolean, null or Uint8Array")
+}
+
+// dbCellSize estimates what a result set holds, for --max-memory.
+func dbResultSize(r *sqlite.Result) int {
+	n := 64
+	for _, row := range r.Rows {
+		n += 32 * len(row)
+		for _, c := range row {
+			n += len(c.S) + len(c.B)
+		}
+	}
+	return n
+}
+
+func (m *Machine) dbResult(v Value) (*sqlite.Result, error) {
+	r := m.db.results[int(asNum(v))]
+	if r == nil {
+		return nil, dbFail("TDBC_ERROR", "the result set was already released")
+	}
+	return r, nil
+}
+
+func (m *Machine) dbStmt(v Value) (*dbStmt, error) {
+	s := m.db.stmts[int(asNum(v))]
+	if s == nil {
+		return nil, dbFail("TDBC_CLOSED", "the statement is closed")
+	}
+	return s, nil
+}
+
+func (m *Machine) dbConn(v Value) (*dbConn, error) {
+	c := m.db.conns[int(asNum(v))]
+	if c == nil {
+		return nil, dbFail("TDBC_CLOSED", "the connection is closed")
+	}
+	return c, nil
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// open(path, readOnly) resolves to the connection's id. The file is
+		// file access: it goes through the one gate, Host.CheckPath.
+		"Db.open": func(m *Machine, a []Value) (Value, error) {
+			if !sqlite.Available {
+				return Null, dbError(sqlite.ErrUnavailable)
+			}
+			path, ro := asStr(a[0]), asBool(a[1])
+			if path != ":memory:" {
+				if err := m.host.CheckPath(false, path); err != nil {
+					return Null, err
+				}
+				if !ro {
+					if err := m.host.CheckPath(true, path); err != nil {
+						return Null, err
+					}
+				}
+				path = realPath(m.host.resolvePath(path))
+			}
+			p, done := m.beginAsyncWith(false)
+			id := m.db.id()
+			c := startConn()
+			m.db.conns[id] = c
+			c.submit(func() {
+				db, err := sqlite.Open(path, ro)
+				if err == nil {
+					c.setDB(db)
+				}
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						delete(m.db.conns, id)
+						c.shut()
+						return Null, dbError(err)
+					}
+					return Num(float64(id)), nil
+				})
+			})
+			return Ref(p), nil
+		},
+		// hold(id, owner) makes the Connection object a root until close.
+		"Db.hold": func(m *Machine, a []Value) (Value, error) {
+			c, err := m.dbConn(a[0])
+			if err != nil {
+				return Null, err
+			}
+			c.owner = a[1]
+			return Null, nil
+		},
+		"Db.exec": func(m *Machine, a []Value) (Value, error) {
+			c, err := m.dbConn(a[0])
+			if err != nil {
+				return Null, err
+			}
+			sql := asStr(a[1])
+			p, done := m.beginAsyncWith(false)
+			c.submit(func() {
+				n, err := c.exec(sql)
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, dbError(err)
+					}
+					return Num(float64(n)), nil
+				})
+			})
+			return Ref(p), nil
+		},
+		"Db.prepare": func(m *Machine, a []Value) (Value, error) {
+			c, err := m.dbConn(a[0])
+			if err != nil {
+				return Null, err
+			}
+			sql, cid := asStr(a[1]), int(asNum(a[0]))
+			p, done := m.beginAsyncWith(false)
+			c.submit(func() {
+				var st *sqlite.Stmt
+				var err error
+				if c.db == nil {
+					err = sqlite.ErrClosed
+				} else {
+					st, err = c.db.Prepare(sql)
+				}
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, dbError(err)
+					}
+					if m.db.conns[cid] != c { // closed while preparing: Close finalized it
+						return Null, dbFail("TDBC_CLOSED", "the connection is closed")
+					}
+					id := m.db.id()
+					m.db.stmts[id] = &dbStmt{conn: c, st: st}
+					return Num(float64(id)), nil
+				})
+			})
+			return Ref(p), nil
+		},
+		// run(stmt, params, names) executes the statement and resolves to the
+		// id of the result set; names (or null) says which parameter each
+		// value is for.
+		"Db.run": func(m *Machine, a []Value) (Value, error) {
+			s, err := m.dbStmt(a[0])
+			if err != nil {
+				return Null, err
+			}
+			vals := asArr(a[1]).Slots()
+			cells := make([]sqlite.Cell, len(vals))
+			for i, v := range vals {
+				if cells[i], err = param(v); err != nil {
+					return Null, err
+				}
+			}
+			var names []string
+			if !isNull(a[2]) {
+				names = stringsOf(a[2])
+				if len(names) != len(cells) {
+					return Null, dbFail("TDBC_PARAM", "every named parameter needs a value")
+				}
+			}
+			p, done := m.beginAsyncWith(false)
+			s.conn.submit(func() {
+				res, err := s.st.Run(cells, names)
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, dbError(err)
+					}
+					if err := m.fitsErr(dbResultSize(res)); err != nil {
+						return Null, err
+					}
+					id := m.db.id()
+					m.db.results[id] = res
+					return Num(float64(id)), nil
+				})
+			})
+			return Ref(p), nil
+		},
+		"Db.stmtClose": func(m *Machine, a []Value) (Value, error) {
+			id := int(asNum(a[0]))
+			if s := m.db.stmts[id]; s != nil {
+				delete(m.db.stmts, id)
+				s.conn.submit(s.st.Close)
+			}
+			return Null, nil
+		},
+		// close(id) finalizes the statements, closes the file and resolves
+		// once the connection's goroutine is gone.
+		"Db.close": func(m *Machine, a []Value) (Value, error) {
+			id := int(asNum(a[0]))
+			c := m.db.conns[id]
+			if c == nil {
+				return Ref(m.resolved(Null)), nil
+			}
+			delete(m.db.conns, id)
+			for sid, s := range m.db.stmts {
+				if s.conn == c {
+					delete(m.db.stmts, sid)
+				}
+			}
+			p, done := m.beginAsyncWith(false)
+			c.shut()
+			go func() {
+				<-c.done
+				done(func(*Machine) (Value, error) { return Null, nil })
+			}()
+			return Ref(p), nil
+		},
+	}, true)
+	register(map[string]NativeFunc{
+		"Db.resColumns": func(m *Machine, a []Value) (Value, error) {
+			r, err := m.dbResult(a[0])
+			if err != nil {
+				return Null, err
+			}
+			return m.strsValue(r.Columns), nil
+		},
+		// resInfo(res) is [rows, changes, lastInsertId].
+		"Db.resInfo": func(m *Machine, a []Value) (Value, error) {
+			r, err := m.dbResult(a[0])
+			if err != nil {
+				return Null, err
+			}
+			return m.numsValue([]float64{float64(len(r.Rows)), float64(r.Changes)}), nil
+		},
+		// resLastId(res) is the last insert id: a number, or a bigint beyond
+		// 2^53, as an INTEGER cell is (cellValue).
+		"Db.resLastId": func(m *Machine, a []Value) (Value, error) {
+			r, err := m.dbResult(a[0])
+			if err != nil {
+				return Null, err
+			}
+			return m.cellValue(sqlite.Cell{Kind: sqlite.Int, I: r.LastID}), nil
+		},
+		// resReals(res) lists the cells that are a REAL holding a whole number,
+		// as row*columns+column: a number alone cannot tell 1.0 from 1, and a
+		// boolean or bigint column must refuse the REAL (spec/tdbc.md).
+		"Db.resReals": func(m *Machine, a []Value) (Value, error) {
+			r, err := m.dbResult(a[0])
+			if err != nil {
+				return Null, err
+			}
+			var out []float64
+			for i, row := range r.Rows {
+				for j, c := range row {
+					if c.Kind == sqlite.Float && c.F == math.Trunc(c.F) {
+						out = append(out, float64(i*len(r.Columns)+j))
+					}
+				}
+			}
+			return m.numsValue(out), nil
+		},
+		// resRows(res) builds the rows as DbValue[][] on the VM's turn.
+		"Db.resRows": func(m *Machine, a []Value) (Value, error) {
+			r, err := m.dbResult(a[0])
+			if err != nil {
+				return Null, err
+			}
+			rows := m.newArr(len(r.Rows))
+			for _, row := range r.Rows {
+				out := m.newArr(len(row))
+				for _, c := range row {
+					out.Elems = append(out.Elems, m.cellValue(c))
+				}
+				rows.Elems = append(rows.Elems, Ref(out))
+			}
+			return Ref(rows), nil
+		},
+	}, true)
+	register(map[string]NativeFunc{
+		"Db.resFree": func(m *Machine, a []Value) (Value, error) {
+			delete(m.db.results, int(asNum(a[0])))
+			return Null, nil
+		},
+	}, false)
+}
+
+// cellValue is a cell as the DbValue the program sees: an INTEGER is a number
+// when exact, else a bigint.
+func (m *Machine) cellValue(c sqlite.Cell) Value {
+	switch c.Kind {
+	case sqlite.Int:
+		if c.I > 1<<53 || c.I < -1<<53 {
+			b := Big(new(big.Int).SetInt64(c.I))
+			m.heap.register(b)
+			return b
+		}
+		return Num(float64(c.I))
+	case sqlite.Float:
+		return Num(c.F)
+	case sqlite.Text:
+		return Str(c.S)
+	case sqlite.Blob:
+		return m.uint8Array(append([]byte{}, c.B...))
+	}
+	return Null
+}
+
+// uint8Array is a Uint8Array instance (stdlib/modules/bytes.tsv) over b: the
+// class keeps the storage in its first field and the length in `length`.
+func (m *Machine) uint8Array(b []byte) Value {
+	cls := m.shapeNamed("Uint8Array")
+	if cls == nil {
+		return m.bytesValue(b) // the program has no Uint8Array: nothing can read it
+	}
+	o := m.newObj(cls)
+	o.Fields[0] = m.bytesValue(b)
+	o.Fields[fieldSlot(cls, "length")] = Num(float64(len(b)))
+	return Ref(o)
+}
+
+// node reads a DbValue as a node of the row validator.
+func dbNode(v Value) (*jsonNode, bool) {
+	switch kindOf(v) {
+	case KindNull:
+		return &jsonNode{kind: 'z'}, true
+	case KindBool:
+		return &jsonNode{kind: 'b', bool: asBool(v)}, true
+	case KindNumber:
+		x := asNum(v)
+		return &jsonNode{kind: 'n', num: x, isInt: x == math.Trunc(x) && math.Abs(x) <= 1<<53}, true
+	case KindString:
+		return &jsonNode{kind: 's', str: asStr(v)}, true
+	case KindBigint:
+		return &jsonNode{kind: 'g', val: v}, true
+	case KindObject:
+		if _, _, ok := bytesJSON(asObj(v)); ok {
+			return &jsonNode{kind: 'y', val: v}, true
+		}
+	}
+	return nil, false
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		// isMap(v) tells a Map from an array: Params is a union of the two,
+		// and `instanceof` takes no generic class.
+		// Tdbc.now() is the host clock in fractional milliseconds (the virtual
+		// clock under `tsv test`): the default timer of query logging.
+		"Tdbc.now": func(m *Machine, _ []Value) (Value, error) { return Num(m.host.now()), nil },
+		"Tdbc.isMap": func(m *Machine, a []Value) (Value, error) {
+			o, ok := tryObj(a[0])
+			return Bool(ok && isCollection(o.Shape.Info)), nil
+		},
+		// Tdbc.map(schema, columns, rows) checks every row against the
+		// row type T (schema, from rowSchema<T>()) and builds the T[]. It is
+		// the one place a typed row is made, whatever the driver.
+		"Tdbc.map": func(m *Machine, a []Value) (Value, error) {
+			reals := map[int]bool{}
+			if !isNull(a[3]) {
+				for _, x := range asArr(a[3]).Slots() {
+					reals[int(asNum(x))] = true
+				}
+			}
+			key := asStr(a[0])
+			sch, ok := m.schemas["db:"+key]
+			if !ok {
+				var err error
+				if sch, err = parseSchema(key); err != nil {
+					return Null, err
+				}
+				sch.markDB()
+				m.schemas["db:"+key] = sch
+			}
+			cols := stringsOf(a[1])
+			for _, f := range sch.Fields {
+				seen := 0
+				for _, c := range cols {
+					if c == f.Name {
+						seen++
+					}
+				}
+				if seen > 1 {
+					return Null, dbFail("TDBC_TYPE", "column %q appears %d times in the result; alias them (select a as x, b as y)", f.Name, seen)
+				}
+			}
+			rows := asArr(a[2]).Slots()
+			nodes := make([]*jsonNode, len(rows))
+			for i, rv := range rows {
+				cells := asArr(rv).Slots()
+				if len(cells) != len(cols) {
+					return Null, dbFail("TDBC_ERROR", "row %d has %d values for %d columns", i, len(cells), len(cols))
+				}
+				n := &jsonNode{kind: 'o', keys: cols}
+				for j, c := range cells {
+					cn, ok := dbNode(c)
+					if !ok {
+						return Null, dbFail("TDBC_ERROR", "row %d, column %q: a driver returned a value that is not a DbValue", i, cols[j])
+					}
+					if reals[i*len(cols)+j] {
+						cn.isInt = false // a REAL is not an integer, even a whole one
+					}
+					n.values = append(n.values, cn)
+				}
+				if msg := sch.validateRow(n, i); msg != "" {
+					return Null, dbFail("TDBC_TYPE", "%s", msg)
+				}
+				nodes[i] = n
+			}
+			out := m.newArr(len(nodes))
+			for _, n := range nodes {
+				out.Elems = append(out.Elems, m.build(sch, n))
+			}
+			return Ref(out), nil
+		},
+	}, true)
+}
+
+// validateRow checks one row (an object node) and words the failure with the
+// row index and the column: `row 2, column "age": expected number, found string`.
+func (t *jsonSchema) validateRow(n *jsonNode, i int) string {
+	for _, f := range t.Fields {
+		v := n.field(f.Name)
+		if v == nil {
+			if f.Optional {
+				continue
+			}
+			return fmt.Sprintf("row %d: missing column %q", i, f.Name)
+		}
+		if msg := f.Type.validate(v, "$"); msg != "" {
+			return fmt.Sprintf("row %d, column %q: %s", i, f.Name, strings.TrimPrefix(msg, "$: "))
+		}
+	}
+	return ""
+}

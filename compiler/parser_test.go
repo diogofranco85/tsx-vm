@@ -35,13 +35,75 @@ func sexpr(n Node) string {
 	case *Binary:
 		return "(" + x.Op.String() + " " + sexpr(x.Left) + " " + sexpr(x.Right) + ")"
 	case *Assign:
-		return "(= " + x.Target.Name + " " + sexpr(x.Value) + ")"
+		if x.Combined != nil {
+			return "(" + x.Op.String() + "= " + sexpr(x.Target) + " " + sexpr(x.Value) + ")"
+		}
+		return "(= " + sexpr(x.Target) + " " + sexpr(x.Value) + ")"
+	case *Update:
+		if x.Prefix {
+			return "(pre" + x.Op.String() + " " + sexpr(x.Target) + ")"
+		}
+		return "(post" + x.Op.String() + " " + sexpr(x.Target) + ")"
 	case *Call:
-		parts := []string{"call", x.Callee.Name}
+		head := "call"
+		if x.Optional {
+			head = "call?"
+		}
+		parts := []string{head, sexpr(x.Callee)}
 		for _, a := range x.Args {
 			parts = append(parts, sexpr(a))
 		}
 		return "(" + strings.Join(parts, " ") + ")"
+	case *Member:
+		// A dotted name reads like the source, so console.log stays one word.
+		if x.Optional {
+			return sexpr(x.Object) + "?." + x.Name
+		}
+		return sexpr(x.Object) + "." + x.Name
+	case *Index:
+		if x.Optional {
+			return "(index? " + sexpr(x.Object) + " " + sexpr(x.Index) + ")"
+		}
+		return "(index " + sexpr(x.Object) + " " + sexpr(x.Index) + ")"
+	case *OptChain:
+		return "(?. " + sexpr(x.Inner) + ")"
+	case *FuncLit:
+		return sexpr(x.Fn)
+	case *FuncStmt:
+		return sexpr(x.Fn)
+	case *ArrayLit:
+		parts := []string{"array"}
+		for _, e := range x.Elems {
+			parts = append(parts, sexpr(e))
+		}
+		return "(" + strings.Join(parts, " ") + ")"
+	case *Pipe:
+		return "(|> " + sexpr(x.Left) + " " + sexpr(x.Right) + ")"
+	case *BlockExpr:
+		return "(do " + sexpr(x.Block) + " " + sexpr(x.Value) + ")"
+	case *TryExpr:
+		return "(try " + sexpr(x.Operand) + ")"
+	case *Match:
+		parts := []string{"match", sexpr(x.Subject)}
+		for _, a := range x.Arms {
+			head := "default"
+			if a.Pat != nil {
+				head = "when " + patString(a.Pat)
+				if a.Guard != nil {
+					head += " if " + sexpr(a.Guard)
+				}
+			}
+			parts = append(parts, "("+head+" "+sexpr(a.Body)+")")
+		}
+		return "(" + strings.Join(parts, " ") + ")"
+	case *Cond:
+		return "(? " + sexpr(x.Cond) + " " + sexpr(x.Then) + " " + sexpr(x.Else) + ")"
+	case *ForOf:
+		kw := "let"
+		if x.IsConst {
+			kw = "const"
+		}
+		return "(for-of " + kw + " " + x.Name + " " + sexpr(x.Iter) + " " + sexpr(x.Body) + ")"
 
 	case *VarDecl:
 		kw := "let"
@@ -49,7 +111,7 @@ func sexpr(n Node) string {
 			kw = "const"
 		}
 		ty := ""
-		if x.Declared != TypeInvalid {
+		if x.Declared != nil {
 			ty = ":" + x.Declared.String()
 		}
 		return "(" + kw + " " + x.Name + ty + " " + sexpr(x.Value) + ")"
@@ -75,6 +137,40 @@ func sexpr(n Node) string {
 			return "(return)"
 		}
 		return "(return " + sexpr(x.Value) + ")"
+	case *Switch:
+		parts := []string{"switch", sexpr(x.Disc)}
+		for _, cl := range x.Cases {
+			head := "default"
+			if cl.Test != nil {
+				head = "case " + sexpr(cl.Test)
+			}
+			body := []string{head}
+			for _, st := range cl.Body {
+				body = append(body, sexpr(st))
+			}
+			parts = append(parts, "("+strings.Join(body, " ")+")")
+		}
+		return "(" + strings.Join(parts, " ") + ")"
+	case *Throw:
+		return "(throw " + sexpr(x.Value) + ")"
+	case *DoWhile:
+		return "(do " + sexpr(x.Body) + " " + sexpr(x.Cond) + ")"
+	case *Try:
+		out := "(try " + sexpr(x.Block)
+		if x.Catch != nil {
+			out += " catch"
+			if x.Name != "" {
+				out += " " + x.Name
+				if x.Declared != nil {
+					out += ":" + x.Declared.String()
+				}
+			}
+			out += " " + sexpr(x.Catch)
+		}
+		if x.Finally != nil {
+			out += " finally " + sexpr(x.Finally)
+		}
+		return out + ")"
 	case *Break:
 		return "(break)"
 	case *Continue:
@@ -85,10 +181,25 @@ func sexpr(n Node) string {
 	case *FuncDecl:
 		params := make([]string, len(x.Params))
 		for i, pm := range x.Params {
-			params[i] = pm.Name + ":" + pm.Type.String()
+			params[i] = pm.Name
+			if pm.Type != nil {
+				params[i] += ":" + pm.Type.String()
+			}
 		}
-		return "(fn " + x.Name + "(" + strings.Join(params, ",") + "):" +
-			x.Result.String() + " " + sexpr(x.Body) + ")"
+		head, result := "(fn ", ""
+		if x.Arrow {
+			head = "(=> "
+		}
+		if x.Result != nil {
+			result = ":" + x.Result.String()
+		}
+		body := ""
+		if x.Body != nil {
+			body = sexpr(x.Body)
+		} else {
+			body = sexpr(x.ExprBody)
+		}
+		return head + x.Name + "(" + strings.Join(params, ",") + ")" + result + " " + body + ")"
 	default:
 		return fmt.Sprintf("<?%T>", n)
 	}
@@ -192,27 +303,33 @@ func TestExponent(t *testing.T) {
 	}
 }
 
-// TestCompoundAssignmentDesugars: `x op= e` is `x = x op e`, with the
-// right-hand side grouped as a whole.
-func TestCompoundAssignmentDesugars(t *testing.T) {
+// TestCompoundAssignment: `x op= e` keeps one target node, so an element
+// target is evaluated once; the right-hand side is grouped as a whole.
+func TestCompoundAssignment(t *testing.T) {
 	cases := map[string]string{
-		"x += 1":         "(= x (+ x 1))",
-		"x -= 1":         "(= x (- x 1))",
-		"x *= 2 + 3":     "(= x (* x (+ 2 3)))",
-		"x /= 2":         "(= x (/ x 2))",
-		"x %= 2":         "(= x (% x 2))",
-		"x **= 2":        "(= x (** x 2))",
-		"b &&= c":        "(= b (&& b c))",
-		"b ||= c":        "(= b (|| b c))",
-		"b ??= c":        "(= b (?? b c))",
-		"x += y -= 1":    "(= x (+ x (= y (- y 1))))",
-		"x = y += 1":     "(= x (= y (+ y 1)))",
-		"x -= 1 - 2 - 3": "(= x (- x (- (- 1 2) 3)))",
+		"x += 1":         "(+= x 1)",
+		"x -= 1":         "(-= x 1)",
+		"x *= 2 + 3":     "(*= x (+ 2 3))",
+		"x /= 2":         "(/= x 2)",
+		"x %= 2":         "(%= x 2)",
+		"x **= 2":        "(**= x 2)",
+		"b &&= c":        "(&&= b c)",
+		"b ||= c":        "(||= b c)",
+		"b ??= c":        "(??= b c)",
+		"x += y -= 1":    "(+= x (-= y 1))",
+		"x = y += 1":     "(= x (+= y 1))",
+		"x -= 1 - 2 - 3": "(-= x (- (- 1 2) 3))",
+		"a[f()] += 1":    "(+= (index a (call f)) 1)",
 	}
 	for src, want := range cases {
 		if got := sexpr(parseExpr(t, src)); got != want {
 			t.Errorf("%s:\n  got  %s\n  want %s", src, got, want)
 		}
+	}
+	// Combined is the operator applied to the same target node.
+	a := parseExpr(t, "a[i] += 1").(*Assign)
+	if a.Combined == nil || a.Combined.Left != a.Target || a.Combined.Right != a.Value {
+		t.Errorf("compound assignment does not share its target: %+v", a.Combined)
 	}
 }
 
@@ -256,7 +373,9 @@ func TestSemicolonInsertion(t *testing.T) {
 	eq(t, stmts(t, "if (a) { return }"), []string{"(if a (block (return)))"})
 	// The `for` header keeps its own semicolons.
 	eq(t, stmts(t, "for (let i = 0; i < 3; i += 1) f()"),
-		[]string{"(for (let i 0) (< i 3) (= i (+ i 1)) (call f))"})
+		[]string{"(for (let i 0) (< i 3) (+= i 1) (call f))"})
+	// A postfix ++ must stay on its operand's line, as in JavaScript.
+	eq(t, stmts(t, "let x = a\n++b"), []string{"(let x a)", "(pre++ b)"})
 }
 
 func TestAssociativity(t *testing.T) {
@@ -416,9 +535,9 @@ func TestMultipleParams(t *testing.T) {
 	if len(fn.Params) != 5 {
 		t.Fatalf("got %d params", len(fn.Params))
 	}
-	wantTypes := []Type{TypeNumber, TypeI32, TypeI64, TypeBool, TypeString}
+	wantTypes := []string{"number", "i32", "i64", "boolean", "string"}
 	for i, w := range wantTypes {
-		if fn.Params[i].Type != w {
+		if fn.Params[i].Type.String() != w {
 			t.Errorf("param %d type = %v, want %v", i, fn.Params[i].Type, w)
 		}
 	}
@@ -446,16 +565,14 @@ func TestPositionsAreRecorded(t *testing.T) {
 
 func TestSyntaxErrors(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{"let x = 1;",
-			"a.tsv:1:1: expected a function declaration at top level, found 'let'"},
 		{"function main(): void { let x = 1 2; }",
 			"a.tsv:1:35: expected ';', found number literal 2"},
 		{"function main(): void { let x; }",
 			"a.tsv:1:30: 'let' 'x' must be initialized with '=', found ';'"},
 		{"function main(): void { let = 1; }",
 			"a.tsv:1:29: expected 'identifier', found '='"},
-		{"function main(): void { let x: nope = 1; }",
-			"a.tsv:1:32: expected a type ('number', 'i32', 'i64', 'boolean', 'string', 'null' or 'void'), found identifier 'nope'"},
+		{"function main(): void { let x: = 1; }",
+			"a.tsv:1:32: expected a type, found '='"},
 		{"function main(): void { let x: void = 1; }",
 			"a.tsv:1:29: variable 'x' cannot have type 'void'"},
 		{"function main(): void { 1 + ; }",
@@ -467,9 +584,9 @@ func TestSyntaxErrors(t *testing.T) {
 		{"function main(): void { -a ** 2; }",
 			"a.tsv:1:28: unary '-' cannot be the left operand of '**'; add parentheses"},
 		{"function main(): void { 1 += 2; }",
-			"a.tsv:1:27: left side of an assignment must be a variable"},
-		{"function main(): void { a?.b; }",
-			"a.tsv:1:26: optional chaining is not available yet (stage 9)"},
+			"a.tsv:1:27: left side of an assignment must be a variable, a property or an array element"},
+		{"function main(): void { a?.; }",
+			"a.tsv:1:28: expected a property name, '(' or '[' after '?.', found ';'"},
 		{"function main(): void { `a${1 2}`; }",
 			"a.tsv:1:31: expected '}' to close the template substitution, found number literal 2"},
 		{"function main(): void { `a${}`; }",
@@ -477,9 +594,7 @@ func TestSyntaxErrors(t *testing.T) {
 		{"function main(): void { (1; }",
 			"a.tsv:1:27: expected ')', found ';'"},
 		{"function main(): void { 1 = 2; }",
-			"a.tsv:1:27: left side of an assignment must be a variable"},
-		{"function main(): void { f(1)(2); }",
-			"a.tsv:1:29: only functions can be called"},
+			"a.tsv:1:27: left side of an assignment must be a variable, a property or an array element"},
 		{"function main(): void { f(1,); }",
 			"a.tsv:1:29: expected an expression, found ')'"},
 		{"function main(): void { if a { } }",
@@ -488,8 +603,8 @@ func TestSyntaxErrors(t *testing.T) {
 			"a.tsv:1:35: expected an expression, found '}'"},
 		{"function main(): void { for (let i = 0) {} }",
 			"a.tsv:1:39: expected ';', found ')'"},
-		{"function main(): void { function inner(): void {} }",
-			"a.tsv:1:25: nested functions are not supported; declare 'function' at top level"},
+		{"function main(): void { function inner() {} }",
+			"a.tsv:1:42: expected ':', found '{'"},
 		{"function main(): void {",
 			"a.tsv:1:23: unterminated block, missing '}'"},
 		{"function main(): void",
@@ -502,9 +617,14 @@ func TestSyntaxErrors(t *testing.T) {
 			"a.tsv:1:13: expected ':', found ')'"},
 		{"function f(a: void): void {}",
 			"a.tsv:1:12: parameter 'a' cannot have type 'void'"},
+		{"let x: string | = 1;",
+			"a.tsv:1:17: expected a type, found '='"},
+		{"type T = void;",
+			"a.tsv:1:6: type 'T' cannot be 'void'; void is only a return type"},
+		{"function f(): void { type T = number; }",
+			"a.tsv:1:22: type aliases must be declared at top level"},
 		{"function f(: number): void {}",
 			"a.tsv:1:12: expected 'identifier', found ':'"},
-		{"42;", "a.tsv:1:1: expected a function declaration at top level, found number literal 42"},
 	}
 	for _, c := range cases {
 		if got := parseErr(t, c.src); got != c.want {
@@ -542,5 +662,218 @@ func TestParseRealExample(t *testing.T) {
 	}
 	if len(f.Funcs) != 2 || f.Funcs[0].Name != "fib" || f.Funcs[1].Name != "main" {
 		t.Errorf("unexpected top level: %+v", f.Funcs)
+	}
+}
+
+// --- stage 8: arrays, members, ?:, ++/--, for-of ---
+
+func TestStage8Expressions(t *testing.T) {
+	cases := map[string]string{
+		"[1, 2]":             "(array 1 2)",
+		"[]":                 "(array)",
+		"a[i]":               "(index a i)",
+		"a[i][j]":            "(index (index a i) j)",
+		"a[i] = 1":           "(= (index a i) 1)",
+		"s.length":           "s.length",
+		"s.slice(1).trim()":  "(call (call s.slice 1).trim)",
+		"Math.max(1, 2)":     "(call Math.max 1 2)",
+		"f(1)[0]":            "(index (call f 1) 0)",
+		"i32(x)":             "(call i32 x)",
+		"c ? a : b":          "(? c a b)",
+		"c ? a : d ? e : f":  "(? c a (? d e f))",
+		"a || b ? 1 : 2":     "(? (|| a b) 1 2)",
+		"x = c ? 1 : 2":      "(= x (? c 1 2))",
+		"i++":                "(post++ i)",
+		"--i":                "(pre-- i)",
+		"a[i]++":             "(post++ (index a i))",
+		"-i++":               "(- (post++ i))",
+		"++a[0]":             "(pre++ (index a 0))",
+		"x.length + xs[0]":   "(+ x.length (index xs 0))",
+		"[1, 2].length":      "(array 1 2).length",
+		"xs.push(1) === 2":   "(=== (call xs.push 1) 2)",
+		"1n + 2n":            "(+ 1n 2n)",
+		"a[i] **= c ? 1 : 2": "(**= (index a i) (? c 1 2))",
+	}
+	for src, want := range cases {
+		if got := sexpr(parseExpr(t, src)); got != want {
+			t.Errorf("%s:\n  got  %s\n  want %s", src, got, want)
+		}
+	}
+}
+
+func TestForOfAndArrayTypes(t *testing.T) {
+	eq(t, stmts(t, "for (const x of xs) f(x)"), []string{"(for-of const x xs (call f x))"})
+	eq(t, stmts(t, "for (let x of [1]) { }"), []string{"(for-of let x (array 1) (block))"})
+	eq(t, stmts(t, "for (let i = 0; i < 3; i++) f()"), []string{"(for (let i 0) (< i 3) (post++ i) (call f))"})
+	for src, want := range map[string]string{
+		"let a: number[] = x;":            "(let a:number[] x)",
+		"let a: number[][] = x;":          "(let a:number[][] x)",
+		"let a: Array<string> = x;":       "(let a:string[] x)",
+		"let a: (string | null)[] = x;":   "(let a:(string | null)[] x)",
+		"let a: number[] | null = x;":     "(let a:number[] | null x)",
+		"let a: Array<number[]> = x;":     "(let a:number[][] x)",
+		"let a: Array<i32 | null> = x;":   "(let a:(i32 | null)[] x)",
+		"let a: (number) = x;":            "(let a:number x)",
+		"let a: bigint = x;":              "(let a:bigint x)",
+		"let a: number[] | null[] = x;":   "(let a:number[] | null[] x)",
+		"let a: Array<Array<i64>> = x;":   "(let a:i64[][] x)",
+		"let a: (number[] | null)[] = x;": "(let a:(number[] | null)[] x)",
+	} {
+		if got := stmts(t, src); len(got) != 1 || got[0] != want {
+			t.Errorf("%s:\n  got  %v\n  want %s", src, got, want)
+		}
+	}
+}
+
+func TestStage8SyntaxErrors(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"function main(): void { 1++; }", "a.tsv:1:26: the operand of '++' must be a variable, a property or an array element"},
+		{"function main(): void { --f(); }", "a.tsv:1:25: the operand of '--' must be a variable, a property or an array element"},
+		{"function main(): void { f() = 1; }", "a.tsv:1:29: left side of an assignment must be a variable, a property or an array element"},
+		{"function main(): void { c ? 1; }", "a.tsv:1:30: expected ':', found ';'"},
+		{"function main(): void { [1, 2; }", "a.tsv:1:30: expected ']', found ';'"},
+		{"function main(): void { a[1; }", "a.tsv:1:28: expected ']', found ';'"},
+		{"let a: Array<number = x;", "a.tsv:1:21: expected '>', found '='"},
+		{"function main(): void { i32; }", "a.tsv:1:25: expected an expression, found 'i32'"},
+		{"function main(): void { a.; }", "a.tsv:1:27: expected a property name, found ';'"},
+	}
+	for _, c := range cases {
+		if got := parseErr(t, c.src); got != c.want {
+			t.Errorf("Parse(%q):\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}
+
+func TestArrowsAndFunctionExpressions(t *testing.T) {
+	cases := map[string]string{
+		"x => x * 2":                      "(=> <anonymous>(x) (* x 2))",
+		"(a: number, b: number) => a + b": "(=> <anonymous>(a:number,b:number) (+ a b))",
+		"(a, b) => a":                     "(=> <anonymous>(a,b) a)",
+		"() => { return 1 }":              "(=> <anonymous>() (block (return 1)))",
+		"(x: number): string => \"a\"":    "(=> <anonymous>(x:number):string \"a\")",
+		"xs.map(x => x + 1)":              "(call xs.map (=> <anonymous>(x) (+ x 1)))",
+		"f(x => y => x)":                  "(call f (=> <anonymous>(x) (=> <anonymous>(y) x)))",
+		"(a)":                             "a",
+		"(function (x: number): number { return x })": "(fn <anonymous>(x:number):number (block (return x)))",
+		"g = () => 1": "(= g (=> g() 1))",
+		"f(1)(2)":     "(call (call f 1) 2)",
+		"fs[0](1)":    "(call (index fs 0) 1)",
+	}
+	for src, want := range cases {
+		if got := sexpr(parseExpr(t, src)); got != want {
+			t.Errorf("%s:\n  got  %s\n  want %s", src, got, want)
+		}
+	}
+	eq(t, stmts(t, "const f = (x: number) => x"), []string{"(const f (=> f(x:number) x))"})
+	eq(t, stmts(t, "const h = function g(n): number { return g(n) }"),
+		[]string{"(const h (fn g(n):number (block (return (call g n)))))"})
+}
+
+func TestNestedFunctionDeclarations(t *testing.T) {
+	eq(t, stmts(t, "function inner(n: number): number { return n }\ninner(1)"),
+		[]string{"(fn inner(n:number):number (block (return n)))", "(call inner 1)"})
+	eq(t, stmts(t, "if (c) { function g(): void {} }"), []string{"(if c (block (fn g():void (block))))"})
+}
+
+func TestOptionalChains(t *testing.T) {
+	cases := map[string]string{
+		"a?.b":            "(?. a?.b)",
+		"a?.b.c":          "(?. a?.b.c)",
+		"a?.m(x)":         "(?. (call a?.m x))",
+		"a?.[i]":          "(?. (index? a i))",
+		"f?.(x)":          "(?. (call? f x))",
+		"a?.b?.c":         "(?. a?.b?.c)",
+		"(a?.b).c":        "(?. a?.b).c",
+		"a?.b ?? 1":       "(?? (?. a?.b) 1)",
+		"c ?.5 : 1":       "(? c 0.5 1)",
+		"xs?.map(x => x)": "(?. (call xs?.map (=> <anonymous>(x) x)))",
+	}
+	for src, want := range cases {
+		if got := sexpr(parseExpr(t, src)); got != want {
+			t.Errorf("%s:\n  got  %s\n  want %s", src, got, want)
+		}
+	}
+}
+
+func TestFunctionTypes(t *testing.T) {
+	for src, want := range map[string]string{
+		"let f: (a: number, b: string) => boolean = g;": "(let f:((number, string) => boolean) g)",
+		"let f: () => void = g;":                        "(let f:(() => void) g)",
+		"let f: ((x: number) => number)[] = g;":         "(let f:((number) => number)[] g)",
+		"let f: ((x: number) => number) | null = g;":    "(let f:((number) => number) | null g)",
+		"let f: () => number | null = g;":               "(let f:(() => number | null) g)",
+		"let f: (x: (y: i32) => i32) => i32 = g;":       "(let f:((((i32) => i32)) => i32) g)",
+		"let f: (number) = g;":                          "(let f:number g)",
+	} {
+		if got := stmts(t, src); len(got) != 1 || got[0] != want {
+			t.Errorf("%s:\n  got  %v\n  want %s", src, got, want)
+		}
+	}
+}
+
+func TestStage9SyntaxErrors(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"function main(): void { (a, b); }", "a.tsv:1:27: expected ')', found ','"},
+		{"function main(): void { a?.; }", "a.tsv:1:28: expected a property name, '(' or '[' after '?.', found ';'"},
+		{"let f: (x: number) = g;", "a.tsv:1:20: expected '=>', found '='"},
+		{"let f: (x) => number = g;", "a.tsv:1:10: expected ':', found ')'"},
+		{"function main(): void { function (): void {} }", "a.tsv:1:34: expected 'identifier', found '('"},
+		{"function main(): void { const f = function (x: number) { return x } }", "a.tsv:1:56: expected ':', found '{'"},
+		{"function main(): void { (x: number) => ; }", "a.tsv:1:40: expected an expression, found ';'"},
+	}
+	for _, c := range cases {
+		if got := parseErr(t, c.src); got != c.want {
+			t.Errorf("Parse(%q):\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}
+
+func patString(p Pattern) string {
+	switch x := p.(type) {
+	case *PBind:
+		return x.Name
+	case *PLit:
+		return sexpr(x.Value)
+	case *PQual:
+		s := x.Enum + "." + x.Member
+		if x.Call {
+			parts := make([]string, len(x.Args))
+			for i, a := range x.Args {
+				parts[i] = patString(a)
+			}
+			s += "(" + strings.Join(parts, ", ") + ")"
+		}
+		return s
+	case *PObject:
+		parts := make([]string, len(x.Props))
+		for i, pr := range x.Props {
+			parts[i] = pr.Name
+			if pr.Pat != nil {
+				parts[i] += ": " + patString(pr.Pat)
+			}
+		}
+		return x.Class + "{" + strings.Join(parts, ", ") + "}"
+	case *PArray:
+		parts := make([]string, len(x.Elems))
+		for i, e := range x.Elems {
+			parts[i] = patString(e)
+		}
+		return "[" + strings.Join(parts, ", ") + "]"
+	}
+	return "?"
+}
+
+// TestEmptyStatement: a lone ';' is the empty statement of the grammar, so
+// `try { } finally { };` and `if (c) ;` parse as in TypeScript.
+func TestEmptyStatement(t *testing.T) {
+	for _, src := range []string{
+		"function f(): void { ; }\n;\n",
+		"function f(): number { if (true) { }; return 2 }\n",
+		"if (true) ;\nwhile (false) ;\nfor (let i = 0; i < 3; i++) ;\n",
+		"function* g(): Generator<number, string, null> { try { yield 1 } finally { yield 2 }; return \"x\" }\n",
+	} {
+		if _, err := Parse(src, "a.tsv"); err != nil {
+			t.Errorf("%q: %v", src, err)
+		}
 	}
 }

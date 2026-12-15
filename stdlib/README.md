@@ -10,6 +10,8 @@ code written in TSX-VM itself, never a JavaScript engine.
 |------|----------|
 | `*.d.tsv` | native signatures for the type checker |
 | `*.tsv`   | library code written in TSX-VM |
+| `error.tsv` | the `Error` hierarchy (stage 10), compiled into every program that uses `try`, `throw` or an Error name |
+| `embed.go` | embeds the `.tsv` sources into the compiler |
 
 A `.d.tsv` file declares what the host provides. The `native "name"` form
 binds a declaration to a key in the VM's native registry (`vm/native.go`); the
@@ -33,42 +35,88 @@ operations the VM implements directly.
 
 ## Roadmap
 
-### Stage 1 (current)
+### Stage 1
 
 | API | Status |
 |-----|--------|
 | `console.log`, `console.error`, `console.warn` | native, done |
 
-### Stage 8 — arrays, strings, Math
+### Stage 8 — arrays, strings, Math (current)
+
+Natives are receiver-first: for a method, the first argument is the receiver.
+String lengths and indices count UTF-16 code units, like JavaScript.
+
+| File | Natives |
+|------|---------|
+| `string.d.tsv` | `String.length`, `String.index`, `String.at`, `String.charAt`, `String.charCodeAt`, `String.codePointAt`, `String.indexOf`, `String.lastIndexOf`, `String.includes`, `String.startsWith`, `String.endsWith`, `String.slice`, `String.substring`, `String.toUpperCase`, `String.toLowerCase`, `String.trim`, `String.trimStart`, `String.trimEnd`, `String.repeat`, `String.padStart`, `String.padEnd`, `String.split`, `String.codePoints`, `String.replace`, `String.replaceAll` |
+| `array.d.tsv` | `Array.pop`, `Array.shift`, `Array.unshift`, `Array.at`, `Array.slice`, `Array.concat`, `Array.indexOf`, `Array.lastIndexOf`, `Array.includes`, `Array.join`, `Array.reverse`, `Array.fill`, `Array.sortNumbers`, `Array.sortStrings`, `Array.reduce`, `Array.reduceRight` (the seed of a reduce without an initial value) |
+| `math.d.tsv` | `Math.abs`, `Math.floor`, `Math.ceil`, `Math.round`, `Math.trunc`, `Math.sign`, `Math.sqrt`, `Math.cbrt`, `Math.exp`, `Math.log`, `Math.log2`, `Math.log10`, `Math.sin`, `Math.cos`, `Math.tan`, `Math.asin`, `Math.acos`, `Math.atan`, `Math.atan2`, `Math.pow`, `Math.hypot`, `Math.min`, `Math.max`, `Math.random` |
+| `number.d.tsv` | `Number.fromString`, `Number.fromBigInt`, `Number.parseInt`, `Number.parseFloat`, `Number.isNaN`, `Number.isFinite`, `Number.isInteger`, `Number.isSafeInteger`, `Number.toFixed` |
+| `bigint.d.tsv` | `BigInt.fromString` |
 
 | API | Implementation |
 |-----|----------------|
-| `Math.*` | native |
-| `string.length`, `slice`, `indexOf`, `split`, `trim`, `toUpperCase`, `toLowerCase`, `startsWith`, `endsWith`, `includes`, `repeat`, `charAt`, `charCodeAt` | native |
-| `Array<T>.push`, `pop`, `length`, indexing | VM opcodes |
-| `Array<T>.map`, `filter`, `reduce`, `forEach`, `find`, `findIndex`, `includes`, `indexOf`, `join`, `slice`, `concat`, `reverse`, `every`, `some` | TSX-VM |
-| `Array<T>.sort` | TSX-VM, with a native comparison for primitives |
-| `Number`, `parseInt`, `parseFloat`, `isNaN`, `isFinite` | native |
-| `String(x)`, `x.toString()`, `toFixed` | native |
+| `Array<T>.push`, `length`, indexing | VM opcodes |
+| `String(x)`, `x.toString()`, `BigInt(n)`, `i32(x)`, `i64(x)` | VM conversion opcodes |
+| `Math.PI` and the other constants, `Number.MAX_SAFE_INTEGER` etc. | compiler constants |
+| `Array<T>.map`, `filter`, `forEach`, `find`, `findIndex`, `findLast`, `findLastIndex`, `some`, `every`, `reduce`, `reduceRight`, `flatMap`, `sort(cmp)` | bytecode synthesized by the compiler per element and callback type (stage 9); TSX-VM source once generics land |
 | `Error` and its subclasses | TSX-VM, over the exception tables |
 
-### Stage 13 — collections, JSON, I/O
+### Stage 12 — promises and timers
 
-| API | Implementation |
-|-----|----------------|
-| `Map<K,V>` | TSX-VM, over a native hash primitive |
-| `Set<T>` | TSX-VM, over `Map` |
-| `JSON.parse`, `JSON.stringify` | TSX-VM |
-| `Date` | native clock, formatting in TSX-VM |
-| `Promise.all`, `allSettled`, `race`, `any`, `resolve`, `reject` | TSX-VM, over the promise opcodes |
-| `setTimeout`, `clearTimeout` | native, on the scheduler's timer heap |
-| `process.argv`, `env`, `exit` | native |
-| `fs`, `fs/promises` | native, async through the completion queue |
-| `path` | TSX-VM |
+`promise.tsv` is TSX-VM source: the `Promise` methods (`then`, `catch`,
+`finally`), `new Promise<T>(...)`, `Promise.resolve`, `reject`, `all`,
+`allSettled`, `race`, `any`, and `setTimeout`, `setInterval`, `clearTimeout`,
+`clearInterval`. It is written over the opcodes `AWAIT`, `PROMISE_NEW`,
+`PROMISE_RESOLVE` and `PROMISE_REJECT` and these natives (`promise.d.tsv`),
+which only the library calls:
+
+| Native | What it does |
+|--------|--------------|
+| `Timer.add`, `Timer.clear` | register or cancel a callback on the scheduler's timer heap |
+| `Promise.failed`, `Promise.reason`, `Promise.value` | read a settled promise |
+| `Promise.forward` | settle one promise with the outcome of another |
+| `Abort.token`, `Abort.cancel`, `Net.interrupt`, `Http.gone` | cancellation handles for `fetch(url, { signal })`, an aborted socket read and a client that left a server request (`modules/flow.tsv`, `net.tsv`, `http.tsv`) |
+| `Events.firstError` | the first element of an `emit` argument tuple when it is an `Error`, else null: the "error" rule of `EventEmitter` (`modules/events.tsv`) |
+| `Promise.label` | name what a pending promise stands for (a channel operation), for the deadlock report (`modules/flow.tsv`) |
+| `Gen.new`, `Gen.take` | make a generator of a generator body, and take the value it yielded or returned (`modules/iter.tsv`) |
+
+### Stage 13 — modules, collections, JSON, I/O
+
+These are modules in `stdlib/modules/*.tsv`, written in TSX-VM, linked into a
+program when it imports them (`fs`, `fs/promises`, `path`, `process`, with or
+without `node:`; `tsv:` is canonical) or mentions a global they declare (`Map`, `Set`, `JSON`,
+`Date`, `process`). Their host functions are declared in the module itself,
+with `native "key" function name(...): T;`, a form only embedded sources may
+use. Every file-system native passes `Host.CheckPath`, and `process.env`
+passes `Host.CheckEnv`.
+
+| Module | Implementation |
+|--------|----------------|
+| `collections.tsv` (`Map`, `Set`) | TSX-VM over `Hash.code` and `Hash.same` |
+| `json.tsv` (`JSON`, `JsonValue`) | scanner, validator and writer in the host |
+| `date.tsv` (`Date`) | TSX-VM over `Date.*`; the clock is injectable |
+| `process.tsv` | `Process.*`; `env` needs `--allow-env` |
+| `events.tsv` (`EventEmitter`, `once`) | TSX-VM over `keyof`, rest parameters and the library-only `cast`, `applyArgs`, `collectArgs`; one native, `Events.firstError` |
+| `fs.tsv`, `fs_promises.tsv` | `Fs.*` blocking; `FsP.*` on the completion queue |
+| `path.tsv` | TSX-VM, POSIX |
+| `bytes.tsv` (`Uint8Array`, `Buffer`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`) | TSX-VM over `Bytes.*` (stage 16a) |
+| `crypto.tsv`, `webcrypto.tsv` | TSX-VM over `Crypto.*`; Argon2 on a goroutine |
+| `tdbc.tsv`, `tdbc_core.tsv`, `tdbc_sqlite.tsv` | TDBC (spec/tdbc.md): the driver-agnostic API in TSX-VM (`Tdbc.*`), and the SQLite driver over `Db.*` (cgo, one goroutine per connection) |
+| `url.tsv` (`URL`, `URLSearchParams`) | TSX-VM over `Url.parse` |
+| `di.tsv` (container, tokens, scopes, `@injectable` and friends) | TSX-VM over `Meta.providerNums`, `Meta.providerStrs`, `Meta.typeName`, `Fiber.getContext` and `Fiber.setContext` |
+| `test.tsv`, `test_http.tsv`, `test_di.tsv` (the test API, `testClient`, DI isolation; see `spec/testing.md`) | TSX-VM over `Tdbc.isMap`, `Tdbc.map`, `Tdbc.now`, `Test.args`, `Test.close`, `Test.compare`, `Test.contains`, `Test.equal`, `Test.event`, `Test.exit`, `Test.faults`, `Test.inspect`, `Test.isA`, `Test.length`, `Test.same`, `Test.show`, `Test.spawn`, `Test.tag`, `Test.typeName` and `Test.wall` |
+| `decorators.tsv` (decorator contexts, `MetadataKey`, `metadataOf`, `TypeRef`) | TSX-VM over `Meta.className`, `Meta.superOf`, `Meta.refNames` and `Meta.refShape` |
+| `dotenv.tsv` | TSX-VM over `Dotenv.*`; `--env-file` uses the same parser |
+| `logger.tsv` | TSX-VM over `JSON.stringify` and `Logger.kind` |
+| `net.tsv` (`connect`, `listen`, `Socket`, `Listener`) | TSX-VM over `Net.*`; sockets on goroutines (stage 16b) |
+| `http.tsv` (`fetch`, `serve`, `serveStatic`, `Headers`, `Request`, `Response`) | TSX-VM over `Http.*`; Go's net/http on goroutines (stage 16b); TLS, HTTP/2, HTTP/3 and static files (stage 36) |
+
+Natives declared there: `Bytes.alloc`, `Bytes.byteLength`, `Bytes.concat`, `Bytes.copy`, `Bytes.decode`, `Bytes.encode`, `Bytes.equals`, `Bytes.fill`, `Bytes.fromArray`, `Bytes.fromString`, `Bytes.get`, `Bytes.len`, `Bytes.set`, `Bytes.setArray`, `Bytes.setBytes`, `Bytes.slice`, `Bytes.toArray`, `Bytes.toString`, `Bytes.view`, `Crypto.argon2id`, `Crypto.fillRandom`, `Crypto.hash`, `Crypto.hmac`, `Crypto.randomBytes`, `Crypto.randomInt`, `Crypto.timingSafeEqual`, `Crypto.uuid`, `Date.iso`, `Db.close`, `Db.exec`, `Db.hold`, `Db.open`, `Db.prepare`, `Db.resColumns`, `Db.resFree`, `Db.resInfo`, `Db.resLastId`, `Db.resReals`, `Db.resRows`, `Db.run`, `Db.stmtClose`, `Date.make`, `Date.now`, `Date.parse`, `Date.part`, `Dotenv.expand`, `Dotenv.parse`, `Events.firstError`, `Fiber.getContext`, `Fiber.setContext`, `Gen.new`, `Gen.take`, `Fs.appendFile`, `Fs.exists`, `Fs.mkdir`, `Fs.readFile`, `Fs.readdir`, `Fs.rm`, `Fs.stat`, `Fs.writeFile`, `FsP.appendFile`, `FsP.exists`, `FsP.mkdir`, `FsP.readFile`, `FsP.readdir`, `FsP.rm`, `FsP.stat`, `FsP.writeFile`, `Hash.code`, `Hash.same`, `Http.abort`, `Http.bodyClose`, `Http.bodyRead`, `Http.end`, `Http.fetch`, `Http.head`, `Http.hold`, `Http.httpDate`, `Http.next`, `Http.respond`, `Http.serve`, `Http.shutdown`, `Http.staticOpen`, `Http.staticRange`, `Http.staticRoot`, `Http.write`, `Json.any`, `Json.parse`, `Json.stringify`, `Logger.kind`, `Meta.className`, `Meta.providerNums`, `Meta.providerStrs`, `Meta.refNames`, `Meta.refShape`, `Meta.superOf`, `Meta.typeName`, `Net.accept`, `Net.close`, `Net.closeListener`, `Net.connect`, `Net.hold`, `Net.listen`, `Net.read`, `Net.write`, `Process.argv`, `Process.cwd`, `Process.deleteEnv`, `Process.env`, `Process.envKeys`, `Process.exit`, `Process.hasEnv`, `Process.off`, `Process.on`, `Process.platform`, `Process.setEnv`, `Test.args`, `Test.close`, `Test.compare`, `Test.contains`, `Test.equal`, `Test.event`, `Test.exit`, `Test.faults`, `Test.inspect`, `Test.isA`, `Test.length`, `Test.same`, `Test.show`, `Test.spawn`, `Test.tag`, `Test.typeName`, `Test.wall`, `Text.atob`, `Text.btoa`, `Url.decodeForm`, `Url.encodeForm`, `Url.parse`.
 
 ### Out of scope for now
 
-`net`, `http`, `RegExp`, `crypto`, `URL`. `RegExp` in particular is a whole
+`net`, `http` (stage 16b), `RegExp`. `RegExp` in particular is a whole
 engine; it is listed here so its absence is a decision rather than an
 oversight.
 

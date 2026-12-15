@@ -1,0 +1,62 @@
+---
+title: "Exemplos maiores"
+description: "Três programas realistas que usam vários recursos juntos, com a saída exata."
+---
+
+Os programas de `examples/` têm umas 150 linhas e mostram um recurso cada. Os três abaixo
+misturam vários recursos e têm a saída conferida byte a byte em `cli/e2e_test.go`.
+
+## Interpretador de expressões
+
+`examples/interpreter/` tem quatro módulos: `lexer.tsv`, `parser.tsv`, `eval.tsv` e
+`main.tsv`. Ele lê uma linguagem de calculadora com `let`, funções (`fn sq(n) = n * n`) e
+recursão limitada.
+
+- Tokens e nós da AST são **uniões discriminadas**, e o avaliador usa um `switch`
+  exaustivo com a checagem `never`.
+- Os ambientes são `Env<V>`, uma classe genérica sobre `Map<string, V>` encadeada por pai.
+- Erros da linguagem são `LangError extends Error`, com a coluna do problema.
+
+```bash
+tsv run examples/interpreter/main.tsv
+```
+
+```text
+1 + 2 * 3  =>  7
+hyp(3, 4) - x  =>  23
+loop(0)  =>  error at col 14: call stack too deep
+10 / (x - 2)  =>  error at col 4: division by zero
+(1 + 2  =>  error at col 7: expected ')'
+```
+
+## Estoque e pedidos
+
+`examples/inventory.tsv` carrega o estoque de um JSON, atende pedidos e imprime o que
+falhou.
+
+- Classe abstrata com método `final` e subclasses com `override`; `enum` de categorias.
+- `Map` para os itens e `Set` para as categorias.
+- `JSON.parse<ItemData[]>` valida o documento; um campo errado vira
+  `TypeError: $[0].price: expected number, found string`, capturado e impresso.
+- `find` devolve `Item | null`, e o código estreita antes de usar.
+
+```bash
+tsv run examples/inventory.tsv
+```
+
+## Fila de tarefas assíncronas
+
+`examples/jobs.tsv` roda tarefas com limite de concorrência: N *workers* puxam da fila até
+ela esvaziar.
+
+- Cada tentativa dorme com `setTimeout`; falhas são relançadas e repetidas até o limite.
+- `Promise.all` espera os workers, e `Promise.race` mostra a mais rápida e um timeout.
+- O cancelamento é um `Token` com uma flag, lida antes de cada tentativa.
+
+A saída depende só da ordem dos timers. Com `--virtual-clock`, cada timer dispara no seu
+instante sem espera real, então a saída é sempre a mesma e o programa termina na hora. No
+relógio real, dois timers muito próximos podem trocar de ordem se a máquina estiver ocupada.
+
+```bash
+tsv run --virtual-clock examples/jobs.tsv
+```

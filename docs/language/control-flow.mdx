@@ -1,6 +1,6 @@
 ---
 title: "Controle de fluxo"
-description: "if/else, while, for, break e continue."
+description: "if/else, while, do...while, for, for...of, switch, break, continue e try."
 ---
 
 Toda condição precisa ser `boolean`: `if (n)` com `n: number` é erro de tipo.
@@ -35,7 +35,7 @@ O `for` clássico de três cláusulas. Qualquer cláusula pode ficar vazia, e a 
 declarada no inicializador tem escopo no laço.
 
 ```typescript
-for (let i = 0; i < 10; i += 1) {
+for (let i = 0; i < 10; i++) {
   console.log(i)
 }
 for (;;) {
@@ -43,13 +43,114 @@ for (;;) {
 }
 ```
 
-<Note>
-  `do...while`, `for...of` e `switch` estão na gramática e chegam em etapas futuras.
-</Note>
+## `for...of`
+
+Percorre um array, do primeiro ao último elemento. A variável pode ser `const` ou `let`; com
+`let`, reatribuí-la muda só a cópia local, não o array.
+
+```typescript
+const nomes = ["ana", "bia", "caio"]
+for (const nome of nomes) {
+  console.log(nome.toUpperCase())
+}
+// ANA
+// BIA
+// CAIO
+for (let x of [1, 2, 3]) {
+  x *= 10
+  console.log(x)
+}
+// 10
+// 20
+// 30
+```
+
+O laço anda por índice e relê `.length` a cada volta, então elementos adicionados durante o
+laço também são visitados:
+
+```typescript
+const fila = [1]
+for (const v of fila) {
+  if (v < 3) {
+    fila.push(v + 1)
+  }
+}
+console.log(fila)   // [ 1, 2, 3 ]
+```
+
+Só arrays são iteráveis por enquanto. Strings ainda não: `for (const c of "abc")` é erro
+(`'for...of' needs an array, found string`); use um `for` com `s[i]`. Um array anulável
+precisa ser checado antes (`'xs' is possibly null; check it with '!== null' or use '??'
+before 'for...of'`). Desestruturação (`for (const [a, b] of pares)`) ainda não é aceita.
+
+## `do...while`
+
+O corpo roda pelo menos uma vez, e a condição é testada no fim. `continue` pula para o teste.
+O `;` depois do `)` é opcional.
+
+```typescript
+let i = 0
+do {
+  i++
+  if (i === 2) { continue }
+  console.log(i)
+} while (i < 4)
+// 1
+// 3
+// 4
+```
+
+## `switch`
+
+Como no JS: `case`, fallthrough sem `break` e `default`, que precisa ser a última cláusula.
+O valor pode ser `number`, `string`, `boolean`, um enum, uma union de literais ou um
+discriminante (`d.kind`). `break` também vale dentro de um `switch`.
+
+```typescript
+function pontos(n: number): string {
+  let s = ""
+  switch (n) {
+    case 1:
+      s += "um "
+    case 2:
+      s += "dois "
+      break
+    case 3:
+      s += "três "
+      break
+    default:
+      s += "muitos "
+  }
+  return s.trim()
+}
+console.log(pontos(1), "|", pontos(2), "|", pontos(3), "|", pontos(7))
+// um dois | dois | três | muitos
+```
+
+Cada cláusula faz narrowing, e um `switch` que cobre todos os membros de um tipo finito é
+exaustivo. Veja [Unions e enums](/language/unions#switch).
+
+## `try`, `catch` e `finally`
+
+Como no JS, com `throw` aceitando só um `Error`. Um `finally` roda também quando um
+`return`, `break` ou `continue` sai do `try`. Veja [Exceções](/language/errors).
+
+## Código inalcançável
+
+Uma instrução depois de `return`, `throw`, `break`, `continue`, de uma chamada a uma função
+`never` ou de um `switch` exaustivo em que toda cláusula retorna é erro:
+
+```typescript
+function f(): number {
+  return 1
+  console.log("x")   // erro: unreachable code
+}
+```
 
 ## `break` e `continue`
 
-Só valem dentro de um laço; fora dele são erro de compilação.
+Só valem dentro de um laço (`break` também dentro de um `switch`); fora dele são erro de
+compilação.
 
 ```typescript
 for (let p = 2; p <= 30; p += 1) {

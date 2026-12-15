@@ -1,0 +1,150 @@
+// Exceptions (stage 10): throw, try/catch/finally, the Error hierarchy, and
+// runtime traps caught as RangeError, TypeError and ReferenceError. Also
+// do-while and tuples.
+
+class ValidationError extends Error {
+  constructor(public field: string, message: string) {
+    super(message)
+    this.name = "ValidationError"
+  }
+}
+
+function parseAge(text: string): number {
+  const n = Number(text)
+  if (Number.isNaN(n) || n < 0) {
+    throw new ValidationError("age", `not an age: '${text}'`)
+  }
+  return n
+}
+
+for (const input of ["42", "-1", "abc"]) {
+  try {
+    console.log("age", parseAge(input))
+  } catch (e) {
+    if (e instanceof ValidationError) {
+      console.log(`${e.name} on ${e.field}: ${e.message}`)
+    } else {
+      throw e
+    }
+  }
+}
+
+// finally runs on every exit, in order, and a return in it wins.
+function steps(): string {
+  try {
+    console.log("try")
+    return "from try"
+  } finally {
+    console.log("finally")
+  }
+}
+console.log(steps())
+
+function overrides(): string {
+  try {
+    throw new Error("lost")
+  } finally {
+    return "finally wins"
+  }
+}
+console.log(overrides())
+
+for (let i = 0; i < 4; i++) {
+  try {
+    if (i === 1) {
+      continue
+    }
+    if (i === 3) {
+      break
+    }
+    console.log("loop", i)
+  } finally {
+    console.log("cleanup", i)
+  }
+}
+
+// Runtime traps are catchable Errors with the usual message and trace.
+const xs = [10, 20, 30]
+try {
+  console.log(xs[3])
+} catch (e) {
+  console.log(e instanceof RangeError, e.message)
+}
+
+function depth(n: number): number {
+  return depth(n + 1) + 1
+}
+try {
+  depth(0)
+} catch (e) {
+  console.log(e.name, "after deep recursion")
+}
+
+try {
+  const empty: number[] = []
+  console.log(empty.reduce((a, b) => a + b))
+} catch (e) {
+  console.log(`${e}`)
+}
+
+// A throw inside a callback crosses the array helper to the outer catch.
+try {
+  console.log(xs.map(x => {
+    if (x === 20) {
+      throw new TypeError("no twenties")
+    }
+    return x
+  }))
+} catch (e) {
+  console.log(e)
+}
+
+// Rethrowing keeps the stack of the original throw.
+function inner(): void {
+  throw new RangeError("deep down")
+}
+function outer(): void {
+  try {
+    inner()
+  } catch (e) {
+    console.log("outer saw:", e.message)
+    throw e
+  }
+}
+try {
+  outer()
+} catch (e) {
+  console.log(e.stack)
+}
+
+// A function that always throws returns never.
+function fail(message: string): never {
+  throw new Error(message)
+}
+function checked(n: number): number {
+  if (n >= 0) {
+    return n
+  }
+  fail("negative")
+}
+try {
+  checked(-5)
+} catch {
+  console.log("checked failed")
+}
+
+// do-while runs its body at least once.
+let tries = 0
+do {
+  tries++
+} while (tries < 3)
+console.log("tries", tries)
+
+// Tuples: fixed length, a type per position.
+const point: [x: number, label: string] = [3, "p"]
+const size: 2 = point.length
+console.log(point[0] * 2, point[1], size)
+const pairs: [string, number][] = [["a", 1], ["b", 2]]
+for (const pair of pairs) {
+  console.log(pair[0], pair[1])
+}

@@ -49,6 +49,30 @@ const (
 	KwBoolean
 	KwString
 	KwVoid
+	KwClass
+	KwInterface
+	KwNew
+	KwThis
+	KwSuper
+	KwExtends
+	KwTypeof
+	KwSwitch
+	KwCase
+	KwDefault
+	KwEnum
+	KwTry
+	KwCatch
+	KwFinally
+	KwThrow
+	KwDo
+	KwAsync
+	KwAwait
+	KwImport
+	KwExport
+	KwYield
+	// KwInstanceof stays the last keyword: isNameToken takes every kind from
+	// KwLet to it as a property name.
+	KwInstanceof
 
 	// Punctuation.
 	PuncStarStarAssign // **=
@@ -58,6 +82,8 @@ const (
 	PuncStrictEq       // ===
 	PuncStrictNe       // !==
 	PuncStarStar       // **
+	PuncPlusPlus       // ++
+	PuncMinusMinus     // --
 	PuncPlusAssign     // +=
 	PuncMinusAssign    // -=
 	PuncStarAssign     // *=
@@ -88,9 +114,12 @@ const (
 	PuncComma          // ,
 	PuncSemi           // ;
 	PuncColon          // :
+	PuncEllipsis       // ..., only to refuse spread and rest with a clear message
 	PuncDot            // .
 	PuncQuestion       // ?
 	PuncPipe           // |, only in union types for now
+	PuncAt             // @, the start of a decorator
+	PuncPipeGt         // |>, the pipe
 )
 
 var kindNames = map[TokenKind]string{
@@ -106,9 +135,14 @@ var kindNames = map[TokenKind]string{
 	KwTrue: "true", KwFalse: "false", KwNull: "null",
 	KwNumber: "number", KwI32: "i32", KwI64: "i64",
 	KwBoolean: "boolean", KwString: "string", KwVoid: "void",
+	KwClass: "class", KwInterface: "interface", KwNew: "new", KwThis: "this",
+	KwSuper: "super", KwExtends: "extends", KwInstanceof: "instanceof",
+	KwTypeof: "typeof", KwSwitch: "switch", KwCase: "case", KwDefault: "default", KwEnum: "enum",
+	KwTry: "try", KwCatch: "catch", KwFinally: "finally", KwThrow: "throw", KwDo: "do",
+	KwAsync: "async", KwAwait: "await", KwImport: "import", KwExport: "export", KwYield: "yield",
 
 	PuncStarStarAssign: "**=", PuncAndAssign: "&&=", PuncOrAssign: "||=",
-	PuncNullishAssign: "??=", PuncStarStar: "**", PuncPlusAssign: "+=",
+	PuncNullishAssign: "??=", PuncStarStar: "**", PuncPlusPlus: "++", PuncMinusMinus: "--", PuncPlusAssign: "+=",
 	PuncMinusAssign: "-=", PuncStarAssign: "*=", PuncSlashAssign: "/=",
 	PuncPercentAssign: "%=", PuncQuestionDot: "?.",
 	PuncStrictEq: "===", PuncStrictNe: "!==", PuncLe: "<=", PuncGe: ">=",
@@ -117,8 +151,8 @@ var kindNames = map[TokenKind]string{
 	PuncPlus: "+", PuncMinus: "-", PuncStar: "*", PuncSlash: "/",
 	PuncPercent: "%", PuncLParen: "(", PuncRParen: ")",
 	PuncLBrace: "{", PuncRBrace: "}", PuncLBracket: "[", PuncRBracket: "]",
-	PuncComma: ",", PuncSemi: ";", PuncColon: ":", PuncDot: ".",
-	PuncQuestion: "?", PuncPipe: "|",
+	PuncComma: ",", PuncSemi: ";", PuncColon: ":", PuncDot: ".", PuncEllipsis: "...",
+	PuncQuestion: "?", PuncPipe: "|", PuncAt: "@", PuncPipeGt: "|>",
 }
 
 // String returns the human-readable name of the kind, used in diagnostics.
@@ -137,6 +171,11 @@ var Keywords = map[string]TokenKind{
 	"true": KwTrue, "false": KwFalse, "null": KwNull,
 	"number": KwNumber, "i32": KwI32, "i64": KwI64,
 	"boolean": KwBoolean, "string": KwString, "void": KwVoid,
+	"class": KwClass, "interface": KwInterface, "new": KwNew, "this": KwThis,
+	"super": KwSuper, "extends": KwExtends, "instanceof": KwInstanceof,
+	"typeof": KwTypeof, "switch": KwSwitch, "case": KwCase, "default": KwDefault, "enum": KwEnum,
+	"try": KwTry, "catch": KwCatch, "finally": KwFinally, "throw": KwThrow, "do": KwDo,
+	"async": KwAsync, "await": KwAwait, "import": KwImport, "export": KwExport, "yield": KwYield,
 }
 
 // rejected names the constructs TSX-VM deliberately omits, mapped to the
@@ -144,31 +183,17 @@ var Keywords = map[string]TokenKind{
 // of letting them parse as an identifier and fail later as "undefined
 // variable". See spec/types.md §11.
 var rejected = map[string]string{
-	"undefined":  "there is no 'undefined' in TSX-VM; use 'null'",
-	"any":        "'any' is not available; use a union, a generic, or 'never'",
-	"unknown":    "'unknown' is not available; use a tagged union",
-	"typeof":     "'typeof' is not available; types are static",
-	"instanceof": "'instanceof' is not available yet (stage 9)",
-	"in":         "the 'in' operator is not available; object shapes are static",
-	"var":        "'var' is not available; use 'let' or 'const'",
-	"eval":       "'eval' is not available; there is no runtime compiler",
-	"with":       "'with' is not available",
-	"void":       "", // a real keyword, listed here only to document the overlap
-	"yield":      "'yield' is not available; generators are out of scope",
-	"this":       "'this' is not available yet (stage 9)",
-	"class":      "classes are not available yet (stage 9)",
-	"interface":  "interfaces are not available yet (stage 9)",
-	"enum":       "enums are not available yet (stage 9)",
-	"new":        "'new' is not available yet (stage 9)",
-	"try":        "'try' is not available yet (stage 10)",
-	"catch":      "'catch' is not available yet (stage 10)",
-	"finally":    "'finally' is not available yet (stage 10)",
-	"throw":      "'throw' is not available yet (stage 10)",
-	"switch":     "'switch' is not available yet (stage 9)",
-	"async":      "'async' is not available yet (stage 12)",
-	"await":      "'await' is not available yet (stage 12)",
-	"import":     "'import' is not available yet (stage 13)",
-	"export":     "'export' is not available yet (stage 13)",
+	"undefined": "there is no 'undefined' in TSX-VM; use 'null'",
+	"any":       "'any' is not available; use a union, a generic, or 'never'",
+	"unknown":   "'unknown' is not available; use a tagged union",
+	// typeof is a keyword, so the lexer never rejects it; the checker uses
+	// this message for a typeof outside a narrowing comparison.
+	"typeof": "'typeof' is only allowed in a comparison such as 'typeof x === \"string\"'; types are static",
+	"in":     "the 'in' operator is not available; object shapes are static",
+	"var":    "'var' is not available; use 'let' or 'const'",
+	"eval":   "'eval' is not available; there is no runtime compiler",
+	"with":   "'with' is not available",
+	"void":   "", // a real keyword, listed here only to document the overlap
 }
 
 // punctuators, longest first: the order implements maximal munch, so "===" is
@@ -179,17 +204,17 @@ var punctuators = []struct {
 }{
 	{"**=", PuncStarStarAssign}, {"&&=", PuncAndAssign}, {"||=", PuncOrAssign},
 	{"??=", PuncNullishAssign}, {"===", PuncStrictEq}, {"!==", PuncStrictNe},
-	{"**", PuncStarStar}, {"+=", PuncPlusAssign}, {"-=", PuncMinusAssign},
+	{"**", PuncStarStar}, {"++", PuncPlusPlus}, {"--", PuncMinusMinus}, {"+=", PuncPlusAssign}, {"-=", PuncMinusAssign},
 	{"*=", PuncStarAssign}, {"/=", PuncSlashAssign}, {"%=", PuncPercentAssign},
 	{"?.", PuncQuestionDot},
-	{"<=", PuncLe}, {">=", PuncGe},
+	{"|>", PuncPipeGt}, {"<=", PuncLe}, {">=", PuncGe},
 	{"&&", PuncAnd}, {"||", PuncOr}, {"??", PuncNullish}, {"=>", PuncArrow},
 	{"=", PuncAssign}, {"<", PuncLt}, {">", PuncGt}, {"!", PuncBang},
 	{"+", PuncPlus}, {"-", PuncMinus}, {"*", PuncStar}, {"/", PuncSlash},
 	{"%", PuncPercent}, {"(", PuncLParen}, {")", PuncRParen},
 	{"{", PuncLBrace}, {"}", PuncRBrace}, {"[", PuncLBracket}, {"]", PuncRBracket},
-	{",", PuncComma}, {";", PuncSemi}, {":", PuncColon}, {".", PuncDot},
-	{"?", PuncQuestion}, {"|", PuncPipe},
+	{",", PuncComma}, {";", PuncSemi}, {":", PuncColon}, {"...", PuncEllipsis}, {".", PuncDot},
+	{"?", PuncQuestion}, {"|", PuncPipe}, {"@", PuncAt},
 }
 
 // looseEquality maps the banned loose operators to their strict replacement.
@@ -217,6 +242,8 @@ type Token struct {
 	Col  int
 	Num  float64
 	Str  string
+	// File is the interned id of the file the token was read from.
+	File int
 
 	// NewlineBefore records whether a line break separates this token from the
 	// previous one. Semicolon insertion needs it (see spec/grammar.ebnf), and
@@ -273,16 +300,37 @@ func (l *lexer) errAt(i int, format string, args ...any) *Error {
 	return newError(l.file, l.line, l.col(i), format, args...)
 }
 
+// Comment is a source comment, kept apart from the tokens: the parser never
+// sees it, the formatter puts it back. Before is the index of the token that
+// follows it, so comments with the same Before sit between the same tokens.
+type Comment struct {
+	Text    string
+	Line    int
+	Col     int
+	EndLine int
+	Block   bool
+	Before  int
+}
+
 // Tokenize converts source into tokens, always ending with TokEOF.
 func Tokenize(source, file string) ([]Token, error) {
+	toks, _, err := tokenize(source, file)
+	return toks, err
+}
+
+// tokenize is Tokenize plus the comments, in source order.
+func tokenize(source, file string) ([]Token, []Comment, error) {
 	l := &lexer{file: file, src: []rune(source), i: 0, line: 1, start: 0}
 	var toks []Token
+	var comments []Comment
 
 	// pendingNewline carries "a line break was seen before this token" through
 	// the whitespace and comment loops, for semicolon insertion.
 	pendingNewline := false
 	var tmpl []tmplFrame
+	fid := fileID(file)
 	emit := func(t Token) {
+		t.File = fid
 		t.NewlineBefore = pendingNewline
 		pendingNewline = false
 		toks = append(toks, t)
@@ -307,13 +355,17 @@ func Tokenize(source, file string) ([]Token, error) {
 			for l.i < len(l.src) && l.src[l.i] != '\n' {
 				l.i++
 			}
+			comments = append(comments, Comment{Text: string(l.src[begin:l.i]), Line: l.line,
+				Col: l.col(begin), EndLine: l.line, Before: len(toks)})
 			continue
 		}
 		if c == '/' && l.at(l.i+1) == '*' {
-			startLine := l.line
+			startLine, startCol := l.line, l.col(begin)
 			if err := l.skipBlockComment(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
+			comments = append(comments, Comment{Text: string(l.src[begin:l.i]), Line: startLine,
+				Col: startCol, EndLine: l.line, Block: true, Before: len(toks)})
 			// A multi-line comment counts as a line break, matching JS.
 			if l.line != startLine {
 				pendingNewline = true
@@ -326,7 +378,7 @@ func Tokenize(source, file string) ([]Token, error) {
 		if isDigit(c) || (c == '.' && isDigit(l.at(l.i+1))) {
 			tok, err := l.number(begin, col)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			emit(tok)
 			continue
@@ -343,8 +395,12 @@ func Tokenize(source, file string) ([]Token, error) {
 			}
 			// Reject an omitted construct here, where the message can explain
 			// the omission and name the replacement.
-			if why, banned := rejected[text]; banned && why != "" {
-				return nil, newError(l.file, l.line, col, "%s", why)
+			// After a '.' the word is a property name (`Promise.any`).
+			// A method called `any` (`static any(...)`, as AbortSignal.any) too.
+			afterDot := len(toks) > 0 && (toks[len(toks)-1].Kind == PuncDot ||
+				(toks[len(toks)-1].Kind == TokIdent && toks[len(toks)-1].Text == "static"))
+			if why, banned := rejected[text]; banned && why != "" && !afterDot {
+				return nil, nil, newError(l.file, l.line, col, "%s", why)
 			}
 			emit(Token{Kind: TokIdent, Text: text, Line: l.line, Col: col, Str: text})
 			continue
@@ -353,7 +409,7 @@ func Tokenize(source, file string) ([]Token, error) {
 		if c == '"' || c == '\'' {
 			tok, err := l.stringLit(begin, col, c)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			emit(tok)
 			continue
@@ -368,7 +424,7 @@ func Tokenize(source, file string) ([]Token, error) {
 			}
 			tok, err := l.template(begin, openLine, openCol, resumed)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			emit(tok)
 			switch tok.Kind {
@@ -383,7 +439,7 @@ func Tokenize(source, file string) ([]Token, error) {
 		// Loose equality is lexed only to be refused with a usable message.
 		for loose, strict := range looseEquality {
 			if l.hasPrefix(loose) && !l.hasPrefix(loose+"=") {
-				return nil, newError(l.file, l.line, col,
+				return nil, nil, newError(l.file, l.line, col,
 					"use '%s' instead of '%s'; TSX-VM has no loose equality", strict, loose)
 			}
 		}
@@ -410,18 +466,18 @@ func Tokenize(source, file string) ([]Token, error) {
 			}
 		}
 		if !matched {
-			return nil, l.errAt(begin, "unexpected character %q", c)
+			return nil, nil, l.errAt(begin, "unexpected character %q", c)
 		}
 	}
 
 	if len(tmpl) > 0 {
 		f := tmpl[len(tmpl)-1]
-		return nil, newError(l.file, f.line, f.col, "unterminated template literal")
+		return nil, nil, newError(l.file, f.line, f.col, "unterminated template literal")
 	}
 	toks = append(toks, Token{
-		Kind: TokEOF, Line: l.line, Col: l.col(l.i), NewlineBefore: pendingNewline,
+		Kind: TokEOF, Line: l.line, Col: l.col(l.i), NewlineBefore: pendingNewline, File: fid,
 	})
-	return toks, nil
+	return toks, comments, nil
 }
 
 func (l *lexer) hasPrefix(s string) bool {

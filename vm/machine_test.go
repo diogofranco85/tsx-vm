@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -315,8 +316,6 @@ func TestComparisonsAndLogic(t *testing.T) {
 			asm(OpPushConst, u32b(0), OpPushConst, u32b(0), OpEqNum), "false\n"},
 		{"eq string", []Constant{str("a")},
 			asm(OpPushConst, u32b(0), OpPushConst, u32b(0), OpEqStr), "true\n"},
-		// LT_STR lands with the string library in stage 8, so it is not
-		// exercised here; the loader rejects it until then.
 		{"ne bool", nil, asm(OpPushTrue, OpPushFalse, OpNeBool), "true\n"},
 		{"not", nil, asm(OpPushTrue, OpNot), "false\n"},
 		{"i32 lt", []Constant{i32c(1), i32c(2)},
@@ -704,5 +703,98 @@ func TestGlobalReadBeforeDeclarationTraps(t *testing.T) {
 	err = Run(p, &strings.Builder{}, &strings.Builder{})
 	if err == nil || !strings.Contains(err.Error(), `cannot access "g" before its declaration runs`) {
 		t.Errorf("got %v, want a TDZ trap", err)
+	}
+}
+
+// TestFreshLocalsStartNull: locals live on the fiber stack, so a slot a
+// previous call wrote must not leak into the next call's fresh locals.
+func TestFreshLocalsStartNull(t *testing.T) {
+	module := &Function{Name: "<module>", MaxStack: 2, Code: asm(
+		OpCall, u32b(1), byte(0),
+		OpCall, u32b(2), byte(0), callLog(1), OpRet)}
+	leak := &Function{Name: "leak", LocalCount: 2, MaxStack: 1,
+		Code: asm(OpPushConst, u32b(0), OpStoreLocal, u16b(1), OpRet)}
+	read := &Function{Name: "read", LocalCount: 2, MaxStack: 1,
+		Code: asm(OpLoadLocal, u16b(1), OpRetVal)}
+	p := load(t, []Constant{num(7)}, logTable(1), module, leak, read)
+	if got := output(t, p); got != "null\n" {
+		t.Errorf("got %q, want %q", got, "null\n")
+	}
+}
+
+// TestCallClosureRestoresStackDepth: CALL_CLOSURE drops the closure slot
+// under the arguments on return, so repeated calls do not grow the stack.
+func TestCallClosureRestoresStackDepth(t *testing.T) {
+	var code []byte
+	for i := 0; i < 50; i++ {
+		code = append(code, asm(OpMakeClosure, u32b(1), OpPushConst, u32b(0), OpCallClosure, byte(1), OpPop)...)
+	}
+	code = append(code, asm(OpPushConst, u32b(1), callLog(1), OpRet)...)
+	module := &Function{Name: "<module>", MaxStack: 2, Code: code}
+	id := &Function{Name: "id", ParamCount: 1, LocalCount: 1, MaxStack: 1,
+		Code: asm(OpLoadLocal, u16b(0), OpRetVal)}
+	p := load(t, []Constant{num(1), num(9)}, logTable(1), module, id)
+	m, err := New(p, &strings.Builder{}, &strings.Builder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fiber's stack is gone once <module> returns, so measure the depth
+	// from inside the final console.log: only its one argument is left.
+	sp := -1
+	m.natives[0].fn = func(m *Machine, _ []Value) (Value, error) {
+		sp = m.sp
+		return Null, nil
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if sp != 1 {
+		t.Errorf("sp is %d at the final console.log, want 1", sp)
+	}
+}
+
+// TestCompactSurvivesEmpty: a number[] popped to empty keeps the compact
+// form, so a later push still stores an unboxed float64. The array lives in
+// global 0 so the test can inspect it after Run.
+func TestCompactSurvivesEmpty(t *testing.T) {
+	code := asm(pushAll(0), OpArrayLit, byte(ReprNumber), u32b(1), OpStoreGlobal, u32b(0),
+		OpLoadGlobal, u32b(0), OpCallNative, u32b(0), byte(1), OpPop, // pop to empty
+		OpLoadGlobal, u32b(0), pushAll(1), OpArrayPush, OpPop,
+		OpLoadGlobal, u32b(0), OpCallNative, u32b(1), byte(1), OpRet)
+	p := &Program{Entry: 0, Constants: []Constant{num(1), num(7)}, Globals: []string{"xs"},
+		Natives:   []NativeRef{{Name: "Array.pop", ArgCount: 1}, {Name: "console.log", ArgCount: 1}},
+		Functions: []*Function{{Name: "<module>", MaxStack: 8, Code: code}}}
+	image, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err = Unmarshal(image); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	m, err := New(p, &out, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Run(); err != nil {
+		t.Fatal(err)
+	}
+	m.out.Flush()
+	if got := out.String(); got != "[ 7 ]\n" {
+		t.Errorf("got %q, want %q", got, "[ 7 ]\n")
+	}
+	if a := asArr(m.globals[0]); !a.compact() || a.Elems != nil {
+		t.Error("the array lost its compact form")
+	}
+}
+
+// A typed read of the wrong kind (only a bug can cause it) ends the program
+// with an internal TypeError, never a host panic.
+func TestWrongKindReadIsATrapNotAPanic(t *testing.T) {
+	p := expr(t, []Constant{str("a"), num(1)},
+		asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpAddNum))
+	msg := runErr(t, p)
+	if !strings.Contains(msg, "internal: Num read on Str") || !strings.Contains(msg, "at <module>") {
+		t.Fatalf("got %q", msg)
 	}
 }

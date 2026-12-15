@@ -1,0 +1,293 @@
+---
+title: "di"
+description: "Container de injeção de dependências tipado, no estilo do tsyringer, com o grafo conferido na compilação."
+---
+
+O container é o módulo padrão `"di"`, escrito em TSX-VM. Só uma classe marcada com `@injectable`,
+`@singleton` ou `@scoped` pode ser resolvida (como no tsyringer): não há `AppModule` nem
+*service providers*. Tudo é tipado: `container.resolve(Servico)` devolve `Servico`, sem `any`.
+
+```typescript
+import { injectable, singleton, container } from "tsv:di"
+
+interface Logger { log(linha: string): void }
+
+@singleton()
+class ConsoleLogger implements Logger {
+  log(linha: string): void { console.log("[log]", linha) }
+}
+
+@injectable()
+class Repositorio {
+  constructor(private logger: Logger) {}
+  buscar(id: number): string {
+    this.logger.log("buscando " + String(id))
+    return "usuario-" + String(id)
+  }
+}
+
+@injectable()
+class Servico {
+  constructor(private repo: Repositorio) {}
+  mostrar(id: number): string { return this.repo.buscar(id) }
+}
+
+const servico = container.resolve(Servico)
+console.log(servico.mostrar(7))
+console.log(container.resolve(Logger) === container.resolve(Logger))
+```
+
+```text
+[log] buscando 7
+usuario-7
+true
+```
+
+## Interfaces como token
+
+Uma interface não existe em tempo de execução no TypeScript, mas o compilador a conhece: onde
+uma chamada do container (ou `@inject`) espera um token e você escreve o nome de uma classe ou
+de uma interface, ele passa o índice do tipo. Por isso `container.resolve(Logger)` funciona e
+devolve um `Logger`.
+
+Um parâmetro cujo tipo é uma interface com **exatamente uma** implementação (declarada com
+`implements`, ou com a opção `implements`) é resolvido sem `@inject`. Com várias, é erro de
+compilação pedindo `@inject(Classe)` ou `@inject("nome")`.
+
+```typescript
+import { injectable, singleton, inject, injectAll, container } from "tsv:di"
+
+interface Logger { log(linha: string): void }
+interface Plugin { nome(): string }
+
+@singleton() class ArquivoLogger implements Logger { log(l: string): void { console.log("[arquivo]", l) } }
+@singleton() class ConsoleLogger implements Logger { log(l: string): void { console.log("[console]", l) } }
+@injectable() class PluginA implements Plugin { nome(): string { return "A" } }
+@injectable() class PluginB implements Plugin { nome(): string { return "B" } }
+
+@injectable()
+class App {
+  constructor(
+    @inject(ArquivoLogger) private logger: Logger,
+    @injectAll(Plugin) private plugins: Plugin[],
+    @inject("PORTA") private porta: number
+  ) {}
+  iniciar(): void {
+    this.logger.log("porta " + String(this.porta) + ", plugins " + String(this.plugins.length))
+  }
+}
+
+container.register<number>("PORTA", { useValue: 8080 })
+container.resolve(App).iniciar()
+```
+
+```text
+[arquivo] porta 8080, plugins 2
+```
+
+`@inject(token)` aceita uma classe, uma interface ou uma string literal, e também serve de
+*binding contextual*: só aquele parâmetro recebe `ArquivoLogger`. `@injectAll(Interface)` pede
+todas as implementações, num parâmetro `Interface[]`. Um parâmetro `T | null` é opcional.
+
+## Decorators e opções
+
+| Decorator | Efeito |
+|---|---|
+| `@injectable(opções?)` | resolvível, transiente por padrão |
+| `@singleton(opções?)` | uma instância por container |
+| `@scoped("nome", opções?)` | uma instância por escopo ativo chamado `nome` |
+| `@inject(token)` | o token de um parâmetro do construtor |
+| `@injectAll(Interface)` | todas as implementações |
+| `@registry([provide(...)])` | registros declarativos, aplicados onde a classe é declarada |
+
+Opções (um objeto literal com valores literais, para o compilador poder lê-las): `lifecycle`
+(`"transient"`, `"singleton"` ou `"scoped"`), `scope`, `implements`, `name`, `tags`, `eager` e
+`lazy`. Um singleton `eager` é criado por `container.start()`. `@autoInjectable` não existe:
+um decorator só anexa metadata e não pode reescrever o construtor.
+
+## A API do container
+
+```typescript
+import { container, Container, Resolver } from "tsv:di"
+interface Logger { log(linha: string): void }
+class Real implements Logger { log(l: string): void { console.log("real", l) } }
+class Falso implements Logger { log(l: string): void { console.log("falso", l) } }
+
+container.register<Logger>(Logger, { useValue: new Real() })
+container.register<string>("NOME", { useFactory: (r: Resolver): string => "mundo" })
+container.resolve(Logger).log("oi " + container.resolve<string>("NOME"))
+
+const teste = container.createChildContainer()
+teste.override<Logger>(Logger, { useValue: new Falso() })
+teste.resolve(Logger).log("no teste")
+container.resolve(Logger).log("na raiz")
+```
+
+```text
+real oi mundo
+falso no teste
+real na raiz
+```
+
+| Método | O que faz |
+|---|---|
+| `register(token, provider, opções?)` | registra `{ useValue \| useFactory \| useAsync \| useClass \| useToken }` |
+| `registerSingleton`, `registerInstance` | atalhos |
+| `resolve<T>(token)`, `resolveAll`, `resolveAsync` | resolvem; o resultado é `T` |
+| `isRegistered(token)` | consulta |
+| `createChildContainer()` | enxerga o pai; o que registra esconde o do pai |
+| `override(token, provider)`, `swap(...)` | trocam um registro para testes; `swap` devolve o desfazer |
+| `when(Consumidor).needs(Token).give(provider)` | binding contextual pela API |
+| `call(handler)` | injeção em método: o handler recebe um `Resolver` |
+| `clearInstances()`, `dispose()` | esquecem as instâncias; encerram o container |
+
+## Ciclos de vida e escopos
+
+`transient` cria uma instância a cada resolução, `singleton` guarda uma por container e
+`scoped` guarda uma por **escopo ativo**. Um escopo vale para a fiber que o abriu, para as
+fibers e os timers criados a partir dela, e nunca é compartilhado com outra requisição que roda
+ao mesmo tempo (o VM guarda um valor de contexto por fiber, veja `spec/concurrency.md`).
+
+```typescript
+import { scoped, singleton, container } from "tsv:di"
+
+let proximo = 1
+@scoped("requisicao")
+class Contexto { readonly id: number = proximo++ }
+
+@singleton()
+class Banco {
+  async onInit(): Promise<void> { console.log("banco aberto") }
+  async onDestroy(): Promise<void> { console.log("banco fechado") }
+}
+
+async function atender(): Promise<void> {
+  await container.scope("requisicao", async (): Promise<void> => {
+    const a = container.resolve(Contexto)
+    await Promise.resolve(1)
+    console.log(a === container.resolve(Contexto), a.id)
+  })
+}
+
+async function main(): Promise<void> {
+  await container.resolveAsync(Banco)
+  await Promise.all([atender(), atender()])
+  await container.dispose()
+}
+main()
+```
+
+```text
+banco aberto
+true 1
+true 2
+banco fechado
+```
+
+`onInit()` (aguardado por `resolveAsync` e `start`) e `onDestroy()` são métodos da própria
+classe, `void` ou `Promise<void>`. `dispose()` chama `onDestroy` na **ordem inversa da
+criação**; se um falhar, os outros ainda rodam e os erros são reportados juntos. Um provider
+`useAsync` só se resolve com `resolveAsync`.
+
+Escopos aninhados formam uma cadeia: dentro de `"tx"` ainda se enxerga `"req"`. Um transient
+criado dentro de um escopo é destruído com ele. Um singleton pertence ao container que o
+registrou: o `dispose` de um container filho nunca o destrói, e ele nunca captura as
+substituições do filho. `resolveAsync` concorrente espera uma única construção. Um singleton que
+depende de uma classe `@scoped` é erro de compilação.
+
+## Ordem de registro
+
+O registro dos providers conhecidos de um módulo (classes `@injectable`, `@singleton`,
+`@scoped` e suas interfaces) roda **antes** do código do módulo, como uma declaração de
+função: uma classe pode ser resolvida acima de sua declaração. Os decorators continuam rodando
+onde a classe é declarada. `register(Interface, ...)` substitui as implementações estáticas da
+interface em `resolve` (a última vence); `resolveAll` lista todas. Um provider registrado sob o
+token de uma classe precisa produzir essa classe.
+
+## Configuração tipada
+
+`config.string`, `config.required`, `config.int` e `config.bool` leem o ambiente pelo
+`process.env` tipado (precisam de `--allow-env`, ou dos nomes em `permissions.env` do
+`tsv.package.json`, veja [dotenv](/stdlib/dotenv#no-tsv-package-json)), e `fromEnv` entrega o mesmo como provider:
+
+```typescript
+container.register<number>("PORTA", fromEnv.int("PORTA", 8080))
+```
+
+## O grafo é conferido na compilação
+
+Onde o programa deixa o grafo estático, o compilador prova que cada dependência tem um
+provider e que não há ciclo. O erro traz a **cadeia** e `arquivo:linha:coluna`:
+
+```typescript
+import { injectable } from "tsv:di"
+interface Logger { log(linha: string): void }
+@injectable() class Servico { constructor(private logger: Logger) {} }
+@injectable() class Controller { constructor(private s: Servico) {} }
+```
+
+```text
+e.tsv:3:51: Controller -> Servico -> Logger: no implementation registered for interface Logger
+```
+
+Ele cobre: dependência sem provider, interface sem implementação, ambiguidade, ciclo, classe
+não injetável, opções que não são literais, `@scoped` sem nome ou `eager`, e `@inject`/`@injectAll`
+fora de uma classe injetável. O que o programa registra **em tempo de execução** pela API
+(`container.register(Logger, ...)`) não é visível ao compilador; nesse caso `resolve` lança um
+`DiError` com a mesma cadeia:
+
+```typescript
+import { container } from "tsv:di"
+try { container.resolve<number>("PORTA") } catch (e) { console.log(e.toString()) }
+```
+
+```text
+DiError: "PORTA": no provider registered for "PORTA"
+```
+
+### Interface sem implementação
+
+Se a classe que implementa a interface está num arquivo que ninguém importa, o compilador não
+a vê e o erro acima aparece, com a dica `the class must be part of the program`. Importe o
+arquivo ou liste-o em `tsv.autoImport.include` do `tsv.package.json`
+([Módulos](/language/modules#arquivos-que-ninguem-importa-autoimport)).
+
+## Diferenças do tsyringer e do Nest
+
+- Interfaces são tokens, sem string nem símbolo.
+- O grafo é conferido na compilação, não ao subir o app.
+- Sem `@autoInjectable`, sem módulos, sem `forwardRef` (um ciclo é erro), e o escopo é sempre
+  explícito (`container.scope`).
+
+Veja `examples/di.tsv` e `spec/di.md`.
+
+## Eventos (`@OnEvent`)
+
+`container.events<AppEvents>()` devolve o `EventEmitter<AppEvents>` do container (criado na primeira
+chamada). Um container filho usa o do pai (o do ancestral mais próximo que tem um; sem nenhum, o da
+raiz); `useEvents<E>(emitter)` troca o emitter de um container.
+
+Quando o container cria uma instância de uma classe com métodos `@OnEvent<AppEvents>`, ele a inscreve
+nesse emitter; o `dispose` (ou o fim do escopo, para `@scoped`) a desinscreve. Cada instância é
+inscrita no emitter do container que a possui: um singleton, no do container que o registrou.
+
+```typescript
+@singleton()
+class Mailer {
+  @OnEvent<AppEvents>("user.created")
+  welcome(name: string): void { ... }
+}
+container.resolve(Mailer)
+container.events<AppEvents>().emit("user.created", "ana")
+```
+
+Um parâmetro `EventEmitter<AppEvents>` no construtor recebe esse mesmo emitter, sem registro: o
+container o fornece sozinho, como `container.events<AppEvents>()`.
+
+```typescript
+@injectable()
+class UserService {
+  constructor(private events: EventEmitter<AppEvents>) {}
+  create(name: string): void { this.events.emit("user.created", name) }
+}
+```

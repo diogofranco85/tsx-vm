@@ -23,15 +23,34 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 | Função | Uso |
 |---|---|
 | `Run(p, out, errOut) error` | carrega e executa; esvazia o buffer de saída mesmo após um trap |
-| `New(p, out, errOut) (*Machine, error)` | resolve os nativos; falha se algum não existir |
-| `(*Machine).Run() error` | executa o ponto de entrada |
+| `New(p, out, errOut) (*Machine, error)` | resolve os nativos (falha se algum não existir) e monta as formas, vtables e itables |
+| `RunWith(p, out, errOut, Options) error` | como `Run`, com `MemoryLimit`, `Stats`, `Clock` e `StepBudget` |
+| `(*Machine).Run() error` | executa a fibra principal e depois o laço de eventos, até não restar fibra, timer nem operação do host |
+| `(*Machine).SetClock(c)`, `SetStepBudget(n)` | relógio e orçamento de passos; os testes usam `NewVirtualClock()` |
+
+## Verificar
+
+```go
+prog, _ := vm.Unmarshal(data)
+if err := vm.Verify(prog); err != nil { // prova pilha, tipos declarados e índices
+    return err
+}
+```
+
+`Unmarshal` só valida a estrutura. `Verify` prova que o código é seguro para o interpretador
+(que não checa limites nem alturas de pilha): estrutura, altura da pilha em cada instrução,
+tipos dos operandos, campos, chamadas, nativos, retornos e handlers (`spec/bytecode.md`,
+"Verification"). O `tsv run x.tsvc` sempre chama `Verify`; programas compilados na hora só com
+`tsv run --verify` ou `TSV_VERIFY=1`. Custo linear, cerca de 0,5 ms por KB de código. Um
+`.tsvc` de versão anterior à 11 é recusado: não tem as declarações de tipo.
 
 ## Programa
 
 | Tipo | Conteúdo |
 |---|---|
-| `Program` | `Entry`, `Flags`, `Constants`, `Types`, `Functions`, `Natives` |
-| `Function` | parâmetros, locais, pilha máxima, código, handlers e tabela de linhas; `LineAt(pc)` |
+| `Program` | `Entry`, `Flags`, `Globals` (nomes), `Constants`, `Types`, `Functions`, `Natives` |
+| `Function` | parâmetros, locais, pilha máxima, `Upvalues` (como a closure captura cada variável), código, handlers, tabela de linhas e `LocalNames` (nomes dos slots, para o `disasm`); `LineAt(pc)` |
+| `TypeInfo` | `Kind` (`TypeClass`, `TypeInterface`, `TypeObject`), `Name`, `SuperIndex`, `Interfaces`, `Fields`, `Methods`, `VTableSize` |
 | `Constant` | `Kind` (`ConstNumber`, `ConstI32`, `ConstI64`, `ConstString`, `ConstBigint`) e o valor |
 | `NativeRef` | `Name`, `ArgCount`, `IsAsync` |
 
@@ -45,19 +64,94 @@ return vm.Run(prog, os.Stdout, os.Stderr)
 
 - O loop é **não recursivo**: uma chamada empilha um frame na heap da VM e continua no
   mesmo loop. A pilha do Go nunca cresce com a recursão do programa.
+- Os locais de um frame são uma janela da pilha de operandos da fiber, logo abaixo dos
+  operandos: os argumentos já empilhados viram os primeiros locais, então uma chamada não
+  aloca nada. Um nativo recebe `args` como fatia da pilha, válida só durante a chamada.
 - O limite é de `MaxFrames` (10.000) frames. Passando disso, a VM para com
   `call stack overflow`.
 - Como o bytecode é tipado, nenhuma instrução olha uma tag de tipo em tempo de execução.
+- Um `throw` ou um trap **desempilha sem recursão do host**: `unwind` percorre a pilha de
+  frames de dentro para fora, procura na tabela de handlers de cada um a primeira faixa que
+  contém a instrução, descarta os frames de cima, esvazia a pilha de operandos do frame,
+  empilha o erro e continua o mesmo loop em `handlerPC`.
 
-Representação dos valores (`Value`):
+Representação dos valores (`Value`): uma struct de 16 bytes, `{bits uint64; p unsafe.Pointer}`.
+Os escalares guardam o valor em `bits` e apontam `p` para uma sentinela estática do tipo,
+então nunca alocam; os demais apontam `p` para o objeto, cujo primeiro campo é o
+`gcHeader` com o tipo. Só `vm/value.go` (e o teste de `Sizeof` em `vm/value_test.go`) usa `unsafe`.
 
-| Tipo | Go |
+| Tipo | Representação |
 |---|---|
-| `number` | `float64` |
-| `i32` / `i64` | `int32` / `int64` |
-| `boolean` | `bool` |
-| `string` | `string` |
-| `null` | `nil` |
+| `number` | inline: os bits do `float64` em `bits` |
+| `i32` / `i64` | inline: `int32` / `int64` em `bits` |
+| `boolean` | inline: 0 ou 1 em `bits` |
+| `string` | `*strBox` imutável, fora do registro da heap (sem identidade) |
+| `bigint` | `*bigBox` com um `*big.Int`, registrado na heap (cada resultado é um valor novo) |
+| `T[]` | `*Array` (`Elems []Value`, ou `nums []float64` para `number[]`), uma referência |
+| função | `*Closure` (`Fn` e `Up []Value`, os upvalues) |
+| variável capturada e atribuída | `*Cell`, compartilhada pelo frame e pelas closures |
+| objeto, instância | `*Object` (`Shape` e `Fields []Value`) |
+| literal, enum | a base: `string` ou `number` |
+| union | a representação do membro, sem etiqueta |
+| `null` | o `Value` zero (`p == nil`) |
+
+Arrays, closures, células, objetos, promises e bigints são registrados na heap própria da
+VM (`vm/heap.go`), que os coleta com mark-and-sweep. As constantes do programa viram
+`Value` uma vez, ao carregar, e `PUSH_CONST` só as empilha.
+
+## Fibers e scheduler
+
+`vm/fiber.go` e `vm/promise.go`. Uma fibra tem pilha de operandos e de frames próprias, na heap
+da VM, e um estado (`Runnable`, `Running`, `Blocked`, `Done`). A fibra que roda mantém as suas
+em `Machine.stack`, `sp` e `calls`; trocar de fibra copia três cabeçalhos de slice. O laço
+continua não recursivo: `AWAIT` devolve `errSuspend` e quem chamou decide o que roda a seguir.
+
+Uma função `async` começa na fibra de quem chamou. Só quando o primeiro `AWAIT` realmente
+espera, o frame dela sai com a sua pilha de operandos para uma fibra própria, e quem chamou
+segue com a promise.
+
+O laço de eventos, a cada passo: esvazia a fila FIFO de microtarefas e então relata uma
+rejeição não tratada (qualquer fibra, saída 1); aplica conclusões do host; dispara um timer
+vencido; ou espera no relógio. Não restando
+nada, a fibra principal bloqueada é um `*vm.Deadlock`, com cada fibra, onde espera e onde
+a promise foi criada.
+
+| Tipo | Papel |
+|---|---|
+| `Clock` | interface do relógio: `Now`, `WaitUntil`, `Tick`. `NewRealClock()` dorme de verdade; `NewVirtualClock()` salta para o prazo, sem esperar |
+| `Promise` | valor da heap: estado, valor e a lista de reações (fibras que esperam e promises que a adotaram) |
+
+Operações do host nunca tocam a heap de outra goroutine: o nativo devolve uma promise pendente
+e a goroutine posta o resultado numa fila de conclusões, que o scheduler esvazia entre os
+turnos. O GC marca como raízes as pilhas e frames de todas as fibras, a fila de microtarefas,
+os timers e as promises pendentes. Veja [Async, Promise e timers](/language/async).
+
+## Objetos, vtables e itables
+
+No carregamento, `New` transforma cada entrada da tabela de tipos num `*Shape`: resolve a
+vtable de cada classe (um slot abstrato fica vazio) e, para cada par (tipo concreto, visão),
+a *itable* que diz em que campo está cada propriedade da interface e qual função (ou campo
+com closure, num literal) implementa cada método. Por isso `GET_FIELD` é um índice em
+`Fields`, e `GET_PROP`/`INVOKE_INTERFACE` são dois índices, sem busca por nome. As itables
+são calculadas todas de uma vez (formas × visões); um cache por ponto de chamada fica para
+quando as tabelas crescerem. Veja [Visões e itables](/packages/bytecode#visoes-e-itables).
+
+`console.log` percorre objetos e arrays como o `util.inspect` do Node e marca um ciclo com
+`[Circular]`.
+
+## Exceções
+
+`vm/exception.go` implementa `THROW`, `RETHROW` e o desempilhamento. No carregamento, `New`
+localiza as classes cuja raiz se chama `Error`; um trap numa faixa protegida é
+*materializado* como instância da classe certa (`RangeError`, `TypeError`,
+`ReferenceError`, `SyntaxError` ou `Error`), com `message`, `name` e `stack` preenchidos. Um
+nativo escolhe a classe devolvendo um erro com o tipo dela; um erro comum vira `Error`. A VM
+acha esses campos pelo nome, então serve para qualquer subclasse do usuário.
+
+`THROW` preenche `stack` (`Name: message` e uma linha `    at f (line n)` por frame) se ainda
+estiver vazio; `RETHROW` não toca nele. Sem handler, `Run` devolve um `*vm.Uncaught`, que
+imprime `Uncaught ` e o stack; um trap relançado por um `finally` continua saindo como o
+`*vm.Trap` original. Veja [Exceções](/language/errors).
 
 ## Traps
 
@@ -66,14 +160,21 @@ A linha de cada frame vem da tabela de linhas da função.
 
 ```text
 runtime error: call stack overflow (more than 10000 frames); check for runaway recursion
-	at f (line 1)
-	at f (line 1)
+	at f (app.tsv:1)
+	at f (app.tsv:1)
 	...
-	at main (line 2)
+	at main (app.tsv:2)
 ```
 
-Outros traps já implementados: divisão e resto inteiros por zero, conversões fora da faixa
-(`NUM_TO_I32`...) e opcodes de etapas futuras (`opcode LT_STR is not implemented by this VM`).
+Ler uma global antes da declaração dela também é um trap
+(`cannot access "x" before its declaration runs`), e o mesmo vale para `LOAD_CELL` numa
+célula ainda não escrita (uma função içada que lê um `let` antes da declaração). Um `CAST`
+errado para com `cannot convert an instance of A to B`. Outros traps: índice de array fracionário ou fora da faixa, divisão e resto inteiros por zero,
+divisão bigint por zero e expoente bigint negativo, conversões inválidas (`NUM_TO_I32`,
+`TO_BIG`, `BIG_TO_I64`...), erros reportados por nativos (com o nome do nativo). Um opcode de etapa
+futura é recusado já no carregamento (`opcode X at offset N belongs to stage S, which
+this VM does not implement yet`); hoje não resta nenhum. Dentro de um `try`, todos esses traps são capturáveis. A lista completa, com as
+mensagens, está em [Diagnósticos](/language/diagnostics#erros-de-execucao).
 
 ## Opcodes e etapas
 
@@ -92,3 +193,42 @@ Os nativos ficam registrados por nome em `vm/native.go`. Um nativo escreve com `
 `m.PrintErr` (este esvazia o stdout antes, para manter a ordem). `NativeNames()` e
 `HasNative(name)` consultam o registro, e cada nativo precisa ter a assinatura declarada em
 `stdlib/*.d.tsv`.
+
+## Desempenho
+
+`make bench` roda cada `bench/*.tsv` no tsv (sobre o `.tsvc` já compilado), no Node, no
+Python e no Go, e mostra o tempo de parede, o tempo de CPU (`user`/`sys`) e o pico de
+memória (RSS). Tempo de parede em segundos, antes e depois da etapa 11c (mediana de três
+execuções de `make bench`):
+
+| programa | antes (3b39d8b) | depois (11c) | node | python |
+| --- | --- | --- | --- | --- |
+| fib | 0,93 | 0,20 | 0,15 | 0,21 |
+| hello | 0,00 | 0,00 | 0,16 | 0,02 |
+| strings | 0,12 | 0,08 | 0,20 | 0,06 |
+| objects | 0,76 | 0,35 | 0,22 | 0,23 |
+| async | 0,11 | 0,07 | 0,18 | 0,17 |
+
+A máquina é ruidosa: rodando só o `fib` cinco vezes seguidas, a mediana foi 0,29 s.
+O caminho das strings não melhorou na 11c: cada string ainda aloca uma caixa (veja o
+`ponytail:` em `vm/value.go`).
+
+Na etapa 11d, `number[]` passou a guardar os elementos como `[]float64`, sem caixa. O
+`numeric` (2 000 000 `push` e cinco varreduras de soma) mediu, em execuções intercaladas
+(mediana de dez, develop 633a648 contra 11d), 1,27 s → 0,93 s de parede e 134 MB → 54 MB
+de RSS; o `peak` do `--gc-stats` caiu de 32 000 032 B para 16 000 032 B. Na mediana de
+três `make bench`:
+
+| programa | tsv | node | python | go |
+| --- | --- | --- | --- | --- |
+| numeric | 0,99 s / 53 MB | 0,25 s / 137 MB | 0,84 s / 87 MB | 0,35 s / 49 MB |
+
+A memória caiu pela metade e o coletor do Go deixou de varrer os arrays de números (o
+`[]float64` não tem ponteiros). O tempo que sobra é o próprio laço do interpretador:
+`exec`, `push`/`pop` e o crescimento do `append`, cerca de 20 opcodes por iteração.
+
+Próximos degraus, quando um benchmark pedir:
+
+- *quickening* e superinstruções no laço do interpretador (o custo que sobra no `numeric`);
+- *quickening* interno do bytecode em closures Go (sem mudar o `.tsvc`);
+- strings sem alocação (ponteiro de dados + tamanho em `bits`).

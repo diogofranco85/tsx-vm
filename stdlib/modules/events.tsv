@@ -1,0 +1,337 @@
+// events (stage 34b): EventEmitter<Events>, typed by a map from each event name
+// to its listener type, written in TSX-VM.
+//
+//   interface Chat { message: (from: string, text: string) => void; close: () => void }
+//   const bus = new EventEmitter<Chat>()
+//   bus.on("message", (from, text) => { ... }).emit("message", "ana", "hi")
+//
+// Listeners are stored in one table whose values have different types, which
+// the type system cannot express directly. Each is a Typed<F> that extends the
+// abstract Listener, and a lookup by event name K reads it back as
+// Typed<Events[K]>: the name is the only way in, so the cast (cast<T>, library
+// only, no runtime work) is the same sound argument the DI container makes for
+// its entries. A stored listener is called with applyArgs(fn, args), a
+// library-only form that expands to fn(args[0], ..., args[n-1]) from the
+// types, so emit(name, ...args) needs no runtime arity check; collectArgs<F>
+// is its converse, a function of type F that packs its arguments in a tuple.
+//
+// @OnEvent (stage 34c): a method decorator. The compiler rewrites
+// `@OnEvent<AppEvents>("user.created", { once: true })` on a method into a call
+// of onEventBind with a bridge it generates, `(self) => (a, b) => self.m(a, b)`
+// typed from the event's listener type, so the library calls the method
+// without a dynamic `this`, without a cast and without a runtime type check.
+// Each decorated method becomes a Hook kept per class and per event map (the
+// type table index of `AppEvents`); `emitter.subscribe(obj)` attaches the hooks
+// of the class of obj, its superclasses first, that belong to its own map. The
+// container (tsv:di) does the same for the instances it creates.
+//
+// ponytail: the class of `subscribe(obj)` is the static type of obj (a class,
+// not an interface); a subclass instance typed as its base subscribes the
+// base's handlers only. Dispatch is still virtual, so an override is called.
+//
+// ponytail: only the listeners of `once(emitter, name)` for "error" use the
+// second Listener kind, a Waiter. Emitting "error" with no listener throws the
+// first argument when it is an Error, else Error("Unhandled error."), as Node.
+
+import { MethodDecorator, ClassHandle } from "tsv:decorators"
+
+native "Events.firstError" function firstError(args: $any): Error | null
+
+abstract class Listener {
+  once: boolean = false
+}
+
+class Typed<F> extends Listener {
+  fn: F
+  constructor(fn: F, once: boolean) {
+    super()
+    this.fn = fn
+    this.once = once
+  }
+}
+
+// Waiter is the "error" listener of an `once(emitter, name)` promise.
+class Waiter extends Listener {
+  fail: (e: Error) => void
+  constructor(fail: (e: Error) => void) {
+    super()
+    this.fail = fail
+    this.once = true
+  }
+}
+
+/**
+ * A typed event emitter: `Events` maps each event name to the type of its listener.
+ * @example
+ * interface Events { greet: (name: string) => void }
+ * const em = new EventEmitter<Events>()
+ * em.on("greet", (name) => console.log(name))
+ * em.emit("greet", "ana")
+ */
+export class EventEmitter<Events> {
+  private table: Map<string, Listener[]> = new Map<string, Listener[]>()
+  private max: number = 10
+  private warned: Set<string> = new Set<string>()
+
+  private listFor(name: string): Listener[] {
+    const cur = this.table.get(name)
+    if (cur !== null) { return cur }
+    const fresh: Listener[] = []
+    this.table.set(name, fresh)
+    return fresh
+  }
+
+  private insert(name: string, l: Listener, prepend: boolean): void {
+    const list = this.listFor(name)
+    if (prepend) { list.unshift(l) } else { list.push(l) }
+    if (this.max > 0 && list.length > this.max && !this.warned.has(name)) {
+      this.warned.add(name)
+      console.error(`MaxListenersExceededWarning: Possible EventEmitter memory leak detected. ${list.length} ${name} listeners added to [EventEmitter]. MaxListeners is ${this.max}. Use emitter.setMaxListeners() to increase limit`)
+    }
+  }
+
+  private drop(name: string, l: Listener): void {
+    const list = this.table.get(name)
+    if (list === null) { return }
+    const i = list.indexOf(l)
+    if (i < 0) { return }
+    if (list.length === 1) { this.table.delete(name); return }
+    this.table.set(name, list.slice(0, i).concat(list.slice(i + 1)))
+  }
+
+  /**
+   * Adds a listener for `name`.
+   * @returns the emitter, to chain calls
+   */
+  on<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    this.insert(name, new Typed<Events[K]>(listener, false), false)
+    return this
+  }
+
+  addListener<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    return this.on(name, listener)
+  }
+
+  /** Adds a listener that runs once and is removed. */
+  once<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    this.insert(name, new Typed<Events[K]>(listener, true), false)
+    return this
+  }
+
+  prependListener<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    this.insert(name, new Typed<Events[K]>(listener, false), true)
+    return this
+  }
+
+  prependOnceListener<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    this.insert(name, new Typed<Events[K]>(listener, true), true)
+    return this
+  }
+
+  /**
+   * off removes the last-added registration of listener, compared by identity.
+   */
+  off<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    const list = this.table.get(name)
+    if (list === null) { return this }
+    for (let i = list.length - 1; i >= 0; i--) {
+      const l = list[i]
+      if (l instanceof Waiter) { continue }
+      if (cast<Typed<Events[K]>>(l).fn === listener) {
+        this.drop(name, l)
+        break
+      }
+    }
+    return this
+  }
+
+  removeListener<K extends keyof Events>(name: K, listener: Events[K]): EventEmitter<Events> {
+    return this.off(name, listener)
+  }
+
+  /** Removes every listener of `name`, or of all events when omitted. */
+  removeAllListeners(name?: keyof Events): EventEmitter<Events> {
+    if (name === null) { this.table.clear() } else { this.table.delete(name) }
+    return this
+  }
+
+  // emit runs the listeners of name, synchronously, in order, on a snapshot.
+  emit<K extends keyof Events>(name: K, ...args: Parameters<Events[K]>): boolean {
+    const key: string = name
+    const list = this.table.get(name)
+    if (list === null) {
+      if (key === "error") {
+        const e = firstError(args)
+        if (e !== null) { throw e }
+        throw new Error("Unhandled error.")
+      }
+      return false
+    }
+    for (const l of list.slice()) {
+      if (l.once) { this.drop(name, l) }
+      if (l instanceof Waiter) {
+        const e = firstError(args)
+        l.fail(e === null ? new Error("Unhandled error.") : e)
+      } else {
+        const fn = cast<Typed<Events[K]>>(l).fn
+        applyArgs(fn, args)
+      }
+    }
+    return true
+  }
+
+  /** The number of listeners of `name`. */
+  listenerCount(name: keyof Events): number {
+    const list = this.table.get(name)
+    return list === null ? 0 : list.length
+  }
+
+  listeners<K extends keyof Events>(name: K): Events[K][] {
+    const out: Events[K][] = []
+    const list = this.table.get(name)
+    if (list !== null) {
+      for (const l of list) {
+        if (!(l instanceof Waiter)) { out.push(cast<Typed<Events[K]>>(l).fn) }
+      }
+    }
+    return out
+  }
+
+  eventNames(): string[] { return this.table.keys() }
+
+  setMaxListeners(n: number): EventEmitter<Events> {
+    this.max = n
+    return this
+  }
+
+  getMaxListeners(): number { return this.max }
+
+  // rawOnce registers the two listeners of `once(emitter, name)`.
+  rawWait(name: string, l: Listener): void { this.insert(name, l, false) }
+  rawDrop(name: string, l: Listener): void { this.drop(name, l) }
+  rawAdd(name: string, l: Listener, prepend: boolean): void { this.insert(name, l, prepend) }
+
+  /**
+   * subscribe registers every @OnEvent method of obj (a class instance) that
+   * belongs to this emitter's event map and returns the function that removes
+   * exactly those listeners. A `once` handler that already ran is gone anyway.
+   * @returns a function that removes them
+   */
+  subscribe<T>(obj: T): () => void {
+    const mine = typeIndex<Events>()
+    const ids: number[] = []
+    let cur: ClassHandle | null = new ClassHandle(typeIndex<T>())
+    while (cur !== null) {
+      ids.unshift(cur.id)
+      cur = cur.parent()
+    }
+    const names: string[] = []
+    const added: Listener[] = []
+    for (const id of ids) {
+      const hooks = HOOKS.get(id)
+      if (hooks === null) { continue }
+      for (const h of hooks) {
+        if (h.mapId !== mine) { continue }
+        added.push(cast<Hook<T, Events>>(h).attach(this, obj))
+        names.push(h.name)
+      }
+    }
+    return (): void => {
+      for (let i = 0; i < added.length; i++) { this.drop(names[i], added[i]) }
+    }
+  }
+}
+
+abstract class HookBase {
+  readonly name: string
+  readonly mapId: number
+  constructor(name: string, mapId: number) {
+    this.name = name
+    this.mapId = mapId
+  }
+}
+
+// Hook is one decorated method: attach registers its bridge on an emitter.
+class Hook<C, Events> extends HookBase {
+  attach: (emitter: EventEmitter<Events>, self: C) => Listener
+  constructor(name: string, mapId: number, attach: (emitter: EventEmitter<Events>, self: C) => Listener) {
+    super(name, mapId)
+    this.attach = attach
+  }
+}
+
+const HOOKS: Map<number, HookBase[]> = new Map<number, HookBase[]>()
+
+export interface OnEventOptions {
+  once?: boolean
+  prepend?: boolean
+}
+
+/**
+ * OnEvent decorates a method: `@OnEvent<AppEvents>("user.created")`. The
+ * compiler checks the name and the method's signature against AppEvents and
+ * rewrites the decorator into onEventBind; this body only runs where that
+ * could not happen.
+ * @param name the event name, checked against the event map
+ * @example
+ * class Mailer {
+ *   @OnEvent("user.created")
+ *   welcome(user: User): void { }
+ * }
+ */
+export function OnEvent<Events, K extends keyof Events>(name: K, options?: OnEventOptions): (ctx: MethodDecorator) => void {
+  return (ctx: MethodDecorator): void => { throw new Error("@OnEvent can only decorate a method of a class") }
+}
+
+// onEventBind is what the compiler turns @OnEvent into; make is the bridge it
+// generates for the method.
+export function onEventBind<Events, K extends keyof Events, C>(name: K, options: OnEventOptions | null, make: (self: C) => Events[K]): (ctx: MethodDecorator) => void {
+  const key: string = name
+  let isOnce = false
+  let prepend = false
+  if (options !== null) {
+    const o = options.once
+    if (o !== null) { isOnce = o }
+    const p = options.prepend
+    if (p !== null) { prepend = p }
+  }
+  const attach = (emitter: EventEmitter<Events>, self: C): Listener => {
+    const l = new Typed<Events[K]>(make(self), isOnce)
+    emitter.rawAdd(key, l, prepend)
+    return l
+  }
+  const mapId = typeIndex<Events>()
+  return (ctx: MethodDecorator): void => {
+    const hook = new Hook<C, Events>(key, mapId, attach)
+    const list = HOOKS.get(ctx.class.id)
+    if (list === null) {
+      const fresh: HookBase[] = []
+      fresh.push(hook)
+      HOOKS.set(ctx.class.id, fresh)
+    } else {
+      list.push(hook)
+    }
+  }
+}
+
+/**
+ * once resolves with the arguments of the next `name` event, and rejects with
+ * the error of an "error" event that comes first.
+ */
+export function once<Events, K extends keyof Events>(emitter: EventEmitter<Events>, name: K): Promise<Parameters<Events[K]>> {
+  return new Promise<Parameters<Events[K]>>((resolve, reject) => {
+    const key: string = name
+    let failing: Listener | null = null
+    const done = (args: Parameters<Events[K]>): void => {
+      if (failing !== null) { emitter.rawDrop("error", failing) }
+      resolve(args)
+    }
+    const l = new Typed<Events[K]>(collectArgs<Events[K]>(done), true)
+    emitter.rawWait(name, l)
+    if (key !== "error") {
+      const w = new Waiter((e) => { emitter.rawDrop(name, l); reject(e) })
+      failing = w
+      emitter.rawWait("error", w)
+    }
+  })
+}

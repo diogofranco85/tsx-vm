@@ -8,19 +8,79 @@ description: "Resumo do formato .tsvc. A fonte da verdade é spec/bytecode.md."
   em [`spec/bytecode.md`](https://github.com/diogofranco85/tsx-vm/blob/main/spec/bytecode.md).
 </Info>
 
-Versão **2**, little-endian. Inteiros com sinal são em complemento de dois.
+Versão **5**, little-endian. Inteiros com sinal são em complemento de dois.
 
 ## Layout do arquivo
 
 ```text
-Header          magic "TSV\0", versão, flags, índice da entrada
+Header          magic "TSV\0", versão, flags, índice da entrada, nomes das globais, nomes dos arquivos
 ConstantPool    number | i32 | i64 | string | bigint
-TypeTable       classes e interfaces (índice 0 reservado)
-FunctionTable   params, locais, pilha máxima, código, handlers, linhas
+TypeTable       classes, interfaces e formas de objeto (índice 0 reservado)
+FunctionTable   async, params, locais, pilha máxima, código, handlers, linhas, nomes dos locais
 NativeTable     nome, aridade e async de cada nativo usado
 ```
 
-As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho.
+As seções vêm sempre nessa ordem, e toda tabela tem prefixo de tamanho. A entrada é a função
+sintetizada `<module>`, com as instruções do topo do arquivo. As globais começam não
+inicializadas: ler uma antes da declaração é um trap.
+
+A VM recusa imagens das versões 1 a 4 em vez de tentar reinterpretá-las.
+
+## Versão 5: módulos
+
+A etapa 13 sobe a versão para 5. Nenhum opcode mudou:
+
+- o header ganha a tabela `files` (os nomes dos arquivos-fonte; o índice 0 é "sem arquivo"), e
+  cada entrada da tabela de linhas ganha o índice do arquivo (`offset`, `linha`, `arquivo`).
+  Um programa de vários módulos é **uma** imagem, e o rastro de pilha cita o arquivo de cada
+  frame: `at f (lib.tsv:3)`;
+- as variáveis de módulo viram globais chamadas `arquivo.tsv:nome`, então dois módulos podem
+  ter `const x`;
+- os nativos novos (`Hash.*`, `Json.*`, `Date.*`, `Process.*`, `Fs.*`, `FsP.*`) passam pelo
+  ponto único de permissões da VM; os `FsP.*` são marcados `async` na tabela de nativos.
+
+`tsv disasm` mostra a tabela `files:` e o arquivo de cada função (`file=lib.tsv`).
+
+## Versão 4: fibers e promises
+
+A etapa 12 sobe a versão para 4:
+
+- cada função ganha um byte `async` depois do nome: chamar uma função `async` cria a `Promise`
+  que o quadro dela resolve, e a chamada devolve essa promise;
+- `AWAIT` ganha um imediato de modo: `0` é o `await` do usuário (empilha o valor ou lança a
+  rejeição), `1` é o `settle` da biblioteca (não empilha nada e nunca lança);
+- `AWAIT`, `SPAWN`, `PROMISE_NEW`, `PROMISE_RESOLVE`, `PROMISE_REJECT` e `YIELD` são
+  executáveis, e não resta opcode de etapa futura;
+- em programas com código assíncrono, todo laço começa com um `YIELD`.
+
+## Emendas da versão 3
+
+A versão 3 foi emendada no lugar antes de ser publicada (nenhuma imagem do rascunho anterior
+saiu):
+
+- cada função ganha `localNames` depois da tabela de linhas: o nome de cada slot local, na
+  ordem dos slots e com os parâmetros primeiro. É informação de depuração, usada pelo
+  `disasm` (`; local total`, `; param xs`); pode vir vazia ou mais curta que `localCount`
+  (slots sintetizados pelo compilador ficam sem nome), e o loader recusa se vier mais longa;
+- constantes bigint são validadas no carregamento;
+- todo opcode da etapa 8 é executável: aritmética e comparação de bigint, `LT_STR`,
+  `TO_BIG`, `BIG_TO_I64` e os de array. `ARRAY_LEN` e `ARRAY_PUSH` empilham um `number`, e
+  índices de array são `number`;
+- `EQ_REF`/`NE_REF` passam da etapa 9 para a 8, para a identidade de arrays;
+- nativos recebem o receptor como primeiro argumento e podem devolver `null`;
+- closures (etapa 9a): `MAKE_CLOSURE`, `CALL_CLOSURE`, `LOAD_UPVALUE` e `STORE_UPVALUE`
+  passam a executar; `NEW_CELL` (0x16), `LOAD_CELL` (0x17) e `STORE_CELL` (0x18) são novos,
+  e o descritor de upvalue ganha o byte `cell`;
+- objetos (etapa 9b): `NEW`, `GET_FIELD`, `SET_FIELD`, `IS_TYPE`, `CAST`, `INVOKE_VIRTUAL` e
+  `INVOKE_INTERFACE` passam a executar; a tabela de tipos ganha o kind `2` (forma de
+  objeto); `GET_FIELD`/`SET_FIELD` e `INVOKE_VIRTUAL` levam o índice do tipo antes do slot;
+  `GET_PROP` (0xB5) e `SET_PROP` (0xB6) são novos;
+- unions e `switch` (etapa 9c): `SWITCH_I32` e `SWITCH_STR` passam a executar, e
+  `TYPEOF_IS` (0xB7) é novo. Nenhum opcode da etapa 9 fica pendente;
+- os métodos de array com callback são funções de bytecode geradas pelo compilador,
+  chamadas `<Array.método:tipo>`, sem tabela de linhas própria;
+- exceções (etapa 10): `THROW`, `RETHROW` e `END_TRY` passam a executar, a tabela de
+  handlers é usada, e os traps viram exceções capturáveis. Veja [Exceções](#excecoes).
 
 ## Constant pool
 
@@ -39,22 +99,274 @@ As constantes são deduplicadas por (tag, valor). Um float é comparado pelo pad
 | Faixa | Família | Exemplos |
 |---|---|---|
 | `0x00–0x0F` | pilha e constantes | `PUSH_CONST`, `POP`, `DUP`, `PUSH_NULL` |
-| `0x10–0x1F` | locais e upvalues | `LOAD_LOCAL`, `STORE_LOCAL` |
+| `0x10–0x1F` | locais, upvalues, globais e células | `LOAD_LOCAL`, `LOAD_UPVALUE`, `LOAD_GLOBAL`, `NEW_CELL`, `LOAD_CELL` |
 | `0x20–0x4F` | aritmética tipada | `ADD_NUM`, `POW_NUM`, `DIV_I32`, `ADD_BIG`, `CONCAT_STR` |
-| `0x50–0x6F` | comparação tipada | `LT_NUM`, `EQ_STR`, `EQ_NULL` |
+| `0x50–0x6F` | comparação tipada | `LT_NUM`, `LT_STR`, `EQ_STR`, `EQ_NULL`, `EQ_REF` |
 | `0x70–0x7F` | lógica e bits | `NOT`, `BIT_AND`, `SHL` |
-| `0x80–0x8F` | conversões | `NUM_TO_I32`, `TO_STR` |
-| `0x90–0x9F` | controle de fluxo | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_NULL` |
-| `0xA0–0xAF` | chamadas | `CALL`, `CALL_NATIVE`, `RET`, `RET_VAL` |
-| `0xB0–0xBF` | objetos | `NEW`, `GET_FIELD` *(etapa 9)* |
-| `0xC0–0xCF` | arrays | `ARRAY_GET`, `ARRAY_PUSH` *(etapa 8)* |
-| `0xD0–0xDF` | exceções | `THROW`, `END_TRY` *(etapa 10)* |
-| `0xE0–0xEF` | concorrência | `AWAIT`, `SPAWN`, `YIELD` *(etapa 12)* |
+| `0x80–0x8F` | conversões | `NUM_TO_I32`, `I64_TO_NUM`, `TO_BIG`, `BIG_TO_I64`, `TO_STR` |
+| `0x90–0x9F` | controle de fluxo | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_NULL`, `SWITCH_I32`, `SWITCH_STR` |
+| `0xA0–0xAF` | chamadas | `CALL`, `CALL_CLOSURE`, `INVOKE_VIRTUAL`, `INVOKE_INTERFACE`, `CALL_NATIVE`, `MAKE_CLOSURE`, `RET` |
+| `0xB0–0xBF` | objetos | `NEW`, `GET_FIELD`, `GET_PROP`, `IS_TYPE`, `CAST`, `TYPEOF_IS` |
+| `0xC0–0xCF` | arrays | `NEW_ARRAY`, `ARRAY_LIT`, `ARRAY_GET`, `ARRAY_SET`, `ARRAY_LEN`, `ARRAY_PUSH` |
+| `0xD0–0xDF` | exceções | `THROW`, `RETHROW`, `END_TRY` |
+| `0xE0–0xEF` | concorrência | `AWAIT`, `SPAWN`, `PROMISE_NEW`, `PROMISE_RESOLVE`, `PROMISE_REJECT`, `YIELD` |
+
+## Arrays
+
+| Opcode | Pilha | Observação |
+|---|---|---|
+| `NEW_ARRAY repr` | `len` → `arr` | elementos `null`; trap se `len` não for inteiro não negativo |
+| `ARRAY_LIT repr, n` | `e1..eN` → `arr` | os `n` valores, em ordem |
+| `ARRAY_GET` | `arr idx` → `v` | trap se `idx` não for inteiro na faixa |
+| `ARRAY_SET` | `arr idx v` → — | mesmos traps; nunca cresce o array |
+| `ARRAY_LEN` | `arr` → `number` | |
+| `ARRAY_PUSH` | `arr v` → `number` | devolve o novo tamanho |
+
+O byte `repr` (`0` valor, `1` ponteiro, `2` número) existe para o coletor de lixo saber quais
+slots seguir; `2` marca um array só de `number`, que a VM guarda sem boxing, e só vale em
+`ARRAY_LIT` (`NEW_ARRAY` nasce com `null`). O loader recusa qualquer outro valor. O `disasm`
+mostra como `value`, `ptr` ou `num` (`ARRAY_LIT        ptr, 1` para um `string[]`). Um
+trecho de uma função que soma um `number[]` com `for...of`:
+
+```text
+function soma/1  locals=5 maxStack=2
+  0000  line 2    PUSH_CONST       #3         ; number 0
+  0005  line 2    STORE_LOCAL      1          ; local total
+  0008  line 3    LOAD_LOCAL       0          ; param xs
+  ...
+  0028  line 3    ARRAY_LEN
+  0029  line 3    LT_NUM
+  ...
+  0041  line 3    ARRAY_GET
+  0042  line 3    STORE_LOCAL      2          ; local x
+```
+
+## Closures e células
+
+Um valor de função é uma closure: o índice da função mais os upvalues capturados.
+`MAKE_CLOSURE func` cria a closure conforme a tabela de upvalues da função, e
+`CALL_CLOSURE argc` a chama com os argumentos. Uma chamada direta a uma função do topo
+continua sendo `CALL`.
+
+Uma variável capturada **e** atribuída vive numa célula (*cell*) na heap, compartilhada pelo
+frame e por todas as closures: `NEW_CELL slot` cria a célula, e o acesso é
+`LOAD_LOCAL slot LOAD_CELL` ou `LOAD_UPVALUE idx LOAD_CELL` (a escrita usa `STORE_CELL`). Um
+`for (let ...)` emite `NEW_CELL` de novo a cada volta, copiando o valor, e é isso que dá a
+cada iteração a própria variável. Uma `const`, ou um `let` nunca atribuído, é copiado por
+valor. O contador de [Funções como valores](/language/closures#closures):
+
+```text
+function mk/0  locals=1 maxStack=2
+  0000  line 17   NEW_CELL         0          ; cell for n
+  0003  line 18   PUSH_CONST       #5         ; number 0
+  0008  line 18   LOAD_LOCAL       0          ; local n
+  0011  line 18   STORE_CELL
+  0012  line 19   MAKE_CLOSURE     5          ; <anonymous>; captures local 0 (cell)
+  0017  line 19   RET_VAL
+
+function <anonymous>/0  locals=0 maxStack=3 upvalues=1
+  0000  line 19   LOAD_UPVALUE     0          ; captures local 0 (cell)
+  0003  line 19   LOAD_CELL
+  0004  line 19   DUP
+  0005  line 19   PUSH_CONST       #0         ; number 1
+  0010  line 19   ADD_NUM
+  0011  line 19   LOAD_UPVALUE     0          ; captures local 0 (cell)
+  0014  line 19   STORE_CELL
+  0015  line 19   RET_VAL
+```
+
+Um método usado como valor vira uma closure sintetizada com o receptor como único upvalue,
+por isso continua ligado ao objeto.
+
+## Tabela de tipos e objetos
+
+Cada entrada tem um `kind`:
+
+| kind | Tipo | Uso |
+|---|---|---|
+| `0` | classe | nominal; `NEW`, `GET_FIELD`, `SET_FIELD`, `INVOKE_VIRTUAL`, `IS_TYPE` e `CAST` a nomeiam |
+| `1` | interface | uma **visão** estrutural, nunca instanciada; endereçada por `GET_PROP`, `SET_PROP` e `INVOKE_INTERFACE` |
+| `2` | forma de objeto | o layout de um literal de objeto (um por conjunto de nomes e tipos); `NEW` a cria, e também pode servir de visão |
+
+Uma classe lista o layout inteiro (campos herdados primeiro) e a vtable inteira; uma
+subclasse reaproveita os slots da base. Cada campo traz o byte `repr` para o futuro coletor.
+
+| Opcode | Pilha | Observação |
+|---|---|---|
+| `NEW type` | — → `obj` | campos começam `null`; o construtor é um `CALL` |
+| `GET_FIELD type, slot` / `SET_FIELD` | `obj` → `v` / `obj v` → — | deslocamento constante numa classe ou forma |
+| `GET_PROP view, slot` / `SET_PROP` | `obj` → `v` / `obj v` → — | propriedade de uma visão, pela itable |
+| `INVOKE_VIRTUAL class, slot, argc` | `recv args` → `ret?` | pela vtable; um método que nenhuma subclasse sobrescreve vira `CALL` |
+| `INVOKE_INTERFACE view, slot, argc` | `recv args` → `ret?` | pela itable |
+| `IS_TYPE class` | `v` → `bool` | `instanceof`; `null` dá `false` |
+| `CAST class` | `v` → `v` | `as`; trap `cannot convert an instance of A to B` |
+| `TYPEOF_IS kind` | `v` → `bool` | `typeof v === kind`, pela representação: `0` string, `1` number, `2` bigint, `3` boolean, `4` object, `5` function |
+
+### Visões e itables
+
+Um valor de tipo interface pode ser qualquer instância ou literal com os membros, em
+qualquer ordem de campos, então a interface não fixa um slot. Copiar o objeto para o layout
+da interface seria incorreto, porque objetos são mutáveis e compartilhados. Em vez disso, a
+VM resolve **no carregamento** uma *itable* para cada par (tipo concreto, visão): o slot de
+cada propriedade e a função (ou o campo com a closure) de cada método. `GET_PROP` são então
+dois acessos indexados, sem busca por nome. O compilador só emite os opcodes de visão onde o
+tipo estático é estrutural; um receptor de tipo classe usa os slots da própria classe.
+
+```text
+types:
+  @1   object shape { x: number }  fields=[x:0 value]  vtable=0
+  @2   interface P  fields=[x:0 value]  vtable=0
+...
+  0003  line 15   GET_PROP         @2, 0      ; P.x
+```
+
+Unions não têm etiqueta: cada valor já tem uma representação distinguível, e só `TYPEOF_IS`
+e `IS_TYPE` olham para ela.
+
+## `switch`
+
+`SWITCH_STR` e `SWITCH_I32` levam uma tabela: `u32 count`, `count` pares (chave, alvo `u32`)
+e o alvo `default`. A VM faz busca binária nas chaves, que o loader exige estritamente
+crescentes. O compilador usa `SWITCH_STR` quando todos os `case` são strings constantes,
+`NUM_TO_I32 SWITCH_I32` quando o valor é um conjunto finito de inteiros na faixa de `i32` (um
+enum numérico, `0 | 1 | 2`), e uma cadeia de comparações nos outros casos. O `disasm`
+imprime cada entrada:
+
+```text
+  0003  line 6    SWITCH_STR       2 cases
+          case "a"        -> 0028
+          case "b"        -> 0034
+          default        -> 0040
+```
+
+## Exceções
+
+Cada função tem uma tabela de handlers, ordenada do mais interno para o mais externo:
+
+| Campo | Conteúdo |
+|---|---|
+| `startPC`, `endPC` | a faixa protegida, `[start, end)` |
+| `handlerPC` | onde continuar; o erro é empilhado |
+| `typeIndex` | a classe capturada, ou `0` para qualquer valor |
+
+O compilador sempre escreve `0` (o JS não tem `catch` tipado) e faz o narrowing com
+`instanceof` dentro do bloco. Entrar num `try` não custa nada quando nada é lançado.
+
+| Opcode | Pilha | Observação |
+|---|---|---|
+| `THROW` | `err` → — | preenche `err.stack` se estiver vazio e desempilha até o handler |
+| `RETHROW` | `err` → — | desempilha sem tocar no `stack`; termina um `finally` |
+| `END_TRY` | — | marca o fim normal de uma faixa protegida; não faz nada |
+
+Um `finally` é emitido **uma vez só**. Toda saída do `try` ou do `catch` grava uma
+*conclusão pendente* em dois locais auxiliares, `kind` (`0` normal, `1` throw, `2` return,
+`3 + n` o n-ésimo `break` ou `continue`) e `value` (o erro ou o valor de retorno), e salta
+para o bloco. Depois dele, um despacho retoma a conclusão: `RETHROW`, `RET_VAL` (ou o próximo
+`finally` de fora), o salto, ou segue adiante. Com isso o código cresce linearmente com o
+aninhamento. Um `try/catch/finally` com `return` nos dois blocos:
+
+```text
+function f/1  locals=4 maxStack=2
+  0000  line 3    LOAD_LOCAL       0          ; param xs
+  0003  line 3    PUSH_CONST       #0         ; number 0
+  0008  line 3    ARRAY_GET
+  0009  line 3    STORE_LOCAL      3          ; local
+  0012  line 3    PUSH_CONST       #1         ; number 2
+  0017  line 3    STORE_LOCAL      2          ; local
+  0020  line 3    JUMP             0079
+  0025  line 3    END_TRY
+  0026  line 3    JUMP             0055
+  0031  line 4    STORE_LOCAL      1          ; local e
+  ...
+  0068  line 5    STORE_LOCAL      3          ; local
+  0071  line 5    PUSH_CONST       #3         ; number 1
+  0076  line 5    STORE_LOCAL      2          ; local
+  0079  line 7    PUSH_CONST       #4         ; string "fim"
+  0084  line 7    CALL_NATIVE      $0, 1      ; console.log
+  0090  line 7    LOAD_LOCAL       2          ; local
+  0093  line 7    PUSH_CONST       #3         ; number 1
+  0098  line 7    EQ_NUM
+  0099  line 7    JUMP_IF_FALSE    0108
+  0104  line 7    LOAD_LOCAL       3          ; local
+  0107  line 7    RETHROW
+  ...
+  handler [0000,0026) -> 0031  catch any
+  handler [0000,0068) -> 0068  catch any
+```
+
+O primeiro handler é o do `catch`; o segundo, que cobre também o `catch`, é o do `finally`.
+Um trap dentro de uma faixa protegida vira uma instância da classe correspondente
+(`RangeError`, `TypeError`...), procurada pelo nome entre as classes do programa cuja raiz é
+`Error`. A tabela está em `spec/bytecode.md`, "Runtime errors".
+
+## Checksum (versão 10)
+
+Desde a versão 10, o `.tsvc` termina com um trailer de 32 bytes: o SHA-256 de todos os bytes
+anteriores. O loader o confere antes de interpretar qualquer coisa; um byte alterado em qualquer
+lugar, ou um arquivo truncado, é recusado com
+`x.tsvc: checksum mismatch (the file was modified or is corrupt)`. Vale para `tsv run`,
+`tsv disasm` e qualquer outro caminho que carregue um `.tsvc`, e o `disasm` mostra
+`checksum sha256:<hex>`. Arquivos de versões anteriores são recusados com a orientação de
+recompilar.
+
+O checksum é função do conteúdo: o mesmo código gera sempre o mesmo arquivo (builds
+determinísticos, sem timestamp nem nonce) e conteúdo diferente gera um checksum diferente.
+
+<Warning>
+  Um SHA-256 sem chave detecta corrupção acidental e edições casuais, mas **não é
+  autenticação**: quem edita o arquivo pode recalcular o hash. Garantir a origem exigiria uma
+  assinatura com chave (HMAC ou ed25519), que seria outra etapa.
+</Warning>
 
 ## Verificação no carregamento
 
 Antes de executar, o loader confere o magic e a versão, se cada opcode é conhecido e cabe no
-código, se cada índice (constante, tipo, função, nativo) é válido e se cada salto cai no
-início de uma instrução. Por isso o loop do interpretador não faz checagem de limites.
-Profundidade de pilha e consistência de tipos **não** são verificadas, porque o compilador é
-o único produtor de bytecode.
+código, se cada índice (constante, tipo, função, nativo) é válido, se cada salto cai no
+início de uma instrução, se `localNames` não passa de `localCount`, se cada constante bigint
+é bem formada, se cada byte `repr` é `0` ou `1`, se cada faixa de handler é não vazia, está no código, cai em
+inícios de instrução e está disjunta ou aninhada (a interna primeiro), com `typeIndex` `0` ou
+uma classe, se cada opcode pertence a uma etapa que a VM
+implementa (hoje, até a 10), se cada tabela de `switch` tem chaves crescentes, se cada kind de
+`TYPEOF_IS` vai de `0` a `5`, se cada entrada da tabela de tipos é coerente (kind, slots,
+herança sem ciclo, vtable), se cada opcode de objeto nomeia um tipo do kind certo e um slot
+que existe, e se as capturas de cada `MAKE_CLOSURE` existem (um `CALL` nunca mira uma função
+com upvalues). Por isso o loop do interpretador não faz checagem de limites.
+
+## Declarações de tipo e verificador (versão 11)
+
+A versão 11 acrescenta uma seção no fim do arquivo com os tipos que o compilador provou: uma
+tabela de descritores (number, string, array de T, objeto de um tipo, função, união, Promise,
+célula...) e, apontando para ela, o tipo de cada local, global, campo e upvalue, o resultado de
+cada função, a assinatura de cada método e de cada nativo, e três dicas (`ARRAY_LIT`,
+`PROMISE_NEW`, `GEN_YIELD`). Nenhum opcode mudou e o interpretador não lê a seção; `tsv disasm`
+mostra `declares: (params) => resultado` em cada função.
+
+Com ela, `vm.Verify` prova o programa antes de rodar, no estilo do verificador da JVM:
+
+- **estrutura**: tudo o que o loader confere, mais nenhum código "cai" além do fim da função;
+- **pilha**: uma interpretação abstrata sobre o grafo de fluxo (com lista de trabalho, sem
+  recursão no host) calcula a altura da pilha em cada instrução. Ela é igual em todas as
+  arestas que chegam, nunca negativa, nunca acima de `maxStack`, e vale 1 na entrada de um
+  handler;
+- **tipos**: cada slot da pilha e cada local tem um tipo abstrato (ou a união dos tipos de dois
+  caminhos que se encontram). Todo opcode tipado recebe operandos do tipo certo, um campo
+  existe na classe (ou superclasse) com o tipo declarado, uma chamada passa argumentos que
+  casam com os parâmetros e empilha o resultado declarado, e um `RET_VAL` casa com o resultado.
+
+Uma falha diz função, deslocamento e opcode:
+`verify: function "foo" at 0x1a (ADD_NUM): operand 2 is string, expected number`.
+
+Quando roda: sempre que o programa vem de um `.tsvc` (`tsv run x.tsvc`; `disasm` pula);
+programas compilados na hora vêm do compilador confiável e não passam por ele, a menos que se
+peça com `tsv run --verify` ou `TSV_VERIFY=1`. O custo é linear, cerca de 0,5 ms por KB de
+código: 37 ms no maior exemplo (`http_app.tsv`, 71 KB), 8 ms em `examples/interpreter`.
+
+<Warning>
+  Uma união é aceita quando **algum** membro serve ao opcode, porque a linguagem estreita a
+  união com um teste (`typeof x === "number"`) que o bytecode não repete; o membro que não serve
+  cai nas leituras tipadas do interpretador, que viram um `TypeError`, nunca um acesso errado.
+  A assinatura de um nativo é a que a imagem declara (o host confere nome e número de
+  argumentos), e a conformidade de um valor a uma visão estrutural é checada em execução pela
+  itable. Detalhes e a tabela de suposições do interpretador em `spec/bytecode.md`,
+  "Verification".
+</Warning>

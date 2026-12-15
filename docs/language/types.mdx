@@ -12,28 +12,42 @@ olhar um tipo em tempo de execução**. O bytecode é tipado (`ADD_NUM`, `ADD_I3
 | Tipo | Representação | Observação |
 |---|---|---|
 | `number` | float64 IEEE-754 | igual ao `number` do TypeScript; `7 / 2` é `3.5` |
-| `i32` | inteiro de 32 bits | opcional; nenhum literal produz `i32` |
-| `i64` | inteiro de 64 bits | opcional; idem |
+| `i32` | inteiro de 32 bits | opcional; obtido com `i32(x)` |
+| `i64` | inteiro de 64 bits | opcional; obtido com `i64(x)` |
+| `bigint` | inteiro de precisão arbitrária | literais terminam em `n` |
 | `boolean` | `true` / `false` | o único tipo aceito numa condição |
-| `string` | UTF-8 imutável | |
+| `string` | UTF-8 imutável | `.length`, índices e ordem contam unidades UTF-16, como no JS |
 | `null` | o único valor vazio | não existe `undefined` |
+| `T \| null` | `T` ou `null` | para qualquer `T`, arrays incluídos |
+| `T[]`, `Array<T>` | array de `T` | tipo referência; veja [Arrays](#arrays) |
+| `[A, B]` | tupla | tamanho fixo, um tipo por posição; veja [Tuplas](#tuplas) |
 | `void` | ausência de valor | só como tipo de retorno |
+| `never` | o tipo vazio | nenhum valor tem; retorno de uma função que sempre lança ([Exceções](/language/errors#never)); veja [exaustividade](/language/unions#exaustividade-e-never) |
+| `"a"`, `1`, `true` | tipo literal | em runtime, a base; veja [Unions](/language/unions#tipos-literais) |
+| `A \| B` | union | sem etiqueta: cada membro guarda a própria representação |
+| `(a: T) => R` | tipo de função | uma closure; veja [Funções como valores](/language/closures) |
+| `{ x: number }`, `interface` | tipo de objeto estrutural | forma fixa; veja [Objetos e classes](/language/classes) |
+| `class` | tipo de objeto nominal | identidade pela declaração, não pela forma |
+| `enum` | constantes nomeadas | `number` ou `string`, nominal por enum |
 
 <Note>
-  `bigint`, arrays, tuplas, unions (`string | null`), literais, `interface`, `type`,
-  `enum`, classes e generics estão na spec (`spec/types.md`) e chegam nas etapas 4, 8 e 9.
+  Funções, classes, interfaces, aliases e métodos aceitam parâmetros de tipo; veja
+  [Generics](/language/generics).
 </Note>
 
 ## Inferência local
 
 O tipo de uma variável é inferido do inicializador, dentro da função. Parâmetros e retornos
-de função são sempre anotados.
+de `function` são sempre anotados; os de um arrow podem vir do contexto
+([tipagem contextual](/language/closures#arrows-e-tipagem-contextual)).
 
 ```typescript
 let a = 1            // number
 let s = "x"          // string
 let ok = a > 0       // boolean
 let n: number = 2    // anotação explícita
+let xs = [1, 2, 3]   // number[]
+let m = [1, null]    // (number | null)[]
 ```
 
 ## Sem coerção implícita
@@ -54,15 +68,214 @@ conversão está escrita na sintaxe e não surpreende ninguém.
 
 ## `null`, e nada mais
 
-Não existe `undefined`. Toda variável tem inicializador, e `null` é um valor comum:
+Não existe `undefined`. Um tipo só aceita `null` se disser isso:
 
 ```typescript
-const nada = null
-console.log(nada === null)   // true
+let a: string = null            // erro: cannot assign a value of type null to "a" of type string
+let b: string | null = null     // ok
+let c = null                    // erro: cannot infer a type for "c" from null alone
 ```
 
-Tipos anuláveis (`string | null`) e o narrowing com `x !== null` chegam na
-[etapa 4](/roadmap). Até lá, `??` e `??=` são recusados.
+Um valor `T | null` não pode ser usado como `T` até o compilador provar que não é `null`:
+
+```typescript
+function saudar(nome: string | null): string {
+  return nome + "!"     // erro: 'nome' is possibly null; check it with '!== null' or use '??' before '+'
+}
+```
+
+### Narrowing
+
+Dentro de um teste contra `null`, a variável muda de tipo:
+
+```typescript
+function saudar(nome: string | null): string {
+  if (nome === null) {
+    return "anônimo"
+  }
+  return nome + "!"     // aqui nome é string
+}
+```
+
+O narrowing entende `=== null` e `!== null` (de qualquer lado), `!`, `&&` e `||`, e
+continua depois de um `if` que sempre sai (`return`, `break`, `continue`). Com unions gerais
+ele também entende `typeof`, `instanceof`, literais, discriminantes e `switch`; veja
+[Unions](/language/unions#narrowing-com-typeof). Ele se desfaz:
+
+- quando a variável recebe outro valor;
+- no começo de um laço cujo corpo atribui a variável;
+- para globais `let`, a cada chamada de função, porque a função pode tê-las alterado;
+- dentro de uma closure, para uma variável que algum código atribui
+  ([closures e narrowing](/language/closures#closures-e-narrowing)).
+
+Comparar um valor que nunca é `null` com `null` é erro, porque o resultado é sempre o mesmo:
+`this comparison is always false: a value of type number is never null`.
+
+### `??` e `??=`
+
+```typescript
+function rotulo(nome: string | null): string {
+  return nome ?? "anônimo"      // string
+}
+let tamanho: number | null = null
+tamanho ??= 3                   // atribui só se for null
+```
+
+O lado esquerdo de `??` precisa ser anulável. O resultado tem o tipo não-nulo, a menos que
+o lado direito também seja anulável.
+
+## Aliases de tipo
+
+```typescript
+type Nome = string | null
+type Id = number
+function achar(id: Id): Nome { return null }
+```
+
+Aliases ficam no nível superior e podem ser usados antes da declaração. Um alias que se
+refere a si mesmo é erro.
+
+## Arrays
+
+`T[]` e `Array<T>` são o mesmo tipo. Arrays aninham e se combinam com `null` dos dois jeitos:
+
+```typescript
+const xs = [3, 1, 2]                      // number[]
+const ys: Array<number> = [10, 20]        // o mesmo que number[]
+const grid: number[][] = [[1, 2], [3, 4]]
+const ns: (string | null)[] = ["a", null] // elementos anuláveis
+let maybe: number[] | null = null         // o array é que é anulável
+console.log(xs, ys, grid, ns, maybe)
+// [ 3, 1, 2 ] [ 10, 20 ] [ [ 1, 2 ], [ 3, 4 ] ] [ 'a', null ] null
+```
+
+- `a[i]` recebe um índice `number`. Um índice fracionário ou fora da faixa lança um
+  `RangeError` (trap): não existe `undefined`. `a[i] = v` também nunca cresce o array; use
+  `push`. `.length` é `number` e só pode ser lido.
+- Arrays são referências: duas variáveis podem apontar para o mesmo array, e
+  [`===` compara identidade](/language/operators#igualdade-de-arrays).
+- Os métodos estão em [Array](/stdlib/array).
+
+### Inferência de literais
+
+Um literal infere o tipo dos elementos, que precisam ter um tipo só. Um `null` entre eles
+torna o elemento anulável. Um literal vazio precisa de contexto:
+
+```typescript
+const m = [1, null]         // (number | null)[]
+const t = [1, "a"]          // erro: array elements must share one type: found string after number; annotate the array to mix them
+const e = []                // erro: cannot infer the element type of an empty array; annotate it, e.g. 'let xs: number[] = []'
+const ok: string[] = []     // ok
+```
+
+### Invariância
+
+Um array de um tipo não é atribuível a um array de outro, nem mesmo de `string[]` para
+`(string | null)[]`: escrever um `null` pelo segundo nome quebraria o primeiro.
+
+```typescript
+const a: string[] = ["x"]
+const b: (string | null)[] = a
+// erro: cannot assign a value of type string[] to "b" of type (string | null)[]
+```
+
+### Elementos não sofrem narrowing
+
+O narrowing vale para variáveis, nunca para elementos: depois de `xs[0] !== null`, `xs[0]`
+continua `T | null`, porque outra referência ao mesmo array pode ter escrito nele. Copie o
+elemento para uma `const`:
+
+```typescript
+const xs: (number | null)[] = [1, null]
+if (xs[0] !== null) {
+  console.log(xs[0] + 1)
+  // erro: the element is possibly null; check it with '!== null' or use '??' before '+'
+}
+const first = xs[0]
+if (first !== null) {
+  console.log(first + 1)    // 2
+}
+```
+
+## Spread em arrays
+
+`[...xs]` copia (superficialmente) os elementos de `xs` para um array novo. Aceita tudo o que o
+`for...of` aceita: arrays, tuplas, `string` (por code points), `Set`, `Map` (vira tuplas
+`[K, V]`) e iteráveis/geradores. Os elementos são avaliados da esquerda para a direita, e cada
+spread é percorrido por inteiro antes do próximo elemento.
+
+```ts
+const base = [1, 2, 3]
+const mais = [0, ...base, 4]                    // number[]
+const misto: (number | string)[] = [...base, "x"] // o tipo de contexto vale
+const letras = [..."héy"]                       // string[]
+```
+
+O tipo dos elementos segue a regra dos literais de array (um tipo só, ou união de classes);
+com tipo de contexto, cada elemento e cada item espalhado precisam caber nele. O resultado é
+sempre um array, nunca uma tupla: espalhar dentro de um tipo tupla é erro. Espalhar um valor
+não iterável, ou `T | null`, é erro de compilação:
+`cannot spread number: only arrays, tuples, strings and iterables can be spread`. Spread em
+chamadas (`f(...xs)`) e em objetos (`{ ...o }`) continua sem suporte.
+
+## Tuplas
+
+`[number, string]` tem tamanho fixo e um tipo por posição. Rótulos (`[x: number, y: string]`)
+só documentam e são ignorados. Em runtime uma tupla é um array, então `===` compara
+identidade.
+
+```typescript
+const p: [x: number, label: string] = [3, "p"]
+const n: 2 = p.length
+console.log(p[0] * 2, p[1].toUpperCase(), n)
+let i = 1
+const v = p[i]          // number | string
+for (const e of p) {
+  console.log(e)
+}
+const pares: [string, number][] = [["a", 1], ["b", 2]]
+for (const par of pares) {
+  console.log(par[0], par[1])
+}
+p[0] = 4
+console.log(p, v)
+// 6 P 2
+// 3
+// p
+// a 1
+// b 2
+// [ 4, 'p' ] p
+```
+
+- Um índice literal dá o tipo daquela posição; um índice fora da faixa é erro de compilação
+  (`index 2 is out of range for the tuple [number, string] of length 2`). Um índice calculado
+  dá a union dos elementos.
+- Escrever exige índice literal (`a tuple element can only be assigned at a constant index,
+  which says which position's type applies`).
+- `.length` tem o tipo literal do tamanho (`2`), e `for...of` dá a union dos elementos.
+- O literal precisa do tipo pelo contexto: sem anotação, `[1, "a"]` continua sendo um array
+  com elementos misturados, e é erro.
+- Tuplas são **invariantes**, como arrays: `[number, string]` não é atribuível a
+  `(number | string)[]` nem a `[number, string | null]`.
+- Ainda não há métodos de array numa tupla (`property 'map' does not exist on type [number,
+  string]`), nem elementos opcionais ou rest (um parâmetro rest de tupla, `...args: [A, B]`, é outra coisa: veja Generics).
+
+## `bigint`
+
+Inteiros de precisão arbitrária, escritos com o sufixo `n` (`10n`, `0xFFn`, `1_000n`). Têm
+todos os operadores aritméticos, `**` incluído, e nunca se misturam com `number`:
+
+```typescript
+const x = 2n ** 64n
+console.log(x, x + 1n, 7n / 2n, -7n / 2n, -7n % 2n)
+// 18446744073709551616n 18446744073709551617n 3n -3n -1n
+console.log(1 + 1n)
+// erro: operator '+' cannot be applied to number and bigint
+```
+
+A divisão trunca em direção a zero. Dividir por `0n` e usar um expoente negativo são traps.
+Não existe `+` unário para bigint (no JS, `+1n` lança erro), e `++`/`--` só valem para
+`number`, `i32` e `i64`.
 
 ## `number` versus inteiros
 
@@ -71,6 +284,67 @@ Tipos anuláveis (`string | null`) e o narrowing com `x !== null` chegam na
 você quer de fato. Eles dão a volta (wrap) em overflow e **param o programa** (trap) na
 divisão por zero, em vez de produzir `Infinity`.
 
-Nenhum literal produz `i32` ou `i64`: `const a: i32 = 1` é erro, porque `1` é `number`.
-Hoje, então, não há como obter um valor inteiro. As funções de conversão (`i32(x)`,
-`Number(x)`) chegam na [etapa 8](/roadmap).
+Nenhum literal produz `i32` ou `i64`: `const a: i32 = 1` é erro (`cannot assign a value of
+type number to "a" of type i32`), porque `1` é `number`. O valor vem de uma conversão:
+
+```typescript
+const a: i32 = i32(41)
+const b: i64 = i64(41)
+console.log(a + i32(1), b * i64(2), Number(a) + 0.5)   // 42 82 41.5
+console.log(i32(2147483647) + i32(1))                  // -2147483648
+```
+
+Um índice de array é sempre `number`: `xs[i32(0)]` é erro (`an index must be number, found
+i32`).
+
+## Conversões
+
+Toda conversão é uma chamada explícita, e as que perdem informação dizem isso:
+
+| Chamada | De | Comportamento |
+|---|---|---|
+| `Number(x)` | `number` | nada muda |
+| | `i32`, `i64` | exato até 2^53; acima disso arredonda |
+| | `bigint` | o float64 mais próximo (`Number(2n ** 1100n)` é `Infinity`) |
+| | `string` | regras do JS: `Number("")` é `0`, texto inválido dá `NaN` |
+| `String(x)`, `x.toString()` | qualquer primitivo, anulável incluído | como o `String(x)` do JS; bigint sem o `n` |
+| `BigInt(x)` | `number`, `i32`, `i64` | **trap** se o `number` não for inteiro |
+| | `string` | **trap** se o texto for inválido |
+| `i32(x)` | `number` | **trap** se não for inteiro ou estiver fora da faixa |
+| | `i64`, `bigint` | **trap** fora da faixa |
+| `i64(x)` | `number`, `i32`, `bigint` | **trap** se não couber (o `i32` sempre cabe) |
+| `x.toFixed(d?)` | `number` | string com `d` casas (0 a 100) |
+
+```typescript
+console.log(Number("42"), Number("abc"), Number(10n), String(true), String(null))
+// 42 NaN 10 true null
+console.log(BigInt(42), i64(10n), i32(10n), (42).toString())
+// 42n 10 10 42
+console.log(i32(1.5))
+// runtime error: cannot convert 1.5 to i32: it is not an integer in range
+```
+
+Qualquer outro par é erro de compilação (`cannot convert boolean to number with Number()`).
+Com exceção de `String`, o argumento não pode ser anulável. Arrays não têm `String(x)`
+(`cannot convert number[] to string with String()`); use `xs.join()` ou `xs.toString()`.
+
+`i32(x)` para o programa em vez de truncar em silêncio: um truncamento silencioso é o tipo de
+bug que esta linguagem existe para evitar. Para arredondar, diga como: `i32(Math.trunc(x))`.
+
+## Atribuibilidade
+
+Um valor de tipo `S` é atribuível a um destino `D` quando:
+
+1. `S` e `D` são o mesmo tipo;
+2. `D` é uma union e `S` é atribuível a algum membro;
+3. `S` é uma classe e `D` é a mesma classe ou uma base dela;
+4. `S` é uma classe ou um tipo de objeto, `D` é estrutural e todo membro de `D` existe em
+   `S` (só os públicos, numa classe): uma propriedade mutável com tipo equivalente, uma
+   `readonly` com tipo atribuível, um método ou propriedade-função de tipo equivalente, e
+   um opcional `p?: T` presente como `T | null`;
+5. `S` é um tipo literal e `D` é a base dele (`"a"` para `string`);
+6. `S` é `never`.
+
+Não são atribuíveis: `number` e `i32`/`i64`/`bigint` em qualquer direção, nada para `null`,
+`null` para um tipo não anulável, arrays de elementos diferentes (invariância) e funções
+cujas assinaturas não batem exatamente.

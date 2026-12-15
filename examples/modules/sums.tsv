@@ -1,0 +1,3 @@
+console.log("sums initialized")
+
+export const total = 1 + 2 + 3

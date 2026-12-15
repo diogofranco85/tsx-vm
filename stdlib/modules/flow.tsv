@@ -1,0 +1,626 @@
+// Cancellation, channels, select and task groups (stage 21); see
+// spec/concurrency.md sections 13 to 16. Everything here is TSX-VM over
+// promises and timers: a channel is a queue of promise resolvers, so a fiber
+// waiting on one is an ordinary awaiting fiber, and the scheduler's deadlock
+// report names the channel through the label native below.
+//
+// ponytail: AbortSignal.timeout keeps the program alive until it fires, like
+// any setTimeout (Node unrefs it); a queue is a plain array, so send and
+// receive cost O(waiters) when many fibers wait on one channel.
+
+native "Promise.label" function promiseLabel(p: $any, text: string): void
+native "Abort.token" function abortToken(): number
+native "Abort.cancel" function abortCancel(token: number): void
+
+// --- cancellation ---
+
+export class AbortError extends Error {
+  constructor(message?: string) {
+    super(message ?? "This operation was aborted")
+    this.name = "AbortError"
+  }
+}
+
+export class TimeoutError extends AbortError {
+  constructor(message?: string) {
+    super(message ?? "The operation timed out")
+    this.name = "TimeoutError"
+  }
+}
+
+export final class AbortSignal {
+  readonly aborted: boolean = false
+  readonly reason: Error | null = null
+  // ids ascend (ids are handed out in order and compaction keeps the order),
+  // so offAbort finds a slot by binary search and leaves a dead one behind.
+  private ids: number[] = []
+  private cbs: (() => void)[] = []
+  private dead: number = 0
+  private next: number = 1
+  private unhook: () => void = idle
+
+  // trigger aborts the signal; only AbortController and the library call it.
+  trigger(reason: Error): void {
+    if (this.aborted) { return }
+    this.aborted = true
+    this.reason = reason
+    const cbs = this.cbs
+    this.ids = []
+    this.cbs = []
+    this.dead = 0
+    for (const cb of cbs) { cb() }
+  }
+
+  // cause is the error an aborted operation rejects with.
+  cause(): Error { return this.reason ?? new AbortError() }
+
+  throwIfAborted(): void {
+    if (this.aborted) { throw this.cause() }
+  }
+
+  // onAbort registers cb to run when the signal aborts (at once, in the
+  // caller, when it already has). It returns the id offAbort takes.
+  onAbort(cb: () => void): number {
+    if (this.aborted) {
+      cb()
+      return 0
+    }
+    const id = this.next
+    this.next = this.next + 1
+    this.ids.push(id)
+    this.cbs.push(cb)
+    return id
+  }
+
+  // offAbort drops a callback in O(log n): the slot is blanked and, once
+  // half the slots are blank, the arrays are compacted (amortized O(1)).
+  offAbort(id: number): void {
+    let lo = 0
+    let hi = this.ids.length - 1
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (this.ids[mid] === id) {
+        if (this.cbs[mid] === idle) { return }
+        this.cbs[mid] = idle
+        this.dead = this.dead + 1
+        if (this.dead > 16 && this.dead * 2 > this.ids.length) { this.compact() }
+        return
+      }
+      if (this.ids[mid] < id) { lo = mid + 1 } else { hi = mid - 1 }
+    }
+  }
+
+  private compact(): void {
+    const ids: number[] = []
+    const cbs: (() => void)[] = []
+    for (let k = 0; k < this.ids.length; k++) {
+      if (this.cbs[k] !== idle) { ids.push(this.ids[k]); cbs.push(this.cbs[k]) }
+    }
+    this.ids = ids
+    this.cbs = cbs
+    this.dead = 0
+  }
+
+  // detach unhooks a signal made by any() from its inputs. Without it the
+  // callbacks stay on the inputs until one aborts (no weak references), so a
+  // loop that derives a signal from a long-lived one should detach each.
+  detach(): void {
+    const u = this.unhook
+    this.unhook = idle
+    u()
+  }
+
+  // abort is a signal already aborted, with reason or an AbortError.
+  static abort(reason?: Error): AbortSignal {
+    const s = new AbortSignal()
+    s.trigger(reason ?? new AbortError())
+    return s
+  }
+
+  // timeout is a signal that aborts with a TimeoutError after ms milliseconds.
+  static timeout(ms: number): AbortSignal {
+    const s = new AbortSignal()
+    setTimeout(() => { s.trigger(new TimeoutError()) }, ms)
+    return s
+  }
+
+  // any aborts as soon as one of signals does, with that one's reason.
+  static any(signals: AbortSignal[]): AbortSignal {
+    const out = new AbortSignal()
+    const ids: number[] = []
+    for (const s of signals) {
+      if (s.aborted) {
+        out.trigger(s.cause())
+        return out
+      }
+    }
+    const unhook = (): void => {
+      for (let i = 0; i < signals.length; i++) { signals[i].offAbort(ids[i]) }
+    }
+    out.unhook = unhook
+    for (const s of signals) {
+      ids.push(s.onAbort(() => {
+        unhook()
+        out.trigger(s.cause())
+      }))
+    }
+    return out
+  }
+}
+
+export final class AbortController {
+  readonly signal: AbortSignal = new AbortSignal()
+
+  abort(reason?: Error): void { this.signal.trigger(reason ?? new AbortError()) }
+}
+
+// cancelToken is what an I/O native takes to be cancellable: a handle that
+// aborts the host operation the moment the signal does. The handle lives
+// until then.
+//
+// ponytail: a handle of a signal that never aborts stays in the host's table
+// until the program ends (a few bytes per fetch with a signal).
+export function cancelToken(signal: AbortSignal): number {
+  const token = abortToken()
+  signal.onAbort(() => { abortCancel(token) })
+  return token
+}
+
+// abortable makes p give up when signal aborts: the await rejects with the
+// signal's reason at once. The work behind p is not stopped (an I/O native
+// that can be cancelled is cancelled by its own function).
+export async function abortable<T>(p: Promise<T>, signal: AbortSignal | null): Promise<T> {
+  if (signal === null) { return await p }
+  const sig: AbortSignal = signal
+  sig.throwIfAborted()
+  let id = 0
+  const gate = new Promise<T>((resolve, reject) => { id = sig.onAbort(() => { reject(sig.cause()) }) })
+  try {
+    return await Promise.race([p, gate])
+  } finally {
+    sig.offAbort(id)
+  }
+}
+
+// sleep resolves after ms milliseconds, or rejects with the signal's reason.
+export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal === null) {
+    await new Promise<void>((resolve, reject) => { setTimeout(() => { resolve() }, ms) })
+    return
+  }
+  const sig: AbortSignal = signal
+  sig.throwIfAborted()
+  let t: Timeout | null = null
+  let id = 0
+  await new Promise<void>((resolve, reject) => {
+    t = setTimeout(() => {
+      sig.offAbort(id)
+      resolve()
+    }, ms)
+    id = sig.onAbort(() => {
+      clearTimeout(t)
+      reject(sig.cause())
+    })
+  })
+}
+
+// --- channels ---
+
+let channelSeq: number = 0
+let selectTurn: number = 0
+
+function always(): boolean { return true }
+
+class RecvWaiter<T> {
+  fn: (v: T | null) => void
+  live: () => boolean
+  constructor(fn: (v: T | null) => void, live: () => boolean) {
+    this.fn = fn
+    this.live = live
+  }
+}
+
+class SendWaiter<T> {
+  v: T
+  ok: () => void
+  fail: (e: Error) => void
+  live: () => boolean
+  constructor(v: T, ok: () => void, fail: (e: Error) => void, live: () => boolean) {
+    this.v = v
+    this.ok = ok
+    this.fail = fail
+    this.live = live
+  }
+}
+
+// A Channel<T> carries values between fibers. capacity 0 (the default) is
+// unbuffered: send waits for a receiver. receive resolves to null once the
+// channel is closed and drained, so a channel of a nullable T cannot tell a
+// null value from the end.
+export final class Channel<T> {
+  readonly name: string
+  readonly capacity: number
+  private buf: T[] = []
+  private closed: boolean = false
+  private rq: RecvWaiter<T>[] = []
+  private sq: SendWaiter<T>[] = []
+
+  constructor(capacity?: number, name?: string) {
+    channelSeq = channelSeq + 1
+    this.capacity = capacity ?? 0
+    this.name = name ?? "channel#" + String(channelSeq)
+    if (this.capacity < 0 || !Number.isInteger(this.capacity)) {
+      throw new RangeError("Channel: capacity must be a non-negative integer, found " + String(this.capacity))
+    }
+  }
+
+  isClosed(): boolean { return this.closed }
+
+  // size is how many values wait in the buffer.
+  size(): number { return this.buf.length }
+
+  private liveRecv(): RecvWaiter<T> | null {
+    while (this.rq.length > 0) {
+      const w = this.rq[0]
+      if (w.live()) { return w }
+      this.rq.shift()
+    }
+    return null
+  }
+
+  private liveSend(): SendWaiter<T> | null {
+    while (this.sq.length > 0) {
+      const w = this.sq[0]
+      if (w.live()) { return w }
+      this.sq.shift()
+    }
+    return null
+  }
+
+  // canReceive: a value, or the end, can be had without waiting.
+  canReceive(): boolean { return this.buf.length > 0 || this.liveSend() !== null || this.closed }
+
+  // pullNow takes what canReceive promised: a value, or null at the end.
+  pullNow(): T | null {
+    if (this.buf.length > 0) {
+      const v = this.buf.shift()
+      const s = this.liveSend()
+      if (s !== null) {
+        this.sq.shift()
+        this.buf.push(s.v)
+        s.ok()
+      }
+      return v
+    }
+    const s = this.liveSend()
+    if (s !== null) {
+      this.sq.shift()
+      s.ok()
+      return s.v
+    }
+    return null
+  }
+
+  // canSend: send would not wait (it may still throw, on a closed channel).
+  canSend(): boolean { return this.closed || this.liveRecv() !== null || this.buf.length < this.capacity }
+
+  pushNow(v: T): void {
+    if (this.closed) { throw new Error("send on closed channel " + this.name) }
+    const r = this.liveRecv()
+    if (r !== null) {
+      this.rq.shift()
+      r.fn(v)
+    } else {
+      this.buf.push(v)
+    }
+  }
+
+  waitRecv(w: RecvWaiter<T>): void { this.rq.push(w) }
+
+  waitSend(w: SendWaiter<T>): void { this.sq.push(w) }
+
+  dropRecv(w: RecvWaiter<T>): void {
+    const keep: RecvWaiter<T>[] = []
+    for (const x of this.rq) { if (x !== w) { keep.push(x) } }
+    this.rq = keep
+  }
+
+  dropSend(w: SendWaiter<T>): void {
+    const keep: SendWaiter<T>[] = []
+    for (const x of this.sq) { if (x !== w) { keep.push(x) } }
+    this.sq = keep
+  }
+
+  // send resolves once a receiver or the buffer took v. On a closed channel
+  // it rejects with an Error; with a signal, it rejects when the signal aborts.
+  send(v: T, signal?: AbortSignal): Promise<void> {
+    if (signal !== null) { return sendAbortable<T>(this, v, signal) }
+    if (this.closed) { return Promise.reject(new Error("send on closed channel " + this.name)) }
+    if (this.canSend()) {
+      this.pushNow(v)
+      return Promise.resolve()
+    }
+    const p = new Promise<void>((resolve, reject) => {
+      this.waitSend(new SendWaiter<T>(v, () => { resolve() }, reject, always))
+    })
+    promiseLabel(p, "channel " + this.name + " (send)")
+    return p
+  }
+
+  // receive resolves to the next value, or null once closed and drained.
+  receive(signal?: AbortSignal): Promise<T | null> {
+    if (signal !== null) { return receiveAbortable<T>(this, signal) }
+    if (this.canReceive()) { return Promise.resolve(this.pullNow()) }
+    const p = new Promise<T | null>((resolve, reject) => {
+      this.waitRecv(new RecvWaiter<T>(resolve, always))
+    })
+    promiseLabel(p, "channel " + this.name + " (receive)")
+    return p
+  }
+
+  // trySend queues v if that needs no waiting, and says whether it did.
+  trySend(v: T): boolean {
+    if (this.closed) { throw new Error("send on closed channel " + this.name) }
+    if (!this.canSend()) { return false }
+    this.pushNow(v)
+    return true
+  }
+
+  // tryReceive takes a value if one is ready, else null.
+  tryReceive(): T | null {
+    if (!this.canReceive()) { return null }
+    return this.pullNow()
+  }
+
+  // close ends the channel: values in the buffer can still be received,
+  // waiting receivers get null and waiting senders reject.
+  close(): void {
+    if (this.closed) { return }
+    this.closed = true
+    for (const w of this.rq) { if (w.live()) { w.fn(null) } }
+    this.rq = []
+    for (const w of this.sq) { if (w.live()) { w.fail(new Error("send on closed channel " + this.name)) } }
+    this.sq = []
+  }
+
+  // recv and sendCase build the cases of select.
+  recv(): Case<T> { return new RecvCase<T>(this) }
+
+  sendCase(v: T): Case<T> { return new SendCase<T>(this, v) }
+
+  async *asyncIterator(): AsyncIterableIterator<T> {
+    while (true) {
+      const v = await this.receive()
+      if (v === null) { return }
+      yield v
+    }
+  }
+}
+
+async function sendAbortable<T>(ch: Channel<T>, v: T, signal: AbortSignal): Promise<void> {
+  const r = await select<T>([ch.sendCase(v)], signal)
+  if (r.kind !== "sent") { throw new Error("internal error: send did not complete") }
+}
+
+async function receiveAbortable<T>(ch: Channel<T>, signal: AbortSignal): Promise<T | null> {
+  const r = await select<T>([ch.recv()], signal)
+  if (r.kind === "recv") { return r.value }
+  return null
+}
+
+// --- select ---
+
+export type Selected<T> =
+  { kind: "recv", index: number, value: T | null } |
+  { kind: "sent", index: number } |
+  { kind: "timeout", index: number }
+
+class SelState {
+  done: boolean = false
+}
+
+// A Case is one branch of select. All the cases of one select share T.
+export abstract class Case<T> {
+  abstract ready(): boolean
+  abstract fire(index: number): Selected<T>
+  abstract arm(index: number, st: SelState, resolve: (r: Selected<T>) => void, reject: (e: Error) => void): void
+  abstract disarm(): void
+  abstract describe(): string
+}
+
+class RecvCase<T> extends Case<T> {
+  private ch: Channel<T>
+  private w: RecvWaiter<T> | null = null
+  constructor(ch: Channel<T>) {
+    super()
+    this.ch = ch
+  }
+  override ready(): boolean { return this.ch.canReceive() }
+  override fire(index: number): Selected<T> { return { kind: "recv", index: index, value: this.ch.pullNow() } }
+  override arm(index: number, st: SelState, resolve: (r: Selected<T>) => void, reject: (e: Error) => void): void {
+    const w = new RecvWaiter<T>((v: T | null) => {
+      st.done = true
+      resolve({ kind: "recv", index: index, value: v })
+    }, () => !st.done)
+    this.w = w
+    this.ch.waitRecv(w)
+  }
+  override disarm(): void {
+    const w = this.w
+    if (w !== null) { this.ch.dropRecv(w) }
+  }
+  override describe(): string { return this.ch.name + " (receive)" }
+}
+
+class SendCase<T> extends Case<T> {
+  private ch: Channel<T>
+  private v: T
+  private w: SendWaiter<T> | null = null
+  constructor(ch: Channel<T>, v: T) {
+    super()
+    this.ch = ch
+    this.v = v
+  }
+  override ready(): boolean { return this.ch.canSend() }
+  override fire(index: number): Selected<T> {
+    this.ch.pushNow(this.v)
+    return { kind: "sent", index: index }
+  }
+  override arm(index: number, st: SelState, resolve: (r: Selected<T>) => void, reject: (e: Error) => void): void {
+    const w = new SendWaiter<T>(this.v, () => {
+      st.done = true
+      resolve({ kind: "sent", index: index })
+    }, (e: Error) => {
+      st.done = true
+      reject(e)
+    }, () => !st.done)
+    this.w = w
+    this.ch.waitSend(w)
+  }
+  override disarm(): void {
+    const w = this.w
+    if (w !== null) { this.ch.dropSend(w) }
+  }
+  override describe(): string { return this.ch.name + " (send)" }
+}
+
+class AfterCase<T> extends Case<T> {
+  private ms: number
+  private t: Timeout | null = null
+  constructor(ms: number) {
+    super()
+    this.ms = ms
+  }
+  override ready(): boolean { return false }
+  override fire(index: number): Selected<T> { return { kind: "timeout", index: index } }
+  override arm(index: number, st: SelState, resolve: (r: Selected<T>) => void, reject: (e: Error) => void): void {
+    this.t = setTimeout(() => {
+      if (st.done) { return }
+      st.done = true
+      resolve({ kind: "timeout", index: index })
+    }, this.ms)
+  }
+  override disarm(): void { clearTimeout(this.t) }
+  override describe(): string { return "a timeout of " + String(this.ms) + " ms" }
+}
+
+// after is the select case that fires once ms milliseconds passed.
+export function after<T>(ms: number): Case<T> { return new AfterCase<T>(ms) }
+
+// select waits for the first of cases to be ready and does it: a receive
+// takes the value, a send hands it over, a timeout fires. When several are
+// ready at once it starts from a rotating position, so no case starves.
+// An aborted signal rejects it with the signal's reason.
+export async function select<T>(cases: Case<T>[], signal?: AbortSignal): Promise<Selected<T>> {
+  const n = cases.length
+  if (n === 0) { throw new RangeError("select needs at least one case") }
+  const sig: AbortSignal | null = signal
+  if (sig !== null) { sig.throwIfAborted() }
+  const start = selectTurn % n
+  selectTurn = selectTurn + 1
+  for (let k = 0; k < n; k++) {
+    const i = (start + k) % n
+    if (cases[i].ready()) { return cases[i].fire(i) }
+  }
+  const st = new SelState()
+  let abortId = 0
+  const names: string[] = []
+  for (const c of cases) { names.push(c.describe()) }
+  const p = new Promise<Selected<T>>((resolve, reject) => {
+    for (let i = 0; i < n; i++) { cases[i].arm(i, st, resolve, reject) }
+    if (sig !== null) {
+      abortId = sig.onAbort(() => {
+        if (st.done) { return }
+        st.done = true
+        reject(sig.cause())
+      })
+    }
+  })
+  promiseLabel(p, "select over " + names.join(", "))
+  try {
+    return await p
+  } finally {
+    st.done = true
+    for (const c of cases) { c.disarm() }
+    if (sig !== null) { sig.offAbort(abortId) }
+  }
+}
+
+// --- task groups ---
+
+// A TaskGroup owns the child fibers started with spawn. taskGroup does not
+// return until every one of them ended.
+export final class TaskGroup {
+  readonly signal: AbortSignal
+  private ctl: AbortController
+  private pending: number = 0
+  private failure: Error | null = null
+  private wake: () => void = idle
+
+  constructor(ctl: AbortController) {
+    this.ctl = ctl
+    this.signal = ctl.signal
+  }
+
+  // spawn starts fn in a child fiber; it gets the group's signal, which
+  // aborts when the group is cancelled or a sibling fails.
+  spawn(fn: (signal: AbortSignal) => Promise<void>): void {
+    this.pending = this.pending + 1
+    this.run(fn)
+  }
+
+  // cancel aborts the group's signal; the children are expected to stop.
+  cancel(reason?: Error): void { this.ctl.abort(reason) }
+
+  // fail records the first error and cancels the siblings.
+  fail(e: Error): void {
+    if (this.failure === null) {
+      this.failure = e
+      this.ctl.abort(e)
+    }
+  }
+
+  error(): Error | null { return this.failure }
+
+  private async run(fn: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    try {
+      await fn(this.signal)
+    } catch (e) {
+      this.fail(e)
+    } finally {
+      this.pending = this.pending - 1
+      if (this.pending === 0) { this.wake() }
+    }
+  }
+
+  // drain waits for every child.
+  async drain(): Promise<void> {
+    while (this.pending > 0) {
+      await new Promise<void>((resolve, reject) => { this.wake = resolve })
+    }
+  }
+}
+
+function idle(): void {}
+
+// taskGroup runs body with a group; it returns once body and every child
+// spawned in it ended. When one fails (body included) the others are
+// cancelled, and the first error is rethrown after all of them ended, so no
+// child outlives the call. The children inherit the fiber context (DI scopes).
+// An aborted outer signal cancels the group the same way.
+export async function taskGroup(body: (g: TaskGroup) => Promise<void>, signal?: AbortSignal): Promise<void> {
+  const ctl = new AbortController()
+  const g = new TaskGroup(ctl)
+  let id = 0
+  const outer: AbortSignal | null = signal
+  if (outer !== null) { id = outer.onAbort(() => { g.fail(outer.cause()) }) }
+  try {
+    await body(g)
+  } catch (e) {
+    g.fail(e)
+  }
+  await g.drain()
+  if (outer !== null) { outer.offAbort(id) }
+  const e = g.error()
+  if (e !== null) { throw e }
+}

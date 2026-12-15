@@ -1,0 +1,51 @@
+---
+title: "URL e URLSearchParams"
+description: "O parser WHATWG, com a superfície de API que os programas usam."
+---
+
+`URL` e `URLSearchParams` são **globais**.
+
+```typescript
+const url = new URL("https://user@example.com:8443/a/b?x=1&y=a%20b#top")
+console.log(url.host, url.pathname, url.search, url.hash, url.origin)
+url.searchParams.set("x", "2")
+url.searchParams.append("z", "é")
+console.log(url.href)
+console.log(new URL("../c?q", "http://a.com/b/d").href, URL.canParse("nope"))
+try { new URL("nope") } catch (e) { console.log(e.name + ": " + e.message) }
+```
+
+```text
+example.com:8443 /a/b ?x=1&y=a%20b #top https://example.com:8443
+https://user@example.com:8443/a/b?x=2&y=a+b&z=%C3%A9#top
+http://a.com/c?q false
+TypeError: Invalid URL: 'nope'
+```
+
+## URL
+
+`new URL(url, base?)` lança `TypeError: Invalid URL: '...'` quando não consegue ler. Os campos
+são `href`, `protocol`, `username`, `password`, `host`, `hostname`, `port`, `pathname`,
+`search`, `hash`, `origin` e `searchParams`; `toString()`, `toJSON()` e `URL.canParse`
+completam. O parser reduz `.` e `..`, deixa o esquema e o host em minúsculas, tira a porta
+padrão e codifica por porcentagem cada parte pelo conjunto do padrão WHATWG.
+
+`url.searchParams` está ligado à URL: `set`, `append`, `delete` e `sort` reescrevem `search` e
+`href`, preservando o fragmento. `JSON.stringify` não chama `toJSON` nesta versão; use
+`url.href`.
+
+## URLSearchParams
+
+`new URLSearchParams(string | [string, string][])`, com `get` (devolve `string | null`),
+`getAll`, `has`, `set`, `append`, `delete`, `sort`, `keys`, `values`, `entries`, `forEach`,
+`size` e `toString`. `for (const e of params)` percorre os pares `[nome, valor]`. A
+serialização é a de formulário: espaço vira `+` e o resto, `%XX`.
+
+## Diferenças em relação ao Node
+
+- Os campos de `URL` são somente leitura: não há setters (`url.pathname = ...`), porque a
+  linguagem ainda não tem acessores. Monte uma nova `URL`.
+- Hosts só em ASCII: um host com acentos é `Invalid URL`, sem conversão IDNA.
+- Endereços IPv4 em hexadecimal ou octal e IPv6 não são normalizados.
+- `file:` trata `file:///caminho`, sem letras de unidade do Windows.
+- A iteração percorre uma cópia, como em `Map`.

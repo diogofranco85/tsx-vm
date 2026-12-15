@@ -1,0 +1,14 @@
+// The global `crypto` of the Web: randomUUID and getRandomValues only. The
+// full module is `import * as crypto from "tsv:crypto"`.
+//
+// ponytail: no crypto.subtle.
+
+import { randomUUID, getRandomValues } from "tsv:crypto"
+
+export final class Crypto {
+  randomUUID(): string { return randomUUID() }
+
+  getRandomValues(array: Uint8Array): Uint8Array { return getRandomValues(array) }
+}
+
+export const crypto: Crypto = new Crypto()

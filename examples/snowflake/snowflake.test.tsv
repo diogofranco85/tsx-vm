@@ -1,0 +1,65 @@
+import { test, expect } from "tsv:test"
+import { Snowflake } from "tsv:crypto"
+
+const epoch = 1577836800000
+
+test("layout: timestamp, machine and sequence", () => {
+  const g = new Snowflake(5, epoch, (): number => epoch + 1000)
+  const a = g.next()
+  expect(a).toBe(1000n * 4194304n + 5n * 4096n)
+  expect(g.next()).toBe(a + 1n)
+  expect(g.nextString()).toBe((a + 2n).toString())
+})
+
+test("a new millisecond restarts the sequence", () => {
+  let now = epoch + 10
+  const g = new Snowflake(0, epoch, (): number => now)
+  g.next()
+  g.next()
+  now = epoch + 11
+  expect(g.next()).toBe(11n * 4194304n)
+})
+
+test("a full sequence moves to the next millisecond", () => {
+  const g = new Snowflake(1, epoch, (): number => epoch)
+  let last = 0n
+  for (let i = 0; i < 4096; i++) { last = g.next() }
+  expect(last).toBe(4096n + 4095n)
+  expect(g.next()).toBe(4194304n + 4096n)
+})
+
+test("a small step back never repeats nor decreases", () => {
+  let now = epoch + 100
+  const g = new Snowflake(2, epoch, (): number => now)
+  const a = g.next()
+  now = epoch + 50
+  const b = g.next()
+  expect(b > a).toBeTruthy()
+  expect(b / 4194304n).toBe(100n)
+})
+
+test("a large step back throws", () => {
+  let now = epoch + 10000
+  const g = new Snowflake(0, epoch, (): number => now)
+  g.next()
+  now = epoch + 1000
+  expect(() => { g.next() }).toThrow("the clock moved back 9000 ms")
+})
+
+test("invalid arguments", () => {
+  expect(() => { new Snowflake(1024) }).toThrow("machineId must be an integer from 0 to 1023")
+  expect(() => { new Snowflake(-1) }).toThrow("machineId")
+  expect(() => { new Snowflake(1.5) }).toThrow("machineId")
+  expect(() => { new Snowflake(0, epoch, (): number => epoch - 1).next() }).toThrow("is in the future")
+})
+
+test("the real clock gives unique, increasing ids", () => {
+  const g = new Snowflake(7)
+  let prev = g.next()
+  for (let i = 0; i < 10000; i++) {
+    const id = g.next()
+    expect(id > prev).toBeTruthy()
+    prev = id
+  }
+  expect((prev / 4096n) % 1024n).toBe(7n)
+})

@@ -1,0 +1,88 @@
+// fs, synchronous (stage 13). Every call blocks the whole VM, every fiber
+// included, as Node's *Sync functions block the event loop. Each native
+// checks the permission first (Host.CheckPath) and fails with an FsError
+// whose `code` is Node's (ENOENT, EACCES, EEXIST...).
+//
+// readFileSync(path) returns a Buffer, as in Node; readFileSync(path, enc)
+// returns a string (the checker routes a two-argument call to the sibling
+// readFileSync$text, since a name has one signature). writeFileSync and
+// appendFileSync take a string (UTF-8) or a Uint8Array.
+//
+// ponytail: the options object form `{ encoding: "utf8" }` is not accepted,
+// only the encoding string; there are no file descriptors or streams.
+
+native "Fs.readFile" function fsReadFile(path: string): $any
+native "Fs.writeFile" function fsWriteFile(path: string, data: $any): void
+native "Fs.appendFile" function fsAppendFile(path: string, data: $any): void
+native "Fs.exists" function fsExists(path: string): boolean
+native "Fs.mkdir" function fsMkdir(path: string, recursive: boolean): void
+native "Fs.readdir" function fsReaddir(path: string): string[]
+native "Fs.rm" function fsRm(path: string, recursive: boolean): void
+native "Fs.stat" function fsStat(path: string): number[]
+
+export final class Stats {
+  readonly size: number
+  readonly mtimeMs: number
+  private file: boolean
+  private dir: boolean
+
+  constructor(size: number, mtimeMs: number, file: boolean, dir: boolean) {
+    this.size = size
+    this.mtimeMs = mtimeMs
+    this.file = file
+    this.dir = dir
+  }
+
+  isFile(): boolean { return this.file }
+
+  isDirectory(): boolean { return this.dir }
+}
+
+/**
+ * Reads a file as bytes; `readFileSync(path, "utf8")` returns a string. Needs `--allow-read`.
+ * @param path file to read
+ * @returns a `Buffer`
+ */
+export function readFileSync(path: string): Buffer { return Buffer.wrap(fsReadFile(path)) }
+
+export function readFileSync$text(path: string, encoding: string): string { return Buffer.wrap(fsReadFile(path)).toString(encoding) }
+
+/** Writes a file, replacing it. Needs `--allow-write`. */
+export function writeFileSync(path: string, data: string | Uint8Array): void { fsWriteFile(path, data) }
+
+/** Appends to a file, creating it. Needs `--allow-write`. */
+export function appendFileSync(path: string, data: string | Uint8Array): void { fsAppendFile(path, data) }
+
+/** Whether the path exists. Needs `--allow-read`. */
+export function existsSync(path: string): boolean { return fsExists(path) }
+
+/** Creates a directory; `{ recursive: true }` creates the parents too. Needs `--allow-write`. */
+export function mkdirSync(path: string, options?: { recursive?: boolean }): void {
+  let recursive = false
+  if (options !== null) { recursive = options.recursive ?? false }
+  fsMkdir(path, recursive)
+}
+
+/** Lists the names in a directory. Needs `--allow-read`. */
+export function readdirSync(path: string): string[] { return fsReaddir(path) }
+
+/** Removes a file or directory. Needs `--allow-write`. */
+export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void {
+  let recursive = false
+  let force = false
+  if (options !== null) {
+    recursive = options.recursive ?? false
+    force = options.force ?? false
+  }
+  try {
+    fsRm(path, recursive)
+  } catch (e) {
+    if (!(force && e instanceof FsError && e.code === "ENOENT")) { throw e }
+  }
+}
+
+/** Size, modification time and kind of a path. Needs `--allow-read`. */
+export function statSync(path: string): Stats {
+  const s = fsStat(path)
+  return new Stats(s[0], s[1], s[2] === 1, s[3] === 1)
+}

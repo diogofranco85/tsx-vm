@@ -3,9 +3,12 @@
 package main_test
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -79,10 +82,18 @@ fib 9 = 34
 }
 
 func TestRunFizzBuzz(t *testing.T) {
-	want := strings.Join([]string{
-		"1", "2", "Fizz", "4", "Buzz", "Fizz", "7", "8", "Fizz", "Buzz",
-		"11", "Fizz", "13", "14", "FizzBuzz", "16", "17", "Fizz", "19", "Buzz",
-	}, "\n") + "\n"
+	var lines []string
+	for i, label := range []string{
+		"", "", "Fizz", "", "Buzz", "Fizz", "", "", "Fizz", "Buzz",
+		"", "Fizz", "", "", "FizzBuzz", "", "", "Fizz", "", "Buzz",
+	} {
+		if label == "" {
+			lines = append(lines, fmt.Sprintf("valor retornado %d", i+1))
+		} else {
+			lines = append(lines, label+" teste teste")
+		}
+	}
+	want := strings.Join(lines, "\n") + "\n"
 	if got := runOK(t, "run", "examples/fizzbuzz.tsv"); got != want {
 		t.Errorf("fizzbuzz output:\n got %q\nwant %q", got, want)
 	}
@@ -108,6 +119,188 @@ func TestRunOperators(t *testing.T) {
 	want := "n = 56\n2 ** 3 ** 2 = 512, ok: true\nab! null=null nested=[112]\n"
 	if got := runOK(t, "run", "examples/operators.tsv"); got != want {
 		t.Errorf("operators output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunCollections(t *testing.T) {
+	want := strings.Join([]string{
+		"[ 3, 3, 5, 5, 5 ] max 5",
+		"4.20",
+		"-1",
+		"6 OLÁ 😀 true",
+		"[ [ 1, 2 ], [ 13, 4 ] ]",
+		"bigint 18446744073709551616n 18446744073709552000 true",
+		"42 41! 255",
+		"float 3.44345",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/collections.tsv"); got != want {
+		t.Errorf("collections output:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestArrayIndexOutOfRangeTraps: there is no undefined, so a bad index is a
+// runtime error with a located trace instead of a silent value.
+func TestArrayIndexOutOfRangeTraps(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "oob.tsv")
+	if err := os.WriteFile(src, []byte("const xs = [1, 2, 3]\nconsole.log(xs[3])\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code == 0 {
+		t.Fatal("expected a non-zero exit code")
+	}
+	for _, want := range []string{
+		"runtime error: index 3 is out of range for an array of length 3",
+		"at <module> (oob.tsv:2)",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
+func TestRunClosures(t *testing.T) {
+	want := strings.Join([]string{
+		"counters 2 1 [Function (anonymous)]",
+		"per-iteration [ 0, 1, 2 ]",
+		"identity true false",
+		"ops [ 9, 18, 3 ]",
+		"twice 20 [ 2, 4, 6 ] [Function: double]",
+		"recursion odd 3628800",
+		"filter [ 5, 3, 8 ] 8 null",
+		"index 2 1 -1",
+		"tests true true",
+		"reduce 17 >5381",
+		"reduceRight <1835 [ 5, -5, 3, -3, 8, -8, 1, -1 ]",
+		"forEach 0:5 1:3 2:8 3:1 ",
+		"sorted edu bia duda ana caio",
+		"chain 5 null 0",
+		"call null",
+		"call 42",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/closures.tsv"); got != want {
+		t.Errorf("closures output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunClasses(t *testing.T) {
+	want := strings.Join([]string{
+		"circle with area 3.14",
+		"rect with area 6.00",
+		"square: rect with area 4.00",
+		"created 3",
+		"rect is a rect 2 x 3",
+		"rect is a rect 2 x 2",
+		"sum { x: 14, y: 26 }",
+		"{ label: 'origin', note: null } no note",
+		"lengths [ 5, 10 ] [ 5, 5 ] (3, 4) (6, 8)",
+		"{ x: 42, y: 'a', inner: { ok: true } } Circle { name: 'circle', r: 2 } true false",
+		"[ 'cat with 9 lives', 'fish with 2 fins' ]",
+		"downcast 2",
+		"counter 3 Counter { n: 3 }",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/classes.tsv"); got != want {
+		t.Errorf("classes output:\n got %q\nwant %q", got, want)
+	}
+	// The compiled image runs the same, through the loader's checks.
+	out := filepath.Join(t.TempDir(), "classes.tsvc")
+	runOK(t, "build", "examples/classes.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("classes from bytecode:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunUnions(t *testing.T) {
+	want := strings.Join([]string{
+		"circle r=1 3.14",
+		"square 2 4.00",
+		"rect 2x3 6.00",
+		"0 11 green south sideways",
+		"favorite is green",
+		"number 42; string of length 5; yes",
+		"idle -> running -> done",
+		"one two | two | three | many",
+		"4",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/unions.tsv"); got != want {
+		t.Errorf("unions output:\n got %q\nwant %q", got, want)
+	}
+	// The switch tables go through the loader's checks when run from bytecode.
+	out := filepath.Join(t.TempDir(), "unions.tsvc")
+	runOK(t, "build", "examples/unions.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("unions from bytecode:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestTrapInsideACallbackHasTheFullTrace: the callback, the synthesized
+// helper and the caller all appear, with real lines where there is source.
+func TestTrapInsideACallbackHasTheFullTrace(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "cb.tsv")
+	program := `const xs = [1, 2]
+function at(i: number): number {
+  return xs[i]
+}
+console.log(xs.map(x => at(x)))
+const empty: number[] = []
+console.log(empty.reduce((s, x) => s + x))`
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code == 0 {
+		t.Fatal("an out-of-range index in a callback should exit non-zero")
+	}
+	want := "runtime error: index 2 is out of range for an array of length 2\n" +
+		"\tat at (cb.tsv:3)\n" +
+		"\tat <anonymous> (cb.tsv:5)\n" +
+		"\tat <Array.map:(number) => number>\n" +
+		"\tat <module> (cb.tsv:5)\n"
+	if stderr != want {
+		t.Errorf("trace:\n got %q\nwant %q", stderr, want)
+	}
+
+	program = "const empty: number[] = []\nconsole.log(empty.reduce((s, x) => s + x))"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, _ = tsv(t, "run", src)
+	want = "runtime error: Array.reduce: reduce of an empty array with no initial value\n" +
+		"\tat <Array.reduce:(number, number) => number>\n" +
+		"\tat <module> (cb.tsv:2)\n"
+	if stderr != want {
+		t.Errorf("reduce trace:\n got %q\nwant %q", stderr, want)
+	}
+}
+
+func TestRunNullable(t *testing.T) {
+	want := "ana\nanon\n(nobody)\nlength 3\ngreeted 2 times\n"
+	if got := runOK(t, "run", "examples/nullable.tsv"); got != want {
+		t.Errorf("nullable output:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestReadingAGlobalBeforeItsDeclarationTraps: a function may run before the
+// top-level `const` it reads has been initialized. That is JavaScript's
+// temporal dead zone, and it is a runtime error with a stack trace.
+func TestReadingAGlobalBeforeItsDeclarationTraps(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "tdz.tsv")
+	program := "show()\nconst limit = 3\nfunction show(): void {\n  console.log(limit)\n}\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code == 0 {
+		t.Fatal("expected a non-zero exit code")
+	}
+	for _, want := range []string{
+		`runtime error: cannot access "limit" before its declaration runs`,
+		"at show (tdz.tsv:4)",
+		"at <module> (tdz.tsv:1)",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, stderr)
+		}
 	}
 }
 
@@ -175,7 +368,7 @@ func TestBuildThenRunBytecode(t *testing.T) {
 
 func TestBuildDefaultsOutputName(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "hello.tsv")
-	if err := os.WriteFile(src, []byte(`function main(): void { console.log("hi"); }`), 0o644); err != nil {
+	if err := os.WriteFile(src, []byte(`console.log("hi")`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runOK(t, "build", src)
@@ -187,7 +380,8 @@ func TestBuildDefaultsOutputName(t *testing.T) {
 func TestDisasmIsReadable(t *testing.T) {
 	out := runOK(t, "disasm", "examples/fib.tsv")
 	for _, want := range []string{
-		"TSX-VM bytecode v2  entry=main",
+		"TSX-VM bytecode v11  entry=<module>  globals=0",
+		"function <module>/0",
 		"constants:",
 		"function fib/1",
 		"function main/0",
@@ -204,8 +398,34 @@ func TestDisasmIsReadable(t *testing.T) {
 func TestDisasmWorksOnBytecode(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "fib.tsvc")
 	runOK(t, "build", "examples/fib.tsv", "-o", out)
-	if runOK(t, "disasm", "examples/fib.tsv") != runOK(t, "disasm", out) {
+	fromBytecode := runOK(t, "disasm", out)
+	// Only a loaded image has a checksum; the rest must match.
+	head, rest, _ := strings.Cut(fromBytecode, "\n")
+	sum, rest, _ := strings.Cut(rest, "\n")
+	if !strings.HasPrefix(sum, "checksum sha256:") || len(sum) != len("checksum sha256:")+64 {
+		t.Errorf("disasm of a .tsvc lacks the checksum line: %q", sum)
+	}
+	if runOK(t, "disasm", "examples/fib.tsv") != head+"\n"+rest {
 		t.Error("disassembling the source and the bytecode gave different output")
+	}
+}
+
+func TestRunRejectsModifiedBytecode(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "fib.tsvc")
+	runOK(t, "build", "examples/fib.tsv", "-o", out)
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)/2] ^= 0xff
+	if err := os.WriteFile(out, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"run", "disasm"} {
+		_, stderr, code := tsv(t, cmd, out)
+		if code == 0 || !strings.Contains(stderr, "fib.tsvc: checksum mismatch (the file was modified or is corrupt)") {
+			t.Errorf("%s: code=%d stderr=%q", cmd, code, stderr)
+		}
 	}
 }
 
@@ -217,7 +437,8 @@ func TestCompileErrorsGoToStderrWithExitCode(t *testing.T) {
 		{"parse", `function main(): void { let x = ; }`, "expected an expression"},
 		{"type", `function main(): void { console.log("a" + 1); }`,
 			"operator '+' cannot be applied to string and number"},
-		{"no main", `function f(): void { }`, "missing entry point"},
+		{"possibly null", `function f(s: string | null): string { return s + "a"; }`,
+			"'s' is possibly null"},
 
 		// The omitted constructs are named, with the replacement, instead of
 		// failing as an unexpected token later on.
@@ -263,7 +484,8 @@ func TestNumberDivisionByZeroDoesNotTrap(t *testing.T) {
   console.log(-1 / 0);
   console.log(0 / 0);
   console.log(7 / 2);
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +508,8 @@ func TestRuntimeErrorHasStackTrace(t *testing.T) {
 function main(): void {
   console.log("before");
   console.log(down(0));
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -303,10 +526,10 @@ function main(): void {
 		t.Errorf("stderr does not explain the fault: %q", stderr)
 	}
 	// The trace is innermost first and resolves lines through the line table.
-	if !strings.Contains(stderr, "at down (line 2)") {
+	if !strings.Contains(stderr, "at down (boom.tsv:2)") {
 		t.Errorf("trace is missing the faulting frame: %q", stderr)
 	}
-	if !strings.Contains(stderr, "at main (line 7)") {
+	if !strings.Contains(stderr, "at main (boom.tsv:7)") {
 		t.Errorf("trace is missing the caller: %q", stderr)
 	}
 }
@@ -324,7 +547,8 @@ func TestDeepRecursionSucceeds(t *testing.T) {
 
 function main(): void {
   console.log(down(5000));
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +563,8 @@ func TestConsoleErrorGoesToStderr(t *testing.T) {
   console.log("out");
   console.error("err");
   console.warn("warn");
-}`
+}
+main()`
 	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -395,6 +620,70 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+func TestRunGenerics(t *testing.T) {
+	want := `1 a true [ 2, 2 ]
+6 s
+2 1 null
+3 [ 'a', 'b' ] 3 4
+[ 'n1', 'n2', 'n3' ]
+`
+	if got := runOK(t, "run", "examples/generics.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunSpread(t *testing.T) {
+	want := "0,1,2,3,4\n3 4\n1,2,3,x\n3\n1,2\nana 30\n3,2,1,0\na,b\n"
+	if got := runOK(t, "run", "examples/spread.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunKeyof(t *testing.T) {
+	want := "emit greet 1\nemit add 2\nemit close 0\nclose\n[ 'greet', 'add', 'close' ]\na0 b3 c15\n"
+	if got := runOK(t, "run", "examples/keyof.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunHTTPApp(t *testing.T) {
+	want := `hello 200 "hello ana maria"
+bad percent 400 "Bad Request"
+catch-all 200 "file a/b/c.txt"
+static wins 200 "new item"
+constraint 200 "item#42"
+falls to param 200 "slug abc"
+optional absent 200 "page first"
+optional given 200 "page 7"
+not found 404 "{\"error\":\"no route\",\"path\":\"/api/nothing\"}"
+error 500 "{\"error\":\"kaput\"}"
+http error 403 "{\"error\":\"Forbidden\"}"
+group 200 "org acme"
+group error 502 "org error: org kaput"
+nested 200 "{\"org\":\"acme\",\"team\":\"core\",\"user\":\"ana\"}"
+get 200 "list"
+post 201 "{\"created\":\"x\"}"
+put 200 "put 1"
+patch 200 "patch 2"
+delete 204 ""
+query 200 "{\"q\":\"find me\"}"
+405 405 PUT, DELETE, PATCH, OPTIONS
+head 200 text/plain;charset=UTF-8 ""
+options 204 GET, HEAD, POST, OPTIONS
+cookies 200 seen abc ["a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax","b=2; Secure; SameSite=None","old=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT"]
+cookie injection 500 "{\"error\":\"cookie value has an invalid character at 1; use encodeCookieValue() for arbitrary text\"}"
+redirect 301 /api/hello/redirected
+static 200 "static hello"
+static missing 404 "{\"error\":\"no route\",\"path\":\"/api/assets/nope.txt\"}"
+static post 405 GET, HEAD
+onRequest GET /api/orgs/acme/boom | global in | org in | global out | onResponse 502
+`
+	got := runOK(t, "run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", "examples/http_app.tsv")
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEveryExampleRuns(t *testing.T) {
 	// A new example in examples/ is covered automatically.
 	entries, err := os.ReadDir("../examples")
@@ -403,12 +692,19 @@ func TestEveryExampleRuns(t *testing.T) {
 	}
 	found := 0
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".tsv") {
+		if !strings.HasSuffix(e.Name(), ".tsv") || e.Name() == "error.tsv" || strings.HasSuffix(e.Name(), ".test.tsv") { // error.tsv is a deliberately invalid sample; *.test.tsv belong to `tsv test`
 			continue
 		}
 		found++
 		name := "examples/" + e.Name()
-		stdout, stderr, code := tsv(t, "run", name)
+		args := []string{"run", name}
+		if e.Name() == "http.tsv" {
+			args = []string{"run", "--allow-net=127.0.0.1", name} // its server listens on the loopback
+		}
+		if e.Name() == "http_app.tsv" {
+			args = []string{"run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", name}
+		}
+		stdout, stderr, code := tsv(t, args...)
 		if code != 0 {
 			t.Errorf("%s exited %d\nstderr: %s", name, code, stderr)
 		}
@@ -418,5 +714,502 @@ func TestEveryExampleRuns(t *testing.T) {
 	}
 	if found < 4 {
 		t.Errorf("only %d examples found, expected at least 4", found)
+	}
+}
+
+func TestRunErrors(t *testing.T) {
+	want := `age 42
+ValidationError on age: not an age: '-1'
+ValidationError on age: not an age: 'abc'
+try
+finally
+from try
+finally wins
+loop 0
+cleanup 0
+cleanup 1
+loop 2
+cleanup 2
+cleanup 3
+true index 3 is out of range for an array of length 3
+RangeError after deep recursion
+TypeError: Array.reduce: reduce of an empty array with no initial value
+TypeError: no twenties
+    at <anonymous> (errors.tsv:94)
+    at <Array.map:(number) => number>
+    at <module> (errors.tsv:92)
+outer saw: deep down
+RangeError: deep down
+    at inner (errors.tsv:104)
+    at outer (errors.tsv:108)
+    at <module> (errors.tsv:115)
+checked failed
+tries 3
+6 p 2
+a 1
+b 2
+`
+	if got := runOK(t, "run", "examples/errors.tsv"); got != want {
+		t.Errorf("errors output:\n got %q\nwant %q", got, want)
+	}
+}
+
+// TestUncaughtErrorStopsTheProgram: an uncaught Error prints like Node,
+// `Uncaught Name: message` and its stack, after the output so far; an
+// uncaught trap keeps the `runtime error:` format even when a finally ran
+// on its way out.
+func TestUncaughtErrorStopsTheProgram(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "uncaught.tsv")
+	program := "class MyError extends Error {\n  constructor(m: string) { super(m); this.name = \"MyError\" }\n}\n" +
+		"function f(): void {\n  throw new MyError(\"bad\")\n}\nconsole.log(\"before\")\nf()\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := tsv(t, "run", src)
+	if code != 1 || stdout != "before\n" {
+		t.Fatalf("exit %d, stdout %q", code, stdout)
+	}
+	if want := "Uncaught MyError: bad\n    at f (uncaught.tsv:5)\n    at <module> (uncaught.tsv:8)\n"; stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
+	}
+
+	program = "const xs = [1]\ntry {\n  console.log(xs[1])\n} finally {\n  console.log(\"cleanup\")\n}\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code = tsv(t, "run", src)
+	if code != 1 || stdout != "cleanup\n" {
+		t.Fatalf("exit %d, stdout %q", code, stdout)
+	}
+	if want := "runtime error: index 1 is out of range for an array of length 1\n\tat <module> (uncaught.tsv:3)\n"; stderr != want {
+		t.Errorf("stderr:\n got %q\nwant %q", stderr, want)
+	}
+}
+
+func TestFmtCheckAndWrite(t *testing.T) {
+	dir := t.TempDir()
+	messy := filepath.Join(dir, "a.tsv")
+	if err := os.WriteFile(messy, []byte("let x=1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, code := tsv(t, "fmt", "--check", messy)
+	if code != 1 || strings.TrimSpace(stdout) != messy {
+		t.Fatalf("--check: code %d, stdout %q", code, stdout)
+	}
+	if b, _ := os.ReadFile(messy); string(b) != "let x=1;\n" {
+		t.Fatalf("--check rewrote the file: %q", b)
+	}
+	if _, _, code := tsv(t, "fmt", messy); code != 0 {
+		t.Fatalf("fmt exited %d", code)
+	}
+	if b, _ := os.ReadFile(messy); string(b) != "let x = 1\n" {
+		t.Fatalf("fmt wrote %q", b)
+	}
+	if stdout, _, code := tsv(t, "fmt", "--check", dir); code != 0 || stdout != "" {
+		t.Fatalf("formatted tree: code %d, stdout %q", code, stdout)
+	}
+}
+
+func TestFmtSyntaxError(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "bad.tsv")
+	if err := os.WriteFile(bad, []byte("let x = )\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "fmt", bad)
+	if code != 1 || !strings.Contains(stderr, "bad.tsv:1:9: expected an expression, found ')'") {
+		t.Fatalf("code %d, stderr %q", code, stderr)
+	}
+}
+
+func TestRunAsync(t *testing.T) {
+	want := `a
+fetch 1
+c
+Promise { <pending> }
+sync end
+microtask
+timer
+user1
+fetch 1
+fetch 2
+[ 'user1', 'user2' ]
+fetch 3
+caught: user 3 does not exist
+cleanup
+[ 2, 4, 6 ]
+fetch 1
+fetch 3
+[ { status: 'fulfilled', value: 'user1' }, { status: 'rejected', reason: [Error: user 3 does not exist] } ]
+fast
+`
+	if got := runOK(t, "run", "examples/async.tsv"); got != want {
+		t.Errorf("async output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestUnhandledRejectionExitsOne(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "r.tsv")
+	prog := "async function bad(): Promise<void> { throw new Error(\"boom\") }\nsetTimeout(() => { bad() }, 1)\n"
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code != 1 || !strings.Contains(stderr, "Uncaught Error: boom") || !strings.Contains(stderr, "at bad (r.tsv:1)") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+func TestDeadlockExitsOne(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "d.tsv")
+	prog := "const p = new Promise<number>((resolve, reject) => { })\nconsole.log(await p)\n"
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := tsv(t, "run", src)
+	if code != 1 || !strings.Contains(stderr, "deadlock: every fiber is blocked") || !strings.Contains(stderr, "fiber #1 (entry) awaiting a promise created at <module> (d.tsv:1)") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}
+
+// Stage 14: the larger examples, with exact output.
+
+func TestRunInterpreterExample(t *testing.T) {
+	want := `1 + 2 * 3  =>  7
+(1 + 2) * 3  =>  9
+let x = 10 % 4  =>  ok
+fn sq(n) = n * n  =>  ok
+fn hyp(a, b) = sq(a) + sq(b)  =>  ok
+hyp(3, 4) - x  =>  23
+-sq(3) / 4  =>  -2.25
+fn loop(n) = loop(n + 1)  =>  ok
+loop(0)  =>  error at col 14: call stack too deep
+10 / (x - 2)  =>  error at col 4: division by zero
+y + 1  =>  error at col 1: undefined variable 'y'
+sq(1, 2)  =>  error at col 1: sq expects 1 argument(s), got 2
+3 $ 4  =>  error at col 3: unexpected character '$'
+let = 5  =>  error at col 5: expected a name
+(1 + 2  =>  error at col 7: expected ')'
+`
+	if got := runOK(t, "run", "examples/interpreter/main.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunInventoryExample(t *testing.T) {
+	want := `loaded 3 [ 'food', 'tool', 'toy' ]
+order 1: 36.50
+order 2 failed on T1: only 2 of robot left, wanted 3
+order 3 failed on Z9: unknown item Z9
+order 4: 97.25
+hammer (H1): 0 left
+fresh apple (A1): 90 left
+robot (T1): 0 left
+Z9: missing
+{"sku":"T1","name":"robot","price":30,"stock":0,"category":"toy"}
+TypeError: $[0].price: expected number, found string
+TypeError: $[0].stock: missing field
+`
+	if got := runOK(t, "run", "examples/inventory.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunJobsExample(t *testing.T) {
+	want := `batch 1: limit 2, 2 retries
+  job 1 attempt 1 starts
+  job 2 attempt 1 starts
+  job 2 flaked, retrying
+  job 2 attempt 2 starts
+  job 2 flaked, retrying
+  job 3 attempt 1 starts
+  job 2 attempt 3 starts
+  job 4 attempt 1 starts
+  job 5 attempt 1 starts
+  job 4 flaked, retrying
+  job 4 attempt 2 starts
+  job 5 flaked, retrying
+  job 4 flaked, retrying
+  job 5 attempt 2 starts
+  job 4 attempt 3 starts
+job 1 done after 1 attempt(s)
+job 3 done after 1 attempt(s)
+job 2 done after 3 attempt(s)
+Error: job 4 flaked
+job 5 done after 2 attempt(s)
+batch 2: cancelled after 25ms
+  job 10 attempt 1 starts
+  job 11 attempt 1 starts
+job 10 done after 1 attempt(s)
+job 11 done after 1 attempt(s)
+Cancelled: job 12 cancelled
+Cancelled: job 13 cancelled
+race and timeout
+fast
+timed out after 20ms
+`
+	// The output is the order of the timers, so it runs on the virtual clock.
+	if got := runOK(t, "run", "--virtual-clock", "examples/jobs.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunDecoratorsExample(t *testing.T) {
+	want := strings.Join([]string{
+		"registering route list",
+		"registering route show",
+		"registering controller UserController",
+		"module code starts",
+		"GET /users/ -> list",
+		"GET /users/:id -> show",
+		"Repo class Repo",
+		"Logger interface -",
+		"Array<string> | null array -",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/decorators.tsv"); got != want {
+		t.Errorf("decorators output:\n got %q\nwant %q", got, want)
+	}
+	out := filepath.Join(t.TempDir(), "d.tsvc")
+	runOK(t, "build", "examples/decorators.tsv", "-o", out)
+	if got := runOK(t, "run", out); got != want {
+		t.Errorf("decorators from bytecode:\n got %q\nwant %q", got, want)
+	}
+	if dis := runOK(t, "disasm", out); !strings.Contains(dis, "@get on method list") || !strings.Contains(dis, "constructor(repo: Repo, logger: Logger, tags: Array<string> | null)") {
+		t.Errorf("disasm lacks the metadata table:\n%s", dis)
+	}
+}
+
+func TestADecoratorThatThrowsNamesItsSite(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "boom.tsv")
+	program := "import { ClassDecorator } from \"tsv:decorators\"\nfunction boom(ctx: ClassDecorator): void { throw new Error(\"no\") }\nconsole.log(\"start\")\n@boom\nclass A {}\n"
+	if err := os.WriteFile(src, []byte(program), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := tsv(t, "run", src)
+	if code != 1 || stdout != "start\n" || !strings.Contains(stderr, "Uncaught Error: decorator @boom on A (boom.tsv:4:1) threw Error: no") ||
+		!strings.Contains(stderr, "at <module> (boom.tsv:4)") {
+		t.Errorf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestRunFeatures(t *testing.T) {
+	want := `{ ok: true, value: 3 } { ok: false, error: 'not a number: z' }
+12 9 10
+one
+ok 9
+1 2 + 3 -4
+{ $tag: 'Expr.Add', l: 1, r: 2 }
+big 15
+32
+HELLO!
+Hello, Ann. Hi, Bob. Hello, Cy! Yo, Di.
+[1,2]
+[tag]
+(4, 6) (8, 12) true false
+3 [ 2, 3 ] 0 h
+`
+	if got := runOK(t, "run", "examples/features.tsv"); got != want {
+		t.Errorf("features output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunExtensionsAreScopedByImport(t *testing.T) {
+	if got, want := runOK(t, "run", "examples/extensions/main.tsv"), "HELLO!\nplain: X\n"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	dir := t.TempDir()
+	write := func(name, src string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.tsv", "export extension string { shout(): string { return this + \"!\" } }\n")
+	write("b.tsv", "export extension string { shout(): string { return this + \"?\" } }\n")
+	write("none.tsv", "console.log(\"x\".shout())\n")
+	write("both.tsv", "import \"./a.tsv\"\nimport \"./b.tsv\"\nconsole.log(\"x\".shout())\n")
+	for file, want := range map[string]string{
+		"none.tsv": "none.tsv:1:17: property 'shout' does not exist on type string",
+		"both.tsv": "both.tsv:2:1: extension method \"shout\" of string is provided by both a.tsv and b.tsv; import only one of them",
+	} {
+		_, stderr, code := tsv(t, "run", filepath.Join(dir, file))
+		if code == 0 || !strings.Contains(stderr, want) {
+			t.Errorf("%s: exit %d, stderr %q, want %q", file, code, stderr, want)
+		}
+	}
+}
+
+func TestStage20Review(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"readonly interface with a method", `interface I { x: number; m(): number }
+const r: Readonly<I> = { x: 1, m: (): number => 2 }
+const i: I = { x: 5, m: (): number => 7 }
+const q: Readonly<I> = i
+console.log(r.m(), q.m(), q.x)
+`, "2 7 5\n"},
+		{"named arguments run in source order", `function p(s: string): string { console.log(s); return s }
+function f(a: string, b: string): string { return a + b }
+class K { constructor(public a: string, public b: string) {} m(x: string, y: string): string { return x + y } }
+console.log(f(b: p("b"), a: p("a")))
+const k = new K(b: p("B"), a: p("A"))
+console.log(k.a, k.b, k.m(y: p("Y"), x: p("X")))
+`, "b\na\nab\nB\nA\nY\nX\nA B XY\n"},
+		{"a variant pattern names its enum", `enum Http { Ok(c: number), Err(m: string) }
+enum Db { Ok(c: number), Err(m: string) }
+function f(v: Http | Db): number { return match (v) { when Http.Ok(c): c; default: -1 } }
+console.log(f(Db.Ok(5)), f(Http.Ok(7)), Db.Ok(1))
+`, "-1 7 { $tag: 'Db.Ok', c: 1 }\n"},
+	}
+	for _, c := range cases {
+		if got, stderr, _ := runSrc(t, c.src); got != c.want {
+			t.Errorf("%s: got %q want %q (stderr %q)", c.name, got, c.want, stderr)
+		}
+	}
+}
+
+// Stage 21: generators, channels, a task group with cancellation and defer,
+// on the virtual clock, from source and from a built image.
+func TestRunConcurrencyExample(t *testing.T) {
+	want := strings.Join([]string{
+		"fib closed",
+		"fib: 0 1 1 2 3 5 8 13",
+		"squares: 1 4 9 16 25",
+		"quick done",
+		"quick finished",
+		"broken finished",
+		"slow finished",
+		"group failed: broken failed",
+		"select got job-1",
+		"select timed out",
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "--virtual-clock", "examples/concurrency.tsv"); got != want {
+		t.Errorf("concurrency output:\n got %q\nwant %q", got, want)
+	}
+	out := filepath.Join(t.TempDir(), "c.tsvc")
+	runOK(t, "build", "examples/concurrency.tsv", "-o", out)
+	if got := runOK(t, "run", "--virtual-clock", out); got != want {
+		t.Errorf("concurrency from bytecode:\n got %q\nwant %q", got, want)
+	}
+	if dis := runOK(t, "disasm", out); !strings.Contains(dis, "GEN_YIELD") || !strings.Contains(dis, "GEN_RESUME") || !strings.Contains(dis, "finally") {
+		t.Errorf("disasm lacks the generator opcodes or the finally handlers")
+	}
+}
+
+func TestBuildReleaseDropsDebugInfo(t *testing.T) {
+	dir := t.TempDir()
+	dbg, rel := filepath.Join(dir, "d.tsvc"), filepath.Join(dir, "r.tsvc")
+	runOK(t, "build", "--debug", "examples/fib.tsv", "-o", dbg)
+	runOK(t, "build", "--release", "examples/fib.tsv", "-o", rel)
+	a, _ := os.ReadFile(dbg)
+	b, _ := os.ReadFile(rel)
+	if len(b) >= len(a) {
+		t.Errorf("release image %d bytes, debug %d", len(b), len(a))
+	}
+	if d := runOK(t, "disasm", rel); strings.Contains(d, "  local ") || strings.Contains(d, "line 2:") {
+		t.Errorf("release disassembly shows debug info:\n%s", d)
+	}
+	if !strings.Contains(runOK(t, "disasm", dbg), "  local n: number") {
+		t.Error("debug disassembly lacks the locals table")
+	}
+	if runOK(t, "run", dbg) != runOK(t, "run", rel) {
+		t.Error("release and debug images print different output")
+	}
+}
+
+func TestDebugCommandOverStdio(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "p.tsv")
+	if err := os.WriteFile(src, []byte("const x = 40\nconsole.log(x + 2)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	frame := func(s string) string { return fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(s), s) }
+	in := frame(`{"seq":1,"type":"request","command":"initialize"}`) +
+		frame(`{"seq":2,"type":"request","command":"launch","arguments":{"program":"`+src+`"}}`) +
+		frame(`{"seq":3,"type":"request","command":"configurationDone"}`)
+	cmd := exec.Command(tsvBinary, "debug")
+	stdin, _ := cmd.StdinPipe()
+	stdout, _ := cmd.StdoutPipe()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	io.WriteString(stdin, in)
+	// Closing stdin is a disconnect, so keep it open until the program ended.
+	var got strings.Builder
+	buf := make([]byte, 4096)
+	for !strings.Contains(got.String(), `"event":"terminated"`) {
+		n, err := stdout.Read(buf)
+		got.Write(buf[:n])
+		if err != nil {
+			break
+		}
+	}
+	stdin.Close()
+	cmd.Wait()
+	out := []byte(got.String())
+	for _, want := range []string{`"event":"initialized"`, `"output":"42\n"`, `"event":"exited"`, `"exitCode":0`, `"event":"terminated"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("DAP output lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+func TestAccessorsExample(t *testing.T) {
+	want := strings.Join([]string{
+		"square 9",
+		"make",
+		"231 3",
+		"6",
+		"ab",
+		`{"celsius":110.55555555555556,"reads":3}`,
+	}, "\n") + "\n"
+	if got := runOK(t, "run", "examples/accessors.tsv"); got != want {
+		t.Errorf("accessors output:\n got %q\nwant %q", got, want)
+	}
+}
+
+func TestRunEvents(t *testing.T) {
+	want := `welcome ana
+first join: ana
+welcome bo
+true true
+false 0
+[ 'message' ]
+handled one
+thrown two
+dee: hello
+once() got dee hello
+once() rejected: boom
+beforeExit 0 0
+more work
+beforeExit 0 1
+more work
+beforeExit 0 2
+exit 0
+`
+	if got := runOK(t, "run", "examples/events.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRunOnEvent(t *testing.T) {
+	want := `audit: ana
+mail: welcome ana #1
+mail: first user was ana
+true
+audit: bo
+mail: welcome bo #2
+true
+2
+plain: stop
+false
+0 false
+`
+	if got := runOK(t, "run", "examples/onevent.tsv"); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	out := runOK(t, "--version")
+	if !regexp.MustCompile(`^tsv \S+ \(commit \S+, built .+, go\S+ \w+/\w+\)\n$`).MatchString(out) {
+		t.Fatalf("tsv --version printed %q", out)
 	}
 }

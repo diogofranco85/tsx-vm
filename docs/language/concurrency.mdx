@@ -1,0 +1,160 @@
+---
+title: "Concorrência estruturada, cancelamento e channels"
+description: "taskGroup, AbortController, AbortSignal, Channel e select."
+---
+
+Esta página cobre o resto da etapa 21. Os nomes abaixo são globais (como `Map`) e vêm do módulo
+padrão `"flow"`, que também pode ser importado.
+
+## Cancelamento
+
+`AbortController` cria um `AbortSignal`; `abort(motivo?)` aborta uma vez, com um `AbortError`
+por padrão. O **motivo é sempre um `Error`**.
+
+```typescript
+async function main(): Promise<void> {
+  const c = new AbortController()
+  setTimeout(() => { c.abort() }, 50)
+  try { await sleep(1000, c.signal) } catch (e) { console.log("abortado:", e.name) }
+  try { await sleep(100, AbortSignal.timeout(30)) } catch (e) { console.log(e.name) }
+}
+main()
+```
+
+```text
+abortado: AbortError
+TimeoutError
+```
+
+| API | O que faz |
+|-----|-----------|
+| `signal.aborted`, `signal.reason` | estado e motivo |
+| `signal.throwIfAborted()` | lança o motivo se já abortou |
+| `AbortSignal.abort(motivo?)` | um sinal já abortado |
+| `AbortSignal.timeout(ms)` | aborta com `TimeoutError` (um `AbortError`) depois de `ms` |
+| `AbortSignal.any([a, b])` | aborta junto com o primeiro que abortar; `detach()` solta os callbacks que ele deixou em `a` e `b` (sem referências fracas, um `any` de um sinal longevo que nunca aborta vaza até o `detach()`) |
+| `signal.onAbort(cb)` / `offAbort(id)` | no lugar de `addEventListener` |
+| `sleep(ms, signal?)` | dorme, ou rejeita na hora com o motivo |
+| `abortable(promessa, signal)` | para de **esperar** a promessa quando o sinal aborta |
+
+Um `await` abortado rejeita com o motivo do sinal. Onde o cancelamento chega:
+
+- `fetch(url, { signal })` cancela a requisição no host e rejeita com o motivo;
+- `serve`: `req.signal` aborta quando o cliente desconecta antes do fim da resposta (um
+  half-close também conta);
+- `Socket.read(signal?)` rejeita na hora e interrompe a leitura;
+- `fs/promises`: melhor esforço, `await abortable(readFile(p), signal)` para de esperar, mas a
+  operação já entregue ao host termina;
+- generators: cooperativo, chame `signal.throwIfAborted()` entre os `yield`.
+
+## Concorrência estruturada
+
+```typescript
+async function trabalho(nome: string, ms: number, falha: boolean, s: AbortSignal): Promise<void> {
+  defer console.log(nome, "terminou")
+  await sleep(ms, s)
+  if (falha) { throw new Error(nome + " falhou") }
+  console.log(nome, "ok")
+}
+
+async function main(): Promise<void> {
+  try {
+    await taskGroup(async (g) => {
+      g.spawn((s) => trabalho("lento", 100, false, s))
+      g.spawn((s) => trabalho("rapido", 10, false, s))
+      g.spawn((s) => trabalho("quebrado", 30, true, s))
+    })
+  } catch (e) {
+    console.log("grupo falhou:", e.message)
+  }
+}
+main()
+```
+
+```text
+rapido ok
+rapido terminou
+quebrado terminou
+lento terminou
+grupo falhou: quebrado falhou
+```
+
+`taskGroup` só retorna quando o corpo **e todos os filhos** terminaram: nenhum filho sobrevive à
+chamada. Se um filho (ou o corpo) lança, o sinal do grupo aborta, os irmãos que o observam
+param, o grupo espera todos e relança o **primeiro erro** (não um `AggregateError`). Os filhos
+são fibras criadas dentro da chamada e herdam o contexto da fibra, então os escopos de DI
+(`"di"`) são herdados. Um sinal externo opcional (`taskGroup(corpo, signal)`) cancela o grupo.
+
+## Channels
+
+`new Channel<T>(capacidade = 0, nome?)` é uma fila entre fibras. Com capacidade 0 é sem
+buffer: `send` espera um `receive`.
+
+```typescript
+async function main(): Promise<void> {
+  const ch = new Channel<number>(2, "jobs")
+  await ch.send(1)
+  await ch.send(2)
+  console.log(ch.trySend(3), ch.size())
+  ch.close()
+  console.log(await ch.receive(), await ch.receive(), await ch.receive())
+}
+main()
+```
+
+```text
+false 2
+1 2 null
+```
+
+| Método | O que faz |
+|--------|-----------|
+| `send(v, signal?)` | resolve quando alguém ou o buffer pegou `v`; rejeita se o canal fechou |
+| `receive(signal?)` | resolve com o valor, ou com **`null`** quando fechado e esvaziado |
+| `trySend(v)`, `tryReceive()` | nunca esperam |
+| `close()` | acorda os receptores com `null` e os emissores com erro |
+| `for await (const v of ch)` | lê até o fim |
+
+Como `null` marca o fim, um `Channel<T | null>` não distingue um valor `null`.
+
+## select
+
+```typescript
+async function main(): Promise<void> {
+  const jobs = new Channel<string>()
+  setTimeout(() => { jobs.send("job-1") }, 20)
+  for (let rodada = 0; rodada < 2; rodada++) {
+    const r = await select<string>([jobs.recv(), after<string>(50)])
+    if (r.kind === "recv") { console.log("recebi", r.value) } else { console.log("tempo esgotado") }
+  }
+}
+main()
+```
+
+```text
+recebi job-1
+tempo esgotado
+```
+
+`select` recebe `ch.recv()`, `ch.sendCase(v)` e `after(ms)` e resolve para uma união
+discriminada: `{ kind: "recv", index, value }`, `{ kind: "sent", index }` ou `{ kind:
+"timeout", index }`. Escolhe o primeiro caso pronto, **começando de uma posição que gira**, para
+que nenhum passe fome quando vários estão prontos. Aceita um `signal` e rejeita com o motivo.
+
+## Deadlock com channels
+
+Uma operação pendente num canal dá nome à promessa, e o relatório de deadlock a mostra:
+
+```text
+deadlock: every fiber is blocked and nothing can make progress
+  fiber #1 (entry) awaiting a promise created at <module> (dl.tsv:5)
+    at <module> (dl.tsv:5)
+  fiber #2 awaiting channel jobs (receive) created at Channel<number>.receive (@std/flow.tsv:319)
+    at main (dl.tsv:3)
+```
+
+## Limites
+
+- `AbortSignal.timeout` mantém o programa vivo até disparar (o Node não).
+- Um `taskGroup` rebaixa os erros dos irmãos: só o primeiro é relançado.
+- `await using` não existe: use `taskGroup` ou `defer`.

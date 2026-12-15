@@ -1,0 +1,62 @@
+---
+title: "fs e fs/promises"
+description: "Sistema de arquivos síncrono e assíncrono, com erros tipados."
+---
+
+```typescript
+import { readFileSync, writeFileSync } from "tsv:fs"
+import { readFile } from "tsv:fs/promises"
+```
+
+Também se importa com `fs` e `fs/promises` (ou `node:`, por compatibilidade). Todas as chamadas exigem
+[permissão](/stdlib/process#permissoes): `--allow-read` e `--allow-write`, ou no
+`tsv.package.json`:
+
+```json
+{ "tsv": { "permissions": { "read": ["./data"], "write": ["./out"] } } }
+```
+
+Caminhos relativos do manifesto valem a partir da pasta dele, não do diretório de trabalho.
+
+| `fs` (síncrono) | `fs/promises` |
+|---|---|
+| `readFileSync(path)` / `readFileSync(path, encoding)` | `readFile` |
+| `writeFileSync(path, data)` | `writeFile` |
+| `appendFileSync(path, data)` | `appendFile` |
+| `existsSync(path)` | `access` (resolve com um `boolean`) |
+| `mkdirSync(path, { recursive })` | `mkdir` |
+| `readdirSync(path)` | `readdir` |
+| `rmSync(path, { recursive, force })` | `rm` |
+| `statSync(path)` | `stat` |
+
+`readFileSync(path)` devolve um [`Buffer`](/stdlib/bytes); com um encoding (`"utf8"`, `"hex"`,
+`"base64"`...) devolve uma `string`. Vale o mesmo para `readFile`. `writeFileSync` e
+`appendFileSync` (e `writeFile`, `appendFile`) aceitam `string | Uint8Array`. A forma com
+objeto de opções (`{ encoding: "utf8" }`) não existe; passe o encoding como string. `statSync` devolve `size`, `mtimeMs`, `isFile()` e `isDirectory()`.
+
+## Síncrono bloqueia tudo
+
+As funções `*Sync` bloqueiam **todos** os fibers até terminarem, como em Node. As de
+`fs/promises` rodam numa goroutine do host e entregam o resultado pela fila de conclusões,
+então os outros fibers e os timers continuam andando enquanto o arquivo é lido.
+
+## Erros
+
+Uma falha vira um `FsError` (subclasse de `Error`) com `code`, como em Node:
+
+```typescript
+try { readFileSync("/tmp/nao-existe") } catch (e) {
+  if (e instanceof FsError) { console.log(e.code, e.message) }
+}
+```
+
+```text
+ENOENT ENOENT: no such file or directory, open '/tmp/nao-existe'
+```
+
+Sem a permissão de leitura, `existsSync` lança `PermissionDenied`, diferente do Node, onde
+ele nunca lança: dizer se um arquivo existe já é ler o sistema de arquivos.
+
+A permissão é checada no destino real do caminho, depois de seguir os symlinks, inclusive um
+symlink que aponta para um arquivo que ainda não existe. Um link dentro de um diretório
+liberado que leva para fora dele é negado.

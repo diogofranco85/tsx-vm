@@ -1,0 +1,88 @@
+---
+title: "events"
+description: "EventEmitter tipado por um mapa de eventos, com a semântica do Node e once() como promessa."
+---
+
+`tsv:events` (ou `node:events`, por compatibilidade) exporta `EventEmitter<Events>`, escrito em TSX-VM.
+`Events` é uma interface que liga cada nome de evento ao tipo do seu tratador, e o compilador confere
+nomes, tratadores e argumentos.
+
+```typescript
+import { EventEmitter, once } from "tsv:events"
+
+interface ChatEvents {
+  message: (from: string, text: string) => void
+  join: (name: string) => void
+  error: (e: Error) => void
+}
+
+const chat = new EventEmitter<ChatEvents>()
+chat.on("message", (from, text) => console.log(from + ": " + text))   // from e text inferidos
+chat.emit("message", "ana", "oi")                                    // argumentos conferidos
+
+chat.on("nope", () => { })                  // erro: "nope" não é um evento
+chat.emit("message", "ana")                 // erro: falta um argumento
+chat.on("join", (n: number) => { })         // erro: o tratador não bate com (name: string) => void
+```
+
+## Métodos
+
+Os que registram devolvem o emissor, então se encadeiam.
+
+| Método | Efeito |
+|---|---|
+| `on` / `addListener` | adiciona no fim |
+| `once` | como `on`, removido **antes** de ser chamado |
+| `prependListener` / `prependOnceListener` | adiciona no início |
+| `off` / `removeListener` | remove o último registro daquela função (comparada por identidade) |
+| `removeAllListeners(nome?)` | remove os de um evento, ou todos |
+| `emit(nome, ...args)` | chama os tratadores; devolve `true` se havia algum |
+| `listenerCount(nome)`, `listeners(nome)`, `eventNames()` | consulta |
+| `setMaxListeners(n)`, `getMaxListeners()` | limite por evento (padrão 10) |
+
+Os tratadores rodam de forma síncrona, na ordem de registro. `emit` trabalha sobre uma cópia da
+lista: um tratador removido durante o `emit` ainda roda nele, e um adicionado só vale no próximo.
+Um tratador que lança propaga o erro para fora do `emit`. Passar do limite de tratadores de um
+evento escreve o aviso `MaxListenersExceededWarning` no stderr (uma vez por evento); `0` desliga.
+
+## O evento `"error"`
+
+Emitir `"error"` sem nenhum tratador **lança** o argumento, se for um `Error`, ou
+`Error("Unhandled error.")`. Com tratador, ele é chamado como qualquer outro.
+
+## `once(emitter, nome)`
+
+Devolve uma `Promise` da tupla de argumentos do próximo evento (`Promise<Parameters<Events[K]>>`) e
+rejeita se `"error"` disparar antes.
+
+```typescript
+const [from, text] = await once(chat, "message")
+```
+
+## Em `process`
+
+`process.on("exit" | "beforeExit", ...)` é descrito em [process](/stdlib/process). `process` não é
+um `EventEmitter`.
+
+## Decorators: `@OnEvent`
+
+`@OnEvent<Mapa>("nome", { once?, prepend? })` marca um método como tratador de um evento. O mapa de
+eventos é obrigatório (o argumento de tipo); o compilador confere que `"nome"` é uma chave dele e que
+os parâmetros do método aceitam os do evento (um método pode declarar menos parâmetros). Erro de
+nome ou de assinatura é erro de compilação no decorator. Só vale em método de instância público:
+classe, campo, `static`, acessor e `private` são recusados.
+
+```typescript
+class Mailer {
+  @OnEvent<AppEvents>("user.created")
+  welcome(name: string, id: number): void { ... }
+}
+
+const off = bus.subscribe(new Mailer())   // inscreve todos os @OnEvent do objeto do mapa de `bus`
+off()                                      // remove exatamente esses tratadores
+```
+
+`subscribe(obj)` respeita `once` e `prepend`, inclui os tratadores herdados (da base para a
+derivada) e só os do mesmo mapa do emitter. Com o [DI](/stdlib/di#eventos-onevent), o container
+inscreve sozinho cada instância que cria. O compilador gera uma ponte tipada
+`(self) => (a, b) => self.metodo(a, b)`: sem `this` dinâmico, sem cast e sem checagem em tempo de execução.

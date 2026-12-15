@@ -52,15 +52,19 @@ hr() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
 cmd_build_toolchain() {
   hr "building the toolchain"
   mkdir -p "$(dirname "$BIN")"
-  "$GO" build -trimpath -ldflags="-s -w" -o "$BIN" ./cli
+  local ver date
+  ver="$(cat VERSION)"
+  date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "$GO" build -trimpath -ldflags="-s -w -X main.version=$ver -X main.buildDate=$date" -o "$BIN" ./cli
   printf 'compiler + VM -> %s (%s)\n' "$BIN" "$(du -h "$BIN" | cut -f1)"
+  "$BIN" --version
 }
 
 # tsv runs the CLI. It uses bin/tsv when it is already built and newer than the
 # sources, and falls back to `go run` otherwise, so no command needs an
 # explicit build step first.
 tsv() {
-  if [ -x "$BIN" ] && [ -z "$(find compiler vm cli go.mod -newer "$BIN" 2>/dev/null)" ]; then
+  if [ -x "$BIN" ] && [ -z "$(find compiler vm cli stdlib go.mod -newer "$BIN" 2>/dev/null)" ]; then
     "$BIN" "$@"
   else
     "$GO" run ./cli "$@"
@@ -73,7 +77,7 @@ cmd_test() {
 
   hr "gofmt"
   if [ -x "$GOFMT" ]; then
-    unformatted="$("$GOFMT" -l compiler vm cli)"
+    unformatted="$("$GOFMT" -l compiler vm cli stdlib)"
     if [ -n "$unformatted" ]; then
       echo "needs gofmt:" >&2
       echo "$unformatted" >&2
@@ -94,8 +98,28 @@ cmd_test() {
 
 cmd_examples() {
   for f in examples/*.tsv; do
+    [ "$f" = examples/error.tsv ] && continue # deliberately invalid sample
     hr "run $f"
-    tsv run "$f"
+    if [ "$f" = examples/jobs.tsv ]; then
+      tsv run --virtual-clock "$f" # its output is the order of its timers
+    elif [ "$f" = examples/http.tsv ]; then
+      tsv run --allow-net=127.0.0.1 "$f" # its server listens on the loopback
+    elif [ "$f" = examples/http_app.tsv ]; then
+      tsv run --allow-net=127.0.0.1 --allow-read=examples/http_app_assets "$f" # router + static mount
+    else
+      tsv run "$f"
+    fi
+  done
+  # A directory with a main.tsv is a multi-file program; main.tsv is its entry.
+  for f in examples/*/main.tsv; do
+    [ -f "$f" ] || continue
+    hr "run $f"
+    if [ "$f" = examples/modules/main.tsv ]; then
+      # Reads TSV_ENV from its .env, the way cli/modules_test.go runs it.
+      tsv run --allow-env=TSV_ENV --env-file=examples/modules/.env "$f"
+    else
+      tsv run "$f"
+    fi
   done
 }
 

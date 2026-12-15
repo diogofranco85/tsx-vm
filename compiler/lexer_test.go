@@ -248,13 +248,9 @@ func TestOmittedConstructsExplainThemselves(t *testing.T) {
 		{"let x = undefined;", "a.tsv:1:9: there is no 'undefined' in TSX-VM; use 'null'"},
 		{"let x: any = 1;", "a.tsv:1:8: 'any' is not available; use a union, a generic, or 'never'"},
 		{"let x: unknown = 1;", "a.tsv:1:8: 'unknown' is not available; use a tagged union"},
-		{"typeof x", "a.tsv:1:1: 'typeof' is not available; types are static"},
 		{"var x = 1;", "a.tsv:1:1: 'var' is not available; use 'let' or 'const'"},
 		{"eval(\"1\")", "a.tsv:1:1: 'eval' is not available; there is no runtime compiler"},
-		{"class A {}", "a.tsv:1:1: classes are not available yet (stage 9)"},
-		{"try {}", "a.tsv:1:1: 'try' is not available yet (stage 10)"},
-		{"await x", "a.tsv:1:1: 'await' is not available yet (stage 12)"},
-		{"import x from \"y\";", "a.tsv:1:1: 'import' is not available yet (stage 13)"},
+		{"with (x) {}", "a.tsv:1:1: 'with' is not available"},
 	}
 	for _, c := range cases {
 		if got := failure(t, c.src); got != c.want {

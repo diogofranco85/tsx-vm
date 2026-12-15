@@ -1,0 +1,34 @@
+// string.d.tsv — declarations for the string natives.
+//
+// Methods are receiver-first: `s.slice(1, 2)` compiles to
+// CALL_NATIVE "String.slice" with (s, 1, 2). Lengths and indices count UTF-16
+// code units, like JavaScript. A `?` parameter may be omitted; the native then
+// receives a shorter argument list.
+
+declare namespace String {
+  native "String.length"      function length(s: string): number;
+  native "String.index"       function index(s: string, i: number): string;          // s[i]; traps out of range
+  native "String.at"          function at(s: string, i: number): string | null;
+  native "String.charAt"      function charAt(s: string, i: number): string;
+  native "String.charCodeAt"  function charCodeAt(s: string, i: number): number;
+  native "String.codePointAt" function codePointAt(s: string, i: number): number | null;
+  native "String.indexOf"     function indexOf(s: string, search: string, from?: number): number;
+  native "String.lastIndexOf" function lastIndexOf(s: string, search: string): number;
+  native "String.includes"    function includes(s: string, search: string): boolean;
+  native "String.startsWith"  function startsWith(s: string, search: string): boolean;
+  native "String.endsWith"    function endsWith(s: string, search: string): boolean;
+  native "String.slice"       function slice(s: string, start: number, end?: number): string;
+  native "String.substring"   function substring(s: string, start: number, end?: number): string;
+  native "String.toUpperCase" function toUpperCase(s: string): string;
+  native "String.toLowerCase" function toLowerCase(s: string): string;
+  native "String.trim"        function trim(s: string): string;
+  native "String.trimStart"   function trimStart(s: string): string;
+  native "String.trimEnd"     function trimEnd(s: string): string;
+  native "String.repeat"      function repeat(s: string, count: number): string;    // traps on a negative or infinite count
+  native "String.padStart"    function padStart(s: string, length: number, fill?: string): string;
+  native "String.padEnd"      function padEnd(s: string, length: number, fill?: string): string;
+  native "String.codePoints"  function codePoints(s: string): string[];                   // what for...of walks
+  native "String.split"       function split(s: string, sep?: string): string[];
+  native "String.replace"     function replace(s: string, pattern: string, replacement: string): string;
+  native "String.replaceAll"  function replaceAll(s: string, pattern: string, replacement: string): string;
+}

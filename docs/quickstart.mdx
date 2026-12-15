@@ -22,14 +22,12 @@ make build
 
 ## Primeiro programa
 
-Todo programa precisa de uma função `main(): void`, que é o ponto de entrada. Por
-enquanto, o nível superior do arquivo só aceita declarações de função.
+As instruções do nível superior do arquivo rodam em ordem, como num script TypeScript.
+Não há função de entrada obrigatória.
 
 ```typescript hello.tsv
-function main(): void {
-  const name = "mundo"
-  console.log(`olá, ${name}`)
-}
+const name = "mundo"
+console.log(`olá, ${name}`)
 ```
 
 ```bash
@@ -45,6 +43,23 @@ function main(): void {
 ./bin/tsv disasm hello.tsvc      # mostra o bytecode legível
 ```
 
+## Memória e coletor de lixo
+
+A VM tem heap própria e um coletor mark-and-sweep. Dois flags de `run` ajudam a observá-lo:
+
+```bash
+./bin/tsv run --gc-stats prog.tsv         # imprime contadores no stderr ao final
+./bin/tsv run --max-memory 1000000 prog.tsv  # limite do heap, em bytes contabilizados
+```
+
+Saída de `--gc-stats`:
+
+```text
+gc: collections=55 freed=801828 live=272B peak=1049152B allocated=57760192B
+```
+
+Passar do limite, mesmo depois de coletar, lança `RangeError` com a mensagem `out of memory`, que um `try`/`catch` pode capturar.
+
 ## Comandos do repositório
 
 | Comando | O que faz |
@@ -53,9 +68,11 @@ function main(): void {
 | `make test` | `go test ./...` |
 | `make check` | `gofmt`, `go vet` e testes |
 | `make examples` | roda todos os programas de `examples/` |
+| `make bench` | tempo, CPU e memória de `bench/*.tsv` no tsv, Node, Python e Go |
 | `make docs` | abre esta documentação localmente (Mintlify) |
 | `make clean` | apaga `bin/` e os `.tsvc` gerados |
 
 Os exemplos em [`examples/`](https://github.com/diogofranco85/tsx-vm/tree/main/examples)
-(`fib`, `factorial`, `fizzbuzz`, `loops`, `operators`) também são testes e2e: a saída de
+(`fib`, `factorial`, `fizzbuzz`, `loops`, `operators`, `nullable`, `collections`, `closures`,
+`classes`, `unions`, `errors`) também são testes e2e: a saída de
 cada um é comparada em `cli/e2e_test.go`.

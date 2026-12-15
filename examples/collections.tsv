@@ -1,0 +1,49 @@
+// Stage 8: arrays, strings, Math, bigint and explicit conversions.
+
+function wordLengths(text: string): number[] {
+  const lengths: number[] = []
+  for (const word of text.split(" ")) {
+    if (word.length > 0) {
+      lengths.push(word.length)
+    }
+  }
+  return lengths
+}
+
+function average(xs: number[]): number | null {
+  if (xs.length === 0) {
+    return null
+  }
+  let sum = 0
+  for (const x of xs) {
+    sum += x
+  }
+  return sum / xs.length
+}
+
+const lengths = wordLengths("the quick brown fox jumps")
+lengths.sort()
+console.log(lengths, `max ${Math.max(lengths[0], lengths[lengths.length - 1])}`)
+const avg = average(lengths)
+console.log(avg === null ? "empty" : avg.toFixed(2))
+console.log(average([]) ?? -1)
+
+// Strings count UTF-16 code units, exactly like JavaScript.
+const greeting = "olá 😀"
+console.log(greeting.length, greeting.toUpperCase(), "b" > "a")
+
+// A matrix, updated in place.
+const grid: number[][] = [[1, 2], [3, 4]]
+grid[1][0] += 10
+console.log(grid)
+
+// bigint never loses precision; number stops being exact past 2 ** 53.
+const exact = 2n ** 64n
+console.log("bigint", exact, 2 ** 64, Number(exact) === 2 ** 64)
+
+// Conversions are explicit, and the lossy ones say so.
+const count: i32 = i32(41)
+console.log(Number(count) + 1, String(count) + "!", parseInt("ff", 16))
+
+const flo = 2.11 + 0.33345
+console.log("float", flo + 1)

@@ -1,0 +1,62 @@
+---
+title: "JSON"
+description: "JSON.parse<T> valida contra o tipo estático; JSON.parse sem tipo devolve JsonValue."
+---
+
+## `JSON.parse<T>(text)`
+
+O compilador gera um validador a partir do `T` estático. O texto é lido, conferido contra o
+tipo e só então vira um valor tipado. Um erro de sintaxe lança `SyntaxError`; um campo com o
+tipo errado lança `TypeError` com o **caminho** do campo:
+
+```typescript
+interface Order {
+  id: number
+  lines: { sku: string; qty: number }[]
+  note?: string
+}
+
+const order = JSON.parse<Order>('{"id": 7, "lines": [{"sku": "a", "qty": 2}]}')
+console.log(order.id, order.lines[0].sku, order.note)
+try {
+  JSON.parse<Order>('{"id": 7, "lines": [{"sku": "a", "qty": "2"}]}')
+} catch (e) {
+  console.log(e.name + ": " + e.message)
+}
+```
+
+```text
+7 a null
+TypeError: $.lines[0].qty: expected number, found string
+```
+
+`T` pode ser primitivo, literal, união, `T | null`, array, tupla, tipo de objeto ou
+interface. Campos a mais no JSON são ignorados; um campo obrigatório ausente é
+`$.campo: missing field`. Uma **classe** é recusada em tempo de compilação:
+
+```text
+c.tsv:2:22: JSON.parse<P>: a class cannot be built from JSON; parse into an interface or a type with the same fields and construct the class from it
+```
+
+## `JSON.parse(text)` sem tipo
+
+Devolve `JsonValue = null | boolean | number | string | JsonArray | JsonObject`. A linguagem
+não tem assinaturas de índice, então os dois contêineres são classes da biblioteca (o mínimo
+que torna o tipo recursivo expressível): `JsonArray` tem `items`, `get(i)` e `size()`;
+`JsonObject` tem `has(key)` e `get(key)`. Use `instanceof` para estreitar.
+
+## `JSON.stringify(value, null, indent)`
+
+Escreve os números, strings e escapes como o JS. O terceiro argumento é um número de
+espaços ou uma string. Um objeto sai com os campos na ordem do layout, campos que guardam
+funções são omitidos, `NaN` e infinitos viram `null`, e `bigint` lança `TypeError`. Não há
+`replacer`: o segundo argumento precisa ser `null`.
+
+## Diferenças do JavaScript
+
+| JavaScript | TSX-VM |
+|---|---|
+| `JSON.parse` devolve `any` | `JSON.parse<T>` valida e tipa; sem `T`, devolve `JsonValue` |
+| qualquer campo extra é mantido | é ignorado |
+| `toJSON()` é chamado | não é |
+| `JSON.stringify("\ud800")` (surrogate sozinho) dá `"\ud800"` | dá `"�"` (U+FFFD): strings são UTF-8 e não guardam metade de um par |

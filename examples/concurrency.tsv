@@ -1,0 +1,96 @@
+// Stage 21: generators, channels, a task group with cancellation, defer.
+// Run it with `tsv run --virtual-clock examples/concurrency.tsv`: the sleeps
+// are virtual, so it finishes at once and prints the same thing every time.
+
+// A generator: an infinite sequence, and take cuts it short. take's early
+// return runs fib's finally, which prints "fib closed".
+function* fib(): IterableIterator<number> {
+  let a = 0
+  let b = 1
+  try {
+    while (true) {
+      yield a
+      const next = a + b
+      a = b
+      b = next
+    }
+  } finally {
+    console.log("fib closed")
+  }
+}
+
+function* take<T>(it: Iterable<T>, n: number): IterableIterator<T> {
+  let seen = 0
+  for (const x of it) {
+    if (seen >= n) { return }
+    yield x
+    seen++
+  }
+}
+
+const firstFibs: number[] = []
+for (const x of take<number>(fib(), 8)) { firstFibs.push(x) }
+console.log("fib:", firstFibs.join(" "))
+
+// A producer-consumer pipeline over channels: producer -> square -> sink.
+async function producer(out: Channel<number>, n: number): Promise<void> {
+  defer out.close()
+  for (let i = 1; i <= n; i++) {
+    await out.send(i)
+    await sleep(5)
+  }
+}
+
+async function square(input: Channel<number>, out: Channel<number>): Promise<void> {
+  defer out.close()
+  for await (const v of input) { await out.send(v * v) }
+}
+
+async function pipeline(): Promise<void> {
+  const raw = new Channel<number>(2, "raw")
+  const squares = new Channel<number>(0, "squares")
+  producer(raw, 5)
+  square(raw, squares)
+  const results: number[] = []
+  for await (const v of squares) { results.push(v) }
+  console.log("squares:", results.join(" "))
+}
+
+// A task group: when one child fails, its siblings are cancelled and the
+// first error is rethrown once every child has ended.
+async function worker(name: string, ms: number, fails: boolean, signal: AbortSignal): Promise<void> {
+  defer console.log(name, "finished")
+  await sleep(ms, signal)
+  if (fails) { throw new Error(name + " failed") }
+  console.log(name, "done")
+}
+
+async function groupDemo(): Promise<void> {
+  try {
+    await taskGroup(async (g) => {
+      g.spawn((s) => worker("slow", 100, false, s))
+      g.spawn((s) => worker("quick", 10, false, s))
+      g.spawn((s) => worker("broken", 30, true, s))
+    })
+  } catch (e) {
+    console.log("group failed:", e.message)
+  }
+}
+
+// select with a timeout.
+async function selectDemo(): Promise<void> {
+  const jobs = new Channel<string>()
+  setTimeout(() => { jobs.send("job-1") }, 20)
+  for (let round = 0; round < 2; round++) {
+    const r = await select<string>([jobs.recv(), after<string>(50)])
+    if (r.kind === "recv") { console.log("select got", r.value) } else { console.log("select timed out") }
+  }
+}
+
+async function main(): Promise<void> {
+  await pipeline()
+  await groupDemo()
+  await selectDemo()
+}
+
+await main()

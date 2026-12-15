@@ -1,0 +1,70 @@
+import { test, describe, expect } from "tsv:test"
+import { OnEvent, EventEmitter } from "tsv:events"
+import { injectable, container } from "tsv:di"
+
+interface Ev {
+  add: (n: number) => void
+  tick: () => void
+}
+
+class Counter {
+  total: number = 0
+  ticks: number = 0
+  @OnEvent<Ev>("add")
+  add(n: number): void { this.total += n }
+  @OnEvent<Ev>("tick", { once: true })
+  tick(): void { this.ticks++ }
+}
+
+class Order {
+  log: string[] = []
+  @OnEvent<Ev>("tick")
+  late(): void { this.log.push("late") }
+  @OnEvent<Ev>("tick", { prepend: true })
+  early(): void { this.log.push("early") }
+}
+
+@injectable()
+class Service {
+  seen: number = 0
+  @OnEvent<Ev>("add")
+  on(n: number): void { this.seen += n }
+}
+
+describe("@OnEvent", () => {
+  test("subscribe registers the handlers and honours once", () => {
+    const e = new EventEmitter<Ev>()
+    const c = new Counter()
+    e.subscribe(c)
+    e.emit("add", 2)
+    e.emit("add", 3)
+    e.emit("tick")
+    e.emit("tick")
+    expect(c.total).toBe(5)
+    expect(c.ticks).toBe(1)
+  })
+
+  test("prepend runs first and the handle removes exactly its listeners", () => {
+    const e = new EventEmitter<Ev>()
+    const o = new Order()
+    const off = e.subscribe(o)
+    const other = new Counter()
+    e.subscribe(other)
+    e.emit("tick")
+    expect(o.log).toEqual(["early", "late"])
+    off()
+    e.emit("add", 1)
+    expect(other.total).toBe(1)
+    expect(e.listenerCount("tick")).toBe(0)
+  })
+
+  test("the container subscribes a resolved service and dispose unsubscribes", async () => {
+    const child = container.createChildContainer()
+    const bus = child.events<Ev>()
+    const s = child.resolve(Service)
+    bus.emit("add", 4)
+    expect(s.seen).toBe(4)
+    await child.dispose()
+    expect(bus.listenerCount("add")).toBe(0)
+  })
+})
