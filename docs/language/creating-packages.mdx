@@ -150,7 +150,7 @@ tsv build --lib geometry.tsv        # escreve geometry.tsvl e geometry.d.tsv
 O arquivo de entrada **exporta** a API pública; ele e os arquivos que ele importa (caminhos relativos e a
 biblioteca padrão) viram a biblioteca. O `build --lib` escreve:
 
-- `geometry.tsvl`: o bytecode, as declarações e o texto das funções genéricas (sem comentários), com um
+- `geometry.tsvl`: o bytecode, as declarações e o texto das funções genéricas (sem comentários e sem nomes locais), com um
   SHA-256 no fim (detecta corrupção, **não** é assinatura);
 - `geometry.d.tsv`: as declarações, na própria sintaxe da linguagem com `declare` e sem corpos, cada export
   precedido do seu comentário `/** */` original. É o que o editor mostra (hover, autocompletar, ajuda de
@@ -184,7 +184,11 @@ geometry.d.tsv:6:25: "add" is declared (number, number) => string but the byteco
 Uma biblioteca só pode chamar *natives* que a VM tem (a mesma tabela que valida qualquer `.tsvc`).
 
 **Funções genéricas** (`function maxBy<T>(...)`) não podem virar bytecode: o compilador de quem usa gera uma
-cópia para cada `T`. Elas vão no `.tsvl` como texto sem comentários.
+cópia para cada `T`. Elas vão no `.tsvl` como texto sem comentários e **sem nomes locais**: variáveis, funções
+internas e seus parâmetros, variáveis de `catch`, de `for` e de `match` viram `$0`, `$1`... Ficam os nomes dos
+parâmetros da própria função genérica (estão no `.d.tsv`, e quem chama pode nomeá-los), os nomes de módulo, de
+membros e de tipos. Um erro que o compilador de quem usa aponta dentro de uma função genérica cita a biblioteca
+(`geometry.ir.tsv:linha:coluna`) e mostra esses nomes opacos.
 
 **O que ainda não é aceito** em uma biblioteca compilada (erro em `tsv build --lib`, com arquivo, linha e
 coluna): variáveis exportadas (exporte uma função que as devolve), classes e métodos genéricos, campos

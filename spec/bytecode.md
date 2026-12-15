@@ -1319,7 +1319,7 @@ u16  version      1
 str  name
 u32  n, n x str   standard modules the code links ("map", "fs", "<prelude:error>"...)
 str  declarations the text of the .d.tsv
-str  ir           the generic functions, comments removed
+str  ir           the generic functions, comments removed, locals renamed `$0`, `$1`...
 u32  n, n x (str name, u32 function index)   exported functions, "f" or "Class.method"
 u32  n, n x (str name, u32 type index)       exported classes
 u32  size, bytes  the library's program: a complete .tsvc image, with its own trailer

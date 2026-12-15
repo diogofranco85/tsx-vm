@@ -151,22 +151,6 @@ func (s *libSource) doc(i int) string {
 	return text + "\n"
 }
 
-// stripComments is text[a:b] without the comments inside it.
-func (s *libSource) stripComments(a, b int) string {
-	var sb strings.Builder
-	at := a
-	for _, c := range s.comms {
-		o := s.off(Pos{Line: c.Line, Col: c.Col})
-		if o < at || o >= b {
-			continue
-		}
-		sb.WriteString(s.slice(at, o))
-		at = min(o+len([]rune(c.Text)), b)
-	}
-	sb.WriteString(s.slice(at, b))
-	return sb.String()
-}
-
 // itemEnd is the end offset of an item's text: before the comments that
 // belong to what follows, without trailing blanks.
 func (s *libSource) itemEnd(it *topItem) int { return s.limit(it.end) }
@@ -418,7 +402,11 @@ func (g *declGen) emit(li *libItem) error {
 		g.funcs = append(g.funcs, d)
 		if len(d.TypeParams) > 0 {
 			g.refs(s, [][2]int{{idx, it.end}}, true)
-			g.ir = append(g.ir, head+strings.TrimSpace(s.stripComments(s.tokOff(idx), s.itemEnd(it))))
+			edits, err := s.renameLocals(d, idx, it.end)
+			if err != nil {
+				return err
+			}
+			g.ir = append(g.ir, head+strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
 		} else {
 			g.refs(s, [][2]int{{idx, body[0]}}, false)
 		}

@@ -118,3 +118,65 @@ func TestCorruptLibraryIsRefused(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }
+
+// A generic function ships without its local names, and linked it behaves as
+// the source does: shadowing, closures, `{ x }` shorthand, named arguments to
+// a local function, catch and loop variables, match bindings.
+func TestGenericIRHasNoLocalNames(t *testing.T) {
+	dir := t.TempDir()
+	body := `
+interface Box<T> { value: T; label: string }
+function twice(amount: number, extra: number = 0): number { return amount * 2 + extra }
+export function probe<T>(items: T[], seed: T, outer: number): Box<T>[] {
+  const secretTotal = outer
+  const out: Box<T>[] = []
+  for (const secretItem of items) {
+    const label = "item"
+    const value = secretItem
+    out.push({ value, label })
+  }
+  let secretSum = 0
+  for (let secretIdx = 0; secretIdx < items.length; secretIdx++) { secretSum += secretIdx }
+  const secretAdder = (secretX: number): ((y: number) => number) => (secretY: number) => secretX + secretY + secretTotal
+  function secretHelper(secretLeft: number, secretRight: number): number { return secretLeft - secretRight + secretLater }
+  const secretLater = 100
+  {
+    const secretTotal = 1000
+    secretSum += secretTotal
+  }
+  try { throw new Error("secretMessage") } catch (secretErr) { secretSum += secretErr.message.length }
+  const secretShape = { kind: 1, part: 7 }
+  const secretMatched = match (secretShape) {
+    when { kind: 1, part }: part + secretTotal
+    default: 0
+  }
+  out.push({ value: seed, label: BQseed ${secretAdder(1)(2)} ${secretHelper(10, 1)} ${secretSum} ${secretMatched} ${twice(amount: 4, extra: 1)}BQ })
+  return out
+}
+`
+	write := func(name, text string) { os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644) }
+	write("lib.tsv", strings.ReplaceAll(body, "BQ", "`"))
+	user := func(path string) string {
+		return "import { probe } from \"" + path + "\"\nconst r = probe<string>([\"a\", \"b\"], \"s\", 5)\nfor (const b of r) { console.log(b.label, b.value) }\n"
+	}
+	write("src.tsv", user("./lib.tsv"))
+	want := runOK(t, "run", filepath.Join(dir, "src.tsv"))
+	runOK(t, "build", "--lib", filepath.Join(dir, "lib.tsv"))
+	write("main.tsv", user("./lib.tsvl"))
+	if got := runOK(t, "run", filepath.Join(dir, "main.tsv")); got != want {
+		t.Errorf("linked:\n%s\nsource:\n%s", got, want)
+	}
+	lib, err := os.ReadFile(filepath.Join(dir, "lib.tsvl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ir := runOK(t, "disasm", filepath.Join(dir, "lib.tsvl"))
+	if !strings.Contains(ir, "function probe<T>(items: T[], seed: T, outer: number)") || !strings.Contains(ir, "$0") {
+		t.Errorf("the IR is not there:\n%s", ir)
+	}
+	for _, name := range []string{"secretTotal", "secretItem", "secretSum", "secretIdx", "secretAdder", "secretX", "secretY", "secretHelper", "secretLeft", "secretRight", "secretLater", "secretErr", "secretShape", "secretMatched"} {
+		if strings.Contains(string(lib), name) {
+			t.Errorf("the library leaks the local name %q", name)
+		}
+	}
+}
