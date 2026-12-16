@@ -99,6 +99,7 @@
               "stdlib/crypto",
               "stdlib/url",
               "stdlib/querystring",
+              "stdlib/util",
               "stdlib/os",
               "stdlib/child_process",
               "stdlib/cluster",

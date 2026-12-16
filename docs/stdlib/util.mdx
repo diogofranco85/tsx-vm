@@ -1,0 +1,73 @@
+---
+title: "util"
+description: "promisify: transforma uma função com callback no estilo do Node em uma que devolve Promise."
+---
+
+```typescript
+import { promisify } from "tsv:util"
+```
+
+Também existe como `node:util`. Escrito em TSX-VM, sem nativos (`stdlib/modules/util.tsv`); os
+tipos são resolvidos pelo compilador (`compiler/check_util.go`).
+
+## promisify
+
+```typescript
+import { promisify } from "tsv:util"
+
+function ler(caminho: string, cb: (err: Error | null, dados: string) => void): void {
+  cb(null, "dados de " + caminho)
+}
+
+const lerAsync = promisify(ler)          // (caminho: string) => Promise<string>
+console.log(await lerAsync("a.txt"))
+```
+
+```text
+dados de a.txt
+```
+
+A função precisa ter, como **último parâmetro**, um callback `(err: E | null, valor: R) => void`
+(`E` é um tipo de `Error`). O resultado tem os outros parâmetros e devolve `Promise<R>`; um callback
+só com o erro, `(err: E | null) => void`, dá `Promise<void>`. O erro rejeita a promessa.
+
+| Caso | Resultado |
+|---|---|
+| `(err) => void` | `Promise<void>` |
+| `(err, valor) => void` | `Promise<R>` |
+| `(err, a, b) => void` | `Promise<A>`: só o primeiro valor, como no Node sem `util.promisify.custom` |
+| callback chamado de forma síncrona | funciona |
+| callback chamado mais de uma vez | só a primeira chamada vale |
+| a função lança | a promessa é rejeitada com o erro |
+| método (`promisify(obj.metodo)`) | funciona: um método usado como valor já está ligado ao objeto |
+
+Qualquer outra forma é erro de compilação no ponto da chamada, com linha e coluna:
+
+```text
+a.tsv:3:11: type (number) => number does not satisfy the constraint a function whose last
+parameter is a callback (err: Error | null, value) => void of type parameter "F" in function "promisify"
+```
+
+Uma função genérica não pode ser usada como valor em TSX-VM: `promisify(id)` para `id<T>` dá o erro
+de sempre (`generic function "id" cannot be used as a value`). Escreva uma arrow com o tipo.
+
+## Versões próprias (`util.promisify.custom`)
+
+Não há símbolos em TSX-VM. A convenção é uma função irmã: se o módulo que declara `X` também declara
+`X$promisified`, `promisify(X)` é essa função, com a assinatura dela. A stdlib usa isso em
+[`child_process`](/stdlib/child_process): `promisify(exec)` e `promisify(execFile)` resolvem com
+`{ stdout, stderr }` e rejeitam com o `ExecError`.
+
+```typescript
+import { promisify } from "tsv:util"
+import { exec } from "tsv:child_process"
+
+const sh = promisify(exec)
+const r = await sh("echo oi; echo erro >&2")   // roda com --allow-run
+console.log(r.stdout, r.stderr)
+```
+
+## Não incluído
+
+`util.callbackify` (o inverso), `promisify(setTimeout)` (no Node vem de `timers/promises`) e o resto
+do `util` do Node (`inspect`, `format`, `types`...).

@@ -523,6 +523,34 @@ export function execFile(file: string, args?: string[] | ExecCallback | null, op
   return child
 }
 
+/** What `promisify(exec)` and `promisify(execFile)` resolve with. */
+export interface ExecResult {
+  stdout: string
+  stderr: string
+}
+
+// `promisify(exec)` is this function (tsv:util, `X$promisified`): it resolves
+// with { stdout, stderr } and rejects with the ExecError, which has both too.
+// A function type has no optional parameters, so the options are a rest of at
+// most one: `run(cmd)` or `run(cmd, { cwd })`.
+function exec$promisified(command: string, ...options: ExecOptions[]): Promise<ExecResult> {
+  if (options.length > 1) { throw new RangeError("exec takes at most one options object") }
+  return new Promise<ExecResult>((resolve, reject) => {
+    exec(command, options.length === 0 ? null : options[0], (e, stdout, stderr) => {
+      if (e !== null) { reject(e) } else { resolve({ stdout, stderr }) }
+    })
+  })
+}
+
+function execFile$promisified(file: string, args: string[], ...options: ExecFileOptions[]): Promise<ExecResult> {
+  if (options.length > 1) { throw new RangeError("execFile takes at most one options object") }
+  return new Promise<ExecResult>((resolve, reject) => {
+    execFile(file, args, options.length === 0 ? null : options[0], (e, stdout, stderr) => {
+      if (e !== null) { reject(e) } else { resolve({ stdout, stderr }) }
+    })
+  })
+}
+
 export interface SpawnSyncResult {
   /** 0 when the program did not start. */
   pid: number

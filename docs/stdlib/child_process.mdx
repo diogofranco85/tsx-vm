@@ -43,8 +43,20 @@ roda nesse meio tempo. `execSync` devolve `Buffer`, como no Node: use `.toString
 é capturado (aparece em `ExecError.stderr`) e também repassado ao stderr do programa, a menos que
 `stdio` diga outra coisa.
 
-Não há versões `Promise`: o `child_process` do Node não tem (elas vêm de `util.promisify`, que não
-existe aqui). O idioma é:
+Não há versões `Promise` no módulo (o do Node também não tem). Use [`promisify`](/stdlib/util), que
+para `exec` e `execFile` devolve `{ stdout, stderr }` e rejeita com o `ExecError`:
+
+```typescript
+import { promisify } from "tsv:util"
+import { exec } from "tsv:child_process"
+
+const run = promisify(exec)
+const { stdout } = await run("echo oi")        // run(cmd) ou run(cmd, { cwd: "/tmp" })
+```
+
+Como um tipo de função não tem parâmetros opcionais, as opções são opcionais por um rest de no máximo
+um (`run(cmd, opts)`), e em `promisify(execFile)` os `args` são obrigatórios (`[]`). Sem `promisify`,
+o idioma é:
 
 ```typescript
 function sh(cmd: string): Promise<string> {

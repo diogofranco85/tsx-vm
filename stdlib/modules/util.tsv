@@ -1,0 +1,49 @@
+// util (Node's `util`), the part that fits a typed language: promisify.
+//
+// Node types promisify with overloads over the callback's shape; TSX-VM has
+// none, so the compiler does it (compiler/check_util.go): `promisify(f)` needs
+// an f whose last parameter is a callback `(err: E | null, value: R) => void`
+// (E an Error type) and has the type `(...the other parameters) => Promise<R>`
+// (Promise<void> when the callback takes only the error). A callback with
+// several values resolves with the first, as Node does without
+// `util.promisify.custom`. TSX-VM has no symbols, so the custom form is a
+// sibling function: when the module that declares `X` also declares
+// `X$promisified`, `promisify(X)` is that function (child_process.exec gives
+// { stdout, stderr }).
+//
+// ponytail: callbackify (the inverse) needs a second type hook, and
+// promisify(setTimeout) lives in timers/promises in Node; add them when needed.
+
+/**
+ * Turns a function that takes a Node-style callback last into one that returns
+ * a Promise. The callback may be called at once or more than once: only the
+ * first call counts. A throw in `original` rejects the promise.
+ */
+export function promisify<F extends $cb>(original: F): $Promisified<F> {
+  return promisifyOf<F>(original)
+}
+
+// promisifyOf is expanded by the compiler to the arrow
+// `(...params) => promisifyValue(done => original(...params, (e, v) => done(e, v)))`.
+
+export function promisifyValue<R>(start: (done: (e: Error | null, v: R) => void) => void): Promise<R> {
+  return new Promise<R>((resolve, reject) => {
+    let settled = false
+    start((e, v) => {
+      if (settled) { return }
+      settled = true
+      if (e !== null) { reject(e) } else { resolve(v) }
+    })
+  })
+}
+
+export function promisifyVoid(start: (done: (e: Error | null) => void) => void): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    start((e) => {
+      if (settled) { return }
+      settled = true
+      if (e !== null) { reject(e) } else { resolve() }
+    })
+  })
+}

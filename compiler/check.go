@@ -509,6 +509,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if tn.Name == "Promise" {
 		return c.resolvePromise(tn)
 	}
+	if tn.Name == "$Promisified" && len(tn.Args) == 1 && c.env != nil && c.env.mod.Std {
+		return c.resolvePromisified(tn)
+	}
 	if (tn.Name == "$awaited" || tn.Name == "$elem") && len(tn.Args) == 1 && c.env != nil && c.env.mod.Std {
 		return c.resolvePseudo(tn)
 	}
@@ -2268,6 +2271,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	if name == "applyArgs" && c.env != nil && c.env.mod.Std && len(call.Args) == 2 {
 		return c.applyArgs(call)
 	}
+	if name == "promisifyOf" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
+		return c.promisifyCall(call)
+	}
 	if name == "collectArgs" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
 		return c.collectArgs(call)
 	}
@@ -2285,6 +2291,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 		return c.libCall(call, name, f, nil, self)
 	}
 	if g, isGeneric := c.gfuncs[name]; isGeneric {
+		if t, custom := c.customPromisify(call, g); custom {
+			return t, nil
+		}
 		return c.genericCall(call, g)
 	}
 	fn, ok := c.funcs[name]
