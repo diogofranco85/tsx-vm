@@ -114,3 +114,18 @@ console.log(i64(10n), i32(10n), i32(Math.trunc(1.7)))
 runtime error: cannot convert 3000000000 to i32: it is not an integer in range
 	at <module> (line 1)
 ```
+
+## Formatação por locale
+
+`toLocaleString(locales?, options?)` existe em `number` e `bigint` e é o
+[`Intl.NumberFormat`](/stdlib/intl#numberformat) por baixo:
+
+```typescript
+console.log((1234567.891).toLocaleString("de-DE"), (0.256).toLocaleString("en-US", { style: "percent" }))
+console.log((1234.5).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }))
+```
+
+```text
+1.234.567,891 26%
+R$ 1.234,50
+```

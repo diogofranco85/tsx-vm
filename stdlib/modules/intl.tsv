@@ -1,0 +1,804 @@
+// Intl (ECMA-402), the global `Intl` namespace: NumberFormat, DateTimeFormat,
+// Collator, PluralRules, RelativeTimeFormat, ListFormat, DisplayNames, Locale,
+// Segmenter, getCanonicalLocales and supportedValuesOf, plus the locale-aware
+// methods toLocaleString (number, bigint, Date), toLocaleDateString,
+// toLocaleTimeString, toLocaleUpperCase, toLocaleLowerCase and localeCompare,
+// which are extensions of their types (a program that mentions one of those
+// names or `Intl` links this module).
+//
+// The options are validated and resolved by the host (vm/intl), which keeps
+// the resolved options as one string (the `spec`) and formats from it; the
+// classes here hold the spec and shape the API. Locale data is generated from
+// CLDR for en, en-GB, pt, pt-PT, es, fr, de, it, ja, zh and ru; any other
+// locale resolves to the default locale (LC_ALL, LC_MESSAGES, LANG) or "en-US".
+// The default time zone is TZ. See spec/intl.md.
+//
+// ponytail: not supported (each is an error or ignored, see spec/intl.md):
+// calendars other than gregory, numbering systems other than latn,
+// roundingIncrement and roundingPriority, formatRangeToParts and number
+// formatRange, DateTimeFormat dayPeriod, long and generic time zone names
+// (GMT offsets are used), and compound units beyond a fixed list.
+
+native "Intl.defaults" function intlDefaults(): string[]
+native "Intl.canonical" function intlCanonical(locales: string[]): string[]
+native "Intl.supported" function intlSupported(locales: string[]): string[]
+native "Intl.options" function intlOptions(spec: string): string[]
+native "Intl.supportedValuesOf" function intlSupportedValuesOf(key: string): string[]
+native "Intl.localeParts" function intlLocaleParts(tag: string): string[]
+native "Intl.localeBuild" function intlLocaleBuild(parts: string[]): string
+native "Intl.localeMaximize" function intlLocaleMaximize(tag: string): string
+native "Intl.localeMinimize" function intlLocaleMinimize(tag: string): string
+native "Intl.toLocaleCase" function intlToLocaleCase(s: string, locale: string, upper: boolean): string
+native "Intl.nfResolve" function nfResolve(locales: string[], opts: string[]): string
+native "Intl.nfFormat" function nfFormat(spec: string, x: number, parts: boolean): string[]
+native "Intl.nfFormatBig" function nfFormatBig(spec: string, x: bigint, parts: boolean): string[]
+native "Intl.dtfResolve" function dtfResolve(locales: string[], opts: string[], required: string, defaults: string): string
+native "Intl.dtfFormat" function dtfFormat(spec: string, ms: number, parts: boolean): string[]
+native "Intl.dtfRange" function dtfRange(spec: string, a: number, b: number): string[]
+native "Intl.colResolve" function colResolve(locales: string[], opts: string[]): string
+native "Intl.colCompare" function colCompare(spec: string, a: string, b: string): number
+native "Intl.prResolve" function prResolve(locales: string[], opts: string[]): string
+native "Intl.prSelect" function prSelect(spec: string, x: number): string
+native "Intl.rtfResolve" function rtfResolve(locales: string[], opts: string[]): string
+native "Intl.rtfFormat" function rtfFormat(spec: string, v: number, unit: string, parts: boolean): string[]
+native "Intl.listResolve" function listResolve(locales: string[], opts: string[]): string
+native "Intl.listFormat" function listFormat(spec: string, items: string[], parts: boolean): string[]
+native "Intl.dnResolve" function dnResolve(locales: string[], opts: string[]): string
+native "Intl.dnOf" function dnOf(spec: string, code: string): string | null
+native "Intl.segResolve" function segResolve(locales: string[], opts: string[]): string
+native "Intl.segment" function segmentOf(spec: string, text: string): string[]
+
+// ---- helpers ----
+
+function localeList(l: string | string[] | null): string[] {
+  if (l === null) { return [] }
+  if (typeof l === "string") { return [l] }
+  return l
+}
+
+function put(p: string[], k: string, v: string | null): void {
+  if (v !== null) {
+    p.push(k)
+    p.push(v)
+  }
+}
+
+function putN(p: string[], k: string, v: number | null): void {
+  if (v !== null) { put(p, k, `${v}`) }
+}
+
+function putB(p: string[], k: string, v: boolean | null): void {
+  if (v !== null) { put(p, k, v ? "true" : "false") }
+}
+
+function optGet(p: string[], k: string): string | null {
+  for (let i = 0; i + 1 < p.length; i += 2) {
+    if (p[i] === k) { return p[i + 1] }
+  }
+  return null
+}
+
+function optNum(p: string[], k: string): number | null {
+  const v = optGet(p, k)
+  if (v === null) { return null }
+  return Number(v)
+}
+
+function optBool(p: string[], k: string): boolean | null {
+  const v = optGet(p, k)
+  if (v === null) { return null }
+  return v === "true"
+}
+
+function partsOf(flat: string[]): FormatPart[] {
+  const out: FormatPart[] = []
+  for (let i = 0; i + 1 < flat.length; i += 2) { out.push({ type: flat[i], value: flat[i + 1] }) }
+  return out
+}
+
+function pick(a: string | null, b: string): string { return a ?? b }
+
+function firstOf(flat: string[]): string { return flat[0] }
+
+export interface FormatPart {
+  type: string
+  value: string
+}
+
+export function getCanonicalLocales(locales?: string | string[]): string[] {
+  return intlCanonical(localeList(locales))
+}
+
+export function supportedValuesOf(key: string): string[] { return intlSupportedValuesOf(key) }
+
+// ---- NumberFormat ----
+
+export interface NumberFormatOptions {
+  localeMatcher?: "lookup" | "best fit"
+  numberingSystem?: string
+  style?: "decimal" | "percent" | "currency" | "unit"
+  currency?: string
+  currencyDisplay?: "code" | "symbol" | "narrowSymbol" | "name"
+  currencySign?: "standard" | "accounting"
+  unit?: string
+  unitDisplay?: "short" | "narrow" | "long"
+  notation?: "standard" | "scientific" | "engineering" | "compact"
+  compactDisplay?: "short" | "long"
+  signDisplay?: "auto" | "never" | "always" | "exceptZero" | "negative"
+  useGrouping?: boolean | "always" | "auto" | "min2"
+  roundingMode?: "ceil" | "floor" | "expand" | "trunc" | "halfCeil" | "halfFloor" | "halfExpand" | "halfTrunc" | "halfEven"
+  trailingZeroDisplay?: "auto" | "stripIfInteger"
+  minimumIntegerDigits?: number
+  minimumFractionDigits?: number
+  maximumFractionDigits?: number
+  minimumSignificantDigits?: number
+  maximumSignificantDigits?: number
+}
+
+export interface ResolvedNumberFormatOptions {
+  locale: string
+  numberingSystem: string
+  style: string
+  currency?: string
+  currencyDisplay?: string
+  currencySign?: string
+  unit?: string
+  unitDisplay?: string
+  minimumIntegerDigits: number
+  minimumFractionDigits?: number
+  maximumFractionDigits?: number
+  minimumSignificantDigits?: number
+  maximumSignificantDigits?: number
+  useGrouping: string
+  notation: string
+  compactDisplay?: string
+  signDisplay: string
+  roundingMode: string
+  trailingZeroDisplay: string
+}
+
+function nfPairs(o: NumberFormatOptions | null): string[] {
+  const p: string[] = []
+  if (o === null) { return p }
+  put(p, "style", o.style)
+  put(p, "currency", o.currency)
+  put(p, "currencyDisplay", o.currencyDisplay)
+  put(p, "currencySign", o.currencySign)
+  put(p, "unit", o.unit)
+  put(p, "unitDisplay", o.unitDisplay)
+  put(p, "notation", o.notation)
+  put(p, "compactDisplay", o.compactDisplay)
+  put(p, "signDisplay", o.signDisplay)
+  put(p, "roundingMode", o.roundingMode)
+  put(p, "trailingZeroDisplay", o.trailingZeroDisplay)
+  putN(p, "minimumIntegerDigits", o.minimumIntegerDigits)
+  putN(p, "minimumFractionDigits", o.minimumFractionDigits)
+  putN(p, "maximumFractionDigits", o.maximumFractionDigits)
+  putN(p, "minimumSignificantDigits", o.minimumSignificantDigits)
+  putN(p, "maximumSignificantDigits", o.maximumSignificantDigits)
+  const g = o.useGrouping
+  if (g !== null) {
+    if (typeof g === "boolean") { put(p, "useGrouping", g ? "always" : "false") } else { put(p, "useGrouping", g) }
+  }
+  return p
+}
+
+export final class NumberFormat {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: NumberFormatOptions) {
+    this.spec = nfResolve(localeList(locales), nfPairs(options))
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: NumberFormatOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  format(value: number | bigint): string {
+    if (typeof value === "bigint") { return firstOf(nfFormatBig(this.spec, value, false)) }
+    return firstOf(nfFormat(this.spec, value, false))
+  }
+
+  formatToParts(value: number | bigint): FormatPart[] {
+    if (typeof value === "bigint") { return partsOf(nfFormatBig(this.spec, value, true)) }
+    return partsOf(nfFormat(this.spec, value, true))
+  }
+
+  resolvedOptions(): ResolvedNumberFormatOptions {
+    const p = intlOptions(this.spec)
+    return {
+      locale: optGet(p, "locale") ?? "en",
+      numberingSystem: "latn",
+      style: optGet(p, "style") ?? "decimal",
+      currency: optGet(p, "currency"),
+      currencyDisplay: optGet(p, "currencyDisplay"),
+      currencySign: optGet(p, "currencySign"),
+      unit: optGet(p, "unit"),
+      unitDisplay: optGet(p, "unitDisplay"),
+      minimumIntegerDigits: optNum(p, "minimumIntegerDigits") ?? 1,
+      minimumFractionDigits: optNum(p, "minimumFractionDigits"),
+      maximumFractionDigits: optNum(p, "maximumFractionDigits"),
+      minimumSignificantDigits: optNum(p, "minimumSignificantDigits"),
+      maximumSignificantDigits: optNum(p, "maximumSignificantDigits"),
+      useGrouping: optGet(p, "useGrouping") ?? "auto",
+      notation: optGet(p, "notation") ?? "standard",
+      compactDisplay: optGet(p, "compactDisplay"),
+      signDisplay: optGet(p, "signDisplay") ?? "auto",
+      roundingMode: optGet(p, "roundingMode") ?? "halfExpand",
+      trailingZeroDisplay: optGet(p, "trailingZeroDisplay") ?? "auto"
+    }
+  }
+}
+
+// ---- DateTimeFormat ----
+
+export interface DateTimeFormatOptions {
+  localeMatcher?: "lookup" | "best fit"
+  calendar?: string
+  numberingSystem?: string
+  hour12?: boolean
+  hourCycle?: "h11" | "h12" | "h23" | "h24"
+  timeZone?: string
+  weekday?: "narrow" | "short" | "long"
+  era?: "narrow" | "short" | "long"
+  year?: "numeric" | "2-digit"
+  month?: "numeric" | "2-digit" | "narrow" | "short" | "long"
+  day?: "numeric" | "2-digit"
+  hour?: "numeric" | "2-digit"
+  minute?: "numeric" | "2-digit"
+  second?: "numeric" | "2-digit"
+  fractionalSecondDigits?: number
+  timeZoneName?: "short" | "long" | "shortOffset" | "longOffset" | "shortGeneric" | "longGeneric"
+  formatMatcher?: "basic" | "best fit"
+  dateStyle?: "full" | "long" | "medium" | "short"
+  timeStyle?: "full" | "long" | "medium" | "short"
+}
+
+export interface ResolvedDateTimeFormatOptions {
+  locale: string
+  calendar: string
+  numberingSystem: string
+  timeZone: string
+  hourCycle?: string
+  hour12?: boolean
+  weekday?: string
+  era?: string
+  year?: string
+  month?: string
+  day?: string
+  hour?: string
+  minute?: string
+  second?: string
+  fractionalSecondDigits?: number
+  timeZoneName?: string
+  dateStyle?: string
+  timeStyle?: string
+}
+
+function dtfPairs(o: DateTimeFormatOptions | null): string[] {
+  const p: string[] = []
+  if (o === null) { return p }
+  put(p, "calendar", o.calendar)
+  putB(p, "hour12", o.hour12)
+  put(p, "hourCycle", o.hourCycle)
+  put(p, "timeZone", o.timeZone)
+  put(p, "weekday", o.weekday)
+  put(p, "era", o.era)
+  put(p, "year", o.year)
+  put(p, "month", o.month)
+  put(p, "day", o.day)
+  put(p, "hour", o.hour)
+  put(p, "minute", o.minute)
+  put(p, "second", o.second)
+  putN(p, "fractionalSecondDigits", o.fractionalSecondDigits)
+  put(p, "timeZoneName", o.timeZoneName)
+  put(p, "dateStyle", o.dateStyle)
+  put(p, "timeStyle", o.timeStyle)
+  return p
+}
+
+function msOf(d: Date | number | null): number {
+  if (d === null) { return Date.now() }
+  if (typeof d === "number") { return d }
+  return d.getTime()
+}
+
+export final class DateTimeFormat {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: DateTimeFormatOptions) {
+    this.spec = dtfResolve(localeList(locales), dtfPairs(options), "any", "date")
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: DateTimeFormatOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  format(date?: Date | number): string { return firstOf(dtfFormat(this.spec, msOf(date), false)) }
+
+  formatToParts(date?: Date | number): FormatPart[] { return partsOf(dtfFormat(this.spec, msOf(date), true)) }
+
+  formatRange(start: Date | number, end: Date | number): string {
+    return firstOf(dtfRange(this.spec, msOf(start), msOf(end)))
+  }
+
+  resolvedOptions(): ResolvedDateTimeFormatOptions {
+    const p = intlOptions(this.spec)
+    return {
+      locale: optGet(p, "locale") ?? "en",
+      calendar: optGet(p, "calendar") ?? "gregory",
+      numberingSystem: "latn",
+      timeZone: optGet(p, "timeZone") ?? "UTC",
+      hourCycle: optGet(p, "hourCycle"),
+      hour12: optBool(p, "hour12"),
+      weekday: optGet(p, "weekday"),
+      era: optGet(p, "era"),
+      year: optGet(p, "year"),
+      month: optGet(p, "month"),
+      day: optGet(p, "day"),
+      hour: optGet(p, "hour"),
+      minute: optGet(p, "minute"),
+      second: optGet(p, "second"),
+      fractionalSecondDigits: optNum(p, "fractionalSecondDigits"),
+      timeZoneName: optGet(p, "timeZoneName"),
+      dateStyle: optGet(p, "dateStyle"),
+      timeStyle: optGet(p, "timeStyle")
+    }
+  }
+}
+
+function dateLocale(d: Date, locales: string | string[] | null, options: DateTimeFormatOptions | null, required: string, defaults: string): string {
+  const t = d.getTime()
+  if (Number.isNaN(t)) { return "Invalid Date" }
+  return firstOf(dtfFormat(dtfResolve(localeList(locales), dtfPairs(options), required, defaults), t, false))
+}
+
+// ---- Collator ----
+
+export interface CollatorOptions {
+  localeMatcher?: "lookup" | "best fit"
+  usage?: "sort" | "search"
+  sensitivity?: "base" | "accent" | "case" | "variant"
+  ignorePunctuation?: boolean
+  collation?: string
+  numeric?: boolean
+  caseFirst?: "upper" | "lower" | "false"
+}
+
+export interface ResolvedCollatorOptions {
+  locale: string
+  usage: string
+  sensitivity: string
+  ignorePunctuation: boolean
+  collation: string
+  numeric: boolean
+  caseFirst: string
+}
+
+function colPairs(o: CollatorOptions | null): string[] {
+  const p: string[] = []
+  if (o === null) { return p }
+  put(p, "usage", o.usage)
+  put(p, "sensitivity", o.sensitivity)
+  putB(p, "ignorePunctuation", o.ignorePunctuation)
+  putB(p, "numeric", o.numeric)
+  put(p, "caseFirst", o.caseFirst)
+  return p
+}
+
+export final class Collator {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: CollatorOptions) {
+    this.spec = colResolve(localeList(locales), colPairs(options))
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: CollatorOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  compare(a: string, b: string): number { return colCompare(this.spec, a, b) }
+
+  resolvedOptions(): ResolvedCollatorOptions {
+    const p = intlOptions(this.spec)
+    return {
+      locale: optGet(p, "locale") ?? "en",
+      usage: optGet(p, "usage") ?? "sort",
+      sensitivity: optGet(p, "sensitivity") ?? "variant",
+      ignorePunctuation: optBool(p, "ignorePunctuation") ?? false,
+      collation: optGet(p, "collation") ?? "default",
+      numeric: optBool(p, "numeric") ?? false,
+      caseFirst: optGet(p, "caseFirst") ?? "false"
+    }
+  }
+}
+
+// ---- PluralRules ----
+
+export interface PluralRulesOptions {
+  localeMatcher?: "lookup" | "best fit"
+  type?: "cardinal" | "ordinal"
+  minimumIntegerDigits?: number
+  minimumFractionDigits?: number
+  maximumFractionDigits?: number
+  minimumSignificantDigits?: number
+  maximumSignificantDigits?: number
+}
+
+export interface ResolvedPluralRulesOptions {
+  locale: string
+  type: string
+  minimumIntegerDigits: number
+  minimumFractionDigits?: number
+  maximumFractionDigits?: number
+  minimumSignificantDigits?: number
+  maximumSignificantDigits?: number
+  pluralCategories: string[]
+}
+
+export final class PluralRules {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: PluralRulesOptions) {
+    const p: string[] = []
+    if (options !== null) {
+      put(p, "type", options.type)
+      putN(p, "minimumIntegerDigits", options.minimumIntegerDigits)
+      putN(p, "minimumFractionDigits", options.minimumFractionDigits)
+      putN(p, "maximumFractionDigits", options.maximumFractionDigits)
+      putN(p, "minimumSignificantDigits", options.minimumSignificantDigits)
+      putN(p, "maximumSignificantDigits", options.maximumSignificantDigits)
+    }
+    this.spec = prResolve(localeList(locales), p)
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: PluralRulesOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  select(n: number): string { return prSelect(this.spec, n) }
+
+  resolvedOptions(): ResolvedPluralRulesOptions {
+    const p = intlOptions(this.spec)
+    return {
+      locale: optGet(p, "locale") ?? "en",
+      type: optGet(p, "type") ?? "cardinal",
+      minimumIntegerDigits: optNum(p, "minimumIntegerDigits") ?? 1,
+      minimumFractionDigits: optNum(p, "minimumFractionDigits"),
+      maximumFractionDigits: optNum(p, "maximumFractionDigits"),
+      minimumSignificantDigits: optNum(p, "minimumSignificantDigits"),
+      maximumSignificantDigits: optNum(p, "maximumSignificantDigits"),
+      pluralCategories: (optGet(p, "pluralCategories") ?? "other").split(",")
+    }
+  }
+}
+
+// ---- RelativeTimeFormat ----
+
+export interface RelativeTimeFormatOptions {
+  localeMatcher?: "lookup" | "best fit"
+  numeric?: "always" | "auto"
+  style?: "long" | "short" | "narrow"
+}
+
+export interface ResolvedRelativeTimeFormatOptions {
+  locale: string
+  style: string
+  numeric: string
+  numberingSystem: string
+}
+
+export interface RelativeTimePart {
+  type: string
+  value: string
+  unit?: string
+}
+
+export final class RelativeTimeFormat {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: RelativeTimeFormatOptions) {
+    const p: string[] = []
+    if (options !== null) {
+      put(p, "style", options.style)
+      put(p, "numeric", options.numeric)
+    }
+    this.spec = rtfResolve(localeList(locales), p)
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: RelativeTimeFormatOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  format(value: number, unit: string): string { return firstOf(rtfFormat(this.spec, value, unit, false)) }
+
+  formatToParts(value: number, unit: string): RelativeTimePart[] {
+    const f = rtfFormat(this.spec, value, unit, true)
+    const out: RelativeTimePart[] = []
+    for (let i = 0; i + 2 < f.length; i += 3) {
+      out.push({ type: f[i], value: f[i + 1], unit: f[i + 2] === "" ? null : f[i + 2] })
+    }
+    return out
+  }
+
+  resolvedOptions(): ResolvedRelativeTimeFormatOptions {
+    const p = intlOptions(this.spec)
+    return {
+      locale: optGet(p, "locale") ?? "en",
+      style: optGet(p, "style") ?? "long",
+      numeric: optGet(p, "numeric") ?? "always",
+      numberingSystem: "latn"
+    }
+  }
+}
+
+// ---- ListFormat ----
+
+export interface ListFormatOptions {
+  localeMatcher?: "lookup" | "best fit"
+  type?: "conjunction" | "disjunction" | "unit"
+  style?: "long" | "short" | "narrow"
+}
+
+export interface ResolvedListFormatOptions {
+  locale: string
+  type: string
+  style: string
+}
+
+export final class ListFormat {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: ListFormatOptions) {
+    const p: string[] = []
+    if (options !== null) {
+      put(p, "type", options.type)
+      put(p, "style", options.style)
+    }
+    this.spec = listResolve(localeList(locales), p)
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: ListFormatOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  format(list: string[]): string { return firstOf(listFormat(this.spec, list, false)) }
+
+  formatToParts(list: string[]): FormatPart[] { return partsOf(listFormat(this.spec, list, true)) }
+
+  resolvedOptions(): ResolvedListFormatOptions {
+    const p = intlOptions(this.spec)
+    return { locale: optGet(p, "locale") ?? "en", type: optGet(p, "type") ?? "conjunction", style: optGet(p, "style") ?? "long" }
+  }
+}
+
+// ---- DisplayNames ----
+
+export interface DisplayNamesOptions {
+  localeMatcher?: "lookup" | "best fit"
+  style?: "narrow" | "short" | "long"
+  type: "language" | "region" | "script" | "currency"
+  fallback?: "code" | "none"
+  languageDisplay?: "dialect" | "standard"
+}
+
+export interface ResolvedDisplayNamesOptions {
+  locale: string
+  style: string
+  type: string
+  fallback: string
+  languageDisplay?: string
+}
+
+export final class DisplayNames {
+  private spec: string
+
+  constructor(locales: string | string[] | null, options: DisplayNamesOptions) {
+    const p: string[] = []
+    put(p, "style", options.style)
+    put(p, "type", options.type)
+    put(p, "fallback", options.fallback)
+    put(p, "languageDisplay", options.languageDisplay)
+    this.spec = dnResolve(localeList(locales), p)
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: DisplayNamesOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  of (code: string): string | null { return dnOf(this.spec, code) }
+
+  resolvedOptions(): ResolvedDisplayNamesOptions {
+    const p = intlOptions(this.spec)
+    return {
+      locale: optGet(p, "locale") ?? "en",
+      style: optGet(p, "style") ?? "long",
+      type: optGet(p, "type") ?? "language",
+      fallback: optGet(p, "fallback") ?? "code",
+      languageDisplay: optGet(p, "languageDisplay")
+    }
+  }
+}
+
+// ---- Locale ----
+
+export interface LocaleOptions {
+  language?: string
+  script?: string
+  region?: string
+  calendar?: string
+  collation?: string
+  hourCycle?: "h11" | "h12" | "h23" | "h24"
+  caseFirst?: "upper" | "lower" | "false"
+  numeric?: boolean
+  numberingSystem?: string
+}
+
+export final class Locale {
+  readonly baseName: string
+  readonly language: string
+  readonly script: string | null
+  readonly region: string | null
+  readonly calendar: string | null
+  readonly collation: string | null
+  readonly hourCycle: string | null
+  readonly caseFirst: string | null
+  readonly numeric: boolean
+  readonly numberingSystem: string | null
+  private tag: string
+
+  constructor(tag: string, options?: LocaleOptions) {
+    let parts = intlLocaleParts(tag)
+    if (options !== null) {
+      const b = [parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7], parts[8], parts[9]]
+      b[0] = options.language ?? b[0]
+      b[1] = options.script ?? b[1]
+      b[2] = options.region ?? b[2]
+      b[3] = options.calendar ?? b[3]
+      b[4] = options.collation ?? b[4]
+      b[5] = pick(options.hourCycle, b[5])
+      b[6] = pick(options.caseFirst, b[6])
+      const n = options.numeric
+      if (n !== null) { b[7] = n ? "true" : "false" }
+      b[8] = options.numberingSystem ?? b[8]
+      parts = intlLocaleParts(intlLocaleBuild(b))
+    }
+    this.tag = parts[0]
+    this.language = parts[1]
+    this.script = parts[2] === "" ? null : parts[2]
+    this.region = parts[3] === "" ? null : parts[3]
+    this.calendar = parts[4] === "" ? null : parts[4]
+    this.collation = parts[5] === "" ? null : parts[5]
+    this.hourCycle = parts[6] === "" ? null : parts[6]
+    this.caseFirst = parts[7] === "" ? null : parts[7]
+    this.numeric = parts[8] === "true"
+    this.numberingSystem = parts[9] === "" ? null : parts[9]
+    let base = parts[1]
+    if (parts[2] !== "") { base = base + "-" + parts[2] }
+    if (parts[3] !== "") { base = base + "-" + parts[3] }
+    this.baseName = base
+  }
+
+  static supportedLocalesOf(locales: string | string[]): string[] { return intlSupported(localeList(locales)) }
+
+  maximize(): Locale { return new Locale(intlLocaleMaximize(this.tag)) }
+
+  minimize(): Locale { return new Locale(intlLocaleMinimize(this.tag)) }
+
+  toString(): string { return this.tag }
+}
+
+// ---- Segmenter ----
+
+export interface SegmenterOptions {
+  localeMatcher?: "lookup" | "best fit"
+  granularity?: "grapheme" | "word" | "sentence"
+}
+
+export interface ResolvedSegmenterOptions {
+  locale: string
+  granularity: string
+}
+
+export interface SegmentData {
+  segment: string
+  index: number
+  input: string
+  isWordLike?: boolean
+}
+
+export final class Segments {
+  private items: SegmentData[]
+
+  constructor(items: SegmentData[]) {
+    this.items = items
+  }
+
+  // containing is the segment that has the UTF-16 index i, or null.
+  containing(i?: number): SegmentData | null {
+    const at = i ?? 0
+    for (const s of this.items) {
+      if (at >= s.index && at < s.index + s.segment.length) { return s }
+    }
+    return null
+  }
+
+  iterator(): Iterator<SegmentData, null, null> { return this.walk() }
+
+  private *walk(): Generator<SegmentData, null, null> {
+    for (const s of this.items) { yield s }
+  }
+}
+
+export final class Segmenter {
+  private spec: string
+
+  constructor(locales?: string | string[], options?: SegmenterOptions) {
+    const p: string[] = []
+    if (options !== null) { put(p, "granularity", options.granularity) }
+    this.spec = segResolve(localeList(locales), p)
+  }
+
+  static supportedLocalesOf(locales: string | string[], options?: SegmenterOptions): string[] {
+    return intlSupported(localeList(locales))
+  }
+
+  segment(text: string): Segments {
+    const f = segmentOf(this.spec, text)
+    const word = (optGet(intlOptions(this.spec), "granularity") ?? "") === "word"
+    const items: SegmentData[] = []
+    for (let i = 0; i + 2 < f.length; i += 3) {
+      items.push({ segment: f[i], index: Number(f[i + 1]), input: text, isWordLike: word ? f[i + 2] === "true" : null })
+    }
+    return new Segments(items)
+  }
+
+  resolvedOptions(): ResolvedSegmenterOptions {
+    const p = intlOptions(this.spec)
+    return { locale: optGet(p, "locale") ?? "en", granularity: optGet(p, "granularity") ?? "grapheme" }
+  }
+}
+
+// ---- locale-aware methods of the other types ----
+
+export extension number {
+  toLocaleString(locales?: string | string[], options?: NumberFormatOptions): string {
+    return firstOf(nfFormat(nfResolve(localeList(locales), nfPairs(options)), this, false))
+  }
+}
+
+export extension bigint {
+  toLocaleString(locales?: string | string[], options?: NumberFormatOptions): string {
+    return firstOf(nfFormatBig(nfResolve(localeList(locales), nfPairs(options)), this, false))
+  }
+}
+
+export extension Date {
+  toLocaleString(locales?: string | string[], options?: DateTimeFormatOptions): string {
+    return dateLocale(this, locales, options, "any", "all")
+  }
+
+  toLocaleDateString(locales?: string | string[], options?: DateTimeFormatOptions): string {
+    return dateLocale(this, locales, options, "date", "date")
+  }
+
+  toLocaleTimeString(locales?: string | string[], options?: DateTimeFormatOptions): string {
+    return dateLocale(this, locales, options, "time", "time")
+  }
+}
+
+export extension string {
+  localeCompare(that: string, locales?: string | string[], options?: CollatorOptions): number {
+    return colCompare(colResolve(localeList(locales), colPairs(options)), this, that)
+  }
+
+  toLocaleUpperCase(locales?: string | string[]): string {
+    const l = localeList(locales)
+    return intlToLocaleCase(this, l.length > 0 ? l[0] : "", true)
+  }
+
+  toLocaleLowerCase(locales?: string | string[]): string {
+    const l = localeList(locales)
+    return intlToLocaleCase(this, l.length > 0 ? l[0] : "", false)
+  }
+}

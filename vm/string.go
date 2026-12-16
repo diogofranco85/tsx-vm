@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/diogofranco85/tsx-vm/vm/intl"
 )
 
 // maxStringUnits bounds a string built by repeat or pad, like V8's limit, so
@@ -144,16 +146,24 @@ var stringNatives = map[string]NativeFunc{
 	// final sigma) differs. Add a SpecialCase table when a program needs it.
 	"String.toUpperCase": rawStrFn(func(s string, _ []Value) Value { return Str(strings.ToUpper(s)) }),
 	"String.toLowerCase": rawStrFn(func(s string, _ []Value) Value { return Str(strings.ToLower(s)) }),
-	"String.trim":        rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimFunc(s, isJSSpace)) }),
-	"String.trimStart":   rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimLeftFunc(s, isJSSpace)) }),
-	"String.trimEnd":     rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimRightFunc(s, isJSSpace)) }),
-	"String.repeat":      func(m *Machine, a []Value) (Value, error) { return strRepeat(m, newUstr(asStr(a[0])), a[1:]) },
-	"String.padStart":    func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], true) },
-	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], false) },
-	"String.split":       func(m *Machine, a []Value) (Value, error) { return strSplit(m, ustrOf(a[0]), a[1:]) },
-	"String.codePoints":  strCodePoints,
-	"String.replace":     func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, false) },
-	"String.replaceAll":  func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, true) },
+	"String.normalize": func(_ *Machine, a []Value) (Value, error) {
+		form := "NFC"
+		if len(a) > 1 {
+			form = asStr(a[1])
+		}
+		out, err := intl.Normalize(asStr(a[0]), form)
+		return Str(out), intlErr(err)
+	},
+	"String.trim":       rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimFunc(s, isJSSpace)) }),
+	"String.trimStart":  rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimLeftFunc(s, isJSSpace)) }),
+	"String.trimEnd":    rawStrFn(func(s string, _ []Value) Value { return Str(strings.TrimRightFunc(s, isJSSpace)) }),
+	"String.repeat":     func(m *Machine, a []Value) (Value, error) { return strRepeat(m, newUstr(asStr(a[0])), a[1:]) },
+	"String.padStart":   func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], true) },
+	"String.padEnd":     func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], false) },
+	"String.split":      func(m *Machine, a []Value) (Value, error) { return strSplit(m, ustrOf(a[0]), a[1:]) },
+	"String.codePoints": strCodePoints,
+	"String.replace":    func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, false) },
+	"String.replaceAll": func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, true) },
 }
 
 // strFn adapts a method that needs UTF-16 indexing of its receiver.

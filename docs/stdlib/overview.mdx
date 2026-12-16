@@ -57,6 +57,7 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`Map`, `Set`](/stdlib/collections) | código TSX-VM sobre `Hash.code` e `Hash.same` |
 | [`JSON.parse<T>`, `JSON.parse`, `JSON.stringify`](/stdlib/json) | validador e escritor no host; objetos tipados montados na VM |
 | [`Date`](/stdlib/date) | código TSX-VM sobre natives de calendário; relógio injetável |
+| [`Intl`](/stdlib/intl) | `NumberFormat`, `DateTimeFormat`, `Collator`, `PluralRules`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Locale`, `Segmenter`; dados CLDR de 11 locales; `toLocale*` e `localeCompare` |
 | [`process`](/stdlib/process): `argv`, `cwd`, `platform`, `exit`, `env` | nativo; `env` exige `--allow-env` |
 | [`fs`, `fs/promises`](/stdlib/fs) | nativo; o assíncrono usa a fila de conclusões |
 | [`path`](/stdlib/path) | código TSX-VM, semântica POSIX |
@@ -78,7 +79,7 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`di`](/stdlib/di) | código TSX-VM sobre os metadados de classe e o contexto de fiber |
 | `flow` e `iter` ([concorrência](/language/concurrency), [generators](/language/generators)) | código TSX-VM sobre promises, timers e o opcode `GEN_RESUME`; globais linkados ao serem citados |
 
-Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "tsv:fs"`); `Map`, `Set`, `JSON`, `Date`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv`, `logger` e `tdbc` se importam. Os módulos da
+Os módulos de `fs`, `path` e `process` se importam (`import { readFileSync } from "tsv:fs"`); `Map`, `Set`, `JSON`, `Date`, `Intl`, `process`, `Buffer`, `Uint8Array`, `URL` e `crypto` são globais; `crypto`, `dotenv`, `logger` e `tdbc` se importam. Os módulos da
 biblioteca vivem em `stdlib/modules/*.tsv` e declaram os próprios nativos com
 `native "Chave" function f(...): T;`.
 

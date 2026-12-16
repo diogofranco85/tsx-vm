@@ -166,6 +166,7 @@ var stringMethods = map[string]libFunc{
 	"substring":   opt(fn("String.substring", str, num, num), 1),
 	"toUpperCase": fn("String.toUpperCase", str),
 	"toLowerCase": fn("String.toLowerCase", str),
+	"normalize":   opt(fn("String.normalize", str, str), 1),
 	"trim":        fn("String.trim", str),
 	"trimStart":   fn("String.trimStart", str),
 	"trimEnd":     fn("String.trimEnd", str),

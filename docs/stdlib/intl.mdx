@@ -1,0 +1,182 @@
+---
+title: "Intl"
+description: "Internacionalização (ECMA-402): números, datas, plurais, listas, tempo relativo, nomes, ordenação e segmentação para 11 locales, com dados CLDR embutidos."
+---
+
+`Intl` é um global, como em JS. Nada precisa de import nem de permissão: os dados de locale
+ficam no binário e os fusos horários vêm do banco IANA do sistema.
+
+```typescript
+const when = new Date("2026-12-16T15:30:45Z")
+console.log(new Intl.NumberFormat("de-DE").format(1234567.891))
+console.log(new Intl.NumberFormat("pt-BR", { style: "percent", minimumFractionDigits: 1 }).format(0.4567))
+console.log(new Intl.DateTimeFormat("pt-BR", { dateStyle: "long", timeStyle: "short", timeZone: "America/Sao_Paulo" }).format(when))
+console.log(["Zebra", "ábaco", "abaco", "Árbol"].sort((a, b) => a.localeCompare(b, "es")).join(" "))
+```
+
+```text
+1.234.567,891
+45,7%
+16 de dezembro de 2026 às 12:30
+abaco ábaco Árbol Zebra
+```
+
+## Locales
+
+Os dados cobrem **en** (`en-US`, `en-GB`), **pt** (`pt-BR`, `pt-PT`), **es**, **fr**, **de**,
+**it**, **ja**, **zh** (`zh-Hans`) e **ru**. Qualquer outro locale cai no padrão da máquina
+(`LC_ALL`, `LC_MESSAGES`, `LANG`) se for um destes, senão em `en-US`, como o small-icu do
+Node: `new Intl.NumberFormat("en-IN").resolvedOptions().locale` é `"en"` e
+`new Intl.NumberFormat("tlh")` formata com o padrão da máquina (`en-US` sem `LANG`). Uma região conhecida é mantida
+(`de-DE`), as demais viram o idioma. `Collator` conhece também os idiomas que o `golang.org/x/text`
+tem (`sv`, `pl`...).
+
+Um locale mal formado é `RangeError: Incorrect locale information provided`
+(`"en_US"`, `""`, `"not a locale"`).
+
+O **locale padrão** vem de `LC_ALL`, `LC_MESSAGES` e `LANG` (`pt_BR.UTF-8` é `pt-BR`; `C`,
+`POSIX` ou nada é `en-US`) e o **fuso padrão** de `TZ` (ou do link de `/etc/localtime`, ou
+`UTC`). Eles são lidos **sem `--allow-env`**: são padrões de formatação, não segredos, como no
+Deno; `process.env` continua pedindo a permissão. Para saídas reproduzíveis, passe sempre o
+locale e o `timeZone`.
+
+```typescript
+console.log(Intl.NumberFormat.supportedLocalesOf(["pt-BR", "tlh"]))
+console.log(new Intl.Locale("pt").maximize().toString(), Intl.getCanonicalLocales("EN-us"))
+```
+
+```text
+[ 'pt-BR' ]
+pt-Latn-BR [ 'en-US' ]
+```
+
+## O que existe
+
+| API | Estado |
+|---|---|
+| `Intl.NumberFormat` (`format`, `formatToParts`, `resolvedOptions`) | pronta; `style` decimal, percent, currency e unit; `currencyDisplay`, `currencySign`, `notation` standard, scientific, engineering e compact, `signDisplay`, `useGrouping`, `roundingMode`, `trailingZeroDisplay`, dígitos mínimos e máximos (inteiros, fração, significativos); aceita `bigint` |
+| `Intl.DateTimeFormat` (`format`, `formatToParts`, `formatRange`, `resolvedOptions`) | pronta; `dateStyle`/`timeStyle`, `weekday`, `era`, `year`, `month`, `day`, `hour`, `minute`, `second`, `fractionalSecondDigits`, `hour12`, `hourCycle`, `timeZone`, `timeZoneName` |
+| `Intl.Collator` (`compare`, `resolvedOptions`) | pronta; `sensitivity`, `numeric`, `caseFirst`, `ignorePunctuation`, `usage` |
+| `Intl.PluralRules` (`select`, `resolvedOptions`) | pronta; `cardinal` e `ordinal`, dígitos de fração |
+| `Intl.RelativeTimeFormat` (`format`, `formatToParts`) | pronta; `numeric: "auto"`, `style` |
+| `Intl.ListFormat` (`format`, `formatToParts`) | pronta; `conjunction`, `disjunction`, `unit` |
+| `Intl.DisplayNames` (`of`) | `language`, `region`, `script`, `currency`; `fallback`, `languageDisplay` |
+| `Intl.Locale` | `language`, `script`, `region`, `baseName`, palavras-chave (`calendar`, `collation`, `hourCycle`, `caseFirst`, `numeric`, `numberingSystem`), `maximize`, `minimize`, `toString` |
+| `Intl.Segmenter` (`segment`, `containing`) | `grapheme`, `word` e `sentence` |
+| `Intl.getCanonicalLocales`, `Intl.supportedValuesOf`, `supportedLocalesOf` | prontas (`supportedValuesOf("timeZone")` lista os fusos conhecidos) |
+| `toLocaleString` (`number`, `bigint`, `Date`), `toLocaleDateString`, `toLocaleTimeString` | prontas |
+| `String.localeCompare`, `toLocaleUpperCase`, `toLocaleLowerCase`, `normalize` | prontas (`tr`, `az` e `lt` têm regras próprias) |
+
+As interfaces de opções são tipos do namespace (`Intl.NumberFormatOptions`,
+`Intl.DateTimeFormatOptions`...) com campos opcionais de união literal: `style: "moeda"` é erro
+de compilação. O que o tipo não pega falha na execução com a mensagem do Node, por exemplo
+`Currency code is required with currency style.`, `Invalid currency code : US`,
+`maximumFractionDigits value is out of range.`, `Invalid time zone specified: Mars/Base`,
+`Invalid time value` e `Invalid unit argument for format() 'fortnight'`.
+
+## NumberFormat
+
+```typescript
+console.log(new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY" }).format(5000))
+console.log(new Intl.NumberFormat("en", { notation: "compact", compactDisplay: "long" }).format(1234567))
+console.log(new Intl.NumberFormat("en", { style: "unit", unit: "kilometer-per-hour", unitDisplay: "long" }).format(88))
+console.log(new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).formatToParts(1234.5).map(p => p.type).join(","))
+```
+
+```text
+￥5,000
+1.2 million
+88 kilometers per hour
+integer,group,integer,decimal,fraction,literal,currency
+```
+
+Os números são arredondados em decimal exato (`1.005` com 2 casas dá `1.01`, como no ICU),
+com os nove `roundingMode` do ECMA-402. `useGrouping` aceita `false`, `"always"`, `"auto"` e
+`"min2"` (o booleano `true` vira `"always"`). As moedas têm símbolo e nome para 43 códigos
+(`USD`, `EUR`, `BRL`, `JPY`...); outro código aparece como ele mesmo. As unidades são as 45
+do ECMA-402 mais `kilometer-per-hour`, `mile-per-hour`, `meter-per-second`,
+`liter-per-kilometer`, `mile-per-gallon` e `kilobyte`/`megabyte`/`gigabyte-per-second`; qualquer
+outra unidade composta é `RangeError`.
+
+## DateTimeFormat
+
+```typescript
+const when = new Date("2026-12-16T15:30:45Z")
+console.log(new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(when))
+console.log(new Intl.DateTimeFormat("ja", { dateStyle: "full", timeZone: "Asia/Tokyo" }).format(when))
+console.log(when.toLocaleTimeString("en-GB", { timeZone: "America/Sao_Paulo" }))
+```
+
+```text
+Wed, Dec 16, 3:30 PM
+2026年12月17日木曜日
+12:30:45
+```
+
+- O padrão de cada combinação de campos é o do CLDR do locale: `pt-BR` dá `16/12/2026`,
+  `de` dá `16.12.2026`, `ja` dá `2026/12/16`, `en-US` dá `12/16/2026`.
+- `timeZone` aceita nomes IANA (qualquer caixa: `"america/new_york"` vira
+  `"America/New_York"`), `UTC`, `Etc/UTC`, `GMT` (todos resolvem como `"UTC"`) e deslocamentos
+  como `"+05:30"`. O banco IANA é o do sistema (o Go o lê; compile com `-tags timetzdata` para
+  embutir uma cópia em máquinas sem zoneinfo). Não é uma permissão: o programa só escolhe o nome.
+- `timeZoneName: "short"` dá `UTC`, as siglas dos fusos dos EUA em inglês, as europeias
+  (`CET`) em `en-GB`, `pt-PT`, `es`, `it` (`MEZ` em `de`) e `GMT+5:30` nos demais casos.
+  Nomes longos e genéricos de outros fusos viram o deslocamento (`GMT+05:30`).
+- O espaço antes de `AM`/`PM` é um espaço comum (o V8 troca o U+202F do ICU 72 por ele).
+- `formatRange` junta as duas datas com o separador do locale, sem fundir os campos iguais
+  (`"12/16/2026 – 12/17/2026"`); duas datas que formatam igual dão uma só.
+- Só o calendário gregoriano e os dígitos latinos existem; `calendar` e `numberingSystem`
+  são aceitos e ignorados.
+
+## Collator, PluralRules, RelativeTimeFormat, ListFormat, DisplayNames
+
+```typescript
+console.log(new Intl.Collator("en", { numeric: true }).compare("item 2", "item 10"))
+console.log(new Intl.PluralRules("en", { type: "ordinal" }).select(22), new Intl.PluralRules("ru").select(3))
+console.log(new Intl.RelativeTimeFormat("es", { numeric: "auto" }).format(-1, "day"))
+console.log(new Intl.ListFormat("pt", { type: "disjunction" }).format(["a", "b", "c"]))
+console.log(new Intl.DisplayNames("pt", { type: "language" }).of("en-US"))
+```
+
+```text
+-1
+two few
+ayer
+a, b ou c
+inglês (Estados Unidos)
+```
+
+A ordenação usa as tabelas do `golang.org/x/text/collate`; `sensitivity: "case"` compara a
+forma das maiúsculas depois da comparação base. `ListFormat` troca `y` por `e` e `o` por `u`
+em espanhol, como o ICU.
+
+## Segmenter
+
+```typescript
+const words = new Intl.Segmenter("en", { granularity: "word" })
+for (const s of words.segment("Hello, world")) { console.log(JSON.stringify(s.segment), s.isWordLike) }
+```
+
+```text
+"Hello" true
+"," false
+" " false
+"world" true
+```
+
+`grapheme` segue o UAX #29 (marcas, sequências com ZWJ, bandeiras, Hangul). `word` e `sentence`
+são regras simplificadas: cada ideograma Han ou Hiragana é um segmento (o ICU usa dicionário) e
+`sentence` não conhece abreviações.
+
+## Diferenças do JavaScript
+
+- `isWordLike`, `script`, `region` e os campos que o JS deixa `undefined` são `null`; compare
+  com `!== null` ou use `??`.
+- `locales` é `string` ou `string[]` (não há `Intl.Locale` nem `undefined` como argumento).
+- Não há calendários além do gregoriano, sistemas de numeração além do latino, `roundingIncrement`
+  e `roundingPriority` (aceitos e ignorados), `formatRangeToParts`, `formatRange` de números,
+  `dayPeriod`, nomes longos de fusos, `Intl.DurationFormat`, `DisplayNames` de `calendar` e
+  `dateTimeField` nem `Array.prototype.toLocaleString`.
+- Os dados são os do CLDR 48 (ICU 78); uma versão futura do Node pode formatar diferente.
+- O mecanismo e os dados ficam em `vm/intl/`; os dados são gerados por `vm/intl/gen/gen.js`
+  (precisa do Node só para regenerar). Veja `spec/intl.md`.

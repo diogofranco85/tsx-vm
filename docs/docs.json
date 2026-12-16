@@ -92,6 +92,7 @@
               "stdlib/collections",
               "stdlib/json",
               "stdlib/date",
+              "stdlib/intl",
               "stdlib/process",
               "stdlib/fs",
               "stdlib/path",

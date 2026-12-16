@@ -21,6 +21,7 @@ declare namespace String {
   native "String.substring"   function substring(s: string, start: number, end?: number): string;
   native "String.toUpperCase" function toUpperCase(s: string): string;
   native "String.toLowerCase" function toLowerCase(s: string): string;
+  native "String.normalize"   function normalize(s: string, form?: string): string;   // NFC (the default), NFD, NFKC or NFKD; RangeError otherwise
   native "String.trim"        function trim(s: string): string;
   native "String.trimStart"   function trimStart(s: string): string;
   native "String.trimEnd"     function trimEnd(s: string): string;

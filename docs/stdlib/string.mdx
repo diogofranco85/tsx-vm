@@ -67,6 +67,25 @@ console.log("a-b-c".replace("-", "+"), "a-b-c".replaceAll("-", "+"))
 // a+b-c a+b+c
 ```
 
+## Locale e normalização
+
+```typescript
+console.log("ä".localeCompare("z", "de"), "ä".localeCompare("z", "sv"))
+console.log("I".toLocaleLowerCase("tr"), "title".toLocaleUpperCase("tr"))
+console.log("e\u0301".normalize("NFC").length, "ﬁ".normalize("NFKC"))
+```
+
+```text
+-1 1
+ı TİTLE
+1 fi
+```
+
+`localeCompare(that, locales?, options?)` é o [`Intl.Collator`](/stdlib/intl#collator);
+`toLocaleUpperCase` e `toLocaleLowerCase` aplicam as regras do idioma (`tr`, `az`, `lt`).
+`normalize(form?)` aceita `"NFC"` (o padrão), `"NFD"`, `"NFKC"` e `"NFKD"`; outro valor é
+`RangeError`.
+
 ## Comparação
 
 `===` compara o conteúdo. `<`, `<=`, `>` e `>=` comparam por unidades UTF-16; veja

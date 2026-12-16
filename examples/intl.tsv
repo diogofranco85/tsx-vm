@@ -1,0 +1,33 @@
+// Intl: numbers, dates, plurals, lists, relative time, names and sorting for
+// several locales. Every call names its locale (and the time zone), so the
+// output is the same on every machine.
+
+const price = 1234567.891
+const when = new Date("2026-12-16T15:30:45Z")
+
+for (const locale of ["en-US", "pt-BR", "de-DE", "ja", "ru"]) {
+  const money = new Intl.NumberFormat(locale, { style: "currency", currency: "EUR" })
+  const day = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeZone: "UTC" })
+  console.log(locale, "|", new Intl.NumberFormat(locale).format(price), "|", money.format(price), "|", day.format(when))
+}
+
+console.log(new Intl.NumberFormat("en", { notation: "compact" }).format(1234567))
+console.log(new Intl.NumberFormat("en", { style: "unit", unit: "kilometer-per-hour" }).format(88))
+console.log(when.toLocaleTimeString("en-GB", { timeZone: "America/Sao_Paulo" }))
+console.log(new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" }).format(when))
+
+const rules = new Intl.PluralRules("ru")
+for (const n of [1, 2, 5, 21]) { console.log(n, rules.select(n)) }
+
+console.log(new Intl.RelativeTimeFormat("pt", { numeric: "auto" }).format(-1, "day"))
+console.log(new Intl.RelativeTimeFormat("en").format(3, "hour"))
+console.log(new Intl.ListFormat("es").format(["cafe", "te", "hielo"]))
+console.log(new Intl.DisplayNames("fr", { type: "region" }).of ("BR"))
+
+const words = ["zebra", "Äpfel", "apfel", "Zürich", "zoo"]
+words.sort((a, b) => a.localeCompare(b, "de"))
+console.log(words.join(" "))
+console.log(new Intl.Collator("en", { numeric: true }).compare("item 2", "item 10"))
+
+const graphemes = [...new Intl.Segmenter("en").segment("éa")].length
+console.log(graphemes, "é".normalize("NFC").length)

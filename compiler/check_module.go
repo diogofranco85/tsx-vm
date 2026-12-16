@@ -118,6 +118,20 @@ func (c *checker) bindEntity(local string, src *modEnv, name string) {
 	}
 }
 
+// bindIntl makes the exports of tsv:intl visible as the global namespace
+// `Intl` (Intl.NumberFormat, Intl.DateTimeFormatOptions...), and its
+// extension methods (toLocaleString, localeCompare...) as methods of the
+// types they extend.
+func (c *checker) bindIntl(m *Module) {
+	c.env.namespaces["Intl"] = m
+	c.bindExports(m, "Intl")
+	for name, e := range m.exports {
+		if strings.HasPrefix(name, "ext$") {
+			c.bindEntity(name, e.mod.env, e.name)
+		}
+	}
+}
+
 // bindExports makes every export of m visible, under prefix when given.
 func (c *checker) bindExports(m *Module, prefix string) {
 	names := make([]string, 0, len(m.exports))
@@ -150,6 +164,10 @@ func (c *checker) bindImports(m *Module, before []*Module) error {
 		}
 	}
 	for _, s := range m.implicit {
+		if s.Key == stdModuleKey("intl") {
+			c.bindIntl(s)
+			continue
+		}
 		c.bindExports(s, "")
 	}
 	if err := c.bindExtensions(m); err != nil {
