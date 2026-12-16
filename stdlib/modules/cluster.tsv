@@ -5,8 +5,9 @@
 // through argv or the environment, so nothing fork(env) passes can widen them).
 // fork is therefore not gated by --allow-run.
 //
-// Connections are shared by the kernel: once this module is loaded, every
-// listener of the program (`serve`, `http.listen`, `net`) sets SO_REUSEPORT,
+// Connections are shared by the kernel: in a worker, and in a primary that has
+// called fork (so fork BEFORE listening), every listener of the program
+// (`serve`, `http.listen`, `net`) sets SO_REUSEPORT,
 // so the primary and its workers listen on the same port and Linux balances
 // the connections. `schedulingPolicy` is informational (SCHED_RR is accepted and
 // ignored). Port sharing needs Linux (other systems fork fine but may refuse to
@@ -247,7 +248,7 @@ export class Cluster extends EventEmitter<ClusterEvents> {
     }
   }
 
-  /** Starts a worker that runs this program with the primary's permissions. `env` is added to its environment. */
+  /** Starts a worker that runs this program with the primary's permissions. `env` is an overlay the program sees in process.env and its children get by default; it never changes the worker's OS environment. */
   fork(env?: Map<string, string>): Worker {
     if (!this.isPrimary) { throw new Error("cluster.fork() is only available in the primary process") }
     const list: string[] = []

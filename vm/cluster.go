@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,12 +28,18 @@ import (
 // words, so they hold no raw newline). fork is not gated by --allow-run: it
 // can only start the program that is already running, with what it already has.
 //
-// ponytail: the queue of an IPC writer is unbounded (a stuck peer lets it
-// grow) and a worker's stdout/stderr are inherited or ignored (no `silent`
-// pipes). Add a byte cap and worker.process.stdout when a program needs them.
+// ponytail: a worker's stdout/stderr are inherited or ignored (no `silent`
+// pipes). Add worker.process.stdout when a program needs it.
 
 // maxFrame is the longest frame a channel accepts (the bootstrap carries the image).
 const maxFrame = 256 << 20
+
+// maxQueued caps the bytes an IPC writer holds for a peer that does not read
+// (send reports false past it). A frame is always accepted into an empty queue.
+const maxQueued = 64 << 20
+
+// maxWorkers is the cap of concurrently live workers of one primary.
+var maxWorkers = max(runtime.NumCPU()*4, 64)
 
 // Frame kinds. Primary to worker: 'B' bootstrap, 'm' message, 'd' disconnect.
 // Worker to primary: 'o' online, 'l' listening ("host\tport\ttype"), 'm', 'd'.
@@ -82,6 +89,7 @@ type ipcChan struct {
 	mu     sync.Mutex
 	cond   *sync.Cond
 	q      [][]byte
+	queued int // bytes in q plus the frame being written
 	closed bool
 	// done is closed once the writer ended: everything queued was written.
 	done chan struct{}
@@ -109,7 +117,11 @@ func (c *ipcChan) writer() {
 		b := c.q[0]
 		c.q = c.q[1:]
 		c.mu.Unlock()
-		if _, err := c.wf.Write(b); err != nil {
+		_, err := c.wf.Write(b)
+		c.mu.Lock()
+		c.queued -= len(b)
+		c.mu.Unlock()
+		if err != nil {
 			c.mu.Lock()
 			c.closed, c.q = true, nil
 			c.mu.Unlock()
@@ -119,7 +131,8 @@ func (c *ipcChan) writer() {
 	}
 }
 
-// send queues a frame; false when the channel is closed.
+// send queues a frame; false when the channel is closed or the peer lags more
+// than maxQueued bytes behind.
 func (c *ipcChan) send(kind byte, payload string) bool {
 	if strings.ContainsRune(payload, '\n') {
 		return false
@@ -129,9 +142,10 @@ func (c *ipcChan) send(kind byte, payload string) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed || (c.queued > 0 && c.queued+len(payload)+2 > maxQueued) {
 		return false
 	}
+	c.queued += len(payload) + 2
 	c.q = append(c.q, append(append([]byte{kind}, payload...), '\n'))
 	c.cond.Signal()
 	return true
@@ -171,28 +185,34 @@ type bootstrap struct {
 	Args        []string          `json:"args"`
 	Cwd         string            `json:"cwd"`
 	EnvDefaults map[string]string `json:"envDefaults"`
+	EnvExtra    map[string]string `json:"envExtra"`
 	MemoryLimit int               `json:"memoryLimit"`
 }
 
-// forbiddenEnv are the variables fork(env) may not set: they change how the
-// binary or the dynamic loader behaves, which could widen what the worker can do.
-func forbiddenEnv(name string) bool {
-	return strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") || strings.HasPrefix(name, "TSV_") || name == "GODEBUG"
-}
-
-// workerEnv is the environment of a worker: the primary's own plus the
-// "NAME=value" entries fork(env) gave, checked.
-func workerEnv(extra []string) ([]string, error) {
+// envOverlay parses the "NAME=value" entries fork(env) gave. They never reach
+// the worker's OS environment (that is the primary's own, unchanged: PATH,
+// resolver and TLS variables of the process stay out of the program's hands);
+// they are what the program sees in process.env and what its child processes
+// get by default (Host.EnvExtra).
+func envOverlay(extra []string) (map[string]string, error) {
+	out := map[string]string{}
 	for _, kv := range extra {
-		name, _, ok := strings.Cut(kv, "=")
+		name, v, ok := strings.Cut(kv, "=")
 		if !ok || name == "" || strings.ContainsRune(kv, 0) {
 			return nil, fmt.Errorf("cluster.fork: invalid environment entry %q", kv)
 		}
-		if forbiddenEnv(name) {
-			return nil, fmt.Errorf("cluster.fork: the variable %s cannot be set for a worker", name)
-		}
+		out[name] = v
 	}
-	return append(os.Environ(), extra...), nil
+	return out, nil
+}
+
+// workerArgs is the worker's process.argv: settings.args (when given) replace
+// the arguments after the program, never the program itself.
+func workerArgs(argv, args []string) []string {
+	if args == nil {
+		return argv
+	}
+	return append(append([]string{}, argv[:min(1, len(argv))]...), args...)
 }
 
 type clusterWorker struct {
@@ -200,6 +220,19 @@ type clusterWorker struct {
 	cmd   *exec.Cmd
 	done  chan struct{}
 	state *os.ProcessState
+}
+
+// live is the number of workers whose process has not ended.
+func (c *clusterState) live() int {
+	n := 0
+	for _, w := range c.workers {
+		select {
+		case <-w.done:
+		default:
+			n++
+		}
+	}
+	return n
 }
 
 type clusterState struct {
@@ -222,11 +255,17 @@ func (m *Machine) ipcFor(id int) *ipcChan {
 	return nil
 }
 
-// listenTCP is net.Listen; once the program imported tsv:cluster it sets
-// SO_REUSEPORT, so every process of the cluster listens on the same port.
+// sharePorts is true in a worker and in a primary that forked: only then do
+// listeners set SO_REUSEPORT (a program that merely imports tsv:cluster keeps
+// exclusive ports). A primary must fork before it listens: a socket bound
+// earlier has no SO_REUSEPORT and the workers cannot join it.
+func (m *Machine) sharePorts() bool { return m.reusePort || m.host.Worker != nil }
+
+// listenTCP is net.Listen; when sharePorts it sets SO_REUSEPORT, so every
+// process of the cluster listens on the same port.
 func (m *Machine) listenTCP(host string, port int) (net.Listener, error) {
 	var lc net.ListenConfig
-	if m.reusePort {
+	if m.sharePorts() {
 		lc.Control = reusePortControl
 	}
 	return lc.Listen(context.Background(), "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
@@ -249,7 +288,10 @@ func (m *Machine) clusterFork(envList, args []string, silent bool) ([]string, er
 	if m.host.Worker != nil {
 		return nil, plainError(KindError, "cluster.fork() is only available in the primary process")
 	}
-	env, err := workerEnv(envList)
+	if n := m.cluster.live(); n >= maxWorkers {
+		return nil, plainError(KindError, "cluster.fork: %d workers are alive, the limit is %d", n, maxWorkers)
+	}
+	extra, err := envOverlay(envList)
 	if err != nil {
 		return nil, plainError(KindError, "%v", err)
 	}
@@ -258,10 +300,11 @@ func (m *Machine) clusterFork(envList, args []string, silent bool) ([]string, er
 		if exe, err = os.Executable(); err != nil {
 			return nil, plainError(KindError, "cluster.fork: %v", err)
 		}
-	}
-	if m.host.ClusterExe == "" && strings.HasSuffix(exe, ".test") {
-		// A Go test binary knows no __cluster-worker: it would run the whole suite again.
-		return nil, plainError(KindError, "cluster.fork: not available inside a test binary")
+		if strings.HasSuffix(exe, ".test") {
+			// A Go test binary knows no __cluster-worker: it would run the whole suite again.
+			return nil, plainError(KindError, "cluster.fork: not available inside a test binary")
+		}
+		exe = selfExe(exe)
 	}
 	if m.cluster.image == nil {
 		if m.cluster.image, err = m.prog.Marshal(); err != nil {
@@ -278,7 +321,7 @@ func (m *Machine) clusterFork(envList, args []string, silent bool) ([]string, er
 		p2cW.Close()
 		return nil, plainError(KindError, "cluster.fork: %v", err)
 	}
-	cmd := &exec.Cmd{Path: exe, Args: []string{exe, "__cluster-worker"}, Env: env, ExtraFiles: []*os.File{p2cR, c2pW}, Dir: m.host.Cwd}
+	cmd := &exec.Cmd{Path: exe, Args: []string{exe, "__cluster-worker"}, ExtraFiles: []*os.File{p2cR, c2pW}, Dir: m.host.Cwd}
 	var fwd []*os.File // read ends the VM copies into its own output
 	closeAfter := []*os.File{p2cR, c2pW}
 	m.flushOut()
@@ -298,15 +341,19 @@ func (m *Machine) clusterFork(envList, args []string, silent bool) ([]string, er
 		go m.forward(r, fd, new(sync.WaitGroup))
 	}
 	ipc := newIPC(c2pR, p2cW)
-	hostArgs := args
-	if hostArgs == nil {
-		hostArgs = m.host.Args
-	}
+	hostArgs := workerArgs(m.host.Args, args)
 	m.cluster.next++
 	id := m.cluster.next
 	boot, _ := json.Marshal(bootstrap{ID: id, Image: m.cluster.image, Perms: m.host.Perms, Manifest: m.host.Manifest,
-		Args: hostArgs, Cwd: m.host.Cwd, EnvDefaults: m.host.EnvDefaults, MemoryLimit: m.heap.limit})
-	ipc.send(frameBoot, string(boot))
+		Args: hostArgs, Cwd: m.host.Cwd, EnvDefaults: m.host.EnvDefaults, EnvExtra: extra, MemoryLimit: m.heap.limit})
+	if !ipc.send(frameBoot, string(boot)) {
+		ipc.close()
+		for _, f := range append(closeAfter, fwd...) {
+			f.Close()
+		}
+		return nil, plainError(KindError, "cluster.fork: the program image and its bootstrap (%d bytes) are too large for the IPC channel", len(boot))
+	}
+	m.reusePort = true // from now on the primary's listeners are shared with the workers
 	if err := cmd.Start(); err != nil {
 		ipc.close()
 		for _, f := range closeAfter {
@@ -334,10 +381,8 @@ func (m *Machine) clusterFork(envList, args []string, silent bool) ([]string, er
 
 func init() {
 	register(map[string]NativeFunc{
-		// role is 0 in the primary and the worker's id in a worker. Calling it
-		// is what makes the program cluster-aware (SO_REUSEPORT on listen).
+		// role is 0 in the primary and the worker's id in a worker.
 		"Cluster.role": func(m *Machine, a []Value) (Value, error) {
-			m.reusePort = true
 			if m.host.Worker != nil {
 				return Num(float64(m.host.Worker.ID)), nil
 			}
@@ -465,14 +510,14 @@ func init() {
 // two descriptors gets an error and runs nothing.
 func ClusterWorkerMain(stdout, stderr io.Writer) error {
 	prepareFD(3) // non-blocking, so closing the channel ends a read in progress
-	in, out := os.NewFile(3, "cluster-in"), os.NewFile(4, "cluster-out")
-	if in == nil || out == nil {
-		return errors.New("__cluster-worker is started by cluster.fork only")
-	}
-	c := newIPC(in, out)
+	// The channel must not leak into the program's child processes: they could
+	// forge frames and would keep it open after the worker ended.
+	closeOnExec(3)
+	closeOnExec(4)
+	c := newIPC(os.NewFile(3, "cluster-in"), os.NewFile(4, "cluster-out"))
 	kind, payload, err := c.recv()
 	if err != nil || kind != frameBoot {
-		return errors.New("__cluster-worker is started by cluster.fork only")
+		return errors.New("__cluster-worker is started by cluster.fork only (its bootstrap on fd 3 was not received)")
 	}
 	var b bootstrap
 	dec := json.NewDecoder(strings.NewReader(payload))
@@ -486,7 +531,7 @@ func ClusterWorkerMain(stdout, stderr io.Writer) error {
 	if err := Verify(p); err != nil { // an image is never trusted unproven
 		return fmt.Errorf("cluster worker: %w", err)
 	}
-	host := &Host{Perms: b.Perms, Manifest: b.Manifest, Args: b.Args, Cwd: b.Cwd, EnvDefaults: b.EnvDefaults,
+	host := &Host{Perms: b.Perms, Manifest: b.Manifest, Args: b.Args, Cwd: b.Cwd, EnvDefaults: b.EnvDefaults, EnvExtra: b.EnvExtra,
 		Worker: &WorkerLink{ID: b.ID, ipc: c}}
 	c.send(frameOnline, "")
 	return RunWith(p, stdout, stderr, Options{Host: host, MemoryLimit: b.MemoryLimit})
@@ -505,9 +550,13 @@ func (m *Machine) stopCluster() {
 	}
 	for _, c := range chans {
 		c.close()
+	}
+	deadline := time.After(2 * time.Second) // one deadline for all channels
+	for _, c := range chans {
 		select {
 		case <-c.done:
-		case <-time.After(2 * time.Second):
+		case <-deadline:
+			return
 		}
 	}
 }

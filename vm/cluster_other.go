@@ -10,3 +10,7 @@ import (
 func reusePortControl(network, address string, c syscall.RawConn) error { return nil }
 
 func prepareFD(fd int) {}
+
+func closeOnExec(fd int) {}
+
+func selfExe(exe string) string { return exe }

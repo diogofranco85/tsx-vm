@@ -22,7 +22,8 @@ import (
 // nor reports a deadlock while one runs. Every start passes Host.CheckRun, the
 // single gate, before anything is created.
 //
-// ponytail: the program is looked up in the VM's PATH, not in the PATH of the
+// ponytail: the program is looked up in the VM process's own PATH (never an
+// overlay or the `env` option), not in the PATH of the
 // `env` option, and the check and the exec are separate steps (a PATH changed
 // in between is not seen). Children are not killed when the VM exits, as in Node.
 
@@ -185,6 +186,9 @@ func (m *Machine) command(file string, args []string, cwd string, hasEnv bool, e
 		cmd.Env = strList(env)
 	} else {
 		cmd.Env = os.Environ()
+		for k, v := range m.host.EnvExtra { // a cluster worker's fork(env); the last entry wins
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
 	}
 	return cmd, nil
 }

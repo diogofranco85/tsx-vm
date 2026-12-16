@@ -87,7 +87,7 @@ type Machine struct {
 	rawOut     io.Writer // what out writes to, for inherited child streams
 	child      childState
 	cluster    clusterState
-	reusePort  bool // tsv:cluster was loaded: listeners set SO_REUSEPORT
+	reusePort  bool // this primary forked (a worker always shares): listeners set SO_REUSEPORT
 	stack      []Value
 	sp         int
 	calls      []frame

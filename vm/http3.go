@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"strconv"
@@ -13,9 +14,16 @@ import (
 )
 
 // startH3 binds UDP host:port and serves HTTP/3 (quic-go) on it. The
-// permission check was made by the caller.
-func startH3(s *httpServer, host string, port int, cfg *tls.Config, l serveLimits) error {
-	udp, err := net.ListenPacket("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+// permission check was made by the caller. share sets SO_REUSEPORT (a cluster:
+// the kernel hashes datagrams by address, so a client keeps its worker, but a
+// QUIC connection that migrates to a new address may land on another worker
+// and be dropped).
+func startH3(s *httpServer, host string, port int, cfg *tls.Config, l serveLimits, share bool) error {
+	var lc net.ListenConfig
+	if share {
+		lc.Control = reusePortControl
+	}
+	udp, err := lc.ListenPacket(context.Background(), "udp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}

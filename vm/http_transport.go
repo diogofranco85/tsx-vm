@@ -265,7 +265,7 @@ func (m *Machine) listenServe(host string, port int, c serveConfig, s *httpServe
 			ln.Close()
 			return nil, m.host.denied("net", fmt.Sprintf("%q (listen, UDP for HTTP/3)", net.JoinHostPort(host, ps)), "--allow-net="+net.JoinHostPort(host, ps)+" (it covers TCP and UDP)")
 		}
-		if err := startH3(s, host, real, c.tls, c.limits); err != nil {
+		if err := startH3(s, host, real, c.tls, c.limits, m.sharePorts()); err != nil {
 			ln.Close()
 			if port == 0 && attempt < 8 {
 				continue

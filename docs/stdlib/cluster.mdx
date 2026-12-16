@@ -23,8 +23,8 @@ if (cluster.isPrimary) {
 
 ## Como um worker nasce
 
-`cluster.fork()` inicia **outro processo do próprio binário `tsv`** (`os.Executable()`, nunca uma
-busca no `PATH`) que roda **a mesma imagem compilada** do primário (o `.tsvc` que está na memória do
+`cluster.fork()` inicia **outro processo do próprio binário `tsv`** (no Linux `/proc/self/exe`, o mesmo
+inode do primário; nunca uma busca no `PATH`) que roda **a mesma imagem compilada** do primário (o `.tsvc` que está na memória do
 primário, não o arquivo de fonte do disco: editar o `.tsv` entre dois forks não muda o código dos
 workers). A imagem e as permissões efetivas do primário seguem por um canal privado (o primeiro frame
 do pipe IPC), nunca por argumentos ou variáveis de ambiente.
@@ -33,17 +33,30 @@ do pipe IPC), nunca por argumentos ou variáveis de ambiente.
   `--allow-read` no primário, o worker não lê arquivos; o `env` do `fork(env)` não consegue mudá-las.
 - `fork` **não** exige `--allow-run`: ele só inicia o programa que já está rodando, com o que ele já
   tem.
-- O `env` do `fork` entra no ambiente do worker (somado ao do primário). `LD_*`, `DYLD_*`, `TSV_*` e
-  `GODEBUG` são recusados com um `Error`.
+- O `env` do `fork` **não** entra no ambiente do SO do worker (que é o do primário, sem mudança:
+  `PATH`, `LD_*`, `LOCALDOMAIN`, `SSL_CERT_FILE`... nunca são trocados). Ele vira uma camada que só o
+  programa enxerga: `process.env.get` (ainda atrás de `--allow-env`) e o ambiente padrão dos processos
+  filhos que o worker inicia com `child_process`. Os programas são procurados no `PATH` do próprio
+  processo, nunca no do `env`.
+- No máximo `max(4 × CPUs, 64)` workers vivos ao mesmo tempo: o `fork` acima disso lança um `Error`;
+  um worker que termina libera a vaga.
+- Os canais IPC (fd 3 e 4) são `close-on-exec`: os filhos de um worker não os herdam.
+- Cada canal guarda no máximo 64 MiB de mensagens não lidas: acima disso `send` devolve `false`. Uma
+  imagem maior que isso faz o `fork` lançar um `Error`.
+- `setupPrimary({ args })` troca os argumentos depois do programa (o `process.argv[0]` continua).
 - O stdout e o stderr do worker são os do primário; o stdin do worker é vazio.
 
 ## Conexões compartilhadas
 
-Depois que `tsv:cluster` é carregado, todo listener do programa (`serve`, `http.listen`, `net.listen`)
-liga o socket com `SO_REUSEPORT`: o primário e os workers escutam **a mesma porta** e o kernel
+Num worker, e num primário que já chamou `fork`, todo listener do programa (`serve`, `http.listen`,
+`net.listen`, e o UDP do HTTP/3) liga o socket com `SO_REUSEPORT`: o primário e os workers escutam
+**a mesma porta** e o kernel
 distribui as conexões. Por isso `cluster.schedulingPolicy` é só informativo (`SCHED_NONE`);
 atribuir `cluster.SCHED_RR` é aceito e não faz nada. Precisa de Linux: em outros sistemas o `fork`
-funciona, mas dividir a porta pode falhar com `EADDRINUSE`.
+funciona, mas dividir a porta pode falhar com `EADDRINUSE`. Apenas importar `tsv:cluster` não liga
+`SO_REUSEPORT`. **O primário deve chamar `fork` antes de escutar**: um socket aberto antes não tem
+`SO_REUSEPORT` e os workers não conseguem entrar na porta dele (`EADDRINUSE`). No HTTP/3, uma conexão
+QUIC que migra de endereço pode cair em outro worker e ser descartada.
 
 Com `SO_REUSEPORT`, outro processo **do mesmo usuário** também pode se ligar à porta. Isso é do
 Linux; use portas privilegiadas ou outro usuário para isolar.

@@ -65,6 +65,10 @@ type Host struct {
 	// where the environment itself defines nothing, so the process
 	// environment wins over files (spec/decisions.md, stage 16).
 	EnvDefaults map[string]string
+	// EnvExtra is the overlay of a cluster worker (fork(env)): the program sees
+	// it in process.env (still behind --allow-env) and its child processes get
+	// it by default. It is never put in the worker's real OS environment.
+	EnvExtra map[string]string
 	// Watch is told when a signal gains its first handler (on) or loses its
 	// last; nil subscribes to the real OS signal. Tests set it to a no-op so
 	// no OS handler is installed.
@@ -239,7 +243,7 @@ func (h *Host) CheckSys(name string) error {
 // CheckRun is defined with the child-process natives (child.go): it is the
 // gate of tsv:child_process, next to CheckPath, CheckEnv, CheckNet and CheckSys.
 
-// lookupEnv reads a variable: what the program set, then the process
+// lookupEnv reads a variable: what the program set, then the cluster overlay, then the process
 // environment, then the --env-file defaults.
 func (h *Host) lookupEnv(name string) (string, bool) {
 	if v, ok := h.envSet[name]; ok {
@@ -247,6 +251,9 @@ func (h *Host) lookupEnv(name string) (string, bool) {
 			return "", false
 		}
 		return *v, true
+	}
+	if v, ok := h.EnvExtra[name]; ok {
+		return v, true
 	}
 	var v string
 	var ok bool
@@ -281,6 +288,9 @@ func (h *Host) envNames() []string {
 		}
 	}
 	for k := range h.EnvDefaults {
+		seen[k] = true
+	}
+	for k := range h.EnvExtra {
 		seen[k] = true
 	}
 	for k, v := range h.envSet {
