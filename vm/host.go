@@ -71,6 +71,11 @@ type Host struct {
 	Watch func(signal string, on bool)
 	// Test is set by `tsv test`: the channel the test module reports on.
 	Test *TestHost
+	// Worker is set in a cluster worker process (ClusterWorkerMain): its id
+	// and the channel to the primary. ClusterExe overrides the program
+	// cluster.fork starts (tests); the default is this very executable.
+	Worker     *WorkerLink
+	ClusterExe string
 	// envSet holds what the program wrote with process.env.set and delete
 	// (a nil value): the real environment of the process is never changed.
 	envSet map[string]*string

@@ -1,0 +1,308 @@
+// tsv:cluster (and node:cluster): Node's `cluster` over the host's processes
+// (vm/cluster.go). cluster.fork() starts a worker: another process of this
+// same `tsv` binary that runs the SAME compiled program image with EXACTLY the
+// permissions of the primary (both travel through the private IPC channel, not
+// through argv or the environment, so nothing fork(env) passes can widen them).
+// fork is therefore not gated by --allow-run.
+//
+// Connections are shared by the kernel: once this module is loaded, every
+// listener of the program (`serve`, `http.listen`, `net`) sets SO_REUSEPORT,
+// so the primary and its workers listen on the same port and Linux balances
+// the connections. `schedulingPolicy` is informational (SCHED_RR is accepted and
+// ignored). Port sharing needs Linux (other systems fork fine but may refuse to
+// share a port).
+//
+// IPC messages are JSON: send<T>(message) writes JSON.stringify of it, a
+// listener receives the parsed JsonValue (messageAs<T> turns it into a type).
+// In a worker, `cluster.worker` is the way to talk to the primary (Node's
+// process.send and process.on("message") are not implemented).
+//
+// ponytail: not implemented: `exec`/`execArgv`/`serialization` settings (a worker
+// always runs this program), `silent` discards the worker's output (no
+// worker.process.stdout), the 'error' event and send callbacks (send returns
+// false instead), handle passing (send(msg, handle)), `cluster.Worker.process`
+// is only `{ pid }`, `cluster.workers` is a Map. A worker stays alive until
+// its primary disconnects or kills it, or it exits itself (Node's IPC channel
+// keeps a worker alive too).
+
+import { EventEmitter } from "tsv:events"
+import { process } from "tsv:process"
+
+native "Cluster.role" function clusterRole(): number
+native "Cluster.pid" function clusterPid(): number
+native "Cluster.fork" function clusterFork(env: string[], args: string[], hasArgs: boolean, silent: boolean): string[]
+native "Cluster.recv" function clusterRecv(id: number): Promise<string[]>
+native "Cluster.send" function clusterSend(id: number, kind: string, payload: string): boolean
+native "Cluster.kill" function clusterKill(id: number, signal: string): boolean
+native "Cluster.wait" function clusterWait(id: number): Promise<number[]>
+native "Cluster.close" function clusterClose(id: number): void
+native "Cluster.closeWrite" function clusterCloseWrite(id: number): void
+native "Cluster.release" function clusterRelease(id: number): void
+native "Cluster.closeListeners" function clusterCloseListeners(): Promise<void>
+native "Cluster.sigName" function clusterSigName(n: number): string
+
+/** Node's scheduling policies: informational, the kernel balances (SO_REUSEPORT). */
+export const SCHED_NONE: number = 1
+export const SCHED_RR: number = 2
+const POLICY_NONE: number = SCHED_NONE
+const POLICY_RR: number = SCHED_RR
+
+export interface Address {
+  address: string
+  port: number
+  /** 4 or 6. */
+  addressType: number
+}
+
+export interface ClusterSettings {
+  /** The arguments of the workers' `process.argv` after the program (default: the primary's). */
+  args?: string[]
+  /** `true` discards the output of the workers instead of sharing the primary's. */
+  silent?: boolean
+}
+
+/** What the primary knows of a worker's process. */
+export final class WorkerProcess {
+  readonly pid: number
+  constructor(pid: number) { this.pid = pid }
+}
+
+export interface WorkerEvents {
+  online: () => void
+  listening: (address: Address) => void
+  message: (message: JsonValue) => void
+  disconnect: () => void
+  exit: (code: number | null, signal: string | null) => void
+}
+
+export interface ClusterEvents {
+  fork: (worker: Worker) => void
+  online: (worker: Worker) => void
+  listening: (worker: Worker, address: Address) => void
+  message: (worker: Worker, message: JsonValue) => void
+  disconnect: (worker: Worker) => void
+  exit: (worker: Worker, code: number | null, signal: string | null) => void
+  setup: (settings: ClusterSettings) => void
+}
+
+/** A message received through IPC as a value of type T (it must have T's shape). */
+export function messageAs<T>(message: JsonValue): T { return JSON.parse<T>(JSON.stringify(message)) }
+
+/**
+ * A worker. In the primary it is a process the primary started; in a worker,
+ * `cluster.worker` is the worker itself and `send` goes to the primary.
+ */
+export class Worker extends EventEmitter<WorkerEvents> {
+  readonly id: number
+  readonly process: WorkerProcess
+  /** `true` once the worker left on purpose (`disconnect()` or `kill()`). */
+  exitedAfterDisconnect: boolean = false
+  private local: boolean
+  private connected: boolean = true
+  private dead: boolean = false
+  private lostSeen: boolean = false
+  private pumped: Promise<void> = Promise.resolve()
+
+  constructor(id: number, pid: number, local: boolean) {
+    super()
+    this.id = id
+    this.process = new WorkerProcess(pid)
+    this.local = local
+  }
+
+  // handle is the host's number of the channel: this worker's id in the
+  // primary, 0 inside the worker.
+  private handle(): number { return this.local ? 0 : this.id }
+
+  /** Starts reading the channel (and, in the primary, waiting for the exit). Internal. */
+  begin(): void {
+    this.pumped = this.pump()
+    if (!this.local) { this.watch() }
+  }
+
+  /** Sends a JSON message to the other side. `false` when the channel is closed. */
+  send<T>(message: T): boolean {
+    if (!this.connected) { return false }
+    return clusterSend(this.handle(), "m", JSON.stringify(message))
+  }
+
+  isConnected(): boolean { return this.connected }
+
+  isDead(): boolean { return this.dead }
+
+  /**
+   * Leaves gracefully: in a worker it closes the servers and the channel; in
+   * the primary it asks the worker to do it. The worker then ends by itself
+   * when nothing else keeps it running.
+   */
+  disconnect(): Worker {
+    if (!this.connected || this.exitedAfterDisconnect) { return this }
+    this.exitedAfterDisconnect = true
+    clusterSend(this.handle(), "d", "")
+    if (this.local) {
+      clusterClose(0)
+    } else {
+      clusterCloseWrite(this.id)
+    }
+    return this
+  }
+
+  /** In the primary, sends the signal (default SIGTERM); in a worker, disconnects and exits with 0. */
+  kill(signal?: string): void {
+    this.exitedAfterDisconnect = true
+    if (this.local) {
+      clusterSend(0, "d", "")
+      process.exit(0)
+      return
+    }
+    if (!this.dead) { clusterKill(this.id, signal ?? "SIGTERM") }
+  }
+
+  private async pump(): Promise<void> {
+    while (true) {
+      const f = await clusterRecv(this.handle())
+      if (f.length === 0) { break }
+      this.frame(f[0], f[1])
+      if (this.local && f[0] === "d") { break }
+    }
+    await this.lost()
+  }
+
+  private frame(kind: string, payload: string): void {
+    if (kind === "m") {
+      let msg: JsonValue = null
+      try { msg = JSON.parse(payload) } catch (e) { return }
+      this.emit("message", msg)
+      if (!this.local) { cluster.emit("message", this, msg) }
+    } else if (this.local) {
+      if (kind === "d") { this.exitedAfterDisconnect = true }
+    } else if (kind === "o") {
+      this.emit("online")
+      cluster.emit("online", this)
+    } else if (kind === "l") {
+      const p = payload.split("\t")
+      if (p.length !== 3) { return }
+      const a: Address = { address: p[0], port: Number(p[1]), addressType: Number(p[2]) }
+      this.emit("listening", a)
+      cluster.emit("listening", this, a)
+    } else if (kind === "d") {
+      this.exitedAfterDisconnect = true
+    }
+  }
+
+  // lost runs once, when the channel ended.
+  private async lost(): Promise<void> {
+    if (this.lostSeen) { return }
+    this.lostSeen = true
+    if (this.local && this.exitedAfterDisconnect) { await clusterCloseListeners() }
+    this.connected = false
+    clusterCloseWrite(this.handle())
+    if (this.local) {
+      this.emit("disconnect")
+      clusterClose(0)
+      if (!this.exitedAfterDisconnect) { process.exit(0) }
+    } else {
+      this.emit("disconnect")
+      cluster.emit("disconnect", this)
+    }
+  }
+
+  private async watch(): Promise<void> {
+    const w = await clusterWait(this.id)
+    await this.pumped
+    this.dead = true
+    this.connected = false
+    const signal: string | null = w[1] > 0 ? clusterSigName(w[1]) : null
+    const code: number | null = w[1] > 0 ? null : w[0]
+    cluster.workers.delete(this.id)
+    clusterRelease(this.id)
+    this.emit("exit", code, signal)
+    cluster.emit("exit", this, code, signal)
+  }
+}
+
+export class Cluster extends EventEmitter<ClusterEvents> {
+  readonly isPrimary: boolean
+  /** Node's old name of isPrimary. */
+  readonly isMaster: boolean
+  readonly isWorker: boolean
+  /** The worker itself, inside a worker; `null` in the primary. */
+  worker: Worker | null = null
+  /** The live workers by id (in the primary). */
+  workers: Map<number, Worker> = new Map<number, Worker>()
+  settings: ClusterSettings = { silent: false }
+  /** Informational: the kernel balances connections (SO_REUSEPORT); SCHED_RR is accepted and ignored. */
+  schedulingPolicy: number = POLICY_NONE
+  readonly SCHED_NONE: number = POLICY_NONE
+  readonly SCHED_RR: number = POLICY_RR
+
+  constructor() {
+    super()
+    const role = clusterRole()
+    this.isPrimary = role === 0
+    this.isMaster = role === 0
+    this.isWorker = role !== 0
+    if (role !== 0) {
+      this.worker = new Worker(role, clusterPid(), true)
+    }
+  }
+
+  /** Starts a worker that runs this program with the primary's permissions. `env` is added to its environment. */
+  fork(env?: Map<string, string>): Worker {
+    if (!this.isPrimary) { throw new Error("cluster.fork() is only available in the primary process") }
+    const list: string[] = []
+    if (env !== null) {
+      for (const e of env) { list.push(e[0] + "=" + e[1]) }
+    }
+    const args = this.settings.args ?? null
+    const r = clusterFork(list, args ?? [], args !== null, this.settings.silent ?? false)
+    const w = new Worker(Number(r[0]), Number(r[1]), false)
+    this.workers.set(w.id, w)
+    this.emit("fork", w)
+    w.begin()
+    return w
+  }
+
+  /** Changes the settings of the workers forked from now on (`args`, `silent`). */
+  setupPrimary(settings?: ClusterSettings): void {
+    if (settings !== null) {
+      const a = settings.args ?? null
+      if (a !== null) { this.settings.args = a }
+      const s = settings.silent ?? null
+      if (s !== null) { this.settings.silent = s }
+    }
+    this.emit("setup", this.settings)
+  }
+
+  setupMaster(settings?: ClusterSettings): void { this.setupPrimary(settings) }
+
+  /** Disconnects every worker; `callback` runs when all are disconnected. */
+  disconnect(callback?: () => void): void {
+    const list: Worker[] = []
+    for (const e of this.workers) { list.push(e[1]) }
+    let left = 0
+    for (const w of list) {
+      if (w.isConnected()) { left++ }
+    }
+    if (left === 0) {
+      if (callback !== null) { Promise.resolve().then(callback) }
+      return
+    }
+    for (const w of list) {
+      if (!w.isConnected()) { continue }
+      w.once("disconnect", () => {
+        left--
+        if (left === 0 && callback !== null) { callback() }
+      })
+      w.disconnect()
+    }
+  }
+}
+
+/** The cluster of this program. */
+export const cluster: Cluster = new Cluster()
+
+const self = cluster.worker
+if (self !== null) { self.begin() }
+
+export { cluster as default }

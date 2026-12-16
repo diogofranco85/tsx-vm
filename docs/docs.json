@@ -101,6 +101,7 @@
               "stdlib/querystring",
               "stdlib/os",
               "stdlib/child_process",
+              "stdlib/cluster",
               "stdlib/net",
               "stdlib/http",
               "stdlib/tdbc",

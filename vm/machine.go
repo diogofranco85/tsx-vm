@@ -86,6 +86,8 @@ type Machine struct {
 	errOut     io.Writer
 	rawOut     io.Writer // what out writes to, for inherited child streams
 	child      childState
+	cluster    clusterState
+	reusePort  bool // tsv:cluster was loaded: listeners set SO_REUSEPORT
 	stack      []Value
 	sp         int
 	calls      []frame
@@ -364,6 +366,7 @@ func (m *Machine) shutdown(runErr error, o Options) error {
 	m.stopSignals()
 	m.stopNet()
 	m.stopDB()
+	m.stopCluster()
 	if o.Stats != nil {
 		o.Stats(m.Stats())
 	}

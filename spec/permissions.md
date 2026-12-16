@@ -24,6 +24,8 @@ HTTP transport (stage 36): `serve({ tls })` reads the certificate and key files 
 
 `tsv:child_process` (`vm/child.go`): `Child.spawn` and `Child.runSync` call `Host.CheckRun(file, cwd)` before anything is created. The program checked is the one the call starts: with `shell: true`, and always for `exec`/`execSync`, that is the shell (`/bin/sh`, or the `shell` string), so granting the shell grants every program. A denial is a `PermissionDenied`: `run access to "git" denied; run with --allow-run=git`. **`--allow-run` is not a sandbox**: the child is a normal OS process that tsv permissions do not limit. See `spec/decisions.md`, "tsv:child_process and --allow-run".
 
+`tsv:cluster` (`vm/cluster.go`): `cluster.fork()` is not gated by `--allow-run`. A worker is `tsv __cluster-worker` (the running executable, never a PATH lookup) fed by the first frame of its private IPC pipe (fd 3), which carries the primary's compiled image and its **effective** `Permissions` (including `DenyWrite`), manifest path, cwd, args and `--env-file` defaults. Nothing of that travels in argv or the environment, so neither the program nor `fork(env)` can widen it; `fork(env)` refuses `LD_*`, `DYLD_*`, `TSV_*` and `GODEBUG`. The worker verifies the image (`vm.Verify`) before running it, and cannot fork. See `spec/decisions.md`, "tsv:cluster".
+
 ## Manifest
 
 In `tsv.package.json`, under `"tsv"`:

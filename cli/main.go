@@ -86,6 +86,13 @@ func run(args []string) error {
 	switch args[0] {
 	case "run":
 		return cmdRun(args[1:])
+	case "__cluster-worker": // started by cluster.fork; see vm/cluster.go
+		err := vm.ClusterWorkerMain(os.Stdout, os.Stderr)
+		var exit *vm.ExitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.Code)
+		}
+		return err
 	case "build":
 		return cmdBuild(args[1:])
 	case "disasm":

@@ -1,0 +1,63 @@
+// tsv:cluster, the Node `cluster` module: the primary forks workers that run
+// this same program with the same permissions and share one port (the kernel
+// balances the connections, SO_REUSEPORT). Run with:
+//   tsv run --allow-net=127.0.0.1 examples/cluster.tsv
+import cluster, { Worker, messageAs } from "tsv:cluster"
+
+interface Listen { port: number }
+interface Hello { worker: number }
+
+async function primary(): Promise<void> {
+  const hellos: number[] = []
+  const exits: string[] = []
+  const gone: Promise<void>[] = []
+  cluster.on("fork", (w: Worker) => {
+    gone.push(new Promise<void>((resolve) => {
+      w.on("exit", (code: number | null, signal: string | null) => {
+        exits.push(`worker ${w.id} exited ${code} after disconnect ${w.exitedAfterDisconnect}`)
+        resolve()
+      })
+    }))
+  })
+  const listening = (w: Worker): Promise<number> => new Promise<number>((resolve) => {
+    w.on("message", (m: JsonValue) => { hellos.push(messageAs<Hello>(m).worker) })
+    w.on("listening", (a) => { resolve(a.port) })
+  })
+
+  // The first worker asks the system for a port; the second joins it.
+  const first = cluster.fork()
+  const ready = listening(first)
+  first.send<Listen>({ port: 0 })
+  const port = await ready
+  const second = cluster.fork()
+  const joined = listening(second)
+  second.send<Listen>({ port })
+  await joined
+
+  let pongs = 0
+  for (let i = 0; i < 6; i++) {
+    const res = await fetch("http://127.0.0.1:" + String(port) + "/")
+    if ((await res.text()) === "pong") { pongs++ }
+  }
+  console.log("pongs", pongs)
+
+  await new Promise<void>((resolve) => { cluster.disconnect(() => { resolve() }) })
+  await Promise.all(gone)
+  console.log("hellos", hellos.sort((a, b) => a - b).join(","))
+  console.log(exits.sort().join("\n"))
+}
+
+function worker(w: Worker): void {
+  w.on("message", (m: JsonValue) => {
+    const msg = messageAs<Listen>(m)
+    serve({ port: msg.port }, (req: Request) => new Response("pong"))
+    w.send<Hello>({ worker: w.id })
+  })
+}
+
+const me = cluster.worker
+if (cluster.isPrimary) {
+  primary()
+} else if (me !== null) {
+  worker(me)
+}

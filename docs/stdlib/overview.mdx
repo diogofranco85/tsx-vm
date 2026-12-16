@@ -34,7 +34,7 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 `tsv:` é a forma canônica de importar qualquer módulo da stdlib: `tsv:fs`, `tsv:crypto`,
 `tsv:tdbc`, `tsv:di`... O nome simples (`"fs"`) continua funcionando e é o mesmo módulo.
 `node:` só é aceito para os módulos que existem no Node (`fs`, `fs/promises`, `path`, `process`,
-`buffer`, `crypto`, `url`, `querystring`, `os`, `child_process`, `net`, `http`, `events`); `node:tdbc` é erro de compilação e sugere
+`buffer`, `crypto`, `url`, `querystring`, `os`, `child_process`, `cluster`, `net`, `http`, `events`); `node:tdbc` é erro de compilação e sugere
 `tsv:tdbc`. Toda biblioteca nova usa `tsv:`. O [`tsv fix`](/tooling/fix) converte `node:` em `tsv:`.
 
 ## Disponível hoje
@@ -71,6 +71,7 @@ desconhecido falha antes de o programa começar, não no meio da execução. O t
 | [`querystring`](/stdlib/querystring) | código TSX-VM, sem nativos |
 | [`os`](/stdlib/os) | nativo; as funções que revelam a máquina exigem `--allow-sys` |
 | [`child_process`](/stdlib/child_process) | processos filhos (`spawn`, `exec`, `execFile` e as formas síncronas); exige `--allow-run` |
+| [`cluster`](/stdlib/cluster) | workers do mesmo programa dividindo uma porta (`SO_REUSEPORT`), IPC em JSON; os workers herdam as permissões do primário |
 | [`dotenv`](/stdlib/dotenv) e `process.env` tipado | código TSX-VM sobre o parser do host |
 | [`events`](/stdlib/events): `EventEmitter<Events>` tipado, `once` | código TSX-VM sobre `keyof`, tipos indexados e parâmetros rest |
 | [`di`](/stdlib/di) | código TSX-VM sobre os metadados de classe e o contexto de fiber |

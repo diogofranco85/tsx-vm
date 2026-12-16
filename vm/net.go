@@ -315,10 +315,11 @@ func init() {
 			if v, err := m.host.CheckNet(true, host, port); v != netAllowed {
 				return Null, err
 			}
-			ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+			ln, err := m.listenTCP(host, port)
 			if err != nil {
 				return Null, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
 			}
+			m.clusterListening(ln.Addr())
 			return m.strsValue(m.net.addListener(ln)), nil
 		},
 		// accept(id) resolves to [id, remoteAddress, remotePort], or [] once

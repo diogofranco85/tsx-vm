@@ -65,6 +65,13 @@ Os comandos que leem o manifesto: `tsv run`, `tsv dev` (perfil `dev`), `tsv test
 Caminhos relativos valem a partir da pasta do manifesto. Chaves desconhecidas e tipos errados dão
 erro com `arquivo:linha:coluna`.
 
+## Workers do cluster
+
+`cluster.fork()` ([cluster](/stdlib/cluster)) não precisa de `--allow-run`: o worker roda a mesma
+imagem do primário com **exatamente** as permissões efetivas dele, enviadas por um canal privado (não
+por flags nem pelo ambiente). Um worker nunca ganha permissão que o primário não tem, e o `env` do
+`fork` não as altera.
+
 ## Onde o manifesto é procurado
 
 O `tsv.package.json` (e o `tsv.config.json`) é procurado a partir da pasta do arquivo de entrada,

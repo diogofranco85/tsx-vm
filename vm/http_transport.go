@@ -252,7 +252,7 @@ func (h *Host) parseServeConfig(a []Value) (serveConfig, error) {
 // again a few times.
 func (m *Machine) listenServe(host string, port int, c serveConfig, s *httpServer) (net.Listener, error) {
 	for attempt := 0; ; attempt++ {
-		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		ln, err := m.listenTCP(host, port)
 		if err != nil {
 			return nil, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
 		}

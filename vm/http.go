@@ -472,6 +472,7 @@ func init() {
 			addr := ln.Addr().String()
 			m.net.addAddr(addr, 1)
 			serveTCP(s, ln, c)
+			m.clusterListening(ln.Addr())
 			h, port2, _ := net.SplitHostPort(addr)
 			scheme := "http"
 			if c.tls != nil {
