@@ -99,6 +99,7 @@
               "stdlib/crypto",
               "stdlib/url",
               "stdlib/querystring",
+              "stdlib/os",
               "stdlib/net",
               "stdlib/http",
               "stdlib/tdbc",

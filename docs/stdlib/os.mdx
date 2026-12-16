@@ -1,0 +1,73 @@
+---
+title: "os"
+description: "Informações do sistema operacional: plataforma, host, CPUs, memória, rede, usuário e prioridade."
+---
+
+```typescript
+import { hostname, cpus, networkInterfaces, userInfo, constants } from "tsv:os"
+```
+
+Também existe como `node:os`. As funções que revelam a máquina exigem `--allow-sys`
+(veja [permissão](#permissao)); as constantes de compilação não exigem nada. O alvo é Linux.
+
+```typescript
+import * as os from "tsv:os"
+
+console.log(os.platform(), os.arch(), os.EOL === "\n")
+const eu = os.userInfo()
+console.log(eu.username, eu.shell)
+for (const entry of os.networkInterfaces()) {
+  console.log(entry[0], entry[1][0].address)
+}
+```
+
+```bash
+tsv run --allow-sys=userInfo,networkInterfaces app.tsv
+```
+
+## Funções
+
+| Função | Devolve | Permissão |
+|---|---|---|
+| `EOL`, `devNull` | `"\n"`, `"/dev/null"` | livre |
+| `platform()`, `arch()`, `type()`, `machine()` | `"linux"`, `"x64"`, `"Linux"`, `"x86_64"` | livre |
+| `endianness()` | `"LE"` ou `"BE"` | livre |
+| `availableParallelism()` | `number` | livre |
+| `constants` | `signals`, `errno`, `priority`, `dlopen` (números do Linux) e `UV_UDP_REUSEADDR` | livre |
+| `hostname()` | `string` | `hostname` |
+| `release()`, `version()` | versão do kernel | `release`, `version` |
+| `uptime()` | segundos desde o boot | `uptime` |
+| `loadavg()` | `[number, number, number]` | `loadavg` |
+| `totalmem()`, `freemem()` | bytes (`freemem` é a memória disponível) | `totalmem`, `freemem` |
+| `cpus()` | `{ model, speed, times: { user, nice, sys, idle, irq } }[]` (tempos em ms) | `cpus` |
+| `networkInterfaces()` | `Map<string, NetworkInterfaceInfo[]>`; só interfaces ativas | `networkInterfaces` |
+| `homedir()` | `$HOME` ou a entrada do passwd | `homedir` |
+| `tmpdir()` | `$TMPDIR`, `$TMP`, `$TEMP` ou `/tmp` (sem precisar de `--allow-env`) | `tmpdir` |
+| `userInfo()` | `{ uid, gid, username, homedir, shell: string \| null }` | `userInfo` |
+| `getPriority(pid?)` | valor nice de -20 a 19 | `getPriority` |
+| `setPriority(pid?, priority)` | `void`; `setPriority(5)` age no próprio processo | `setPriority` |
+
+Diferenças do Node: não há índices de objeto, então `networkInterfaces()` é um `Map`;
+`scopeid` é `number | null` (`null` no IPv4); `userInfo` só aceita `{ encoding: "utf8" }`.
+`setPriority` valida o intervalo (`RangeError`) antes de chamar o sistema; uma falha do
+sistema é um `OsError` com `code` (`EACCES`, `ESRCH`).
+
+## Permissão {#permissao}
+
+```bash
+tsv run --allow-sys app.tsv                       # tudo
+tsv run --allow-sys=hostname,cpus app.tsv         # só estas funções
+```
+
+Os nomes são os das funções do Node: `cpus`, `freemem`, `getPriority`, `homedir`, `hostname`,
+`loadavg`, `networkInterfaces`, `release`, `setPriority`, `tmpdir`, `totalmem`, `uptime`,
+`userInfo`, `version`. Um nome desconhecido é erro. `--allow-all` também libera.
+
+### No tsv.package.json {#no-tsv-package-json}
+
+```json
+{ "tsv": { "permissions": { "sys": ["hostname", "cpus"], "profiles": { "dev": { "sys": true } } } } }
+```
+
+Negado: `PermissionDenied: sys access to "hostname" denied; run with --allow-sys=hostname or add it to permissions.sys in tsv.package.json`.
+`tsv permissions check app.tsv` lista as funções de `os` alcançáveis (`uses sys: Os.hostname, ...`).

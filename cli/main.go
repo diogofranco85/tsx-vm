@@ -21,8 +21,8 @@ usage:
   tsv run [flags] <file.tsv|file.tsvc> [args...]
                                    compile if needed, then execute
       --allow-read[=paths]  --allow-write[=paths]  --allow-env[=names]  --allow-all
-      --allow-net[=host[:port],...]
-                                   grant fs, process.env and network access (denied by default)
+      --allow-net[=host[:port],...]  --allow-sys[=hostname,cpus,...]
+                                   grant fs, process.env, network and tsv:os access (denied by default)
       --env-file=<file>             load a .env file before the program runs (repeatable;
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>

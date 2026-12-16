@@ -1,0 +1,101 @@
+import { test, describe, expect } from "tsv:test"
+import *as os from "tsv:os"
+
+// Free functions run always. The gated ones are denied by default, which the
+// first group checks; the second runs only under `tsv test --allow-sys`.
+// The values are the machine's, so only types and ranges are checked.
+
+function granted(): boolean {
+  try {
+    os.hostname()
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+describe("free", () => {
+  test("constants of the build", () => {
+    expect(os.EOL).toBe("\n")
+    expect(os.devNull).toBe("/dev/null")
+    expect(os.platform().length > 0).toBe(true)
+    expect(os.arch().length > 0).toBe(true)
+    expect(os.type().length > 0).toBe(true)
+    expect(os.machine().length > 0).toBe(true)
+    expect(os.endianness() === "LE" || os.endianness() === "BE").toBe(true)
+    expect(os.availableParallelism() >= 1).toBe(true)
+  })
+
+  test("os.constants", () => {
+    expect(os.constants.priority.PRIORITY_NORMAL).toBe(0)
+    expect(os.constants.priority.PRIORITY_HIGHEST).toBe(-20)
+    expect(os.constants.signals.SIGINT).toBe(2)
+    expect(os.constants.signals.SIGTERM).toBe(15)
+    expect(os.constants.errno.ENOENT).toBe(2)
+    expect(os.constants.errno.EACCES).toBe(13)
+    expect(os.constants.dlopen.RTLD_LAZY).toBe(1)
+  })
+
+  test("priority range is checked before the permission", () => {
+    expect(() => os.setPriority(99)).toThrow("out of range")
+    expect(() => os.setPriority(1.5)).toThrow("must be an integer")
+  })
+})
+
+describe("denied by default", () => {
+  test("a gated function throws PermissionDenied naming the flag", () => {
+    if (granted()) { return }
+    expect(() => os.hostname()).toThrow("--allow-sys=hostname")
+    expect(() => os.cpus()).toThrow("--allow-sys=cpus")
+    expect(() => os.userInfo()).toThrow("--allow-sys=userInfo")
+  })
+})
+
+describe("with --allow-sys", () => {
+  test("strings", () => {
+    if (!granted()) { return }
+    expect(os.hostname().length > 0).toBe(true)
+    expect(os.homedir().length > 0).toBe(true)
+    expect(os.tmpdir().length > 0).toBe(true)
+    expect(os.release().length > 0).toBe(true)
+  })
+
+  test("numbers", () => {
+    if (!granted()) { return }
+    expect(os.totalmem() > 0).toBe(true)
+    expect(os.freemem() <= os.totalmem()).toBe(true)
+    expect(os.uptime() > 0).toBe(true)
+    const l = os.loadavg()
+    expect(l[0] >= 0 && l[1] >= 0 && l[2] >= 0).toBe(true)
+    expect(os.getPriority() >= -20 && os.getPriority() <= 19).toBe(true)
+  })
+
+  test("cpus and userInfo", () => {
+    if (!granted()) { return }
+    const c = os.cpus()
+    expect(c.length >= 1).toBe(true)
+    expect(c[0].model.length > 0).toBe(true)
+    expect(c[0].times.idle >= 0).toBe(true)
+    const u = os.userInfo()
+    expect(u.username.length > 0).toBe(true)
+    expect(u.uid >= 0).toBe(true)
+  })
+
+  test("networkInterfaces is a Map of address lists", () => {
+    if (!granted()) { return }
+    for (const entry of os.networkInterfaces()) {
+      expect(entry[1].length >= 1).toBe(true)
+      expect(entry[1][0].family === "IPv4" || entry[1][0].family === "IPv6").toBe(true)
+    }
+  })
+
+  test("a missing pid is an OsError ESRCH", () => {
+    if (!granted()) { return }
+    try {
+      os.getPriority(2147483000)
+      expect(false).toBe(true)
+    } catch (e) {
+      expect(e instanceof os.OsError).toBe(true)
+    }
+  })
+})

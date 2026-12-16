@@ -6,6 +6,8 @@
 // same API and Open fails with ErrUnavailable.
 package sqlite
 
+import "strconv"
+
 // Kind is the storage class of a cell.
 type Kind byte
 
@@ -76,5 +78,5 @@ func RowBytes(row []Cell) int {
 
 // TooLarge is the error of a result that passes its byte budget.
 func TooLarge(max int) error {
-	return &Error{Code: "TDBC_TOO_LARGE", Msg: "the result is larger than " + itoa(max) + " bytes (maxResultSize, or what --max-memory leaves); add LIMIT or read in pages"}
+	return &Error{Code: "TDBC_TOO_LARGE", Msg: "the result is larger than " + strconv.Itoa(max) + " bytes (maxResultSize, or what --max-memory leaves); add LIMIT or read in pages"}
 }

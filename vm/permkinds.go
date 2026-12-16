@@ -3,7 +3,7 @@ package vm
 import "strings"
 
 // NativePermission says which permission a native needs: "read", "write",
-// "env" or "net", and "" when it needs none; the first of NativePermissions.
+// "env", "net" or "sys", and "" when it needs none; the first of NativePermissions.
 func NativePermission(name string) string {
 	if k := NativePermissions(name); len(k) > 0 {
 		return k[0]
@@ -12,7 +12,7 @@ func NativePermission(name string) string {
 }
 
 // NativePermissions lists every kind a native may need. It mirrors where the
-// natives call Host.CheckPath, CheckEnv and CheckNet; `tsv permissions check`
+// natives call Host.CheckPath, CheckEnv, CheckNet and CheckSys; `tsv permissions check`
 // uses it (stage 26a), so it is an upper bound: serve reads its certificates
 // and fetch its `tls.ca` file through CheckPath. TestNativePermissionTable
 // keeps it honest for fs.
@@ -28,6 +28,9 @@ func NativePermissions(name string) []string {
 		return []string{"net", "read"} // read: certificate and CA files ({ path })
 	case "Net.connect", "Net.listen":
 		return []string{"net"}
+	}
+	if fn, ok := strings.CutPrefix(name, "Os."); ok && !osFree[fn] {
+		return []string{"sys"}
 	}
 	if op, ok := strings.CutPrefix(name, "FsP."); ok {
 		return []string{fsKind(op)}

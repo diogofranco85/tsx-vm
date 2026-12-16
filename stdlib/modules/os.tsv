@@ -1,0 +1,467 @@
+// tsv:os (and node:os): Node's `os`. The functions that reveal the host need
+// `--allow-sys` (or `--allow-sys=hostname,cpus,...`, the Node function name is
+// the scope); platform, arch, type, machine, endianness, availableParallelism,
+// EOL, devNull and constants are build-time facts and need nothing.
+// Denied: PermissionDenied naming the flag (spec/permissions.md).
+//
+// ponytail: Linux is the target. Other systems answer what Go's stdlib knows
+// (hostname, homedir, network interfaces, platform...) and OsError ENOSYS for
+// the rest (uptime, memory, load, priority). `constants` holds Linux's numbers
+// on every system. Node's `os.constants.signals.SIGBREAK/SIGLOST/SIGINFO`
+// (other systems only) and the rarer errno names are left out.
+// The natives answer flat arrays; the objects are built here, because the
+// language has no index signatures (networkInterfaces is a Map).
+
+native "Os.arch" function osArch(): string
+native "Os.platform" function osPlatform(): string
+native "Os.type" function osType(): string
+native "Os.machine" function osMachine(): string
+native "Os.endianness" function osEndianness(): string
+native "Os.parallelism" function osParallelism(): number
+native "Os.hostname" function osHostname(): string
+native "Os.release" function osRelease(): string
+native "Os.version" function osVersion(): string
+native "Os.uptime" function osUptime(): number
+native "Os.loadavg" function osLoadavg(): number[]
+native "Os.freemem" function osFreemem(): number
+native "Os.totalmem" function osTotalmem(): number
+native "Os.cpuModels" function osCpuModels(): string[]
+native "Os.cpuTimes" function osCpuTimes(): number[]
+native "Os.networkInterfaces" function osNetworkInterfaces(): string[]
+native "Os.homedir" function osHomedir(): string
+native "Os.tmpdir" function osTmpdir(): string
+native "Os.userInfo" function osUserInfo(): string[]
+native "Os.getPriority" function osGetPriority(pid: number): number
+native "Os.setPriority" function osSetPriority(pid: number, priority: number): void
+
+/** Thrown by getPriority, setPriority and the like; `code` is the errno name (ESRCH, EACCES...). */
+export class OsError extends Error {
+  code: string
+  constructor(message?: string) {
+    super(message)
+    this.name = "OsError"
+    this.code = ""
+  }
+}
+
+export const EOL: string = "\n"
+export const devNull: string = "/dev/null"
+
+export function platform(): string { return osPlatform() }
+export function arch(): string { return osArch() }
+export function type(): string { return osType() }
+export function machine(): string { return osMachine() }
+export function endianness(): "BE" | "LE" { return osEndianness() === "LE" ? "LE" : "BE" }
+export function availableParallelism(): number { return osParallelism() }
+
+/** The host name. Needs `--allow-sys=hostname`. */
+export function hostname(): string { return osHostname() }
+/** The kernel release. Needs `--allow-sys=release`. */
+export function release(): string { return osRelease() }
+/** The kernel version string. Needs `--allow-sys=version`. */
+export function version(): string { return osVersion() }
+/** Seconds since boot. Needs `--allow-sys=uptime`. */
+export function uptime(): number { return osUptime() }
+/** The 1, 5 and 15 minute load averages. Needs `--allow-sys=loadavg`. */
+export function loadavg(): [number, number, number] {
+  const l = osLoadavg()
+  return [l[0], l[1], l[2]]
+}
+/** Free memory in bytes (what is available). Needs `--allow-sys=freemem`. */
+export function freemem(): number { return osFreemem() }
+/** Total memory in bytes. Needs `--allow-sys=totalmem`. */
+export function totalmem(): number { return osTotalmem() }
+/** The home directory of the current user. Needs `--allow-sys=homedir`. */
+export function homedir(): string { return osHomedir() }
+/** The default directory for temporary files ($TMPDIR, $TMP, $TEMP or /tmp). Needs `--allow-sys=tmpdir`. */
+export function tmpdir(): string { return osTmpdir() }
+
+export interface CpuTimes {
+  user: number
+  nice: number
+  sys: number
+  idle: number
+  irq: number
+}
+
+export interface CpuInfo {
+  model: string
+  speed: number
+  times: CpuTimes
+}
+
+/** One entry per logical CPU; times in milliseconds. Needs `--allow-sys=cpus`. */
+export function cpus(): CpuInfo[] {
+  const models = osCpuModels()
+  const t = osCpuTimes()
+  const out: CpuInfo[] = []
+  for (let i = 0; i < models.length; i++) {
+    const b = i * 6
+    out.push({ model: models[i], speed: t[b], times: { user: t[b + 1], nice: t[b + 2], sys: t[b + 3], idle: t[b + 4], irq: t[b + 5] } })
+  }
+  return out
+}
+
+export interface NetworkInterfaceInfo {
+  address: string
+  netmask: string
+  family: "IPv4" | "IPv6"
+  mac: string
+  internal: boolean
+  cidr: string
+  /** Only for IPv6; `null` for IPv4. */
+  scopeid: number | null
+}
+
+/** The addresses of the interfaces that are up, by interface name. Needs `--allow-sys=networkInterfaces`. */
+export function networkInterfaces(): Map<string, NetworkInterfaceInfo[]> {
+  const flat = osNetworkInterfaces()
+  const out = new Map<string, NetworkInterfaceInfo[]>()
+  for (let i = 0; i + 7 < flat.length; i += 8) {
+    const name = flat[i]
+    const list: NetworkInterfaceInfo[] = out.get(name) ?? []
+    out.set(name, list)
+    list.push({
+      address: flat[i + 1],
+      netmask: flat[i + 2],
+      family: flat[i + 3] === "IPv4" ? "IPv4" : "IPv6",
+      mac: flat[i + 4],
+      internal: flat[i + 5] === "1",
+      cidr: flat[i + 6],
+      scopeid: flat[i + 7] === "" ? null : Number(flat[i + 7]),
+    })
+  }
+  return out
+}
+
+export interface UserInfo {
+  uid: number
+  gid: number
+  username: string
+  homedir: string
+  /** `null` when the system does not say. */
+  shell: string | null
+}
+
+/** The current user. Needs `--allow-sys=userInfo`. */
+export function userInfo(options?: { encoding?: "utf8" }): UserInfo {
+  const u = osUserInfo()
+  return { uid: Number(u[1]), gid: Number(u[2]), username: u[0], homedir: u[3], shell: u[4] === "" ? null : u[4] }
+}
+
+/** The nice value of `pid` (default: this process), -20 to 19. Needs `--allow-sys=getPriority`. */
+export function getPriority(pid?: number): number {
+  return osGetPriority(checkInt("pid", pid ?? 0))
+}
+
+/**
+ * setPriority(priority) sets this process; setPriority(pid, priority) another.
+ * `priority` is -20 (highest) to 19 (lowest); lowering it needs privileges.
+ * Needs `--allow-sys=setPriority`.
+ */
+export function setPriority(pidOrPriority: number, priority?: number): void {
+  const pid = priority === null ? 0 : pidOrPriority
+  const prio = priority ?? pidOrPriority
+  checkInt("pid", pid)
+  if (!Number.isInteger(prio)) {
+    throw new RangeError("The value of \"priority\" is out of range. It must be an integer. Received " + String(prio))
+  }
+  if (prio < -20 || prio > 19) {
+    throw new RangeError("The value of \"priority\" is out of range. It must be >= -20 && <= 19. Received " + String(prio))
+  }
+  osSetPriority(pid, prio)
+}
+
+function checkInt(name: string, n: number): number {
+  if (!Number.isInteger(n)) {
+    throw new RangeError("The value of \"" + name + "\" is out of range. It must be an integer. Received " + String(n))
+  }
+  return n
+}
+
+/** `os.constants.errno`: Linux's numbers. */
+export interface ErrnoConstants {
+  E2BIG: number
+  EACCES: number
+  EADDRINUSE: number
+  EADDRNOTAVAIL: number
+  EAFNOSUPPORT: number
+  EAGAIN: number
+  EALREADY: number
+  EBADF: number
+  EBADMSG: number
+  EBUSY: number
+  ECANCELED: number
+  ECHILD: number
+  ECONNABORTED: number
+  ECONNREFUSED: number
+  ECONNRESET: number
+  EDEADLK: number
+  EDESTADDRREQ: number
+  EDOM: number
+  EDQUOT: number
+  EEXIST: number
+  EFAULT: number
+  EFBIG: number
+  EHOSTUNREACH: number
+  EIDRM: number
+  EILSEQ: number
+  EINPROGRESS: number
+  EINTR: number
+  EINVAL: number
+  EIO: number
+  EISCONN: number
+  EISDIR: number
+  ELOOP: number
+  EMFILE: number
+  EMLINK: number
+  EMSGSIZE: number
+  EMULTIHOP: number
+  ENAMETOOLONG: number
+  ENETDOWN: number
+  ENETRESET: number
+  ENETUNREACH: number
+  ENFILE: number
+  ENOBUFS: number
+  ENODATA: number
+  ENODEV: number
+  ENOENT: number
+  ENOEXEC: number
+  ENOLCK: number
+  ENOLINK: number
+  ENOMEM: number
+  ENOMSG: number
+  ENOPROTOOPT: number
+  ENOSPC: number
+  ENOSR: number
+  ENOSTR: number
+  ENOSYS: number
+  ENOTCONN: number
+  ENOTDIR: number
+  ENOTEMPTY: number
+  ENOTSOCK: number
+  ENOTSUP: number
+  ENOTTY: number
+  ENXIO: number
+  EOPNOTSUPP: number
+  EOVERFLOW: number
+  EPERM: number
+  EPIPE: number
+  EPROTO: number
+  EPROTONOSUPPORT: number
+  EPROTOTYPE: number
+  ERANGE: number
+  EROFS: number
+  ESPIPE: number
+  ESRCH: number
+  ESTALE: number
+  ETIME: number
+  ETIMEDOUT: number
+  ETXTBSY: number
+  EWOULDBLOCK: number
+  EXDEV: number
+}
+
+const errno: ErrnoConstants = {
+  E2BIG: 7,
+  EACCES: 13,
+  EADDRINUSE: 98,
+  EADDRNOTAVAIL: 99,
+  EAFNOSUPPORT: 97,
+  EAGAIN: 11,
+  EALREADY: 114,
+  EBADF: 9,
+  EBADMSG: 74,
+  EBUSY: 16,
+  ECANCELED: 125,
+  ECHILD: 10,
+  ECONNABORTED: 103,
+  ECONNREFUSED: 111,
+  ECONNRESET: 104,
+  EDEADLK: 35,
+  EDESTADDRREQ: 89,
+  EDOM: 33,
+  EDQUOT: 122,
+  EEXIST: 17,
+  EFAULT: 14,
+  EFBIG: 27,
+  EHOSTUNREACH: 113,
+  EIDRM: 43,
+  EILSEQ: 84,
+  EINPROGRESS: 115,
+  EINTR: 4,
+  EINVAL: 22,
+  EIO: 5,
+  EISCONN: 106,
+  EISDIR: 21,
+  ELOOP: 40,
+  EMFILE: 24,
+  EMLINK: 31,
+  EMSGSIZE: 90,
+  EMULTIHOP: 72,
+  ENAMETOOLONG: 36,
+  ENETDOWN: 100,
+  ENETRESET: 102,
+  ENETUNREACH: 101,
+  ENFILE: 23,
+  ENOBUFS: 105,
+  ENODATA: 61,
+  ENODEV: 19,
+  ENOENT: 2,
+  ENOEXEC: 8,
+  ENOLCK: 37,
+  ENOLINK: 67,
+  ENOMEM: 12,
+  ENOMSG: 42,
+  ENOPROTOOPT: 92,
+  ENOSPC: 28,
+  ENOSR: 63,
+  ENOSTR: 60,
+  ENOSYS: 38,
+  ENOTCONN: 107,
+  ENOTDIR: 20,
+  ENOTEMPTY: 39,
+  ENOTSOCK: 88,
+  ENOTSUP: 95,
+  ENOTTY: 25,
+  ENXIO: 6,
+  EOPNOTSUPP: 95,
+  EOVERFLOW: 75,
+  EPERM: 1,
+  EPIPE: 32,
+  EPROTO: 71,
+  EPROTONOSUPPORT: 93,
+  EPROTOTYPE: 91,
+  ERANGE: 34,
+  EROFS: 30,
+  ESPIPE: 29,
+  ESRCH: 3,
+  ESTALE: 116,
+  ETIME: 62,
+  ETIMEDOUT: 110,
+  ETXTBSY: 26,
+  EWOULDBLOCK: 11,
+  EXDEV: 18,
+}
+
+/** `os.constants.signals`: Linux's numbers. */
+export interface SignalConstants {
+  SIGHUP: number
+  SIGINT: number
+  SIGQUIT: number
+  SIGILL: number
+  SIGTRAP: number
+  SIGABRT: number
+  SIGIOT: number
+  SIGBUS: number
+  SIGFPE: number
+  SIGKILL: number
+  SIGUSR1: number
+  SIGSEGV: number
+  SIGUSR2: number
+  SIGPIPE: number
+  SIGALRM: number
+  SIGTERM: number
+  SIGCHLD: number
+  SIGSTKFLT: number
+  SIGCONT: number
+  SIGSTOP: number
+  SIGTSTP: number
+  SIGTTIN: number
+  SIGTTOU: number
+  SIGURG: number
+  SIGXCPU: number
+  SIGXFSZ: number
+  SIGVTALRM: number
+  SIGPROF: number
+  SIGWINCH: number
+  SIGIO: number
+  SIGPWR: number
+  SIGSYS: number
+  SIGPOLL: number
+}
+
+const signals: SignalConstants = {
+  SIGHUP: 1,
+  SIGINT: 2,
+  SIGQUIT: 3,
+  SIGILL: 4,
+  SIGTRAP: 5,
+  SIGABRT: 6,
+  SIGIOT: 6,
+  SIGBUS: 7,
+  SIGFPE: 8,
+  SIGKILL: 9,
+  SIGUSR1: 10,
+  SIGSEGV: 11,
+  SIGUSR2: 12,
+  SIGPIPE: 13,
+  SIGALRM: 14,
+  SIGTERM: 15,
+  SIGCHLD: 17,
+  SIGSTKFLT: 16,
+  SIGCONT: 18,
+  SIGSTOP: 19,
+  SIGTSTP: 20,
+  SIGTTIN: 21,
+  SIGTTOU: 22,
+  SIGURG: 23,
+  SIGXCPU: 24,
+  SIGXFSZ: 25,
+  SIGVTALRM: 26,
+  SIGPROF: 27,
+  SIGWINCH: 28,
+  SIGIO: 29,
+  SIGPWR: 30,
+  SIGSYS: 31,
+  SIGPOLL: 29,
+}
+
+/** `os.constants.dlopen`: Linux's numbers. */
+export interface DlopenConstants {
+  RTLD_LAZY: number
+  RTLD_NOW: number
+  RTLD_GLOBAL: number
+  RTLD_LOCAL: number
+  RTLD_DEEPBIND: number
+}
+
+const dlopen: DlopenConstants = {
+  RTLD_LAZY: 1,
+  RTLD_NOW: 2,
+  RTLD_GLOBAL: 256,
+  RTLD_LOCAL: 0,
+  RTLD_DEEPBIND: 8,
+}
+
+export interface PriorityConstants {
+  PRIORITY_LOW: number
+  PRIORITY_BELOW_NORMAL: number
+  PRIORITY_NORMAL: number
+  PRIORITY_ABOVE_NORMAL: number
+  PRIORITY_HIGH: number
+  PRIORITY_HIGHEST: number
+}
+
+export interface OsConstants {
+  UV_UDP_REUSEADDR: number
+  dlopen: DlopenConstants
+  errno: ErrnoConstants
+  signals: SignalConstants
+  priority: PriorityConstants
+}
+
+export const constants: OsConstants = {
+  UV_UDP_REUSEADDR: 4,
+  dlopen: dlopen,
+  errno: errno,
+  signals: signals,
+  priority: {
+    PRIORITY_LOW: 19,
+    PRIORITY_BELOW_NORMAL: 10,
+    PRIORITY_NORMAL: 0,
+    PRIORITY_ABOVE_NORMAL: -7,
+    PRIORITY_HIGH: -14,
+    PRIORITY_HIGHEST: -20,
+  },
+}

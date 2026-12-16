@@ -53,6 +53,7 @@ tsv run [flags] <arquivo.tsv|arquivo.tsvc> [argumentos...]
 | `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | libera `fs`, opcionalmente só sob os caminhos (`--allow-read=./data,./config`) |
 | `--allow-env[=nomes]` | libera `process.env` (leitura e escrita), opcionalmente só os nomes |
 | `--allow-net[=destinos]` | libera a rede (`net`, `fetch`, `serve`), opcionalmente só `host` ou `host:porta` (`--allow-net=api.example.com:443,127.0.0.1`); veja [net](/stdlib/net#permissao) |
+| `--allow-sys[=nomes]` | libera o [`tsv:os`](/stdlib/os#permissao), opcionalmente só as funções nomeadas (`--allow-sys=hostname,cpus`) |
 | `--allow-import[=hosts]` | libera pacotes remotos só destes hosts (`github.com`); veja [permissões](/tooling/permissions) |
 | `--permission-profile=<nome>` | soma um perfil de `permissions` do `tsv.package.json` à base; as flags vencem o manifesto |
 | `--allow-all` | libera tudo |

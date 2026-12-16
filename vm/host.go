@@ -26,6 +26,9 @@ type Permissions struct {
 	Read, Write, Env []string
 	// Net holds host[:port] scopes (stage 16b); see CheckNet.
 	Net []string
+	// Sys holds the names of the tsv:os functions granted (hostname,
+	// networkInterfaces...); see CheckSys.
+	Sys []string
 	All bool
 	// DenyWrite lists files the program may never write, whatever it was
 	// granted (even All): the project's own manifest, config and tsv.sum, so
@@ -211,6 +214,20 @@ func (h *Host) CheckEnv(name string) error {
 	return h.denied("env", fmt.Sprintf("%q", name), "--allow-env="+name)
 }
 
+// CheckSys is the gate of tsv:os: name is the function (the scope key of
+// --allow-sys, as Node names it): `hostname`, `cpus`, `userInfo`...
+func (h *Host) CheckSys(name string) error {
+	if h.Perms.All {
+		return nil
+	}
+	for _, g := range h.Perms.Sys {
+		if g == "" || g == name {
+			return nil
+		}
+	}
+	return h.denied("sys", fmt.Sprintf("%q", name), "--allow-sys="+name)
+}
+
 // lookupEnv reads a variable: what the program set, then the process
 // environment, then the --env-file defaults.
 func (h *Host) lookupEnv(name string) (string, bool) {
@@ -287,7 +304,7 @@ func (h *Host) now() float64 {
 // scopes ("" when the flag has no value, which grants the whole class) and
 // whether the argument was such a flag at all.
 func ParsePermissionFlag(arg string) (class string, scopes []string, ok bool) {
-	for _, c := range []string{"read", "write", "env", "net"} {
+	for _, c := range []string{"read", "write", "env", "net", "sys"} {
 		flag := "--allow-" + c
 		if arg == flag {
 			return c, []string{""}, true
@@ -316,6 +333,8 @@ func (p *Permissions) Grant(class string, scopes []string) {
 		p.Env = append(p.Env, scopes...)
 	case "net":
 		p.Net = append(p.Net, scopes...)
+	case "sys":
+		p.Sys = append(p.Sys, scopes...)
 	}
 }
 

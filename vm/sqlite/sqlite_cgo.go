@@ -188,6 +188,7 @@ static int tsv_bind_blob(sqlite3_stmt* s, int i, const void* p, int n) { return 
 import "C"
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"unsafe"
@@ -490,18 +491,7 @@ func plural(n int, w string) string {
 	if n == 1 {
 		return "1 " + w
 	}
-	return itoa(n) + " " + w + "s"
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for ; n > 0; n /= 10 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-	}
-	return string(b)
+	return strconv.Itoa(n) + " " + w + "s"
 }
 
 // cell reads column i of the current row.
