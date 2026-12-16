@@ -725,6 +725,9 @@ func TestEveryExampleRuns(t *testing.T) {
 		if e.Name() == "os.tsv" {
 			args = []string{"run", "--allow-sys", name} // reads the machine's facts
 		}
+		if e.Name() == "child_process.tsv" {
+			args = []string{"run", "--allow-run", name} // starts echo, cat and sh
+		}
 		if e.Name() == "http_app.tsv" {
 			args = []string{"run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", name}
 		}

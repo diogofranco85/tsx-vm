@@ -3,7 +3,7 @@ package vm
 import "strings"
 
 // NativePermission says which permission a native needs: "read", "write",
-// "env", "net" or "sys", and "" when it needs none; the first of NativePermissions.
+// "env", "net", "sys" or "run", and "" when it needs none; the first of NativePermissions.
 func NativePermission(name string) string {
 	if k := NativePermissions(name); len(k) > 0 {
 		return k[0]
@@ -26,6 +26,8 @@ func NativePermissions(name string) []string {
 		return []string{"read", "write"} // write unless the DSN says mode=ro: an upper bound
 	case "Http.fetch", "Http.serve":
 		return []string{"net", "read"} // read: certificate and CA files ({ path })
+	case "Child.spawn", "Child.runSync":
+		return []string{"run"}
 	case "Net.connect", "Net.listen":
 		return []string{"net"}
 	}

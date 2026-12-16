@@ -1,7 +1,7 @@
 # Permissions (stage 26a)
 
 Everything that touches the machine is **denied by default**. No prompt is ever shown.
-The single gate is `Host.CheckPath` / `CheckEnv` / `CheckNet` / `CheckSys` (`vm/host.go`); remote
+The single gate is `Host.CheckPath` / `CheckEnv` / `CheckNet` / `CheckSys` (`vm/host.go`) / `CheckRun` (`vm/child.go`); remote
 imports are gated at compile time by `loader.allowImport` (`compiler/module.go`).
 
 ## Kinds
@@ -12,6 +12,7 @@ imports are gated at compile time by `loader.allowImport` (`compiler/module.go`)
 | env | `--allow-env[=names]` | `env` | variable names |
 | net | `--allow-net[=host[:port],...]` | `net` | `host`, `host:port`, `[v6]` |
 | sys | `--allow-sys[=names]` | `sys` | `tsv:os` function names: `cpus`, `freemem`, `getPriority`, `homedir`, `hostname`, `loadavg`, `networkInterfaces`, `release`, `setPriority`, `tmpdir`, `totalmem`, `uptime`, `userInfo`, `version` (anything else is an error) |
+| run | `--allow-run[=programs]` | `run` | program names (`git`) or absolute paths (`/usr/bin/git`); relative paths with a slash in the manifest are relative to it |
 | import | `--allow-import[=hosts]` | `import` | remote module prefixes (`github.com`, `github.com/owner`) |
 | all | `--allow-all` | `all` | everything |
 
@@ -20,6 +21,8 @@ A bare flag, or `true` in the manifest, grants the whole kind; a list scopes it.
 HTTP transport (stage 36): `serve({ tls })` reads the certificate and key files through `CheckPath` (read); PEM given as contents needs nothing. HTTP/3 binds UDP on the listener's port through `CheckNet(listen)`; one `net` entry covers TCP and UDP. `serveStatic(root)` and each file it serves pass `CheckPath` (read); a denial is a `PermissionDenied`, not a 404. `fetch(url, { tls: { ca: { path } } })` reads the CA through `CheckPath`.
 
 `tsv:os` (`vm/os.go`): each native that reveals the host calls `Host.CheckSys(<Node function name>)` before anything else; `platform`, `arch`, `type`, `machine`, `endianness`, `availableParallelism`, `EOL`, `devNull` and `constants` are build-time facts and need nothing. A denial is a `PermissionDenied`: `sys access to "hostname" denied; run with --allow-sys=hostname`. See `spec/decisions.md`, "tsv:os and --allow-sys".
+
+`tsv:child_process` (`vm/child.go`): `Child.spawn` and `Child.runSync` call `Host.CheckRun(file, cwd)` before anything is created. The program checked is the one the call starts: with `shell: true`, and always for `exec`/`execSync`, that is the shell (`/bin/sh`, or the `shell` string), so granting the shell grants every program. A denial is a `PermissionDenied`: `run access to "git" denied; run with --allow-run=git`. **`--allow-run` is not a sandbox**: the child is a normal OS process that tsv permissions do not limit. See `spec/decisions.md`, "tsv:child_process and --allow-run".
 
 ## Manifest
 
@@ -74,7 +77,7 @@ error at the import naming `--allow-import=<host>` and the manifest key.
 
 - `list`: profiles of the nearest manifest.
 - `show [--permission-profile=x] [flags]`: effective permissions after precedence
-  (`manifest`, `profile`, `read`, `write`, `env`, `net`, `sys`, `import`).
+  (`manifest`, `profile`, `read`, `write`, `env`, `net`, `sys`, `run`, `import`).
 - `describe`: explains each kind and flag.
 - `check [flags] <file.tsv>`: compiles and lists the gated natives linked into the program
   (`vm.NativePermission`) per kind with `granted` / `not granted`; exit 1 if any is missing.

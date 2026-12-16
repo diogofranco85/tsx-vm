@@ -84,6 +84,8 @@ type Machine struct {
 	prog       *Program
 	out        *bufio.Writer
 	errOut     io.Writer
+	rawOut     io.Writer // what out writes to, for inherited child streams
+	child      childState
 	stack      []Value
 	sp         int
 	calls      []frame
@@ -166,7 +168,7 @@ type Machine struct {
 // New creates a Machine. Program output goes to out; console.error goes to
 // errOut.
 func New(p *Program, out, errOut io.Writer) (*Machine, error) {
-	m := &Machine{prog: p, out: bufio.NewWriter(out), errOut: errOut,
+	m := &Machine{prog: p, out: bufio.NewWriter(out), rawOut: out, errOut: errOut,
 		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
 		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),

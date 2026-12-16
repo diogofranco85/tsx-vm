@@ -32,6 +32,8 @@ func TestStage9Accepts(t *testing.T) {
 		`const xs: number[] | null = null; console.log(xs?.map(x => x), xs?.length, xs?.[0]);`,
 		`const s: string | null = null; const n: number | null = s?.length; console.log(s?.toUpperCase().length);`,
 		`const s: string | null = null; s?.toUpperCase();`,
+		// An arrow in a union with one function type takes that type as its context.
+		`function f(a: number | ((n: number) => number) | null): void {} f(n => n + 1); f(3);`,
 	} {
 		checkOK(t, src)
 	}
@@ -39,6 +41,7 @@ func TestStage9Accepts(t *testing.T) {
 
 func TestStage9Rejects(t *testing.T) {
 	cases := []struct{ src, want string }{
+		{`function f(a: ((n: number) => number) | ((s: string) => number)): void {} f(n => 1);`, `a.tsv:1:77: parameter "n" needs a type annotation; nothing gives it one here`},
 		{`const f = x => x;`, `a.tsv:1:11: parameter "x" needs a type annotation; nothing gives it one here`},
 		{`const f = (x: number) => { if (x > 0) { return 1 } return "a" };`,
 			`a.tsv:1:59: arrow function "f" returns string here but number earlier; annotate its return type`},

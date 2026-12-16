@@ -25,8 +25,8 @@ type Grant struct {
 
 // PermSpec is the permissions of the base section or of one profile.
 type PermSpec struct {
-	All                                bool
-	Read, Write, Env, Net, Sys, Import Grant
+	All                                     bool
+	Read, Write, Env, Net, Sys, Run, Import Grant
 }
 
 // ManifestPerms is the parsed "permissions" section.
@@ -104,7 +104,7 @@ func (p *ManifestPerms) profile(name string) (PermSpec, bool) {
 // Add merges b into a: grants are unions.
 func (a PermSpec) Add(b PermSpec) PermSpec {
 	return PermSpec{All: a.All || b.All, Read: a.Read.add(b.Read), Write: a.Write.add(b.Write),
-		Env: a.Env.add(b.Env), Net: a.Net.add(b.Net), Sys: a.Sys.add(b.Sys), Import: a.Import.add(b.Import)}
+		Env: a.Env.add(b.Env), Net: a.Net.add(b.Net), Sys: a.Sys.add(b.Sys), Run: a.Run.add(b.Run), Import: a.Import.add(b.Import)}
 }
 
 func (a Grant) add(b Grant) Grant {
@@ -133,7 +133,7 @@ func (s PermSpec) VM() vm.Permissions {
 	if s.All {
 		return vm.AllowAll()
 	}
-	return vm.Permissions{Read: s.Read.vmScopes(), Write: s.Write.vmScopes(), Env: s.Env.vmScopes(), Net: s.Net.vmScopes(), Sys: s.Sys.vmScopes()}
+	return vm.Permissions{Read: s.Read.vmScopes(), Write: s.Write.vmScopes(), Env: s.Env.vmScopes(), Net: s.Net.vmScopes(), Sys: s.Sys.vmScopes(), Run: s.Run.vmScopes()}
 }
 
 // ImportPolicy says which remote hosts a program may import from. The zero
@@ -187,7 +187,7 @@ func firstOpts(opts []BuildOptions) BuildOptions {
 
 // --- parsing ---
 
-var permKinds = []string{"read", "write", "env", "net", "sys", "import", "all"}
+var permKinds = []string{"read", "write", "env", "net", "sys", "run", "import", "all"}
 
 // keyOffsets maps the path of every object key of the strict JSON src
 // ("tsv\x00permissions\x00read") to the offset of its quoted text, so a
@@ -302,7 +302,7 @@ func parseSpec(file, src, dir string, offs map[string]int, path []string, obj ma
 			return s, posErr(file, src, at("all"), "\"all\" must be true or false")
 		}
 	}
-	for kind, dst := range map[string]*Grant{"read": &s.Read, "write": &s.Write, "env": &s.Env, "net": &s.Net, "sys": &s.Sys, "import": &s.Import} {
+	for kind, dst := range map[string]*Grant{"read": &s.Read, "write": &s.Write, "env": &s.Env, "net": &s.Net, "sys": &s.Sys, "run": &s.Run, "import": &s.Import} {
 		raw, ok := obj[kind]
 		if !ok {
 			continue
@@ -318,6 +318,13 @@ func parseSpec(file, src, dir string, offs map[string]int, path []string, obj ma
 					return s, posErr(file, src, off, "%q has an empty path", kind)
 				}
 				if !filepath.IsAbs(p) {
+					g.Scopes[i] = filepath.Join(dir, filepath.FromSlash(p))
+				}
+			}
+		}
+		if kind == "run" {
+			for i, p := range g.Scopes {
+				if strings.Contains(p, "/") && !filepath.IsAbs(p) {
 					g.Scopes[i] = filepath.Join(dir, filepath.FromSlash(p))
 				}
 			}

@@ -14,6 +14,7 @@ no `tsv.package.json`.
 | ambiente | `--allow-env[=nomes]` | `env` |
 | rede | `--allow-net[=host[:porta],...]` | `net` |
 | sistema | `--allow-sys[=hostname,cpus,...]` | `sys` |
+| processos | `--allow-run[=git,ls,/usr/bin/x]` | `run` |
 | pacotes remotos | `--allow-import[=hosts]` | `import` |
 | tudo | `--allow-all` | `all` |
 
@@ -52,6 +53,7 @@ arquivos `.env` carregados antes do programa, equivalentes a `--env-file`):
 | `env` | `--allow-env` | [process.env](/stdlib/process#no-tsv-package-json), [dotenv](/stdlib/dotenv#no-tsv-package-json), configuração do [DI](/stdlib/di) |
 | `net` | `--allow-net` | [net](/stdlib/net#no-tsv-package-json), [fetch e serve](/stdlib/http#permissao) |
 | `sys` | `--allow-sys` | [os](/stdlib/os#permissao) |
+| `run` | `--allow-run` | [child_process](/stdlib/child_process#permissao) |
 | `import` | `--allow-import` | pacotes remotos |
 | `all` | `--allow-all` | tudo |
 | `envFiles` (fora de `permissions`) | `--env-file` | [dotenv](/stdlib/dotenv#no-tsv-package-json) |

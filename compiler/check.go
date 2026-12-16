@@ -1469,10 +1469,7 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		return t, nil
 	}
 	if fl, isFunc := e.(*FuncLit); isFunc {
-		ctx := want.NonNull()
-		if !ctx.IsFunc() {
-			ctx = TypeInvalid
-		}
+		ctx := soleFunc(want.NonNull())
 		t, err := c.funcLit(fl, ctx)
 		if err != nil {
 			return TypeInvalid, err
@@ -2679,6 +2676,28 @@ func (c *checker) literalType(lit *FuncLit) Type {
 		return TypeInvalid
 	}
 	return funcOf(params, result, lastIsRest(fn.Params))
+}
+
+// soleFunc is the function type a context gives an unannotated arrow: t itself,
+// or the only function type among the members of a union (`exec(cmd, options |
+// callback)`); TypeInvalid when there is none or the choice is ambiguous.
+func soleFunc(t Type) Type {
+	if t.IsFunc() {
+		return t
+	}
+	if !t.IsUnion() {
+		return TypeInvalid
+	}
+	found := TypeInvalid
+	for _, m := range t.Members() {
+		if m.IsFunc() {
+			if found != TypeInvalid {
+				return TypeInvalid
+			}
+			found = m
+		}
+	}
+	return found
 }
 
 // funcLit checks an arrow or a function expression. ctx is the function

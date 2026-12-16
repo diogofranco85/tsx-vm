@@ -1,0 +1,50 @@
+// tsv:child_process, the Node `child_process` module. Starting a program needs
+// --allow-run (all) or --allow-run=<name>,<name> (by name or absolute path):
+//   tsv run --allow-run=echo,cat,sh examples/child_process.tsv
+// exec() and `shell: true` run /bin/sh, so they need the shell granted.
+import { spawn, exec, execFileSync, spawnSync } from "tsv:child_process"
+
+// A child's output arrives as 'data' events; 'close' comes after the last one.
+function run(command: string, args: string[]): Promise<string> {
+  return new Promise<string>((resolve) => {
+    const child = spawn(command, args)
+    let out = ""
+    child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString() })
+    child.on("close", (code, signal) => { resolve(`${command} exited ${code}: ${out.trim()}`) })
+  })
+}
+
+async function main(): Promise<void> {
+  console.log(await run("echo", ["hello", "from", "a", "child"]))
+
+  // stdin: write to the child, end it, read what it echoes back.
+  const cat = spawn("cat")
+  cat.stdin?.write("line one\n")
+  cat.stdin?.end("line two\n")
+  const stdout = cat.stdout
+  if (stdout !== null) {
+    for await (const chunk of stdout) { console.log("cat says:", chunk.toString().trim().split("\n").join(" | ")) }
+  }
+
+  // exec: the shell runs the command line, the callback gets the output.
+  await new Promise<void>((resolve) => {
+    exec("echo $((6 * 7)); echo problem >&2; exit 3", (error, out, err) => {
+      console.log("exec:", out.trim(), "|", err.trim(), "|", error === null ? "ok" : `code ${error.code}`)
+      resolve()
+    })
+  })
+
+  // A program that does not exist is an 'error' event with Node's code.
+  await new Promise<void>((resolve) => {
+    const missing = spawn("no-such-program-here")
+    missing.on("error", (e) => { console.log("error:", e.message) })
+    missing.on("close", (code, signal) => { resolve() })
+  })
+
+  // The sync forms block until the child ends.
+  console.log("execFileSync:", execFileSync("echo", ["sync"]).toString().trim())
+  const r = spawnSync("sh", ["-c", "cat; exit 2"], { input: "from input" })
+  console.log("spawnSync:", r.status, r.stdout.toString())
+}
+
+main()

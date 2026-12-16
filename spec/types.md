@@ -401,6 +401,9 @@ are written (*stage 9a*):
   has type `... => R`, so `x => x` serves where `(x: number) => number | null`
   is expected. Where the context expects `void`, an expression body's value is
   discarded: `xs.forEach(x => out.push(x))`.
+- An unannotated arrow passed where the context is a union takes its parameter types from the
+  union's only function type (`exec(cmd, options | callback)`); with two function types it is
+  an error, as before.
 - A callback may declare fewer parameters than the caller passes, as in JS
   (`xs.map(x => ...)` ignores the index and the array). This is a property of
   the callback methods, not general assignability, which stays exact (§7).

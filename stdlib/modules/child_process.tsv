@@ -1,0 +1,609 @@
+// tsv:child_process (and node:child_process): Node's `child_process` over the
+// host's processes (vm/child.go). Starting any program needs `--allow-run`
+// (all) or `--allow-run=git,ls,/usr/bin/x` (by name or absolute path); with
+// `shell: true` and in exec() the program checked is the shell (/bin/sh), so
+// granting the shell grants everything it can run. A child process is NOT
+// limited by tsv permissions: `--allow-run` escapes the sandbox.
+// Denied: PermissionDenied naming the flag (spec/permissions.md).
+//
+// A child is a number on the host side. Its stdout and stderr are read by
+// fibers (one pending host read each), so a running child is pending work for
+// the scheduler and never blocks it; the sync functions block the VM thread
+// until the child ends, like readFileSync.
+//
+// ponytail: not implemented: fork (no IPC, no `.tsv` re-entry), `detached`,
+// `uid`/`gid`, `argv0`, `windowsHide`, `ref`/`unref`, `ipc` and fd numbers in
+// `stdio`, `encoding` (exec/execFile hand strings, every other output is a
+// Buffer: call `.toString()`), `signal` (AbortSignal), `pause`/`resume`/
+// `setEncoding` on streams (data nobody listens to is dropped), util.promisify forms
+// (wrap with `new Promise`). A child is not killed when the VM exits, as in
+// Node. `env` replaces the environment (Node does too) and is a Map. The sync
+// functions' ExecError holds stdout and stderr as strings.
+
+import { EventEmitter } from "tsv:events"
+
+native "Child.spawn" function childSpawn(file: string, args: string[], cwd: string, hasEnv: boolean, env: string[], stdio: string[]): string[]
+native "Child.read" function childRead(id: number, fd: number): Promise<$any>
+native "Child.write" function childWrite(id: number, data: Uint8Array): Promise<string>
+native "Child.wait" function childWait(id: number): Promise<number[]>
+native "Child.endStdin" function childEndStdin(id: number): void
+native "Child.kill" function childKill(id: number, sig: number): boolean
+native "Child.release" function childRelease(id: number): void
+native "Child.sigNum" function childSigNum(name: string): number
+native "Child.sigName" function childSigName(n: number): string
+native "Child.runSync" function childRunSync(file: string, args: string[], cwd: string, hasEnv: boolean, env: string[], stdio: string[], input: Uint8Array, hasInput: boolean, timeout: number, killSignal: number, maxBuffer: number): string[]
+native "Child.syncOut" function childSyncOut(fd: number): $any
+
+/** How one standard stream of the child is wired: a pipe to this program, this program's own stream, or nothing. */
+export type StdioValue = "pipe" | "inherit" | "ignore"
+
+export interface SpawnOptions {
+  cwd?: string
+  /** Replaces the whole environment of the child (default: the one of this process). */
+  env?: Map<string, string>
+  stdio?: StdioValue | StdioValue[]
+  /** `true` runs the command through /bin/sh -c; a string names the shell. */
+  shell?: boolean | string
+  /** Milliseconds after which the child is killed with `killSignal`; 0 is no timeout. */
+  timeout?: number
+  killSignal?: string | number
+}
+
+export interface ExecOptions extends SpawnOptions {
+  /** The most bytes of each of stdout and stderr; more kills the child (default 1 MiB). */
+  maxBuffer?: number
+}
+
+export interface ExecFileOptions extends ExecOptions {}
+
+export interface SpawnSyncOptions extends ExecOptions {
+  /** Written to the stdin of the child. */
+  input?: string | Uint8Array
+}
+
+/** A program that could not be started (`code` ENOENT, EACCES...) or a sync call that failed (ETIMEDOUT, ENOBUFS). */
+export class SpawnError extends Error {
+  code: string
+  errno: number
+  syscall: string
+  path: string
+  spawnargs: string[]
+  constructor(message?: string) {
+    super(message)
+    this.name = "SpawnError"
+    this.code = ""
+    this.errno = 0
+    this.syscall = ""
+    this.path = ""
+    this.spawnargs = []
+  }
+}
+
+/** The error of exec, execFile, execSync and execFileSync: a failed start, a non-zero exit, a signal, a timeout or an exceeded maxBuffer. */
+export class ExecError extends Error {
+  /** The exit code, or the error code string (ENOENT, ERR_CHILD_PROCESS_STDIO_MAXBUFFER...). */
+  code: number | string | null
+  status: number | null
+  killed: boolean
+  signal: string | null
+  cmd: string
+  stdout: string
+  stderr: string
+  errno: number | null
+  syscall: string | null
+  path: string | null
+  spawnargs: string[]
+  constructor(message?: string) {
+    super(message)
+    this.name = "ExecError"
+    this.code = null
+    this.status = null
+    this.killed = false
+    this.signal = null
+    this.cmd = ""
+    this.stdout = ""
+    this.stderr = ""
+    this.errno = null
+    this.syscall = null
+    this.path = null
+    this.spawnargs = []
+  }
+}
+
+export type ExecCallback = (error: ExecError | null, stdout: string, stderr: string) => void
+
+export interface ReadableEvents {
+  data: (chunk: Buffer) => void
+  end: () => void
+  close: () => void
+}
+
+/**
+ * The stdout or stderr of a child. Chunks go to the `data` listeners as they
+ * arrive and are dropped when nobody listens, so attach the listener (or start
+ * `for await (const chunk of stream)`) right after spawn. `end` and `close`
+ * follow the last chunk.
+ */
+export class Readable extends EventEmitter<ReadableEvents> {
+  private id: number
+  private fd: number
+  private queue: Buffer[] = []
+  private iterating: boolean = false
+  private ended: boolean = false
+  private wake: (() => void) | null = null
+  /** Settles when the stream reached its end (read or not). */
+  pumped: Promise<void> = Promise.resolve()
+
+  constructor(id: number, fd: number) {
+    super()
+    this.id = id
+    this.fd = fd
+    this.pumped = this.pump()
+  }
+
+  private async pump(): Promise<void> {
+    await Promise.resolve() // let the caller attach its listeners first
+    while (true) {
+      const chunk = Buffer.wrap(await childRead(this.id, this.fd))
+      if (chunk.length === 0) { break }
+      if (this.iterating) { this.queue.push(chunk) }
+      this.emit("data", chunk)
+      this.poke()
+    }
+    this.ended = true
+    this.emit("end")
+    this.emit("close")
+    this.poke()
+  }
+
+  private poke(): void {
+    const w = this.wake
+    if (w !== null) {
+      this.wake = null
+      w()
+    }
+  }
+
+  async *asyncIterator(): AsyncIterableIterator<Buffer> {
+    this.iterating = true
+    while (true) {
+      if (this.queue.length > 0) {
+        const items = this.queue
+        this.queue = []
+        for (const c of items) { yield c }
+        continue
+      }
+      if (this.ended) { break }
+      await new Promise<void>((resolve) => { this.wake = () => { resolve() } })
+    }
+  }
+}
+
+export interface WritableEvents {
+  finish: () => void
+  close: () => void
+  error: (err: Error) => void
+}
+
+/** The stdin of a child. Writes are ordered; `end()` closes the pipe once they were handed to the system. */
+export class Writable extends EventEmitter<WritableEvents> {
+  private id: number
+  private pending: Uint8Array[] = []
+  private draining: boolean = false
+  private ending: boolean = false
+  private closed: boolean = false
+  writable: boolean = true
+
+  constructor(id: number) {
+    super()
+    this.id = id
+  }
+
+  /** Queues the data; `true` always (the queue is unbounded). A write after `end()` throws. */
+  write(data: string | Uint8Array): boolean {
+    if (!this.writable) { throw new Error("write after end") }
+    this.pending.push(typeof data === "string" ? Buffer.from(data) : data)
+    this.kick()
+    return true
+  }
+
+  end(data?: string | Uint8Array): Writable {
+    if (!this.writable) { return this }
+    if (data !== null) { this.write(data) }
+    this.writable = false
+    this.ending = true
+    this.kick()
+    return this
+  }
+
+  private kick(): void {
+    if (this.draining) { return }
+    this.draining = true
+    this.drain()
+  }
+
+  // An EPIPE (the child closed its stdin or ended) is reported as an `error`
+  // event when someone listens, and dropped when nobody does.
+  private async drain(): Promise<void> {
+    let failed: string = ""
+    while (this.pending.length > 0) {
+      const batch = this.pending
+      this.pending = []
+      for (const c of batch) {
+        if (failed === "") { failed = await childWrite(this.id, c) }
+      }
+    }
+    this.draining = false
+    if (failed !== "") {
+      this.writable = false
+      if (this.listenerCount("error") > 0) {
+        const e = new SpawnError("write " + failed)
+        e.code = failed
+        e.syscall = "write"
+        this.emit("error", e)
+      }
+    }
+    if ((this.ending || failed !== "") && !this.closed) {
+      this.closed = true
+      childEndStdin(this.id)
+      this.emit("finish")
+      this.emit("close")
+    }
+  }
+
+  /** Closes the pipe now; what was not written yet is dropped. */
+  destroy(): void {
+    this.writable = false
+    this.pending = []
+    if (!this.closed) {
+      this.closed = true
+      childEndStdin(this.id)
+      this.emit("close")
+    }
+  }
+}
+
+export interface ChildProcessEvents {
+  spawn: () => void
+  exit: (code: number | null, signal: string | null) => void
+  close: (code: number | null, signal: string | null) => void
+  error: (err: Error) => void
+}
+
+// Plan is a call resolved: the program, its arguments and the host's forms.
+class Plan {
+  file: string = ""
+  args: string[] = []
+  cwd: string = ""
+  hasEnv: boolean = false
+  env: string[] = []
+  stdio: string[] = ["pipe", "pipe", "pipe"]
+  timeout: number = 0
+  killSignal: number = 15
+  command: string = ""
+}
+
+function sigNumber(s: string | number): number {
+  if (typeof s === "number") { return s }
+  const n = childSigNum(s)
+  if (n < 0) { throw new TypeError("Unknown signal: " + s) }
+  return n
+}
+
+function stdioOf(s: StdioValue | StdioValue[] | null, dflt: string[]): string[] {
+  if (s === null) { return dflt }
+  if (typeof s === "string") { return [s, s, s] }
+  const out = dflt.slice()
+  for (let i = 0; i < 3 && i < s.length; i++) { out[i] = s[i] }
+  return out
+}
+
+function planOf(command: string, args: string[], o: SpawnOptions | null, dflt: string[]): Plan {
+  const p = new Plan()
+  p.command = args.length === 0 ? command : command + " " + args.join(" ")
+  p.file = command
+  p.args = args
+  if (o !== null) {
+    p.cwd = o.cwd ?? ""
+    p.timeout = o.timeout ?? 0
+    p.killSignal = sigNumber(o.killSignal ?? "SIGTERM")
+    p.stdio = stdioOf(o.stdio ?? null, dflt)
+    const env = o.env ?? null
+    if (env !== null) {
+      p.hasEnv = true
+      for (const e of env) { p.env.push(e[0] + "=" + e[1]) }
+    }
+    const sh = o.shell ?? false
+    if (typeof sh === "string") {
+      p.file = sh
+      p.args = ["-c", p.command]
+    } else if (sh) {
+      p.file = "/bin/sh"
+      p.args = ["-c", p.command]
+    }
+  } else {
+    p.stdio = dflt
+  }
+  return p
+}
+
+function usesShell(o: SpawnOptions): boolean {
+  const sh = o.shell ?? false
+  return typeof sh === "string" || sh
+}
+
+function spawnError(syscall: string, file: string, args: string[], code: string, errno: number): SpawnError {
+  const e = new SpawnError(syscall + " " + file + " " + code)
+  e.code = code
+  e.errno = -errno
+  e.syscall = syscall + " " + file
+  e.path = file
+  e.spawnargs = args
+  return e
+}
+
+/** A running (or failed) child process. */
+export class ChildProcess extends EventEmitter<ChildProcessEvents> {
+  /** `null` when the program could not be started. */
+  pid: number | null = null
+  exitCode: number | null = null
+  signalCode: string | null = null
+  /** `true` once `kill()` delivered a signal. */
+  killed: boolean = false
+  spawnfile: string = ""
+  spawnargs: string[] = []
+  stdin: Writable | null = null
+  stdout: Readable | null = null
+  stderr: Readable | null = null
+  private id: number = 0
+  private killSig: number = 15
+  private failure: SpawnError | null = null
+
+  constructor(p: Plan) {
+    super()
+    this.spawnfile = p.file
+    this.spawnargs = [p.file].concat(p.args)
+    this.killSig = p.killSignal
+    const r = childSpawn(p.file, p.args, p.cwd, p.hasEnv, p.env, p.stdio)
+    if (r[0] === "") {
+      this.failure = spawnError("spawn", p.file, p.args, r[1], Number(r[2]))
+      this.exitCode = -Number(r[2])
+    } else {
+      this.id = Number(r[0])
+      this.pid = Number(r[1])
+      if (p.stdio[0] === "pipe") { this.stdin = new Writable(this.id) }
+      if (p.stdio[1] === "pipe") { this.stdout = new Readable(this.id, 1) }
+      if (p.stdio[2] === "pipe") { this.stderr = new Readable(this.id, 2) }
+    }
+    this.run(p.timeout)
+  }
+
+  private async run(timeout: number): Promise<void> {
+    await Promise.resolve()
+    const failure = this.failure
+    if (failure !== null) {
+      this.emit("error", failure)
+      this.emit("close", this.exitCode, null)
+      return
+    }
+    this.emit("spawn")
+    const timer = timeout > 0 ? setTimeout(() => { this.kill() }, timeout) : null
+    const w = await childWait(this.id)
+    if (timer !== null) { clearTimeout(timer) }
+    let signal: string | null = null
+    if (w[1] > 0) {
+      signal = childSigName(w[1])
+      this.signalCode = signal
+    } else {
+      this.exitCode = w[0]
+    }
+    const so = this.stdout
+    const se = this.stderr
+    const si = this.stdin
+    if (si !== null) { si.destroy() }
+    this.emit("exit", this.exitCode, signal)
+    if (so !== null) { await so.pumped }
+    if (se !== null) { await se.pumped }
+    childRelease(this.id)
+    this.emit("close", this.exitCode, signal)
+  }
+
+  /** Sends a signal (default SIGTERM, or the `killSignal` option). `false` when the process is gone. */
+  kill(signal?: string | number): boolean {
+    const n = signal === null ? this.killSig : sigNumber(signal)
+    if (this.id === 0 || this.exitCode !== null || this.signalCode !== null) { return false }
+    const ok = childKill(this.id, n)
+    if (ok) { this.killed = true }
+    return ok
+  }
+}
+
+/** Starts `command` with `args`. Needs `--allow-run`. A program that does not start emits `error` (ENOENT...). */
+export function spawn(command: string, args?: string[] | null, options?: SpawnOptions | null): ChildProcess {
+  return new ChildProcess(planOf(command, args ?? [], options ?? null, ["pipe", "pipe", "pipe"]))
+}
+
+// collect wires a child for exec and execFile: it reads both streams (up to
+// maxBuffer each) and calls cb once, on `close`.
+function collect(child: ChildProcess, cmd: string, maxBuffer: number, cb: ExecCallback | null): void {
+  const outs: Uint8Array[] = []
+  const errs: Uint8Array[] = []
+  const sizes: number[] = [0, 0]
+  let over: string = ""
+  let spawnFailure: SpawnError | null = null
+  const take = (list: Uint8Array[], i: number, name: string, c: Buffer): void => {
+    const room = maxBuffer - sizes[i]
+    if (c.length > room) {
+      if (room > 0) { list.push(c.subarray(0, room)) }
+      sizes[i] = maxBuffer
+      if (over === "") {
+        over = name
+        child.kill()
+      }
+      return
+    }
+    sizes[i] += c.length
+    list.push(c)
+  }
+  const so = child.stdout
+  const se = child.stderr
+  if (so !== null) { so.on("data", (c: Buffer) => { take(outs, 0, "stdout", c) }) }
+  if (se !== null) { se.on("data", (c: Buffer) => { take(errs, 1, "stderr", c) }) }
+  child.on("error", (e: Error) => { if (e instanceof SpawnError) { spawnFailure = e } })
+  child.on("close", (code: number | null, signal: string | null) => {
+    if (cb === null) { return }
+    const stdout = Buffer.concat(outs).toString("utf8")
+    const stderr = Buffer.concat(errs).toString("utf8")
+    const failure = spawnFailure
+    if (failure === null && over === "" && code !== null && code === 0) {
+      cb(null, stdout, stderr)
+      return
+    }
+    const e = new ExecError(over !== "" ? over + " maxBuffer length exceeded" : failure !== null ? failure.message : "Command failed: " + cmd + "\n" + stderr)
+    e.cmd = cmd
+    e.stdout = stdout
+    e.stderr = stderr
+    e.killed = child.killed
+    e.signal = signal
+    e.status = code
+    if (over !== "") {
+      e.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+    } else if (failure !== null) {
+      e.code = failure.code
+      e.errno = failure.errno
+      e.syscall = failure.syscall
+      e.path = failure.path
+      e.spawnargs = failure.spawnargs
+      e.status = null
+    } else {
+      e.code = code
+    }
+    cb(e, stdout, stderr)
+  })
+}
+
+const defaultMaxBuffer: number = 1024 * 1024
+
+/**
+ * Runs `command` in the shell (/bin/sh -c) and calls the callback with the
+ * output once it ends. Needs `--allow-run` for the shell, which grants everything.
+ */
+export function exec(command: string, options?: ExecOptions | ExecCallback | null, callback?: ExecCallback | null): ChildProcess {
+  let o: ExecOptions | null = null
+  let cb: ExecCallback | null = callback ?? null
+  if (options !== null) {
+    if (typeof options === "function") { cb = options } else { o = options }
+  }
+  const p = planOf(command, [], o, ["pipe", "pipe", "pipe"])
+  if (o === null || !usesShell(o)) {
+    p.file = "/bin/sh"
+    p.args = ["-c", command]
+  }
+  p.stdio = ["pipe", "pipe", "pipe"]
+  const child = new ChildProcess(p)
+  collect(child, command, o === null ? defaultMaxBuffer : o.maxBuffer ?? defaultMaxBuffer, cb)
+  return child
+}
+
+/** Runs `file` directly (no shell unless `options.shell`) and calls the callback with the output once it ends. */
+export function execFile(file: string, args?: string[] | ExecCallback | null, options?: ExecFileOptions | ExecCallback | null, callback?: ExecCallback | null): ChildProcess {
+  let a: string[] = []
+  let o: ExecFileOptions | null = null
+  let cb: ExecCallback | null = callback ?? null
+  if (args !== null) {
+    if (typeof args === "function") { cb = args } else { a = args }
+  }
+  if (options !== null) {
+    if (typeof options === "function") { cb = options } else { o = options }
+  }
+  const p = planOf(file, a, o, ["pipe", "pipe", "pipe"])
+  p.stdio = ["pipe", "pipe", "pipe"]
+  const child = new ChildProcess(p)
+  collect(child, p.command, o === null ? defaultMaxBuffer : o.maxBuffer ?? defaultMaxBuffer, cb)
+  return child
+}
+
+export interface SpawnSyncResult {
+  /** 0 when the program did not start. */
+  pid: number
+  /** `null` when a signal ended it or it did not start. */
+  status: number | null
+  signal: string | null
+  stdout: Buffer
+  stderr: Buffer
+  /** The failed start, the timeout (ETIMEDOUT) or the exceeded maxBuffer (ENOBUFS). */
+  error: SpawnError | null
+}
+
+function runSync(p: Plan, o: SpawnSyncOptions | null): SpawnSyncResult {
+  let input: Uint8Array = new Uint8Array(0)
+  let hasInput = false
+  let maxBuffer = defaultMaxBuffer
+  if (o !== null) {
+    const inp = o.input ?? null
+    if (inp !== null) {
+      hasInput = true
+      input = typeof inp === "string" ? Buffer.from(inp) : inp
+    }
+    maxBuffer = o.maxBuffer ?? defaultMaxBuffer
+  }
+  // [code, errno, pid, status, signal]
+  const m = childRunSync(p.file, p.args, p.cwd, p.hasEnv, p.env, p.stdio, input, hasInput, p.timeout, p.killSignal, maxBuffer)
+  const stdout = Buffer.wrap(childSyncOut(1))
+  const stderr = Buffer.wrap(childSyncOut(2))
+  const pid = Number(m[2])
+  let error: SpawnError | null = null
+  if (m[0] !== "") { error = spawnError("spawnSync", p.file, p.args, m[0], Number(m[1])) }
+  return { pid: pid, status: m[3] === "" ? null : Number(m[3]), signal: m[4] === "" ? null : m[4], stdout: stdout, stderr: stderr, error: error }
+}
+
+/** Starts `command` and waits for it. Blocks the VM until the child ends. Needs `--allow-run`. */
+export function spawnSync(command: string, args?: string[] | null, options?: SpawnSyncOptions | null): SpawnSyncResult {
+  const o = options ?? null
+  return runSync(planOf(command, args ?? [], o, ["pipe", "pipe", "pipe"]), o)
+}
+
+// checked is the output of a sync call that must have succeeded: it throws
+// the ExecError Node throws, and returns stdout otherwise.
+function checked(r: SpawnSyncResult, cmd: string): Buffer {
+  const err = r.error
+  const st = r.status
+  if (err === null && st !== null && st === 0) { return r.stdout }
+  const stderr = r.stderr.toString("utf8")
+  const e = new ExecError(err !== null ? err.message : "Command failed: " + cmd + (stderr === "" ? "" : "\n" + stderr))
+  e.cmd = cmd
+  e.stdout = r.stdout.toString("utf8")
+  e.stderr = stderr
+  e.status = r.status
+  e.signal = r.signal
+  e.code = err !== null ? err.code : r.status
+  if (err !== null) {
+    e.errno = err.errno
+    e.syscall = err.syscall
+    e.path = err.path
+    e.spawnargs = err.spawnargs
+  }
+  throw e
+}
+
+/**
+ * Runs `command` in the shell and returns its stdout; throws an ExecError when
+ * it fails. stderr goes to this program's stderr unless `stdio` says otherwise.
+ * Blocks the VM until the child ends.
+ */
+export function execSync(command: string, options?: SpawnSyncOptions | null): Buffer {
+  const o = options ?? null
+  const p = planOf(command, [], o, ["pipe", "pipe", "echo"])
+  if (o === null || !usesShell(o)) {
+    p.file = "/bin/sh"
+    p.args = ["-c", command]
+  }
+  return checked(runSync(p, o), command)
+}
+
+/** Runs `file` directly and returns its stdout; throws an ExecError when it fails. Blocks the VM until the child ends. */
+export function execFileSync(file: string, args?: string[] | null, options?: SpawnSyncOptions | null): Buffer {
+  const o = options ?? null
+  const p = planOf(file, args ?? [], o, ["pipe", "pipe", "echo"])
+  return checked(runSync(p, o), p.command)
+}

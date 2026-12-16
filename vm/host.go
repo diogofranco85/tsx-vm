@@ -29,6 +29,9 @@ type Permissions struct {
 	// Sys holds the names of the tsv:os functions granted (hostname,
 	// networkInterfaces...); see CheckSys.
 	Sys []string
+	// Run holds the programs tsv:child_process may start, by name or absolute
+	// path; see CheckRun.
+	Run []string
 	All bool
 	// DenyWrite lists files the program may never write, whatever it was
 	// granted (even All): the project's own manifest, config and tsv.sum, so
@@ -228,6 +231,9 @@ func (h *Host) CheckSys(name string) error {
 	return h.denied("sys", fmt.Sprintf("%q", name), "--allow-sys="+name)
 }
 
+// CheckRun is defined with the child-process natives (child.go): it is the
+// gate of tsv:child_process, next to CheckPath, CheckEnv, CheckNet and CheckSys.
+
 // lookupEnv reads a variable: what the program set, then the process
 // environment, then the --env-file defaults.
 func (h *Host) lookupEnv(name string) (string, bool) {
@@ -304,7 +310,7 @@ func (h *Host) now() float64 {
 // scopes ("" when the flag has no value, which grants the whole class) and
 // whether the argument was such a flag at all.
 func ParsePermissionFlag(arg string) (class string, scopes []string, ok bool) {
-	for _, c := range []string{"read", "write", "env", "net", "sys"} {
+	for _, c := range []string{"read", "write", "env", "net", "sys", "run"} {
 		flag := "--allow-" + c
 		if arg == flag {
 			return c, []string{""}, true
@@ -335,6 +341,8 @@ func (p *Permissions) Grant(class string, scopes []string) {
 		p.Net = append(p.Net, scopes...)
 	case "sys":
 		p.Sys = append(p.Sys, scopes...)
+	case "run":
+		p.Run = append(p.Run, scopes...)
 	}
 }
 
