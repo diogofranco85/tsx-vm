@@ -101,10 +101,10 @@ Uncaught Error: x
 | API | Tipo |
 |---|---|
 | `p.then(f)` | `Promise<R>`; `f` recebe o valor e devolve `R` ou `Promise<R>` |
-| `p.catch(f)` | `Promise<T>` (ou `Promise<R>` depois de `Promise.reject`); `f` recebe um `Error` |
+| `p.catch(f)` | `Promise<T \| R>`, como no TS; `f` recebe um `Error` e devolve `R` ou `Promise<R>`. Se `f` devolve `void`, o `R` é `null` (`Promise<T \| null>`): é preciso estreitar antes de usar como `T` |
 | `p.finally(f)` | `Promise<T>` |
 | `new Promise<T>((resolve, reject) => ...)` | `Promise<T>`; o argumento de tipo é obrigatório |
-| `Promise.resolve(v)`, `Promise.reject(e)` | `Promise<T>`, `Promise<never>` |
+| `Promise.resolve(v)`, `Promise.reject(e)` | `Promise<T>`, `Promise<never>`; `Promise.reject<T>(e)` dá `Promise<T>` |
 | `Promise.all`, `allSettled`, `race`, `any` | como no TS, para arrays e tuplas |
 
 ```typescript
@@ -116,6 +116,7 @@ const n = await Promise.any([Promise.reject(new Error("a")), Promise.resolve(7)]
 console.log(n)
 const r = Promise.resolve(1).then((v: number): string => "v=" + String(v))
 console.log(await r)
+const u = await Promise.reject<number>(new Error("x")).catch((e) => 0) // number
 // 2 s!
 // 1
 // 7

@@ -1243,3 +1243,20 @@ func TestVersion(t *testing.T) {
 		t.Fatalf("tsv --version printed %q", out)
 	}
 }
+
+func TestPromiseCatchUnionRuns(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "c.tsv")
+	prog := `Promise.resolve(1).then((v: number): string => "v=" + String(v)).catch((e) => console.log(e.message))
+const r = await Promise.reject<number>(new Error("boom")).then((v: number): string => "v=" + String(v)).catch((e): string => { console.log(e.message); return "falhou" })
+console.log(r)
+const u: number = await Promise.reject<number>(new Error("x")).catch((e) => 0)
+const w = await Promise.resolve("a").catch((e) => { })
+console.log(u, w)
+`
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := runOK(t, "run", "--verify", src), "boom\nfalhou\n0 a\n"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
