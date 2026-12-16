@@ -61,7 +61,7 @@ const maxBytes = 1 << 31
 // the Go allocator is asked.
 func newBytes(m *Machine, n float64) (*Bytes, error) {
 	if n < 0 || n != math.Trunc(n) || n > maxBytes {
-		return nil, plainError(KindRangeError, "Invalid typed array length: %s", FormatNumber(n))
+		return nil, bufferError(KindRangeError, "ERR_OUT_OF_RANGE", "Invalid typed array length: %s", FormatNumber(n))
 	}
 	if err := m.fitsErr(bytesBase + int(n)); err != nil {
 		return nil, err
@@ -113,7 +113,7 @@ func parseEncoding(v Value) (encoding, error) {
 	case "utf16le", "utf-16le", "ucs2", "ucs-2":
 		return encUTF16LE, nil
 	}
-	return 0, plainError(KindTypeError, "Unknown encoding: %s", s)
+	return 0, bufferError(KindTypeError, "ERR_UNKNOWN_ENCODING", "Unknown encoding: %s", s)
 }
 
 // encodeString is Buffer.from(s, enc): the bytes a string means in enc.
@@ -515,7 +515,7 @@ func init() {
 			}
 			s, ok := decodeUTF8(b, asBool(a[1]))
 			if !ok {
-				return Null, plainError(KindTypeError, "The encoded data was not valid for encoding utf-8")
+				return Null, bufferError(KindTypeError, "ERR_ENCODING_INVALID_ENCODED_DATA", "The encoded data was not valid for encoding utf-8")
 			}
 			return Str(s), nil
 		},
@@ -659,7 +659,7 @@ func init() {
 func setOffset(x float64, dst, src int) (int, error) {
 	off := toInteger(x)
 	if off < 0 || off+float64(src) > float64(dst) {
-		return 0, plainError(KindRangeError, "offset is out of bounds")
+		return 0, bufferError(KindRangeError, "ERR_BUFFER_OUT_OF_BOUNDS", "offset is out of bounds")
 	}
 	return int(off), nil
 }
@@ -807,11 +807,16 @@ func indexOfBytes(hay, needle []byte, offset float64, forward bool) int {
 }
 
 // Node's ERR_OUT_OF_RANGE messages for the binary readers and writers
-// (lib/internal/buffer.js, lib/internal/errors.js). The error carries no
-// `code`: only FsError and NetError do.
+// (lib/internal/buffer.js, lib/internal/errors.js).
+
+// bufferError is Node's error of a Buffer: a RangeError or TypeError subclass
+// (BufferRangeError, BufferTypeError, in stdlib/error.tsv) with its `code`.
+func bufferError(kind, code, format string, args ...any) error {
+	return &kindError{kind: "Buffer" + kind, code: code, plain: true, msg: fmt.Sprintf(format, args...)}
+}
 
 func outOfRange(name, rng, received string) error {
-	return plainError(KindRangeError, "The value of \"%s\" is out of range. It must be %s. Received %s", name, rng, received)
+	return bufferError(KindRangeError, "ERR_OUT_OF_RANGE", "The value of \"%s\" is out of range. It must be %s. Received %s", name, rng, received)
 }
 
 // sepDigits is addNumericalSeparator: underscores every three digits.
@@ -846,7 +851,7 @@ func checkOffset(off float64, length, n int) (int, error) {
 	}
 	limit := length - n
 	if limit < 0 {
-		return 0, plainError(KindRangeError, "Attempt to access memory outside buffer bounds")
+		return 0, bufferError(KindRangeError, "ERR_BUFFER_OUT_OF_BOUNDS", "Attempt to access memory outside buffer bounds")
 	}
 	if off < 0 || off > float64(limit) {
 		return 0, outOfRange("offset", fmt.Sprintf(">= 0 and <= %d", limit), receivedNum(off))

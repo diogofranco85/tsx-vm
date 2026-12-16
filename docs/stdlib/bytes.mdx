@@ -73,7 +73,7 @@ desconhecido lança `TypeError: Unknown encoding: x`.
 | `swap16()`, `swap32()`, `swap64()`, `reverse()` | no próprio buffer; tamanho errado lança `RangeError` |
 | `at(i)`, `keys()`, `entries()`, `values()`, `join(sep?)` | `at` devolve `null` onde o Node devolve `undefined`; `keys`, `entries` e `values` são cópias |
 | `forEach`, `map`, `filter`, `some`, `every`, `find`, `findIndex` | o callback recebe só o valor; `map` e `filter` devolvem `Buffer` |
-| `slice`, `subarray` | `subarray` compartilha memória |
+| `slice`, `subarray` | num `Buffer` os dois compartilham memória com o original (como no Node); `Uint8Array.slice` copia |
 
 ### Leitura e escrita binária
 
@@ -140,13 +140,31 @@ inválida, ambos com `InvalidCharacterError` (uma subclasse de `Error`).
 Vale o mesmo para `readFile` em `fs/promises`. `writeFileSync` e `appendFileSync` aceitam
 `string | Uint8Array`. Veja [fs](/stdlib/fs).
 
+## Erros
+
+Os erros de `Buffer` e `Uint8Array` têm a mensagem e o `code` do Node. São instâncias de
+`BufferRangeError` (subclasse de `RangeError`) ou `BufferTypeError` (subclasse de `TypeError`),
+ambas globais, com `name` `"RangeError"`/`"TypeError"` e `code: string`; `catch (e)` com
+`instanceof RangeError` continua valendo.
+
+| `code` | Classe | Quando |
+|---|---|---|
+| `ERR_OUT_OF_RANGE` | `BufferRangeError` | offset, valor, tamanho ou `byteLength` fora do intervalo ou não inteiro |
+| `ERR_BUFFER_OUT_OF_BOUNDS` | `BufferRangeError` | acesso fora do buffer (`Attempt to access memory outside buffer bounds`, `set`) |
+| `ERR_INVALID_BUFFER_SIZE` | `BufferRangeError` | `swap16/32/64` com tamanho errado |
+| `ERR_ENCODING_NOT_SUPPORTED` | `BufferRangeError` | `new TextDecoder("x")` |
+| `ERR_UNKNOWN_ENCODING` | `BufferTypeError` | nome de codificação desconhecido |
+| `ERR_INVALID_ARG_VALUE` | `BufferTypeError` | valor de `fill` que vira zero bytes |
+| `ERR_ENCODING_INVALID_ENCODED_DATA` | `BufferTypeError` | `TextDecoder` com `fatal` e UTF-8 inválido |
+
+`buf[i]` fora do intervalo continua sendo um `RangeError` simples, sem `code`.
+
 ## Diferenças em relação ao Node
 
 - Só existe `Uint8Array`: não há `ArrayBuffer`, `Uint16Array` nem `DataView`; faltam também `buf.buffer`, `byteOffset`, `Blob`, `sort`, `reduce`, `copyWithin`.
 - `new Uint8Array(buffer, deslocamento, tamanho)` não existe; use `subarray`.
 - A iteração percorre uma cópia (`values()`), como em `Map` e `Set`.
 - `buf[i]` fora do intervalo lança `RangeError` (o Node lê `undefined` e ignora a escrita); `at` e `find` devolvem `null`.
-- Os erros têm a mensagem do Node, mas não a propriedade `code` (`ERR_OUT_OF_RANGE`...).
 - `kMaxLength` é 2 GiB, não 2^53-1.
 - `Buffer.isBuffer` recebe `Uint8Array | null`.
 - `Buffer.concat(partes)` com `partes: Buffer[]` não compila (`expects Uint8Array[], found Buffer[]`), porque arrays são invariantes; monte um `Uint8Array[]`.

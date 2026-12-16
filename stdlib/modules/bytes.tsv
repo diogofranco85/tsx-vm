@@ -15,8 +15,9 @@
 //
 // Buffer parity with Node (spec/decisions.md): `at` and `find` answer null
 // where Node answers undefined; allocUnsafe and allocUnsafeSlow are zeroed;
-// errors of the binary readers and writers carry Node's messages but no
-// `code`; reading or writing `buf[i]` out of range throws RangeError.
+// errors are BufferRangeError/BufferTypeError (stdlib/error.tsv) with Node's
+// message and `code`; reading or writing `buf[i]` out of range throws
+// RangeError. Buffer.slice shares memory (as subarray); Uint8Array.slice copies.
 
 native "Bytes.alloc" function bytesAlloc(n: number): $any
 native "Bytes.fromArray" function bytesFromArray(xs: number[]): $any
@@ -67,10 +68,10 @@ function received(x: number): string {
 // validateInt is Node's validateInteger: an integer in [min, max].
 function validateInt(v: number, name: string, min: number, max: number): number {
   if (!Number.isInteger(v)) {
-    throw new RangeError("The value of \"" + name + "\" is out of range. It must be an integer. Received " + received(v))
+    throw new BufferRangeError("The value of \"" + name + "\" is out of range. It must be an integer. Received " + received(v), "ERR_OUT_OF_RANGE")
   }
   if (v < min || v > max) {
-    throw new RangeError("The value of \"" + name + "\" is out of range. It must be >= " + String(min) + " && <= " + String(max) + ". Received " + received(v))
+    throw new BufferRangeError("The value of \"" + name + "\" is out of range. It must be >= " + String(min) + " && <= " + String(max) + ". Received " + received(v), "ERR_OUT_OF_RANGE")
   }
   return v
 }
@@ -147,10 +148,10 @@ export class Uint8Array {
     if (typeof value === "string") {
       if (value.length === 0) { bytesFill(this, 0, start, stop); return this }
       pattern = Buffer.from(value, enc)
-      if (pattern.length === 0) { throw new TypeError("The argument 'value' is invalid. Received '" + value + "'") }
+      if (pattern.length === 0) { throw new BufferTypeError("The argument 'value' is invalid. Received '" + value + "'", "ERR_INVALID_ARG_VALUE") }
     } else {
       pattern = value
-      if (pattern.length === 0) { throw new TypeError("The argument 'value' is invalid. Received <Buffer >") }
+      if (pattern.length === 0) { throw new BufferTypeError("The argument 'value' is invalid. Received <Buffer >", "ERR_INVALID_ARG_VALUE") }
     }
     if (pattern.length === 1) { bytesFill(this, pattern[0], start, stop); return this }
     const first = Math.min(pattern.length, stop - start)
@@ -340,11 +341,11 @@ export final class Buffer extends Uint8Array {
     const ts = Math.trunc(targetStart ?? 0)
     const ss = Math.trunc(sourceStart ?? 0)
     let se = Math.trunc(sourceEnd ?? this.length)
-    if (ts < 0) { throw new RangeError("The value of \"targetStart\" is out of range. It must be >= 0. Received " + received(ts)) }
+    if (ts < 0) { throw new BufferRangeError("The value of \"targetStart\" is out of range. It must be >= 0. Received " + received(ts), "ERR_OUT_OF_RANGE") }
     if (ss < 0 || ss > this.length) {
-      throw new RangeError("The value of \"sourceStart\" is out of range. It must be >= 0 && <= " + String(this.length) + ". Received " + received(ss))
+      throw new BufferRangeError("The value of \"sourceStart\" is out of range. It must be >= 0 && <= " + String(this.length) + ". Received " + received(ss), "ERR_OUT_OF_RANGE")
     }
-    if (se < 0) { throw new RangeError("The value of \"sourceEnd\" is out of range. It must be >= 0. Received " + received(se)) }
+    if (se < 0) { throw new BufferRangeError("The value of \"sourceEnd\" is out of range. It must be >= 0. Received " + received(se), "ERR_OUT_OF_RANGE") }
     if (ts >= target.length || ss >= se) { return 0 }
     se = Math.min(se, this.length, ss + target.length - ts)
     bytesSetBytes(target, this.subarray(ss, se), ts)
@@ -384,7 +385,7 @@ export final class Buffer extends Uint8Array {
   swap64(): Buffer { return this.swap(8, 64) }
 
   private swap(n: number, bits: number): Buffer {
-    if (this.length % n !== 0) { throw new RangeError("Buffer size must be a multiple of " + String(bits) + "-bits") }
+    if (this.length % n !== 0) { throw new BufferRangeError("Buffer size must be a multiple of " + String(bits) + "-bits", "ERR_INVALID_BUFFER_SIZE") }
     bytesSwap(this, n)
     return this
   }
@@ -631,7 +632,7 @@ export final class Buffer extends Uint8Array {
     return o + 8
   }
 
-  override slice(start?: number, end?: number): Buffer { return Buffer.wrap(bytesSlice(this, start ?? 0, end ?? this.length)) }
+  override slice(start?: number, end?: number): Buffer { return Buffer.wrap(bytesView(this, start ?? 0, end ?? this.length)) }
 
   override subarray(start?: number, end?: number): Buffer { return Buffer.wrap(bytesView(this, start ?? 0, end ?? this.length)) }
 }
@@ -654,7 +655,7 @@ export final class TextDecoder {
   constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean }) {
     const l = (label ?? "utf-8").trim().toLowerCase()
     if (l !== "utf-8" && l !== "utf8" && l !== "unicode-1-1-utf-8") {
-      throw new RangeError("The \"" + l + "\" encoding is not supported")
+      throw new BufferRangeError("The \"" + l + "\" encoding is not supported", "ERR_ENCODING_NOT_SUPPORTED")
     }
     if (options !== null) {
       this.fatal = options.fatal ?? false

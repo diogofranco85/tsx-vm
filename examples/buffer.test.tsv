@@ -1,5 +1,5 @@
 import { test, describe, expect } from "tsv:test"
-import { Buffer, kMaxLength, constants, isUtf8, isAscii, transcode, atob, btoa } from "tsv:buffer"
+import { Buffer, Uint8Array, TextDecoder, kMaxLength, constants, isUtf8, isAscii, transcode, atob, btoa } from "tsv:buffer"
 
 // Expected values are the ones in Node's documentation for buffer.html (or
 // computed from the documented rules); node itself is not needed.
@@ -315,5 +315,44 @@ describe("indexing", () => {
     expect(b[1]).toBe(0)
     b[0] = 257
     expect(b[0]).toBe(1)
+  })
+
+  test("Buffer.slice and subarray share memory, Uint8Array.slice copies", () => {
+    const a = Buffer.from([1, 2, 3, 4])
+    const s = a.slice(1, 3)
+    s[0] = 9
+    expect(a[1]).toBe(9)
+    a.subarray(2)[0] = 7
+    expect(a[2]).toBe(7)
+    expect(s[1]).toBe(7)
+    const u = new Uint8Array([1, 2, 3, 4])
+    const c = u.slice(1, 3)
+    c[0] = 9
+    expect(u[1]).toBe(2)
+    u.subarray(1)[0] = 5
+    expect(u[1]).toBe(5)
+  })
+
+  test("errors carry Node's code and stay RangeError or TypeError", () => {
+    function code(fn: () => void): string {
+      try { fn() } catch (e) {
+        if (e instanceof BufferRangeError) { return "range " + e.code + (e instanceof RangeError ? " ok" : " bad") }
+        if (e instanceof BufferTypeError) { return "type " + e.code + (e instanceof TypeError ? " ok" : " bad") }
+        return "other " + e.name
+      }
+      return "no error"
+    }
+    expect(code(() => { data.readUInt32LE(5) })).toBe("range ERR_OUT_OF_RANGE ok")
+    expect(code(() => { data.readUInt8(1.5) })).toBe("range ERR_OUT_OF_RANGE ok")
+    expect(code(() => { data.writeUInt8(256, 0) })).toBe("range ERR_OUT_OF_RANGE ok")
+    expect(code(() => { Buffer.alloc(-1) })).toBe("range ERR_OUT_OF_RANGE ok")
+    expect(code(() => { Buffer.alloc(0).readUInt8(0) })).toBe("range ERR_BUFFER_OUT_OF_BOUNDS ok")
+    expect(code(() => { Buffer.from("x", "nope") })).toBe("type ERR_UNKNOWN_ENCODING ok")
+    expect(code(() => { Buffer.alloc(3).swap16() })).toBe("range ERR_INVALID_BUFFER_SIZE ok")
+    expect(code(() => { Buffer.alloc(3).fill("zz", "hex") })).toBe("type ERR_INVALID_ARG_VALUE ok")
+    expect(code(() => { Buffer.alloc(3).copy(Buffer.alloc(3), -1) })).toBe("range ERR_OUT_OF_RANGE ok")
+    expect(code(() => { new TextDecoder("nope") })).toBe("range ERR_ENCODING_NOT_SUPPORTED ok")
+    expect(code(() => { new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from([0xc3, 0x28])) })).toBe("type ERR_ENCODING_INVALID_ENCODED_DATA ok")
+    expect(msg(() => { data.readUInt32LE(5) })).toContain("RangeError: ")
   })
 })
