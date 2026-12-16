@@ -67,6 +67,45 @@ func parseDigits(digits string, radix int) *big.Int {
 	return b
 }
 
+// maxBigParseDigits bounds the digits of a bigint parsed in a radix that is
+// not a power of two: Go's conversion is quadratic (1e6 digits took 4 s), so
+// the cap keeps one parse near 0.2 s. A power of two radix is linear and only
+// meets maxBigBits.
+const maxBigParseDigits = 200_000
+
+// bigDigitsErr reports, before anything is parsed, whether digits in radix
+// would make a bigint over the caps (leading zeros do not count).
+func bigDigitsErr(digits string, radix int) error {
+	n := len(strings.TrimLeft(digits, "0"))
+	pow2 := radix&(radix-1) == 0
+	if float64(n)*math.Log2(float64(radix)) > maxBigBits || !pow2 && n > maxBigParseDigits {
+		return rangeError("Maximum BigInt size exceeded")
+	}
+	return nil
+}
+
+// bigFromDigits is parseDigits under the caps of bigDigitsErr.
+func bigFromDigits(digits string, radix int) (*big.Int, error) {
+	if err := bigDigitsErr(digits, radix); err != nil {
+		return nil, err
+	}
+	return parseDigits(digits, radix), nil
+}
+
+// floatFromDigits is the number the digits denote, for parseInt and
+// Number("0x..."): a run whose value is beyond the float range is Infinity
+// without being converted (the conversion is quadratic in the digits).
+func floatFromDigits(digits string, radix int) float64 {
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return 0
+	}
+	if float64(len(digits)-1)*math.Log2(float64(radix)) >= 1100 {
+		return math.Inf(1)
+	}
+	return bigToFloat(parseDigits(digits, radix))
+}
+
 func bigToFloat(b *big.Int) float64 {
 	f, _ := new(big.Float).SetInt(b).Float64()
 	return f
@@ -143,7 +182,7 @@ func jsNumber(s string) float64 {
 		if !isDigits(digits, radix) {
 			return math.NaN()
 		}
-		return bigToFloat(parseDigits(digits, radix))
+		return floatFromDigits(digits, radix)
 	}
 	sign := signLen(s)
 	if n := scanDecimal(s[sign:]); n == 0 || sign+n != len(s) {
@@ -185,7 +224,7 @@ func numParseInt(_ *Machine, a []Value) (Value, error) {
 	if n == 0 {
 		return Num(math.NaN()), nil
 	}
-	v := bigToFloat(parseDigits(s[:n], radix))
+	v := floatFromDigits(s[:n], radix)
 	if neg {
 		v = -v
 	}
@@ -242,10 +281,17 @@ func bigFromString(_ *Machine, a []Value) (Value, error) {
 	}
 	if radix, digits := radixPrefix(s); radix != 10 {
 		if isDigits(digits, radix) {
-			return Big(parseDigits(digits, radix)), nil
+			b, err := bigFromDigits(digits, radix)
+			if err != nil {
+				return Null, err
+			}
+			return Big(b), nil
 		}
 	} else if sign := signLen(s); isDigits(s[sign:], 10) {
-		b := parseDigits(s[sign:], 10)
+		b, err := bigFromDigits(s[sign:], 10)
+		if err != nil {
+			return Null, err
+		}
 		if s[0] == '-' {
 			b.Neg(b)
 		}

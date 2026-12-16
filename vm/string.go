@@ -150,8 +150,8 @@ var stringNatives = map[string]NativeFunc{
 	"String.repeat":      func(m *Machine, a []Value) (Value, error) { return strRepeat(m, newUstr(asStr(a[0])), a[1:]) },
 	"String.padStart":    func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], true) },
 	"String.padEnd":      func(m *Machine, a []Value) (Value, error) { return strPad(m, newUstr(asStr(a[0])), a[1:], false) },
-	"String.split":       strFn(strSplit),
-	"String.codePoints":  rawStrFn(strCodePoints),
+	"String.split":       func(m *Machine, a []Value) (Value, error) { return strSplit(m, ustrOf(a[0]), a[1:]) },
+	"String.codePoints":  strCodePoints,
 	"String.replace":     func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, false) },
 	"String.replaceAll":  func(m *Machine, a []Value) (Value, error) { return strReplace(m, a, true) },
 }
@@ -252,7 +252,10 @@ func strRepeat(m *Machine, u ustr, a []Value) (Value, error) {
 	if count < 0 || math.IsInf(count, 0) {
 		return Null, rangeError("invalid count value: %s", FormatNumber(raw))
 	}
-	if count > 0 && float64(u.len())*count > maxStringUnits {
+	if len(u.s) == 0 || count == 0 {
+		return Str(""), nil
+	}
+	if float64(u.len())*count > maxStringUnits {
 		return Null, errStringLength
 	}
 	if err := m.fitsErr(len(u.s) * int(count)); err != nil {
@@ -288,20 +291,36 @@ func strPad(m *Machine, u ustr, a []Value, atStart bool) (Value, error) {
 
 // strCodePoints is what for...of walks: one string per code point, so an
 // astral character stays whole (split("") would cut it into two halves).
-func strCodePoints(s string, _ []Value) Value {
+func strCodePoints(m *Machine, a []Value) (Value, error) {
+	s := asStr(a[0])
+	if err := m.fitsErr(len(s) * perElemCost); err != nil {
+		return Null, err
+	}
 	elems := make([]Value, 0, len(s))
 	for _, r := range s {
 		elems = append(elems, Str(string(r)))
 	}
-	return Ref(&Array{Elems: elems})
+	return Ref(&Array{Elems: elems}), nil
 }
 
-func strSplit(u ustr, a []Value) (Value, error) {
+// perElemCost is what one string element of a split or a code point walk
+// costs the host (Value, string header, a Go string), for the memory check
+// made before the array is built.
+const perElemCost = 64
+
+func strSplit(m *Machine, u ustr, a []Value) (Value, error) {
 	if len(a) == 0 {
 		return Ref(&Array{Elems: []Value{Str(u.s)}}), nil
 	}
 	sep := asStr(a[0])
 	var parts []string
+	n := u.len()
+	if sep != "" {
+		n = strings.Count(u.s, sep) + 1
+	}
+	if err := m.fitsErr(n*perElemCost + len(u.s)); err != nil {
+		return Null, err
+	}
 	if sep == "" {
 		parts = make([]string, u.len())
 		for i := range parts {

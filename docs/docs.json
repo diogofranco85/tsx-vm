@@ -126,6 +126,7 @@
               "tooling/lsp",
               "tooling/repl",
               "tooling/permissions",
+              "tooling/security",
               "tooling/fix"
             ]
           }

@@ -30,9 +30,9 @@ func startH3(s *httpServer, host string, port int, cfg *tls.Config, l serveLimit
 	c := cfg.Clone()
 	c.NextProtos = nil // quic-go sets "h3"
 	c.MinVersion = tls.VersionTLS13
-	srv := &http3.Server{Handler: s, TLSConfig: c, MaxHeaderBytes: l.maxHeader,
+	srv := &http3.Server{Handler: s, TLSConfig: c, MaxHeaderBytes: l.maxHeader, ReadHeaderTimeout: l.headersTO, IdleTimeout: l.idleTO,
 		QUICConfig: &quic.Config{MaxIncomingStreams: int64(l.maxStreams), MaxIdleTimeout: idleOr(l.idleTO)}}
-	s.h3, s.altSvc = srv, altSvcFor(port)
+	s.h3, s.h3udp, s.altSvc = srv, udp, altSvcFor(port)
 	go srv.Serve(udp)
 	return nil
 }

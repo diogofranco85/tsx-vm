@@ -190,10 +190,15 @@ type httpServer struct {
 	closing, dead chan struct{}
 	deadOnce      sync.Once
 	limits        serveLimits
-	// h3 is the HTTP/3 server on the UDP side, when there is one; altSvc is
-	// the header that advertises it on the TCP side; h3active counts its
-	// requests in flight, which a graceful shutdown waits for.
-	h3       io.Closer
+	// h3 is the HTTP/3 server on the UDP side, when there is one, and h3udp
+	// its socket (quic-go does not close a socket it was given); altSvc is the
+	// header that advertises it on the TCP side; h3active counts its requests
+	// in flight, which maxConnections bounds.
+	h3 interface {
+		Shutdown(context.Context) error
+		Close() error
+	}
+	h3udp    io.Closer
 	altSvc   string
 	h3active atomic.Int64
 }
@@ -252,8 +257,12 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = &limitedBody{ReadCloser: r.Body, rc: http.NewResponseController(w), idle: s.limits.bodyTO, gone: req.gone}
 	if r.ProtoMajor == 3 {
-		s.h3active.Add(1)
+		n := s.h3active.Add(1)
 		defer s.h3active.Add(-1)
+		if c := s.limits.maxConns; c > 0 && n > int64(c) {
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	select {
 	case s.ch <- req:
@@ -511,9 +520,6 @@ func init() {
 						}
 					}
 					target := scheme + host + r.URL.RequestURI()
-					if r.URL.IsAbs() {
-						target = r.URL.String()
-					}
 					out := []string{strconv.Itoa(id), strconv.Itoa(bodyID), r.Method, target, httpVersionOf(r)}
 					return m.strsValue(append(out, flatten(r.Header)...)), nil
 				})
@@ -579,7 +585,11 @@ func init() {
 			close(s.closing)
 			p, done := m.beginAsyncWith(false)
 			done.run(func() {
-				s.srv.Shutdown(context.Background())
+				ctx, cancel := context.WithTimeout(context.Background(), s.grace())
+				if s.srv.Shutdown(ctx) != nil {
+					s.srv.Close() // requests still running after the grace period lose their connection
+				}
+				cancel()
 				s.closeH3()
 				done(func(*Machine) (Value, error) { return Null, nil })
 			})
@@ -696,13 +706,24 @@ func doFetch(ctx context.Context, h *Host, method, raw string, headers []string,
 	return resp, hops > 0 && redirect == "follow", nil
 }
 
+// grace is how long a graceful shutdown waits for the requests in flight
+// before it cuts their connections: 10 s, or idleTimeout when that is shorter.
+func (s *httpServer) grace() time.Duration {
+	if d := s.limits.idleTO; d > 0 && d < 10*time.Second {
+		return d
+	}
+	return 10 * time.Second
+}
+
 // closeH3 waits for the HTTP/3 requests in flight, then closes its socket.
 func (s *httpServer) closeH3() {
 	if s.h3 == nil {
 		return
 	}
-	for s.h3active.Load() > 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
-	s.h3.Close()
+	// GOAWAY, then wait for the requests in flight to be answered (their
+	// frames flushed) or the grace period; past it the connections are closed.
+	ctx, cancel := context.WithTimeout(context.Background(), s.grace())
+	s.h3.Shutdown(ctx)
+	cancel()
+	s.h3udp.Close()
 }

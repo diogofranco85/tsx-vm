@@ -51,7 +51,15 @@ type linker struct {
 }
 
 // Link merges lib into p; id is the Stub every declaration of lib carries.
-func (p *Program) Link(lib *Library, id string) error {
+func (p *Program) Link(lib *Library, id string) (err error) {
+	// A crafted .tsvl can hold tables the loader's checks do not relate to
+	// each other (UnmarshalLibrary runs validateLinkable); whatever slips through is an error,
+	// never a crash of the compiler.
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("linking library %s: malformed library (%v)", lib.Name, r)
+		}
+	}()
 	l := &linker{dst: p, lib: lib.Prog, id: id}
 	if err := l.run(lib); err != nil {
 		if _, ok := err.(*LinkError); ok {
@@ -93,7 +101,7 @@ func (l *linker) mapFiles() {
 			at[f] = uint32(i)
 		}
 	}
-	l.files = make([]uint32, len(l.lib.Files))
+	l.files = make([]uint32, max(len(l.lib.Files), 1)) // entry 0 is the prelude's, even with no table
 	for i, f := range l.lib.Files {
 		if i == 0 {
 			continue
@@ -361,12 +369,15 @@ func (p *Program) describeVT(i uint32) string {
 	if i == 0 {
 		return "void"
 	}
+	// A node budget: a closure of 255 parameters, each one a closure of 255
+	// parameters, six deep, would be 255^6 nodes (gigabytes of text).
+	budget := 2000
 	var walk func(i uint32, depth int) string
 	walk = func(i uint32, depth int) string {
 		if i == 0 {
 			return "void"
 		}
-		if int(i) >= len(p.VTypes) || depth > 6 {
+		if budget--; budget < 0 || int(i) >= len(p.VTypes) || depth > 6 {
 			return "?"
 		}
 		n := p.VTypes[i]
@@ -675,4 +686,13 @@ func (l *linker) copyMeta() {
 		l.dst.Classes = append(l.dst.Classes, n)
 	}
 	l.dst.metaIdx = nil
+}
+
+// validateLinkable checks a relation between a library's tables that Link
+// indexes without a check: every global has a declared type.
+func validateLinkable(p *Program) error {
+	if len(p.Globals) != len(p.GlobalTypes) {
+		return fmt.Errorf("the library declares %d globals but %d global types", len(p.Globals), len(p.GlobalTypes))
+	}
+	return nil
 }

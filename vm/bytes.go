@@ -55,7 +55,7 @@ func toUint8(x float64) byte {
 }
 
 // maxBytes bounds one buffer; the memory limit, when set, is stricter.
-const maxBytes = 1 << 31
+const maxBytes = 1<<31 - 1
 
 // newBytes allocates n zeroed bytes, honouring the VM's memory limit before
 // the Go allocator is asked.
@@ -344,6 +344,9 @@ func init() {
 		"Bytes.len": func(_ *Machine, a []Value) (Value, error) { return Num(float64(len(bytesOf(a[0]).B))), nil },
 		"Bytes.toArray": func(m *Machine, a []Value) (Value, error) {
 			b := bytesOf(a[0]).B
+			if err := m.fitsErr(8 * len(b)); err != nil {
+				return Null, err
+			}
 			out := newNumArray(len(b))
 			for i, c := range b {
 				out.nums[i] = float64(c)

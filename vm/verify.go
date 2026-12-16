@@ -110,7 +110,34 @@ func (p *Program) validate() error {
 			return fmt.Errorf("type %d (%q): %w", i, p.Types[i].Name, err)
 		}
 	}
+	if err := p.validateSupers(); err != nil {
+		return err
+	}
 	return p.validateClasses()
+}
+
+// validateSupers rejects an inheritance cycle in time linear in the types
+// (walking each chain to its end is quadratic on a long one). The super
+// indices are in range: validateType checked them.
+func (p *Program) validateSupers() error {
+	const onPath, done = 1, 2
+	state := make([]uint8, len(p.Types))
+	for i := range p.Types {
+		var path []int
+		cur := i
+		for cur != 0 && state[cur] != done {
+			if state[cur] == onPath {
+				return fmt.Errorf("type %d (%q): inherits from itself", cur, p.Types[cur].Name)
+			}
+			state[cur] = onPath
+			path = append(path, cur)
+			cur = int(p.Types[cur].SuperIndex)
+		}
+		for _, j := range path {
+			state[j] = done
+		}
+	}
+	return nil
 }
 
 // validateClasses checks the metadata table: each entry names a distinct
@@ -250,10 +277,8 @@ func (p *Program) validateType(i int) error {
 	if t.SuperIndex != 0 && (t.Kind != TypeClass || p.Types[t.SuperIndex].Kind != TypeClass) {
 		return fmt.Errorf("only a class can extend, and only a class")
 	}
-	for seen, cur := 0, t.SuperIndex; cur != 0; cur = p.Types[cur].SuperIndex {
-		if seen++; seen > len(p.Types) || int(cur) == i {
-			return fmt.Errorf("inherits from itself")
-		}
+	if t.File != 0 && int(t.File) >= len(p.Files) {
+		return fmt.Errorf("file index %d out of range for %d files", t.File, len(p.Files))
 	}
 	for _, idx := range t.Interfaces {
 		if int(idx) >= len(p.Types) || idx == 0 || p.Types[idx].Kind != TypeInterface {

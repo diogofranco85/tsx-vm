@@ -484,6 +484,15 @@ function collect(child: ChildProcess, cmd: string, maxBuffer: number, cb: ExecCa
 
 const defaultMaxBuffer: number = 1024 * 1024
 
+// bufferLimit validates a maxBuffer like Node: a negative or NaN value is a
+// RangeError (ERR_OUT_OF_RANGE) and Infinity means no limit.
+function bufferLimit(v: number): number {
+  if (v !== v || v < 0) {
+    throw new RangeError("ERR_OUT_OF_RANGE: The value of \"options.maxBuffer\" is out of range. It must be >= 0 && <= 9007199254740991. Received " + String(v))
+  }
+  return v > 9007199254740991 ? 9007199254740991 : v
+}
+
 /**
  * Runs `command` in the shell (/bin/sh -c) and calls the callback with the
  * output once it ends. Needs `--allow-run` for the shell, which grants everything.
@@ -501,7 +510,7 @@ export function exec(command: string, options?: ExecOptions | ExecCallback | nul
   }
   p.stdio = ["pipe", "pipe", "pipe"]
   const child = new ChildProcess(p)
-  collect(child, command, o === null ? defaultMaxBuffer : o.maxBuffer ?? defaultMaxBuffer, cb)
+  collect(child, command, o === null ? defaultMaxBuffer : bufferLimit(o.maxBuffer ?? defaultMaxBuffer), cb)
   return child
 }
 
@@ -519,7 +528,7 @@ export function execFile(file: string, args?: string[] | ExecCallback | null, op
   const p = planOf(file, a, o, ["pipe", "pipe", "pipe"])
   p.stdio = ["pipe", "pipe", "pipe"]
   const child = new ChildProcess(p)
-  collect(child, p.command, o === null ? defaultMaxBuffer : o.maxBuffer ?? defaultMaxBuffer, cb)
+  collect(child, p.command, o === null ? defaultMaxBuffer : bufferLimit(o.maxBuffer ?? defaultMaxBuffer), cb)
   return child
 }
 
@@ -573,7 +582,7 @@ function runSync(p: Plan, o: SpawnSyncOptions | null): SpawnSyncResult {
       hasInput = true
       input = typeof inp === "string" ? Buffer.from(inp) : inp
     }
-    maxBuffer = o.maxBuffer ?? defaultMaxBuffer
+    maxBuffer = bufferLimit(o.maxBuffer ?? defaultMaxBuffer)
   }
   // [code, errno, pid, status, signal]
   const m = childRunSync(p.file, p.args, p.cwd, p.hasEnv, p.env, p.stdio, input, hasInput, p.timeout, p.killSignal, maxBuffer)

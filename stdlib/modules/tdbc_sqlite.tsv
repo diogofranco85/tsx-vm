@@ -10,7 +10,7 @@
 
 import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, TdbcError } from "tsv:tdbc/core"
 
-native "Db.open" function dbOpen(path: string, readOnly: boolean, maxResultSize: number): Promise<number>
+native "Db.open" function dbOpen(path: string, readOnly: boolean, maxResultSize: number, statementTimeout: number): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void
 native "Db.exec" function dbExec(id: number, text: string): Promise<number>
 native "Db.prepare" function dbPrepare(id: number, text: string): Promise<number>
@@ -82,8 +82,16 @@ export final class SqliteDriver implements Driver {
       rest = rest.substring(0, q)
     }
     if (rest === "") { throw new TdbcError("sqlite: the DSN has no path; use sqlite:./app.db or sqlite::memory:", "TDBC_ERROR") }
+    const maxResult = options.maxResultSize ?? 0
+    if (maxResult !== maxResult || maxResult < 0) {
+      throw new TdbcError("sqlite: maxResultSize must be a number of bytes (or Infinity), found " + String(maxResult), "TDBC_ERROR")
+    }
+    const timeout = options.statementTimeout ?? 0
+    if (timeout !== timeout || timeout < 0) {
+      throw new TdbcError("sqlite: statementTimeout must be a number of milliseconds, found " + String(timeout), "TDBC_ERROR")
+    }
     try {
-      return new SqliteConnection(await dbOpen(rest, readOnly, options.maxResultSize ?? 0))
+      return new SqliteConnection(await dbOpen(rest, readOnly, maxResult, timeout))
     } catch (e) {
       throw e
     }

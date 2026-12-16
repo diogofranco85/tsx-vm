@@ -711,7 +711,8 @@ func (r *reader) count(elemSize int) (int, error) {
 // Unmarshal parses a .tsvc image. It validates the header, every opcode, every
 // index and every jump target, so the interpreter can run without bounds
 // checks on the code stream.
-func Unmarshal(data []byte) (*Program, error) {
+func Unmarshal(data []byte) (prog *Program, err error) {
+	defer recoverLoad(&err, &prog)
 	r := &reader{b: data}
 
 	magic, err := r.u32()
@@ -851,7 +852,7 @@ func readConstants(r *reader) ([]Constant, error) {
 				return nil, fmt.Errorf("reading string constant %d: %w", i, err)
 			}
 			if ConstKind(tag) == ConstBigint {
-				if _, err := parseBigConst(s); err != nil {
+				if err := checkBigConst(s); err != nil {
 					return nil, fmt.Errorf("constant %d: %w", i, err)
 				}
 			}
@@ -1125,12 +1126,25 @@ func readFunction(r *reader, debug bool) (*Function, error) {
 // It is stricter than big.Int.SetString, which also accepts '+' and, with
 // base 0, prefixes and underscores the format does not allow.
 func parseBigConst(s string) (*big.Int, error) {
-	digits := strings.TrimPrefix(s, "-")
-	if !isDigits(digits, 10) {
-		return nil, fmt.Errorf("malformed bigint constant %q", s)
+	if err := checkBigConst(s); err != nil {
+		return nil, err
 	}
 	b, _ := new(big.Int).SetString(s, 10)
 	return b, nil
+}
+
+// checkBigConst is parseBigConst without the conversion, which is quadratic
+// in the digits: the loader only checks the form and the size caps, and the
+// machine converts once.
+func checkBigConst(s string) error {
+	digits := strings.TrimPrefix(s, "-")
+	if !isDigits(digits, 10) {
+		return fmt.Errorf("malformed bigint constant %.40q", s)
+	}
+	if err := bigDigitsErr(digits, 10); err != nil {
+		return fmt.Errorf("bigint constant of %d digits: %w", len(digits), err)
+	}
+	return nil
 }
 
 func readNatives(r *reader) ([]NativeRef, error) {
@@ -1361,4 +1375,20 @@ func (p *Program) Release() *Program {
 	}
 	out.metaIdx = nil
 	return &out
+}
+
+// fileName is Files[i], or "" (no file) when the table has no such entry.
+func (p *Program) fileName(i uint32) string {
+	if int(i) < len(p.Files) {
+		return p.Files[i]
+	}
+	return ""
+}
+
+// recoverLoad turns a panic of a loader (a crafted image that gets past its
+// checks) into an error. dst is cleared so no half-built value escapes.
+func recoverLoad[T any](err *error, dst **T) {
+	if r := recover(); r != nil {
+		*err, *dst = fmt.Errorf("malformed image: %v", r), nil
+	}
 }

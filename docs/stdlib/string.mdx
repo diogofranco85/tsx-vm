@@ -36,7 +36,7 @@ console.log(s.length, s[0], s.charAt(2), s.charCodeAt(2), s.codePointAt(4))
 | `substring(start, end?)` | `(number, number?) => string` | troca `start` e `end` se vierem invertidos |
 | `toUpperCase()`, `toLowerCase()` | `() => string` | |
 | `trim()`, `trimStart()`, `trimEnd()` | `() => string` | |
-| `repeat(count)` | `(number) => string` | **trap** com `count` negativo ou infinito |
+| `repeat(count)` | `(number) => string` | `RangeError` com `count` negativo ou infinito, ou se o resultado passar do limite de string (`invalid string length`); `NaN` conta como 0. A concatenação `+` e os template literals têm o mesmo limite |
 | `padStart(length, fill?)`, `padEnd(length, fill?)` | `(number, string?) => string` | `fill` padrão é `" "` |
 | `split(sep?)` | `(string?) => string[]` | sem `sep`, devolve `[s]` |
 | `replace(pattern, replacement)` | `(string, string) => string` | só a primeira ocorrência |

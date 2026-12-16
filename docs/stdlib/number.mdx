@@ -13,7 +13,7 @@ biblioteca.
 |---|---|
 | `number` | o próprio valor |
 | `i32`, `i64` | o valor; acima de 2^53 arredonda |
-| `bigint` | o float64 mais próximo, ou `Infinity` |
+| `bigint` | o float64 mais próximo, ou `Infinity` (`parseInt` e `Number("0x...")` de texto enorme dão `Infinity` sem montar o inteiro) |
 | `string` | as regras do `Number(s)` do JS: espaços nas pontas são ignorados, `""` é `0`, `0x`, `0o` e `0b` valem, texto inválido é `NaN` |
 
 ```typescript
@@ -86,7 +86,7 @@ erro (`"toString" expects 0 argument(s), found 1`).
 |---|---|
 | `number` | o inteiro; **trap** se não for inteiro (`cannot convert 1.5 to bigint: it is not an integer`) |
 | `i32`, `i64` | o valor, sempre exato |
-| `string` | o inteiro decimal, ou em `0x`/`0o`/`0b`; espaços nas pontas são ignorados e `""` é `0n`; **trap** com texto inválido |
+| `string` | o inteiro decimal, ou em `0x`/`0o`/`0b`; espaços nas pontas são ignorados e `""` é `0n`; **trap** com texto inválido. Um texto com mais de 2^24 bits (ou, fora de base 2, 8 e 16, mais de 200 000 dígitos) lança `RangeError` (`Maximum BigInt size exceeded`) em vez de gastar segundos convertendo |
 
 ```typescript
 console.log(BigInt(42), BigInt("123456789012345678901234567890"), BigInt(i32(7)), BigInt(i64(5)))

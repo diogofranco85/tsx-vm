@@ -78,7 +78,7 @@ function sh(cmd: string): Promise<string> {
 | `shell` | `spawn`, `execFile`, sync | `true` (`/bin/sh -c`) ou o caminho de um shell; o comando e os `args` viram uma linha |
 | `timeout` | todas | milissegundos; depois disso o filho recebe `killSignal` (0 = sem limite) |
 | `killSignal` | todas | nome (`"SIGKILL"`) ou número; padrão `"SIGTERM"` |
-| `maxBuffer` | `exec`, `execFile`, sync | máximo de bytes de cada saída (padrão 1 MiB); passou, o filho é morto e há erro `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` (`ENOBUFS` nas sync) |
+| `maxBuffer` | `exec`, `execFile`, sync | máximo de bytes de cada saída (padrão 1 MiB); passou, o filho é morto e há erro `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` (`ENOBUFS` nas sync). Negativo ou `NaN` lança `RangeError` (`ERR_OUT_OF_RANGE`, como o Node); `Infinity` (ou mais que 2^53) tira o teto |
 | `input` | `spawnSync`, `execSync`, `execFileSync` | texto ou bytes escritos no stdin do filho |
 
 ## ChildProcess

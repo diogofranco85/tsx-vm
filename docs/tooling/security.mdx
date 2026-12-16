@@ -1,0 +1,41 @@
+---
+title: "Segurança: roadmap"
+description: "As validações de segurança feitas na linguagem, o que cada uma corrigiu e o que ainda está aberto."
+---
+
+Cada linha aponta o commit e a seção de `spec/decisions.md` com os detalhes. Os achados são
+classificados em **P0** (escalada de permissão, execução de código, acesso a arquivos), **P1**
+(queda ou travamento alcançável por um programa ou por um peer remoto) e **P2** (endurecimento).
+
+## Concluídas
+
+| Data | Fase | O que foi validado e corrigido | Commit |
+|---|---|---|---|
+| 2026-12-03 | SQL | Endurecimento contra SQL injection no TDBC (só prepared statements, tagged templates), log de consultas | `c78d880` |
+| 2026-12-04 | Checksum do `.tsvc` | Trailer SHA-256 (bytecode v10): detecta corrupção e edição casual; não é autenticação | `6be0dfc` |
+| 2026-12-14 | Verificador (39a) | `vm.Verify` em todo `.tsvc` carregado de arquivo: pilha, tipos declarados, saltos, índices, handlers (bytecode v11) | `9481395` |
+| 2026-12-14 | Dependências | Go 1.27 e quic-go v0.66 (CVEs do Go e do HTTP/3); `libsqlite3` carregada em tempo de execução | `c6ff15d` |
+| 2026-12-14 | **P0-A** | Manifesto de pasta ancestral concedendo permissões; escalada no `tsv dev`; `envFiles` lendo qualquer arquivo; aliases `tsv:`/`node:`; falsificação de `@std/`; `tsv debug --port` sem autenticação; furo de soundness em unions; arquivos do projeto protegidos (`DenyWrite`) | `3da7a74` |
+| 2026-12-14 | **P0-B** | DoS no HTTP: `charCodeAt` quadrático, chaves do `JSON.parse` quadráticas, sem limite de corpo e cabeçalho, sem timeouts; `Host` vazio deslocando o caminho; redirect do `fetch` vazando credenciais | `61451b7` |
+| 2026-12-14 | **P1** | Lacunas do verificador (assinaturas de nativos e métodos, closures, generators, custo); pânicos do host viram `InternalError`; `bigint` e aninhamento limitados; laços sem `YIELD` interrompíveis | `9ee7f54` |
+| 2026-12-14 | **P2** | Padrões do HTTP (gzip do `fetch`, `maxResponseSize`, cookies, cabeçalhos de segurança, segredo ≥ 32 bytes); limites do Argon2, TDBC, strings e `.env`; parser (aninhamento, tamanho de tipo, `$any`); pacotes (primeiro pin, política de import, hosts IP/localhost); `tsv fmt` atômico; `tsv.path` da extensão | `9067ad6` |
+| 2026-12-15 | Assinatura (39c) | ed25519 opcional nas bibliotecas `.tsvl`, `trustedKeys`/`requireSigned`, assinante registrado no `tsv.sum` | `a429165`, `e974df9` |
+| 2026-12-15 | `--allow-sys` | `tsv:os`: dados da máquina (host, usuários, rede, CPU, memória, prioridade) atrás de permissão, no mesmo ponto de controle (`CheckSys`) | `9d98cc9` |
+| 2026-12-15 | `--allow-run` | `tsv:child_process`: criar processo exige permissão por programa ou caminho (`CheckRun`); o shell conta como "tudo" | `0318c37` |
+| 2026-12-16 | `tsv:cluster` | Worker com as mesmas permissões do principal, nunca mais. A revisão achou e corrigiu: `PATH` e variáveis de resolver via `fork(env)` (P0), `SO_REUSEPORT` ligado só pelo import, canais vazando para netos, `fork` sem limite, fila IPC sem limite | `4cb3ef6`, `d12f166` |
+| 2026-12-16 | **P3: inteiros e memória** | Nenhuma corrupção de memória nem bypass do verificador (cerca de 49 mil `.tsvc` mutados sem pânico). Corrigido: pânicos fora de `runtime.Error` derrubando o processo (`"".repeat(1e308)`); `maxBuffer` negativo/`Infinity` derrubando por goroutine; `.tsvl` forjado derrubando o linker e explosão exponencial no `describeVT`; itables O(classes × interfaces) e verificador sem orçamento de memória/tempo; blob de 2^31 bytes com tamanho negativo no SQLite; `maxResultSize: NaN` desligando o limite; `--max-memory` conferido só depois de `JSON.parse`, `split`, `for...of` e `values()`; `BigInt(string)` quadrático e sem teto; `setTimeout(f, 1e300)` girando a CPU; datas fora da faixa; concatenação sem limite. Novo `statementTimeout` no TDBC | este commit |
+| 2026-12-16 | **P3: superfície remota** | Nenhuma execução remota, acesso a arquivo ou bypass de permissão. Corrigido: upgrade h2c lendo o corpo inteiro antes do `maxBodySize` (1 cliente → 1 GB); FIFO num `serveStatic` travando o servidor; alvo em forma absoluta escolhendo o esquema em `req.url`; `..`/`%2F` em `*catch-all` (400); desligamento sem prazo e HTTP/3 sem timeouts (agora `Shutdown` gracioso com GOAWAY); `maxConnections` (padrão 10000); JSON inválido no corpo vira 400 sem stack trace; linhas sem limite antes da autenticação no `tsv debug --port`; timeouts de `serve` com valores enormes | este commit |
+
+## Abertas (conhecidas)
+
+| Item | Situação |
+|---|---|
+| Tipos não primitivos dos nativos | O verificador confia na declaração da imagem; cada nativo confere o valor que recebe |
+| Laço hostil sem `YIELD` | `tsv run` de um `.tsvc` malicioso pode girar até ser morto: o CLI não define `Options.Interrupt` |
+| Chaves de assinatura | Sem revogação nem validade: uma chave confiável roubada assina qualquer coisa |
+| `SO_REUSEPORT` | Num cluster, outro processo do mesmo usuário pode abrir a mesma porta e receber conexões |
+| Processos filhos | `--allow-run` sai da sandbox: o filho não é limitado pelas permissões do tsv |
+| Itables sob demanda | Só as formas usadas pagam; não há teto de formas × interfaces no carregamento |
+| `:param` com `%2F` | Segue o Express: `%2F` vira `/` no valor do parâmetro (documentado); só o `*catch-all` recusa |
+| `statementTimeout` | Sem padrão no TDBC (migrações longas); defina por conexão quando a consulta puder vir de entrada externa |
+| Bytecode não é proteção | `.tsvl` só dificulta a leitura; `tsv disasm` lê qualquer biblioteca |

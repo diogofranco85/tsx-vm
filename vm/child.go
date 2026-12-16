@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -363,7 +364,7 @@ func init() {
 			if err := m.host.CheckRun(file, cwd); err != nil {
 				return Null, err
 			}
-			res := m.runSync(file, args, cwd, asBool(a[3]), a[4], stdioOf(a[5]), a[6], asBool(a[7]), asNum(a[8]), int(asNum(a[9])), int(asNum(a[10])))
+			res := m.runSync(file, args, cwd, asBool(a[3]), a[4], stdioOf(a[5]), a[6], asBool(a[7]), asNum(a[8]), int(asNum(a[9])), clampInt(asNum(a[10])))
 			return m.strsValue(res), nil
 		},
 		"Child.syncOut": func(m *Machine, a []Value) (Value, error) {
@@ -460,7 +461,9 @@ type limitWriter struct {
 
 func (w *limitWriter) Write(p []byte) (int, error) {
 	if room := w.max - w.buf.Len(); len(p) > room {
-		w.buf.Write(p[:room])
+		if room > 0 {
+			w.buf.Write(p[:room])
+		}
 		if !w.over {
 			w.over = true
 			w.kill()
@@ -508,7 +511,7 @@ func (m *Machine) runSync(file string, args []string, cwd string, hasEnv bool, e
 	var timedOut bool
 	var mu sync.Mutex
 	if timeoutMs > 0 {
-		t := time.AfterFunc(time.Duration(timeoutMs*float64(time.Millisecond)), func() {
+		t := time.AfterFunc(msDuration(timeoutMs), func() {
 			mu.Lock()
 			timedOut = true
 			mu.Unlock()
@@ -550,4 +553,29 @@ func (m *Machine) runSync(file string, args []string, cwd string, hasEnv bool, e
 		res[0], res[1] = "ETIMEDOUT", strconv.Itoa(int(syscall.ETIMEDOUT))
 	}
 	return res
+}
+
+// clampInt converts a number from the program to an int without the
+// platform-defined result of int(NaN) or int(+-Inf): NaN is 0 and the rest is
+// clamped to +-2^53.
+func clampInt(f float64) int {
+	const lim = 1 << 53
+	switch {
+	case f != f:
+		return 0
+	case f > lim:
+		return lim
+	case f < -lim:
+		return -lim
+	}
+	return int(f)
+}
+
+// msDuration is ms milliseconds as a Duration, capped at 2^31-1 ms (about 24
+// days, Node's timer limit) so the product never overflows int64.
+func msDuration(ms float64) time.Duration {
+	if ms > math.MaxInt32 {
+		ms = math.MaxInt32
+	}
+	return time.Duration(ms * float64(time.Millisecond))
 }

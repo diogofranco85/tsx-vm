@@ -169,8 +169,16 @@ type jsonNode struct {
 }
 
 // scanJSON parses text as RFC 8259 JSON, with JS's error positions.
-func scanJSON(text string) (*jsonNode, error) {
-	s := &jsonScanner{s: text}
+func scanJSON(text string) (*jsonNode, error) { return scanJSONIn(nil, text) }
+
+// jsonNodeCost is what a parsed node costs the host (the struct, its slot in
+// the parent's slice), for the memory budget.
+const jsonNodeCost = 160
+
+// scanJSONIn is scanJSON under m's --max-memory: the tree is charged as it is
+// built, so a 10 MB text of empty arrays fails before it takes 1.4 GB.
+func scanJSONIn(m *Machine, text string) (*jsonNode, error) {
+	s := &jsonScanner{s: text, m: m}
 	s.ws()
 	n, err := s.value(0)
 	if err != nil {
@@ -184,8 +192,10 @@ func scanJSON(text string) (*jsonNode, error) {
 }
 
 type jsonScanner struct {
-	s string
-	i int
+	s     string
+	i     int
+	m     *Machine
+	nodes int
 }
 
 const maxJSONDepth = 512
@@ -210,6 +220,11 @@ func (s *jsonScanner) value(depth int) (*jsonNode, error) {
 	}
 	if s.i >= len(s.s) {
 		return nil, s.unexpected()
+	}
+	if s.nodes++; s.nodes&0x3ff == 0 {
+		if err := s.m.fitsErr(s.nodes * jsonNodeCost); err != nil {
+			return nil, err
+		}
 	}
 	switch c := s.s[s.i]; {
 	case c == '{':
@@ -624,7 +639,7 @@ func init() {
 		// Json.parse(text, schema) validates text against the schema and
 		// builds the typed value; Json.any(text) builds a JsonValue.
 		"Json.parse": func(m *Machine, a []Value) (Value, error) {
-			n, err := scanJSON(asStr(a[0]))
+			n, err := scanJSONIn(m, asStr(a[0]))
 			if err != nil {
 				return Null, err
 			}
@@ -645,7 +660,7 @@ func init() {
 			return m.build(sch, n), nil
 		},
 		"Json.any": func(m *Machine, a []Value) (Value, error) {
-			n, err := scanJSON(asStr(a[0]))
+			n, err := scanJSONIn(m, asStr(a[0]))
 			if err != nil {
 				return Null, err
 			}

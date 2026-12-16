@@ -47,12 +47,10 @@ type itabMethod struct {
 }
 
 // buildShapes resolves the type table once at load: vtables and, for every
-// (concrete shape, view) pair, the itable that makes GET_PROP, SET_PROP and
+// (concrete shape, view) pair used, the itable that makes GET_PROP, SET_PROP and
 // INVOKE_INTERFACE two slice indexes and no name lookup.
 //
-// ponytail: itables are computed eagerly for every pair, which costs
-// shapes x views entries. Cache them per call site, filled on first use,
-// when programs grow large type tables.
+// Itables are resolved lazily per (shape, view) pair (itableFor).
 func (m *Machine) buildShapes() {
 	m.shapes = make([]*Shape, len(m.prog.Types))
 	for i := range m.prog.Types {
@@ -92,11 +90,30 @@ func (m *Machine) resolveShapes() {
 		if s.Info.Kind == TypeInterface {
 			continue
 		}
-		s.itabs = make([]*itable, len(m.views))
-		for _, v := range m.views {
-			s.itabs[v.view] = resolveItable(s, v.Info, p.VTypes)
-		}
 	}
+}
+
+// noItable marks a (shape, view) pair already resolved as not satisfied.
+var noItable = &itable{}
+
+// itableFor resolves, on first use, how s satisfies the view (nil: it does not).
+// Eager tables cost shapes x views entries up front, which a crafted image
+// makes quadratic; this costs only the pairs the program touches.
+func (m *Machine) itableFor(s *Shape, view *Shape) *itable {
+	if s.itabs == nil {
+		s.itabs = make([]*itable, len(m.views))
+	}
+	it := s.itabs[view.view]
+	if it == nil {
+		if it = resolveItable(s, view.Info, m.prog.VTypes); it == nil {
+			it = noItable
+		}
+		s.itabs[view.view] = it
+	}
+	if it == noItable {
+		return nil
+	}
+	return it
 }
 
 // resolveItable matches a view's members to a shape by name.
@@ -234,7 +251,7 @@ func (m *Machine) invoke(fn *Function, argc int) error {
 // itab finds how obj satisfies the view typ.
 func (m *Machine) itab(obj *Object, typ uint32) (*itable, error) {
 	view := m.shapes[typ]
-	if it := obj.Shape.itabs[view.view]; it != nil {
+	if it := m.itableFor(obj.Shape, view); it != nil {
 		return it, nil
 	}
 	return nil, m.trapKind(KindTypeError, "an object of type %s does not have the members of %s", obj.Shape.Info.Name, view.Info.Name)

@@ -398,7 +398,12 @@ func cmdKeygen(args []string) error {
 	return nil
 }
 
-func cmdDisasm(args []string) error {
+func cmdDisasm(args []string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("cannot disassemble %s: malformed image (%v)", strings.Join(args, " "), r)
+		}
+	}()
 	if len(args) != 1 {
 		return fmt.Errorf("usage: tsv disasm <file.tsv|file.tsvc|file.tsvl>")
 	}
@@ -415,7 +420,6 @@ func cmdDisasm(args []string) error {
 		return nil
 	}
 	var p *vm.Program
-	var err error
 	if strings.HasSuffix(args[0], ".tsvc") {
 		// Reading an image must work on one the verifier would refuse.
 		var data []byte

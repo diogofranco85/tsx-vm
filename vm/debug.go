@@ -199,7 +199,7 @@ func (d *Debugger) Start() {
 	d.mu.Unlock()
 	d.reconcile()
 	go func() {
-		err := d.m.Run()
+		err := d.runGuarded()
 		err = d.m.shutdown(err, d.opts)
 		info := &ExitInfo{}
 		var exit *ExitError
@@ -320,7 +320,7 @@ func (d *Debugger) resolve(file string, want int) (int, []site) {
 	best := 0
 	for _, fn := range d.prog.Functions {
 		for _, e := range fn.Lines {
-			if int(e.Line) >= want && (best == 0 || int(e.Line) < best) && d.prog.Files[e.File] == file {
+			if int(e.Line) >= want && (best == 0 || int(e.Line) < best) && d.prog.fileName(e.File) == file {
 				best = int(e.Line)
 			}
 		}
@@ -331,7 +331,7 @@ func (d *Debugger) resolve(file string, want int) (int, []site) {
 	}
 	for _, fn := range d.prog.Functions {
 		for _, e := range fn.Lines {
-			if int(e.Line) == best && d.prog.Files[e.File] == file && int(e.Offset) < len(fn.Code) {
+			if int(e.Line) == best && d.prog.fileName(e.File) == file && int(e.Offset) < len(fn.Code) {
 				where = append(where, site{fn, int(e.Offset)})
 			}
 		}
@@ -377,7 +377,7 @@ func (d *Debugger) reconcileLocked() {
 		// Library code is not stepped into: its lines are not step sites.
 		for _, fn := range d.prog.Functions {
 			for _, e := range fn.Lines {
-				if name := d.prog.Files[e.File]; name == "" || strings.HasPrefix(name, "@std/") {
+				if name := d.prog.fileName(e.File); name == "" || strings.HasPrefix(name, "@std/") {
 					continue
 				}
 				if s := add(site{fn, int(e.Offset)}); s != nil {
@@ -663,4 +663,16 @@ func (m *Machine) sortedFibers() []*Fiber {
 	out := append([]*Fiber(nil), m.fibers...)
 	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
 	return out
+}
+
+// runGuarded is Machine.Run for the debugger's goroutine: a panic outside the
+// interpreter loop (the scheduler, a completion) ends the program with an
+// InternalError instead of killing the host.
+func (d *Debugger) runGuarded() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = d.m.internalFault(r)
+		}
+	}()
+	return d.m.Run()
 }

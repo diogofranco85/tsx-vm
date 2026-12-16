@@ -60,6 +60,7 @@ static int (*p_sqlite3_total_changes)(sqlite3*);
 static void (*p_sqlite3_interrupt)(sqlite3*);
 static int (*p_sqlite3_set_authorizer)(sqlite3*, int (*)(void*, int, const char*, const char*, const char*, const char*), void*);
 static int (*p_sqlite3_db_config)(sqlite3*, int, ...);
+static long long (*p_sqlite3_hard_heap_limit64)(long long); // optional: since SQLite 3.31
 static int sqlite3_open_v2(const char* a0, sqlite3** a1, int a2, const char* a3) { return p_sqlite3_open_v2(a0, a1, a2, a3); }
 static int sqlite3_close_v2(sqlite3* a0) { return p_sqlite3_close_v2(a0); }
 static int sqlite3_busy_timeout(sqlite3* a0, int a1) { return p_sqlite3_busy_timeout(a0, a1); }
@@ -93,6 +94,7 @@ static int sqlite3_changes(sqlite3* a0) { return p_sqlite3_changes(a0); }
 static int sqlite3_total_changes(sqlite3* a0) { return p_sqlite3_total_changes(a0); }
 static void sqlite3_interrupt(sqlite3* a0) { return p_sqlite3_interrupt(a0); }
 static int sqlite3_set_authorizer(sqlite3* a0, int (*a1)(void*, int, const char*, const char*, const char*, const char*), void* a2) { return p_sqlite3_set_authorizer(a0, a1, a2); }
+static long long tsv_hard_heap_limit(long long n) { return p_sqlite3_hard_heap_limit64 ? p_sqlite3_hard_heap_limit64(n) : -1; }
 static int tsv_db_config(sqlite3* db, int op, int v, int* r) { return p_sqlite3_db_config(db, op, v, r); }
 
 // tsv_load opens the system SQLite and resolves every symbol above. It returns
@@ -142,6 +144,7 @@ static int tsv_load(void) {
 	TSV_SYM(sqlite3_set_authorizer);
 	TSV_SYM(sqlite3_db_config);
 #undef TSV_SYM
+	p_sqlite3_hard_heap_limit64 = (typeof(p_sqlite3_hard_heap_limit64))dlsym(h, "sqlite3_hard_heap_limit64");
 	return 0;
 }
 
@@ -176,6 +179,7 @@ static int tsv_auth(void* u, int action, const char* a, const char* b, const cha
 static int tsv_lock_down(sqlite3* db) {
 	int r = 0;
 	sqlite3_limit(db, 7, 0); // SQLITE_LIMIT_ATTACHED
+	sqlite3_limit(db, 0, 1000000000); // SQLITE_LIMIT_LENGTH: no string, blob or row over 1e9 bytes
 	tsv_db_config(db, 1005, 0, &r); // SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION off
 	tsv_db_config(db, 1004, 0, &r); // SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER off
 	tsv_db_config(db, 1010, 1, &r); // SQLITE_DBCONFIG_DEFENSIVE: no writable_schema, no raw writes
@@ -191,8 +195,22 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 )
+
+// maxBindLen is the largest string or blob a parameter may be: SQLITE_LIMIT_LENGTH
+// (see tsv_lock_down) and, below it, the C int the length is passed as.
+var maxBindLen = 1_000_000_000 // a variable so a test can lower it
+
+// SetHeapLimit sets SQLite's process-wide hard heap limit (bytes; it only ever
+// lowers an existing one), so a statement cannot take more memory than the
+// run's --max-memory. A SQLite older than 3.31 has no such limit: ignored.
+func SetHeapLimit(n int64) {
+	if n > 0 && load() == nil {
+		C.tsv_hard_heap_limit(C.longlong(n))
+	}
+}
 
 var (
 	loadOnce sync.Once
@@ -218,9 +236,49 @@ func Available() bool { return load() == nil }
 
 // DB is one open connection. Not safe for concurrent use, except Interrupt.
 type DB struct {
-	mu    sync.Mutex // guards h against Interrupt racing Close
-	h     *C.sqlite3
-	stmts map[*Stmt]struct{}
+	mu      sync.Mutex // guards h and gen against Interrupt racing Close
+	h       *C.sqlite3
+	stmts   map[*Stmt]struct{}
+	timeout time.Duration // per-statement limit, 0 for none
+	gen     uint64        // which statement the timer may interrupt
+}
+
+// SetTimeout bounds every statement run on db: past d it is interrupted and
+// fails with TDBC_TIMEOUT (a hostile WITH RECURSIVE would otherwise spin for
+// ever). 0 lifts the bound.
+func (db *DB) SetTimeout(d time.Duration) { db.timeout = d }
+
+// guard arms the statement timeout; the returned func disarms it and reports
+// whether the timer fired. A late timer cannot hit the next statement: it
+// only interrupts the generation it was armed for.
+func (db *DB) guard() func() bool {
+	if db.timeout <= 0 {
+		return func() bool { return false }
+	}
+	db.mu.Lock()
+	db.gen++
+	gen := db.gen
+	db.mu.Unlock()
+	fired := false
+	t := time.AfterFunc(db.timeout, func() {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		if db.gen == gen && db.h != nil {
+			fired = true
+			C.sqlite3_interrupt(db.h)
+		}
+	})
+	return func() bool {
+		t.Stop()
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		db.gen++
+		return fired
+	}
+}
+
+func (db *DB) timeoutErr() error {
+	return &Error{Code: "TDBC_TIMEOUT", Msg: "the statement ran longer than statementTimeout (" + db.timeout.String() + ") and was interrupted"}
 }
 
 // Stmt is a prepared statement of a DB.
@@ -352,11 +410,18 @@ func (db *DB) Exec(sql string) (int64, error) {
 	before := C.sqlite3_total_changes(db.h)
 	cs := C.CString(sql)
 	defer C.free(unsafe.Pointer(cs))
+	disarm := db.guard()
+	timedOut := func(err error) error {
+		if disarm() {
+			return db.timeoutErr()
+		}
+		return err
+	}
 	for p := cs; ; {
 		var h *C.sqlite3_stmt
 		var tail *C.char
 		if rc := C.sqlite3_prepare_v2(db.h, p, -1, &h, &tail); rc != 0 {
-			return 0, db.fail(rc)
+			return 0, timedOut(db.fail(rc))
 		}
 		if h != nil {
 			var rc C.int
@@ -365,7 +430,7 @@ func (db *DB) Exec(sql string) (int64, error) {
 			if rc != 101 {
 				err := db.fail(rc)
 				C.sqlite3_finalize(h)
-				return 0, err
+				return 0, timedOut(err)
 			}
 			C.sqlite3_finalize(h)
 		}
@@ -374,6 +439,7 @@ func (db *DB) Exec(sql string) (int64, error) {
 		}
 		p = tail
 	}
+	disarm()
 	return int64(C.sqlite3_total_changes(db.h) - before), nil
 }
 
@@ -394,6 +460,9 @@ func (s *Stmt) bind(i C.int, c Cell) C.int {
 	case Float:
 		return C.sqlite3_bind_double(s.h, i, C.double(c.F))
 	case Text:
+		if len(c.S) > maxBindLen {
+			return 18 // SQLITE_TOOBIG; the length would not fit the C int
+		}
 		if c.S == "" {
 			return C.tsv_bind_empty(s.h, i)
 		}
@@ -401,6 +470,9 @@ func (s *Stmt) bind(i C.int, c Cell) C.int {
 		defer C.free(unsafe.Pointer(p))
 		return C.tsv_bind_text(s.h, i, p, C.int(len(c.S)))
 	case Blob:
+		if len(c.B) > maxBindLen {
+			return 18
+		}
 		if len(c.B) == 0 {
 			return C.sqlite3_bind_zeroblob(s.h, i, 0)
 		}
@@ -452,6 +524,9 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 			}
 		}
 		if rc := s.bind(idx, c); rc != 0 {
+			if rc == 18 {
+				return nil, &Error{Code: "SQLITE_TOOBIG", Msg: "a string or blob parameter is larger than " + strconv.Itoa(maxBindLen) + " bytes"}
+			}
 			return nil, db.fail(rc)
 		}
 	}
@@ -461,6 +536,8 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 	for i := 0; i < ncol; i++ {
 		res.Columns = append(res.Columns, C.GoString(C.sqlite3_column_name(s.h, C.int(i))))
 	}
+	disarm := db.guard()
+	defer disarm()
 	size := 64
 	for {
 		rc := C.sqlite3_step(s.h)
@@ -468,17 +545,30 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 			break
 		}
 		if rc != 100 {
-			return nil, db.fail(rc)
+			err := db.fail(rc)
+			if disarm() {
+				err = db.timeoutErr()
+			}
+			return nil, err
 		}
 		row := make([]Cell, ncol)
-		for i := range row {
-			row[i] = s.cell(C.int(i))
-		}
-		res.Rows = append(res.Rows, row)
-		size += RowBytes(row)
+		size += 32 * ncol
 		if maxBytes > 0 && size > maxBytes {
 			return nil, TooLarge(maxBytes)
 		}
+		for i := range row {
+			room := -1 // no bound
+			if maxBytes > 0 {
+				room = maxBytes - size
+			}
+			c, err := s.cell(C.int(i), room, maxBytes)
+			if err != nil {
+				return nil, err
+			}
+			row[i] = c
+			size += len(c.S) + len(c.B)
+		}
+		res.Rows = append(res.Rows, row)
 	}
 	// The delta, not sqlite3_changes(): that one keeps the count of the last
 	// write after a DDL statement or a pragma.
@@ -494,22 +584,44 @@ func plural(n int, w string) string {
 	return strconv.Itoa(n) + " " + w + "s"
 }
 
-// cell reads column i of the current row.
-func (s *Stmt) cell(i C.int) Cell {
+// cell reads column i of the current row. room is how many bytes of text or
+// blob the result may still take (-1 for any amount): the size is asked of
+// SQLite before anything is copied, so one huge cell never becomes a Go value.
+func (s *Stmt) cell(i C.int, room, maxBytes int) (Cell, error) {
 	switch C.sqlite3_column_type(s.h, i) {
 	case 1:
-		return Cell{Kind: Int, I: int64(C.sqlite3_column_int64(s.h, i))}
+		return Cell{Kind: Int, I: int64(C.sqlite3_column_int64(s.h, i))}, nil
 	case 2:
-		return Cell{Kind: Float, F: float64(C.sqlite3_column_double(s.h, i))}
+		return Cell{Kind: Float, F: float64(C.sqlite3_column_double(s.h, i))}, nil
 	case 3:
+		if room >= 0 && int(C.sqlite3_column_bytes(s.h, i)) > room {
+			return Cell{}, TooLarge(maxBytes)
+		}
 		p := C.sqlite3_column_text(s.h, i)
-		return Cell{Kind: Text, S: C.GoStringN((*C.char)(unsafe.Pointer(p)), C.sqlite3_column_bytes(s.h, i))}
+		n := C.sqlite3_column_bytes(s.h, i)
+		if p == nil { // SQLITE_NOMEM: a NULL for a non-NULL value
+			return Cell{}, &Error{Code: "SQLITE_NOMEM", Msg: "out of memory reading a text value"}
+		}
+		if room >= 0 && int(n) > room {
+			return Cell{}, TooLarge(maxBytes)
+		}
+		return Cell{Kind: Text, S: C.GoStringN((*C.char)(unsafe.Pointer(p)), n)}, nil
 	case 4:
+		if room >= 0 && int(C.sqlite3_column_bytes(s.h, i)) > room {
+			return Cell{}, TooLarge(maxBytes)
+		}
+		p := C.sqlite3_column_blob(s.h, i)
 		n := C.sqlite3_column_bytes(s.h, i)
 		if n == 0 {
-			return Cell{Kind: Blob, B: []byte{}}
+			return Cell{Kind: Blob, B: []byte{}}, nil
 		}
-		return Cell{Kind: Blob, B: C.GoBytes(C.sqlite3_column_blob(s.h, i), n)}
+		if p == nil {
+			return Cell{}, &Error{Code: "SQLITE_NOMEM", Msg: "out of memory reading a blob value"}
+		}
+		if room >= 0 && int(n) > room {
+			return Cell{}, TooLarge(maxBytes)
+		}
+		return Cell{Kind: Blob, B: C.GoBytes(p, n)}, nil
 	}
-	return Cell{}
+	return Cell{}, nil
 }

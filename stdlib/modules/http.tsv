@@ -654,6 +654,8 @@ class TrieNode {
 class RouteHit {
   route: RouteEntry | null = null
   caps: string[] = []
+  // restAt is where the catch-all started in the segments, or -1.
+  restAt: number = -1
   allow: string[] = []
   // scope of the first route found on the path under another method: the
   // automatic OPTIONS and 405 answers run through its middleware.
@@ -751,7 +753,7 @@ function search(node: TrieNode, segs: string[], i: number, method: string, hit: 
     const rest = node.rest
     if (rest !== null) {
       hit.caps.push(segs.slice(i).join("/"))
-      if (pick(rest, method, hit)) { return true }
+      if (pick(rest, method, hit)) { hit.restAt = i; return true }
       hit.caps.pop()
     }
   }
@@ -800,6 +802,12 @@ function defaultError(err: Error): Response {
   let status = 500
   if (err instanceof HttpError) { status = err.status }
   if (err instanceof NetError && err.code === "EMSGSIZE") { status = 413 }
+  // A body that is not the JSON asked for (Body.json) is the client's
+  // fault: 400, one log line, no stack trace.
+  if (err instanceof NetError && err.code === "EBADJSON") {
+    console.error("http: bad request body: " + err.message)
+    return new Response("Bad Request", { status: 400 })
+  }
   if (status >= 500) { console.error("http: " + (err.stack === "" ? err.toString() : err.stack)) }
   const res = new Response(status >= 500 ? "Internal Server Error" : (status === 413 ? "Payload Too Large" : err.message), { status: status })
   return res
@@ -1131,16 +1139,24 @@ export final class App extends Router<""> {
     const segs: string[] = raw.length === 1 && raw[0] === "" ? [] : raw
     // A trailing slash is ignored: /users/ is /users (a lone "/" is the root).
     if (segs.length > 0 && segs[segs.length - 1] === "") { segs.pop() }
+    // A :param decodes like Express (%2F is "/" in the value). A *catch-all
+    // is a path the program may hand to the file system, so a segment that
+    // decodes to ".", ".." or holds "/", "\\" or NUL is a 400 there.
+    const unsafe: boolean[] = []
     for (let i = 0; i < segs.length; i++) {
       const d = pctDecode(segs[i])
       if (d === null) { return new Response("Bad Request", { status: 400 }) }
       segs[i] = d
+      unsafe.push(d === "." || d === ".." || d.includes("/") || d.includes("\\") || d.includes("\u0000"))
     }
     const method = s.req.method
     const hit = new RouteHit()
     const found = search(this.core.root, segs, 0, method, hit)
     const route = hit.route
     if (found && route !== null) {
+      if (hit.restAt >= 0) {
+        for (let i = hit.restAt; i < unsafe.length; i++) { if (unsafe[i]) { return new Response("Bad Request", { status: 400 }) } }
+      }
       for (let i = 0; i < route.names.length && i < hit.caps.length; i++) { s.caps.set(route.names[i], hit.caps[i]) }
       let res = await this.chain(s, route.scope, route.run)
       if (method === "HEAD" && route.method === "GET") { res = stripBody(res) }

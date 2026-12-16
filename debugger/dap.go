@@ -171,11 +171,39 @@ func (s *Server) Serve() error {
 // allocate without limit.
 const maxMessage = 16 << 20
 
+// Header bounds (security P3): a client that has not authenticated yet
+// could otherwise make ReadString buffer a line of any length.
+const (
+	maxHeaderLine  = 1 << 10 // one header line, bytes
+	maxHeaderLines = 32      // header lines per message
+)
+
+// readHeaderLine reads one line of at most maxHeaderLine bytes.
+func (s *Server) readHeaderLine() (string, error) {
+	var b []byte
+	for {
+		frag, err := s.in.ReadSlice('\n')
+		b = append(b, frag...)
+		if len(b) > maxHeaderLine {
+			return "", errors.New("DAP header line is over the 1 KiB limit")
+		}
+		if err == nil {
+			return string(b), nil
+		}
+		if err != bufio.ErrBufferFull {
+			return "", err
+		}
+	}
+}
+
 // read returns the body of the next message.
 func (s *Server) read() ([]byte, error) {
 	length := -1
-	for {
-		line, err := s.in.ReadString('\n')
+	for n := 0; ; n++ {
+		if n >= maxHeaderLines {
+			return nil, errors.New("DAP message with too many header lines")
+		}
+		line, err := s.readHeaderLine()
 		if err != nil {
 			return nil, err
 		}

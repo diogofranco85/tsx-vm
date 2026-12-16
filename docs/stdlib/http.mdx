@@ -265,7 +265,10 @@ registro**: `duplicate route: GET /x/:a conflicts with GET /x/:b`.
 | `/f/*resto` | o resto do caminho, com `/`, só no último segmento | `string` |
 
 - Os valores vêm **decodificados** (`%20` vira espaço, UTF-8). Um `%` malformado responde **400**.
-- Um parâmetro casa **um segmento** (nunca `/`), exceto o `*resto`.
+- Um parâmetro casa **um segmento** (nunca `/` no caminho), exceto o `*resto`. Como no Express, `:nome`
+  decodifica `%2F` para `/` no **valor** (`/n/a%2Fb` dá `"a/b"`): não use um `:nome` como caminho de arquivo
+  sem validar. Já o `*resto` responde **400** se algum segmento decodificado for `.` ou `..`, ou contiver
+  `/`, `\` ou NUL (`/f/a%2F..%2F..` não chega ao handler).
 - A barra final é ignorada: `/users/` é `/users`.
 - **Prioridade** a cada segmento: texto fixo, depois parâmetro com restrição, depois parâmetro simples,
   depois `*resto`; se um ramo não leva a uma rota, a busca volta e tenta o próximo. Uma restrição que
@@ -691,7 +694,7 @@ serve(options: ServeOptions | null, handler: (req: Request) => Response | Promis
 
 `options`: `port` (`0`, o padrão, deixa o sistema escolher), `hostname` (padrão `127.0.0.1`) e, para
 [TLS e protocolos](#protocolos-e-tls), `tls`, `protocols` e `h2c`; para [limites e timeouts](#limites-e-timeouts), `maxBodySize`,
-`maxHeaderSize`, `headersTimeout`, `idleTimeout` e `bodyTimeout`.
+`maxHeaderSize`, `headersTimeout`, `idleTimeout`, `bodyTimeout` e `maxConnections`.
 O servidor já está ouvindo quando `serve` volta (um endereço negado ou ocupado lança ali). Cada
 requisição roda **num fiber próprio**, então um handler lento não segura os outros.
 
@@ -717,6 +720,7 @@ também em `http.listen({...})`. Em todas, `Infinity` tira o limite.
 | `headersTimeout` | 10000 | ms para receber os headers; depois a conexão é cortada |
 | `idleTimeout` | 60000 | ms de uma conexão ociosa (keep-alive, HTTP/2, HTTP/3) |
 | `bodyTimeout` | 30000 | ms **sem progresso** esperando o próximo pedaço do corpo; um upload longo que anda não é cortado, um gotejar lento é |
+| `maxConnections` | 10000 | conexões TCP abertas; acima disso o `accept` espera na fila do kernel. No HTTP/3 limita as requisições em andamento (excedente: `503`) |
 
 - Corpo acima de `maxBodySize`: se o `Content-Length` já excede, a resposta é `413 Payload Too Large`
   e o handler nem roda. Se o corpo cresce além do limite (chunked), `req.text()`, `json()`, `bytes()` e
@@ -724,6 +728,13 @@ também em `http.listen({...})`. Em todas, `Infinity` tira o limite.
   `the request body exceeds maxBodySize (N bytes)`; sem tratamento, o servidor (e o roteador) responde `413`.
 - Corpo parado além de `bodyTimeout`: a leitura lança `NetError` com `code` `"ETIMEDOUT"` (o servidor
   responde `500` se ninguém tratar).
+- Tempos enormes (`1e300`) são limitados a ~146 anos, nunca estouram para "expirou agora".
+- O desligamento (`server.close()`) espera as requisições em andamento por até `min(idleTimeout, 10 s)`;
+  depois corta as conexões que sobraram (HTTP/1.1, HTTP/2 e HTTP/3).
+- Um corpo que não é o JSON pedido (`req.json()` lança `NetError` com `code` `"EBADJSON"`) responde `400 Bad Request`
+  no `serve` e no roteador, com uma linha de log e sem stack trace.
+- O alvo absoluto (`GET https://outro.com/x HTTP/1.1`) não escolhe o esquema: `req.url` é sempre
+  `http(s)://` do transporte real + `Host` + caminho e query.
 - Não há `WriteTimeout`: ele cortaria respostas em streaming.
 - HTTP/2 aceita 100 streams simultâneos por conexão; HTTP/3, 100 streams, com `maxHeaderSize` e `idleTimeout`.
 - `Host` com `/`, `?`, `#`, `@`, `\` ou espaço dá `400`. HTTP/1.0 sem `Host` usa o endereço local do
@@ -793,7 +804,8 @@ await server.finished
 
 Um certificado ilegível, inválido, vencido ou que **não casa com a chave** falha em `serve()`, nunca na
 primeira requisição (`serve: invalid tls.cert / tls.key: ...`). `h2c: true` liga HTTP/2 em
-texto puro (prior knowledge) ao lado do HTTP/1.1; não combina com `tls`.
+texto puro (**só prior knowledge**) ao lado do HTTP/1.1; não combina com `tls`. O upgrade `Upgrade: h2c`
+**não é suportado**: um pedido assim é HTTP/1.1 comum, com todos os limites aplicados.
 
 Para um par autoassinado local:
 

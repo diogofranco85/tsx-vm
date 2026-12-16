@@ -169,8 +169,9 @@ type Machine struct {
 
 // New creates a Machine. Program output goes to out; console.error goes to
 // errOut.
-func New(p *Program, out, errOut io.Writer) (*Machine, error) {
-	m := &Machine{prog: p, out: bufio.NewWriter(out), rawOut: out, errOut: errOut,
+func New(p *Program, out, errOut io.Writer) (m *Machine, err error) {
+	defer recoverLoad(&err, &m)
+	m = &Machine{prog: p, out: bufio.NewWriter(out), rawOut: out, errOut: errOut,
 		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
 		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),
@@ -676,6 +677,9 @@ func (m *Machine) exec() error {
 
 		case OpConcatStr:
 			b, a := m.popStr(), m.popStr()
+			if len(a)+len(b) > maxStringUnits {
+				return m.trapKind(KindRangeError, "invalid string length")
+			}
 			if err := m.fits(len(a) + len(b)); err != nil {
 				return err
 			}

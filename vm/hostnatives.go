@@ -299,11 +299,13 @@ func datePart(_ *Machine, a []Value) (Value, error) {
 }
 
 // dateMake builds a time value from components, with JS's overflow rules
-// (month 12 is January of the next year; day 0 is the last of the month).
+// (month 12 is January of the next year; day 0 is the last of the month). A
+// field far out of range gives NaN, as MakeDay/MakeTime and TimeClip do: the
+// sum is checked in floats before any field becomes an int.
 func dateMake(_ *Machine, a []Value) (Value, error) {
 	var c [7]float64
 	for i := range c {
-		c[i] = asNum(a[i])
+		c[i] = toInteger(asNum(a[i]))
 		if math.IsNaN(c[i]) || math.IsInf(c[i], 0) {
 			return Num(math.NaN()), nil
 		}
@@ -312,11 +314,21 @@ func dateMake(_ *Machine, a []Value) (Value, error) {
 	if asBool(a[7]) {
 		loc = time.Local
 	}
-	t := time.Date(int(c[0]), time.Month(int(c[1])+1), int(c[2]), int(c[3]), int(c[4]), int(c[5]),
-		int(c[6])*1e6, loc)
-	ms := float64(t.UnixMilli())
-	if math.Abs(ms) > 8.64e15 {
+	ym := c[0] + math.Floor(c[1]/12)
+	if math.Abs(ym) > 400000 {
 		return Num(math.NaN()), nil
 	}
-	return Num(ms), nil
+	mn := int(c[1] - math.Floor(c[1]/12)*12)
+	ms := c[3]*3.6e6 + c[4]*6e4 + c[5]*1e3 + c[6]
+	days := float64(time.Date(int(ym), time.Month(mn+1), 1, 0, 0, 0, 0, time.UTC).Unix()/86400) + c[2] - 1
+	if math.Abs(days*8.64e7+ms) > 8.64e15+1e9 {
+		return Num(math.NaN()), nil
+	}
+	hh := math.Trunc(ms / 3.6e6)
+	t := time.Date(int(ym), time.Month(mn+1), int(c[2]), int(hh), 0, 0, int(ms-hh*3.6e6)*1e6, loc)
+	out := float64(t.UnixMilli())
+	if math.Abs(out) > 8.64e15 {
+		return Num(math.NaN()), nil
+	}
+	return Num(out), nil
 }

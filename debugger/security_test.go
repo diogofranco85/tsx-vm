@@ -157,3 +157,27 @@ func TestListenRejectsNonLoopback(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// Security P3: an unauthenticated client cannot make the server buffer a
+// header line (or a header block) of any size.
+func TestHeaderLineAndBlockAreBounded(t *testing.T) {
+	addr, _ := listen(t, Config{Path: "x.tsv"})
+	c, r := dial(t, addr)
+	go io.WriteString(c, "Content-Length: "+strings.Repeat("1", 200<<10)) // no newline
+	if _, err := r.ReadByte(); err == nil {
+		t.Error("a 200 KiB header line was accepted")
+	}
+	c, r = dial(t, addr)
+	go io.WriteString(c, "Content-Length: 2\r\n"+strings.Repeat("X-A: b\r\n", 100))
+	if _, err := r.ReadByte(); err == nil {
+		t.Error("100 header lines were accepted")
+	}
+	// A normal framed message still works.
+	if m := func() map[string]any {
+		c, r := dial(t, addr)
+		io.WriteString(c, frame("authenticate", map[string]any{"token": "wrong"}))
+		return reply(t, r)
+	}(); m == nil {
+		t.Error("a normal message got no answer")
+	}
+}

@@ -75,7 +75,13 @@ func (h *Host) openUnder(rootReal string, rel []string) (*os.File, os.FileInfo, 
 	if err := h.CheckPath(false, real); err != nil {
 		return nil, nil, err
 	}
-	f, err := os.Open(real)
+	// A FIFO or device would block os.Open (and the VM thread with it): look
+	// before opening, and open O_NONBLOCK|O_NOFOLLOW so a swap after the look
+	// cannot block either (security P3).
+	if pre, err := os.Lstat(real); err != nil || !(pre.Mode().IsRegular() || pre.IsDir()) {
+		return nil, nil, nil
+	}
+	f, err := os.OpenFile(real, staticOpenFlags, 0)
 	if err != nil {
 		return nil, nil, nil
 	}

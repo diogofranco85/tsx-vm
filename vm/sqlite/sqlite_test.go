@@ -3,9 +3,12 @@
 package sqlite
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 )
 
 func mustOpen(t *testing.T) *DB {
@@ -213,4 +216,87 @@ func TestOpenRefusesURIs(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "a.db")); err == nil {
 		t.Error("a URI open created a file")
 	}
+}
+
+// Security P3: a cell is sized before it is copied, so one huge value never
+// becomes a Go value when the budget is smaller.
+func TestHugeCellStopsBeforeTheCopy(t *testing.T) {
+	db := mustOpen(t)
+	st, err := db.Prepare("select zeroblob(200000000), 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = st.Run(nil, nil, 1<<20)
+	runtime.ReadMemStats(&after)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != "TDBC_TOO_LARGE" {
+		t.Fatalf("got %v", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 50<<20 {
+		t.Fatalf("copied %d MB before refusing", grew>>20)
+	}
+	st2, _ := db.Prepare("select hex(zeroblob(1000000))")
+	if _, err := st2.Run(nil, nil, 1<<20); err == nil {
+		t.Fatal("a 2 MB text passed a 1 MB budget")
+	}
+}
+
+// A string or blob over the bind limit is refused, not passed as a negative C int.
+func TestBindTooBig(t *testing.T) {
+	old := maxBindLen
+	maxBindLen = 10
+	defer func() { maxBindLen = old }()
+	db := mustOpen(t)
+	st, _ := db.Prepare("select ?")
+	for _, c := range []Cell{{Kind: Text, S: "01234567890"}, {Kind: Blob, B: make([]byte, 11)}} {
+		_, err := st.Run([]Cell{c}, nil, 0)
+		var se *Error
+		if !errors.As(err, &se) || se.Code != "SQLITE_TOOBIG" {
+			t.Fatalf("got %v", err)
+		}
+	}
+	if _, err := st.Run([]Cell{{Kind: Text, S: "0123456789"}}, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// SQLITE_LIMIT_LENGTH is set: SQL cannot build a value past 1e9 bytes.
+func TestLengthLimit(t *testing.T) {
+	db := mustOpen(t)
+	st, _ := db.Prepare("select zeroblob(2000000000)")
+	if _, err := st.Run(nil, nil, 0); err == nil {
+		t.Fatal("a 2 GB blob was built")
+	}
+}
+
+// statementTimeout interrupts a runaway recursive query and the connection
+// stays usable.
+func TestStatementTimeout(t *testing.T) {
+	db := mustOpen(t)
+	db.SetTimeout(100 * time.Millisecond)
+	const q = "with recursive c(x) as (select 1 union all select x+1 from c) select count(*) from c"
+	st, _ := db.Prepare(q)
+	start := time.Now()
+	_, err := st.Run(nil, nil, 0)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != "TDBC_TIMEOUT" || time.Since(start) > 5*time.Second {
+		t.Fatalf("run: %v after %v", err, time.Since(start))
+	}
+	if _, err := db.Exec(q); !errors.As(err, &se) || se.Code != "TDBC_TIMEOUT" {
+		t.Fatalf("exec: %v", err)
+	}
+	if r, err := mustPrepare(t, db, "select 7").Run(nil, nil, 0); err != nil || r.Rows[0][0].I != 7 {
+		t.Fatalf("after the timeout: %v", err)
+	}
+}
+
+func mustPrepare(t *testing.T, db *DB, sql string) *Stmt {
+	t.Helper()
+	st, err := db.Prepare(sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
 }
