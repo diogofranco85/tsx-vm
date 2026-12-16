@@ -722,6 +722,9 @@ func TestEveryExampleRuns(t *testing.T) {
 		if e.Name() == "http.tsv" {
 			args = []string{"run", "--allow-net=127.0.0.1", name} // its server listens on the loopback
 		}
+		if e.Name() == "os.tsv" {
+			args = []string{"run", "--allow-sys", name} // reads the machine's facts
+		}
 		if e.Name() == "http_app.tsv" {
 			args = []string{"run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", name}
 		}

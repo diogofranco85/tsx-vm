@@ -131,6 +131,8 @@ func TestFormatSmall(t *testing.T) {
 		{"", ""},
 		{"\n\n", ""},
 		{"let x=1;", "let x = 1\n"},
+		{"import *  as os from \"tsv:os\"", "import * as os from \"tsv:os\"\n"},
+		{"export *from \"./a.tsv\"", "export * from \"./a.tsv\"\n"},
 		{"let x=1;let y=2", "let x = 1; let y = 2\n"},
 		{"const a = 1;\n(a)\n", "const a = 1;\n(a)\n"},
 		{"let s = 'it\\'s \"q\"'", "let s = \"it's \\\"q\\\"\"\n"},

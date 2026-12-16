@@ -9,6 +9,7 @@ import { hostname, cpus, networkInterfaces, userInfo, constants } from "tsv:os"
 
 Também existe como `node:os`. As funções que revelam a máquina exigem `--allow-sys`
 (veja [permissão](#permissao)); as constantes de compilação não exigem nada. O alvo é Linux.
+Um programa completo está em `examples/os.tsv` (`tsv run --allow-sys examples/os.tsv`).
 
 ```typescript
 import * as os from "tsv:os"

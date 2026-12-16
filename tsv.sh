@@ -104,6 +104,8 @@ cmd_examples() {
       tsv run --virtual-clock "$f" # its output is the order of its timers
     elif [ "$f" = examples/http.tsv ]; then
       tsv run --allow-net=127.0.0.1 "$f" # its server listens on the loopback
+    elif [ "$f" = examples/os.tsv ]; then
+      tsv run --allow-sys "$f" # reads the machine's facts
     elif [ "$f" = examples/http_app.tsv ]; then
       tsv run --allow-net=127.0.0.1 --allow-read=examples/http_app_assets "$f" # router + static mount
     else

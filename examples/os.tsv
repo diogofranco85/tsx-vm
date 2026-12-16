@@ -1,0 +1,36 @@
+// tsv:os, the Node `os` module. Constants are free; everything that reveals
+// the machine needs --allow-sys (all) or --allow-sys=<function>,...
+//   tsv run --allow-sys examples/os.tsv
+import * as os from "tsv:os"
+
+// Free: known at build time, no permission.
+console.log("platform:", os.platform(), os.arch(), os.type(), os.endianness())
+console.log("EOL:", JSON.stringify(os.EOL), "devNull:", os.devNull)
+console.log("SIGINT:", os.constants.signals.SIGINT, "ENOENT:", os.constants.errno.ENOENT)
+
+// Gated: without --allow-sys this stops with a permission error.
+const gib = 1024 * 1024 * 1024
+console.log("memory:", (os.freemem() / gib).toFixed(1), "of", (os.totalmem() / gib).toFixed(1), "GiB free")
+console.log("uptime:", Math.floor(os.uptime() / 3600), "h")
+
+const [one, five, fifteen] = os.loadavg()
+console.log("load:", one.toFixed(2), five.toFixed(2), fifteen.toFixed(2))
+
+const cpus = os.cpus()
+console.log("cpus:", cpus.length, "x", cpus.length > 0 ? cpus[0].model : "?")
+
+for (const [name, addrs] of os.networkInterfaces()) {
+  for (const a of addrs) {
+    if (a.family === "IPv4") { console.log("net:", name, a.cidr, a.internal ? "(internal)" : "") }
+  }
+}
+
+const me = os.userInfo()
+console.log("user:", me.username, "home:", me.homedir, "shell:", me.shell ?? "none")
+console.log("tmpdir:", os.tmpdir(), "priority:", os.getPriority())
+
+try {
+  os.setPriority(-20) // raising priority needs root
+} catch (e) {
+  if (e instanceof os.OsError) { console.log("setPriority:", e.code) } else { throw e }
+}
