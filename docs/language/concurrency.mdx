@@ -155,7 +155,49 @@ false 2
 | `close()` | acorda os receptores com `null` e os emissores com erro |
 | `for await (const v of ch)` | lê até o fim |
 
-Como `null` marca o fim, um `Channel<T | null>` não distingue um valor `null`.
+Como `null` marca o fim, `receive()` num `Channel<T | null>` não distingue um valor `null`; use `receiveResult()` (abaixo).
+
+### Direção, construtores e `receiveResult`
+
+`ch.reader` é um `ChannelReader<T>` (`receive`, `receiveResult`, `tryReceive`, `recv()`, `for await`) e `ch.writer` um `ChannelWriter<T>` (`send`, `trySend`, `sendCase`, `close`). Passe só a ponta de que a função precisa: um consumidor com `ChannelReader` não consegue fechar o canal (`r.close()` é erro de compilação). `Channel<T>` continua inteiro e vale para os dois lados.
+
+Como uma classe genérica não pode ter membros `static`, os construtores nomeados são funções globais: `boundedChannel<T>(n)`, `unboundedChannel<T>()` (nunca espera no `send`) e `rendezvousChannel<T>()` (capacidade 0). `new Channel<T>(n)` continua valendo.
+
+`receiveResult()` resolve para `{ done: false, value }` ou `{ done: true, value: null }` (um `IteratorResult<T, null>`), então um valor `null` não se confunde com o fim; o `for await` usa essa forma.
+
+### `produce`, `fanOut` e `fanIn`
+
+São métodos do `TaskGroup` (a filha precisa de um dono; não há grupo "atual" implícito). O canal fecha quando a função termina; se ela lança, o `receive` do leitor **rejeita com esse erro depois de esvaziar o buffer** e o grupo falha como com qualquer filha. Se o grupo é cancelado, o canal fecha com o motivo e um `send` parado rejeita.
+
+```typescript
+await taskGroup(async (g) => {
+  const nums = g.produce<number>(async (out) => {
+    for (let i = 1; i <= 6; i++) { await out.send(i) }
+  })
+  const quadrados = g.fanOut<number, number>(nums, 3, async (v) => v * v)   // 3 trabalhadores, sem ordem
+  for await (const q of quadrados) { console.log(q) }
+})
+// g.fanIn<number>([a, b]) junta vários leitores num só
+```
+
+## Mutex e Semaphore
+
+`Mutex`, `MutexGuard` e `Semaphore` vêm de `tsv:flow` (não são globais: são nomes comuns em código de usuário). A espera é FIFO: `release` entrega a permissão direto ao mais antigo da fila.
+
+```typescript
+import { Mutex, Semaphore } from "tsv:flow"
+
+const m = new Mutex()
+async function incrementa(): Promise<void> {
+  using _ = await m.lock()          // o guard solta o mutex ao sair do bloco
+  // seção crítica
+}
+await m.withLock(async () => 1)     // ou com a função
+const vagas = new Semaphore(2)
+await vagas.withPermit(async () => { /* no máximo 2 ao mesmo tempo */ })
+```
+
+`lock(signal?)` e `acquire(signal?)` aceitam um `AbortSignal` (rejeitam com o motivo e saem da fila); `tryLock()` devolve o guard ou `null`; `tryAcquire()` devolve `boolean`; `release()` a mais do que `acquire` é `RangeError`.
 
 ## select
 

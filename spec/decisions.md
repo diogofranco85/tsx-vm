@@ -1753,3 +1753,17 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | Parser | `async<T>(...)` as a method name: `async` followed by `<` is no longer taken as a modifier (an async generic method is `async name<T>()`). |
 | Deadlock | The promise a group waits on is labeled `taskGroup (waiting for N children)`; the report prints the label and the fiber's stack. No VM change. |
 | Limits | A task of type `Task<void>` needs an explicit `Promise<void>` arrow (inference binds `R = void` only through the std rule). `withTimeoutOrNull` with a `void` body is not expressible (`void` cannot be in a union). |
+
+## Stage 45: channels in the CSP style
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 43". Everything is in `stdlib/modules/flow.tsv`; the only compiler edit is the list of global names in `compiler/parser_module.go`.
+
+| Topic | Decision |
+|---|---|
+| `Channel.bounded<T>(n)` | **Not possible as written**: a generic class cannot have `static` members (stage 11b). Taken without consultation: global functions `boundedChannel<T>(n)`, `unboundedChannel<T>()`, `rendezvousChannel<T>()`. Open question for the owner: allow `static` factories on generic classes (`Channel.bounded<T>`), which needs checker work. |
+| Direction | `ChannelReader<T>`/`ChannelWriter<T>` are `final` wrapper classes over the channel (one allocation per `ch.reader`/`ch.writer`): `reader.close()` is a compile error. `Channel<T>` itself is not assignable to them; use `ch.reader`/`ch.writer`. |
+| `produce` | Method of `TaskGroup` (`g.produce`, also `fanOut`, `fanIn`), because fiber context exposes no current group and a hidden global would be unsound. `fn` takes only the writer. |
+| Errors | `Channel.closeWith(e)` (public: the group needs it); the reader rejects after draining the buffer. |
+| `receiveResult` | `IteratorResult<T, null>` as proposed; the null-end `receive()` is unchanged. |
+| Globals | `ChannelReader`, `ChannelWriter` and the three constructors are global with `Channel`. `Mutex`, `MutexGuard`, `Semaphore` are imports from `tsv:flow` only (common user names, same reason as `Task`). |
+| Limits | `fanOut`/`fanIn` have no `.seq()` (stage 47). Unbounded channels never apply backpressure. A Mutex is not reentrant. |

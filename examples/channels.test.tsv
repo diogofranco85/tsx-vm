@@ -1,0 +1,194 @@
+// Stage 45: channel directions, constructors, produce, fanOut/fanIn, Mutex, Semaphore.
+import { test, expect } from "tsv:test"
+import { Channel, boundedChannel, unboundedChannel, rendezvousChannel, ChannelReader, ChannelWriter, Mutex, Semaphore, taskGroup, supervisedGroup, select, after, sleep, AbortController } from "tsv:flow"
+
+test("reader and writer are views of one channel", async () => {
+  const ch = boundedChannel<number>(2)
+  const w: ChannelWriter<number> = ch.writer
+  const r: ChannelReader<number> = ch.reader
+  await w.send(1)
+  expect(w.trySend(2)).toBe(true)
+  expect(w.trySend(3)).toBe(false)
+  expect(await r.receive()).toBe(1)
+  expect(r.tryReceive()).toBe(2)
+  w.close()
+  expect(await r.receive()).toBe(null)
+})
+
+test("constructors", async () => {
+  const u = unboundedChannel<number>()
+  for (let i = 0; i < 100; i++) { expect(u.trySend(i)).toBe(true) }
+  expect(u.size()).toBe(100)
+  const z = rendezvousChannel<number>()
+  expect(z.capacity).toBe(0)
+  expect(z.trySend(1)).toBe(false)
+  expect(new Channel<number>(3).capacity).toBe(3)
+})
+
+test("produce closes the channel and for await reads to the end", async () => {
+  const got: number[] = []
+  await taskGroup(async (g) => {
+    const r = g.produce<number>(async (out) => {
+      for (let i = 1; i <= 3; i++) { await out.send(i) }
+    })
+    for await (const v of r) { got.push(v) }
+  })
+  expect(got.join(",")).toBe("1,2,3")
+})
+
+test("produce error reaches the reader after the buffered values", async () => {
+  const seen: number[] = []
+  let msg = ""
+  let groupMsg = ""
+  try {
+    await taskGroup(async (g) => {
+      const r = g.produce<number>(async (out) => {
+        await out.send(1)
+        await out.send(2)
+        throw new Error("boom")
+      }, 4)
+      try {
+        for await (const v of r) { seen.push(v) }
+      } catch (e) { msg = e.message }
+    })
+  } catch (e) { groupMsg = e.message }
+  expect(seen.join(",")).toBe("1,2")
+  expect(msg).toBe("boom")
+  expect(groupMsg).toBe("boom")
+})
+
+test("receiveResult tells a null value from the end", async () => {
+  const ch = boundedChannel<number | null>(3)
+  await ch.send(null)
+  await ch.send(5)
+  ch.close()
+  const a = await ch.receiveResult()
+  expect(a.done).toBe(false)
+  if (!a.done) { expect(a.value).toBe(null) }
+  const b = await ch.receiveResult()
+  if (!b.done) { expect(b.value).toBe(5) }
+  expect((await ch.receiveResult()).done).toBe(true)
+  // a waiting receiver is told of the end too
+  const w = rendezvousChannel<number | null>()
+  const p = w.receiveResult()
+  w.close()
+  expect((await p).done).toBe(true)
+  // for await does not stop at a null value
+  const n = boundedChannel<number | null>(3)
+  n.trySend(null)
+  n.trySend(null)
+  n.close()
+  let count = 0
+  for await (const v of n) { count++ }
+  expect(count).toBe(2)
+})
+
+test("fanOut and fanIn", async () => {
+  const total = await taskGroup(async (g) => {
+    const src = g.produce<number>(async (out) => {
+      for (let i = 1; i <= 6; i++) { await out.send(i) }
+    })
+    const sq = g.fanOut<number, number>(src, 3, async (v) => {
+      await sleep(10 - v)
+      return v * v
+    })
+    let sum = 0
+    for await (const v of sq) { sum += v }
+    return sum
+  })
+  expect(total).toBe(91)
+  const merged: number[] = []
+  await taskGroup(async (g) => {
+    const a = g.produce<number>(async (out) => { await out.send(1); await out.send(2) })
+    const b = g.produce<number>(async (out) => { await out.send(10) })
+    for await (const v of g.fanIn<number>([a, b])) { merged.push(v) }
+  })
+  expect(merged.length).toBe(3)
+  expect(merged.reduce((x, y) => x + y, 0)).toBe(13)
+})
+
+test("select with reader and writer", async () => {
+  const ch = boundedChannel<string>(1)
+  const r = await select<string>([ch.writer.sendCase("x"), after<string>(5)])
+  expect(r.kind).toBe("sent")
+  const s = await select<string>([ch.reader.recv(), after<string>(5)])
+  expect(s.kind).toBe("recv")
+  const t = await select<string>([ch.reader.recv(), after<string>(5)])
+  expect(t.kind).toBe("timeout")
+})
+
+test("Mutex is FIFO and unlocks with using", async () => {
+  const m = new Mutex()
+  const order: string[] = []
+  await taskGroup(async (g) => {
+    for (const name of ["a", "b", "c"]) {
+      g.spawn(async (s) => {
+        using _ = await m.lock()
+        order.push(name + "+")
+        await sleep(5)
+        order.push(name + "-")
+      })
+    }
+  })
+  expect(order.join(" ")).toBe("a+ a- b+ b- c+ c-")
+  expect(m.locked).toBe(false)
+  const g1 = m.tryLock()
+  expect(g1 === null).toBe(false)
+  expect(m.tryLock() === null).toBe(true)
+})
+
+test("Mutex lock aborts and keeps its place in line", async () => {
+  const m = new Mutex()
+  const held = await m.lock()
+  const ctl = new AbortController()
+  let msg = ""
+  const p = m.lock(ctl.signal)
+  ctl.abort()
+  try { await p } catch (e) { msg = e.name }
+  expect(msg).toBe("AbortError")
+  held.release()
+  held.release()
+  expect(m.locked).toBe(false)
+  expect(await m.withLock(async () => 7)).toBe(7)
+})
+
+test("Semaphore limits concurrency", async () => {
+  const sem = new Semaphore(2)
+  let running = 0
+  let peak = 0
+  await taskGroup(async (g) => {
+    for (let i = 0; i < 5; i++) {
+      g.spawn(async (s) => {
+        await sem.withPermit(async () => {
+          running++
+          peak = Math.max(peak, running)
+          await sleep(10)
+          running--
+        })
+      })
+    }
+  })
+  expect(peak).toBe(2)
+  expect(sem.available).toBe(2)
+  expect(sem.tryAcquire()).toBe(true)
+  expect(sem.tryAcquire()).toBe(true)
+  expect(sem.tryAcquire()).toBe(false)
+  let msg = ""
+  sem.release()
+  sem.release()
+  try { sem.release() } catch (e) { msg = e.name }
+  expect(msg).toBe("RangeError")
+})
+
+test("cancelling the group unblocks a producer stuck in send", async () => {
+  let msg = ""
+  try {
+    await taskGroup(async (g) => {
+      g.produce<number>(async (out) => {
+        while (true) { await out.send(1) }
+      })
+      g.spawn(async (s) => { throw new Error("stop") })
+    })
+  } catch (e) { msg = e.message }
+  expect(msg).toBe("stop")
+})

@@ -212,11 +212,16 @@ let selectTurn: number = 0
 function always(): boolean { return true }
 
 class RecvWaiter<T> {
-  fn: (v: T | null) => void
+  fn: (v: T) => void
   live: () => boolean
-  constructor(fn: (v: T | null) => void, live: () => boolean) {
+  // bad: the channel ended with a failure; end: it ended normally.
+  bad: (e: Error) => void
+  end: () => void
+  constructor(fn: (v: T) => void, live: () => boolean, end: () => void, bad: (e: Error) => void) {
     this.fn = fn
     this.live = live
+    this.end = end
+    this.bad = bad
   }
 }
 
@@ -242,6 +247,7 @@ export final class Channel<T> {
   readonly capacity: number
   private buf: T[] = []
   private closed: boolean = false
+  private failure: Error | null = null
   private rq: RecvWaiter<T>[] = []
   private sq: SendWaiter<T>[] = []
 
@@ -249,10 +255,15 @@ export final class Channel<T> {
     channelSeq = channelSeq + 1
     this.capacity = capacity ?? 0
     this.name = name ?? "channel#" + String(channelSeq)
-    if (this.capacity < 0 || !Number.isInteger(this.capacity)) {
+    if (this.capacity < 0 || (!Number.isInteger(this.capacity) && this.capacity !== Infinity)) {
       throw new RangeError("Channel: capacity must be a non-negative integer, found " + String(this.capacity))
     }
   }
+
+  /** reader and writer are this channel seen through one end only. */
+  get reader(): ChannelReader<T> { return new ChannelReader<T>(this) }
+
+  get writer(): ChannelWriter<T> { return new ChannelWriter<T>(this) }
 
   isClosed(): boolean { return this.closed }
 
@@ -280,10 +291,14 @@ export final class Channel<T> {
   // canReceive: a value, or the end, can be had without waiting.
   canReceive(): boolean { return this.buf.length > 0 || this.liveSend() !== null || this.closed }
 
-  // pullNow takes what canReceive promised: a value, or null at the end.
-  pullNow(): T | null {
+  // atEnd: closed, and nothing is left to receive (call after canReceive).
+  atEnd(): boolean { return this.buf.length === 0 && this.liveSend() === null }
+
+  // pullValue takes a value canReceive promised (not the end: see atEnd).
+  pullValue(): T {
     if (this.buf.length > 0) {
-      const v = this.buf.shift()
+      const v = this.buf[0]
+      this.buf.shift()
       const s = this.liveSend()
       if (s !== null) {
         this.sq.shift()
@@ -293,11 +308,18 @@ export final class Channel<T> {
       return v
     }
     const s = this.liveSend()
-    if (s !== null) {
-      this.sq.shift()
-      s.ok()
-      return s.v
-    }
+    if (s === null) { throw new Error("internal error: channel " + this.name + " has nothing to receive") }
+    this.sq.shift()
+    s.ok()
+    return s.v
+  }
+
+  // pullNow takes what canReceive promised: a value, or null at the end
+  // (it throws the failure closeWith recorded, once the buffer is drained).
+  pullNow(): T | null {
+    if (!this.atEnd()) { return this.pullValue() }
+    const f = this.failure
+    if (f !== null) { throw f }
     return null
   }
 
@@ -350,9 +372,39 @@ export final class Channel<T> {
   // receive resolves to the next value, or null once closed and drained.
   receive(signal?: AbortSignal): Promise<T | null> {
     if (signal !== null) { return receiveAbortable<T>(this, signal) }
-    if (this.canReceive()) { return Promise.resolve(this.pullNow()) }
+    if (this.canReceive()) {
+      try {
+        return Promise.resolve(this.pullNow())
+      } catch (e) {
+        return Promise.reject(e)
+      }
+    }
     const p = new Promise<T | null>((resolve, reject) => {
-      this.waitRecv(new RecvWaiter<T>(resolve, always))
+      this.waitRecv(new RecvWaiter<T>((v: T) => { resolve(v) }, always, () => { resolve(null) }, reject))
+    })
+    promiseLabel(p, "channel " + this.name + " (receive)")
+    return p
+  }
+
+  // receiveResult is receive that tells a null value from the end:
+  // { done: false, value } for a value (null included), { done: true, value: null } at the end.
+  receiveResult(): Promise<IteratorResult<T, null>> {
+    if (this.canReceive()) {
+      try {
+        if (this.atEnd()) {
+          this.pullNow()  // throws the failure, if any
+          const r: IteratorResult<T, null> = { done: true, value: null }
+          return Promise.resolve(r)
+        }
+        const r: IteratorResult<T, null> = { done: false, value: this.pullValue() }
+        return Promise.resolve(r)
+      } catch (e) {
+        return Promise.reject(e)
+      }
+    }
+    const p = new Promise<IteratorResult<T, null>>((resolve, reject) => {
+      this.waitRecv(new RecvWaiter<T>((v: T) => { resolve({ done: false, value: v }) }, always,
+        () => { resolve({ done: true, value: null }) }, reject))
     })
     promiseLabel(p, "channel " + this.name + " (receive)")
     return p
@@ -374,12 +426,26 @@ export final class Channel<T> {
 
   // close ends the channel: values in the buffer can still be received,
   // waiting receivers get null and waiting senders reject.
-  close(): void {
+  close(): void { this.end(null) }
+
+  /**
+   * closeWith closes with a failure: values in the buffer can still be
+   * received, then receive rejects with e (and waiting senders reject with it).
+   */
+  closeWith(e: Error): void { this.end(e) }
+
+  private end(e: Error | null): void {
     if (this.closed) { return }
     this.closed = true
-    for (const w of this.rq) { if (w.live()) { w.fn(null) } }
+    this.failure = e
+    for (const w of this.rq) {
+      if (!w.live()) { continue }
+      if (e !== null) { w.bad(e) } else { w.end() }
+    }
     this.rq = []
-    for (const w of this.sq) { if (w.live()) { w.fail(new Error("send on closed channel " + this.name)) } }
+    for (const w of this.sq) {
+      if (w.live()) { w.fail(e ?? new Error("send on closed channel " + this.name)) }
+    }
     this.sq = []
   }
 
@@ -393,12 +459,42 @@ export final class Channel<T> {
 
   async *asyncIterator(): AsyncIterableIterator<T> {
     while (true) {
-      const v = await this.receive()
-      if (v === null) { return }
-      yield v
+      const r = await this.receiveResult()
+      if (r.done) { return }
+      yield r.value
     }
   }
 }
+
+/** The receiving end of a channel: it cannot send or close. */
+export final class ChannelReader<T> {
+  private ch: Channel<T>
+  constructor(ch: Channel<T>) { this.ch = ch }
+  receive(signal?: AbortSignal): Promise<T | null> { return this.ch.receive(signal) }
+  receiveResult(): Promise<IteratorResult<T, null>> { return this.ch.receiveResult() }
+  tryReceive(): T | null { return this.ch.tryReceive() }
+  recv(): Case<T> { return this.ch.recv() }
+  asyncIterator(): AsyncIterableIterator<T> { return this.ch.asyncIterator() }
+}
+
+/** The sending end of a channel: it cannot receive. close() ends it. */
+export final class ChannelWriter<T> {
+  private ch: Channel<T>
+  constructor(ch: Channel<T>) { this.ch = ch }
+  send(v: T, signal?: AbortSignal): Promise<void> { return this.ch.send(v, signal) }
+  trySend(v: T): boolean { return this.ch.trySend(v) }
+  sendCase(v: T): Case<T> { return this.ch.sendCase(v) }
+  close(): void { this.ch.close() }
+}
+
+// A generic class cannot have static members (stage 11b), so the named
+// constructors are functions: boundedChannel<T>(n), unboundedChannel<T>() and
+// rendezvousChannel<T>() (capacity 0) stand for Channel.bounded and so on.
+export function boundedChannel<T>(n: number, name?: string): Channel<T> { return new Channel<T>(n, name) }
+
+export function unboundedChannel<T>(name?: string): Channel<T> { return new Channel<T>(Infinity, name) }
+
+export function rendezvousChannel<T>(name?: string): Channel<T> { return new Channel<T>(0, name) }
 
 async function sendAbortable<T>(ch: Channel<T>, v: T, signal: AbortSignal): Promise<void> {
   const r = await select<T>([ch.sendCase(v)], signal)
@@ -441,10 +537,16 @@ class RecvCase<T> extends Case<T> {
   override ready(): boolean { return this.ch.canReceive() }
   override fire(index: number): Selected<T> { return { kind: "recv", index: index, value: this.ch.pullNow() } }
   override arm(index: number, st: SelState, resolve: (r: Selected<T>) => void, reject: (e: Error) => void): void {
-    const w = new RecvWaiter<T>((v: T | null) => {
+    const w = new RecvWaiter<T>((v: T) => {
       st.done = true
       resolve({ kind: "recv", index: index, value: v })
-    }, () => !st.done)
+    }, () => !st.done, () => {
+      st.done = true
+      resolve({ kind: "recv", index: index, value: null })
+    }, (e: Error) => {
+      st.done = true
+      reject(e)
+    })
     this.w = w
     this.ch.waitRecv(w)
   }
@@ -650,6 +752,71 @@ export final class TaskGroup {
     return t
   }
 
+  // produce runs fn as a child of this group and gives back the reader of
+  // its channel (capacity cap, default 0). The channel closes when fn ends;
+  // if fn throws, the reader's receive rejects with that error once the
+  // buffered values are drained (and the group fails, like any child). When
+  // the group is cancelled the channel closes with the cancellation, so a
+  // send of fn that waits rejects (fn needs no signal).
+  produce<T>(fn: (out: ChannelWriter<T>) => Promise<void>, cap?: number): ChannelReader<T> {
+    return this.pool<T>(cap ?? 0, [async (out, s) => { await fn(out) }])
+  }
+
+  // fanOut starts n workers that take values from src, run fn on each and
+  // send the result to the returned reader (unordered); it closes when src
+  // ended and the workers finished. An error fails the group and the reader.
+  fanOut<T, U>(src: ChannelReader<T>, n: number, fn: (v: T) => Promise<U>, cap?: number): ChannelReader<U> {
+    if (n < 1 || !Number.isInteger(n)) { throw new RangeError("fanOut: n must be a positive integer, found " + String(n)) }
+    const bodies: ((out: ChannelWriter<U>, signal: AbortSignal) => Promise<void>)[] = []
+    for (let i = 0; i < n; i++) {
+      bodies.push(async (out, s) => {
+        for await (const v of src) { await out.send(await fn(v), s) }
+      })
+    }
+    return this.pool<U>(cap ?? 0, bodies)
+  }
+
+  // fanIn merges the sources into one reader, closed once all of them ended.
+  fanIn<T>(srcs: ChannelReader<T>[], cap?: number): ChannelReader<T> {
+    const bodies: ((out: ChannelWriter<T>, signal: AbortSignal) => Promise<void>)[] = []
+    for (const src of srcs) {
+      bodies.push(async (out, s) => {
+        for await (const v of src) { await out.send(v, s) }
+      })
+    }
+    return this.pool<T>(cap ?? 0, bodies)
+  }
+
+  private pool<U>(cap: number, bodies: ((out: ChannelWriter<U>, signal: AbortSignal) => Promise<void>)[]): ChannelReader<U> {
+    const ch = new Channel<U>(cap)
+    const out = ch.writer
+    const sig = this.signal
+    const id = sig.onAbort(() => { ch.closeWith(sig.cause()) })
+    let left = bodies.length
+    if (left === 0) {
+      sig.offAbort(id)
+      ch.close()
+      return ch.reader
+    }
+    for (const body of bodies) {
+      this.spawn(async (s) => {
+        try {
+          await body(out, s)
+        } catch (e) {
+          ch.closeWith(e)
+          throw e
+        } finally {
+          left = left - 1
+          if (left === 0) {
+            sig.offAbort(id)
+            ch.close()
+          }
+        }
+      })
+    }
+    return ch.reader
+  }
+
   // cancel aborts the group's signal; the children are expected to stop.
   cancel(reason?: Error): void { this.ctl.abort(reason) }
 
@@ -812,6 +979,128 @@ export async function withTimeoutOrNull<R>(ms: number, fn: (signal: AbortSignal)
   } catch (e) {
     if (e === te) { return null }
     throw e
+  }
+}
+
+// --- synchronization (stage 45) ---
+
+class SemWaiter {
+  live: boolean = true
+  ok: () => void
+  constructor(ok: () => void) { this.ok = ok }
+}
+
+/**
+ * A Semaphore hands out n permits. Waiting is FIFO: release gives the permit
+ * straight to the oldest waiter, so nobody overtakes it.
+ */
+export final class Semaphore {
+  readonly permits: number
+  private free: number
+  private q: SemWaiter[] = []
+
+  constructor(n: number) {
+    if (n < 1 || !Number.isInteger(n)) { throw new RangeError("Semaphore: n must be a positive integer, found " + String(n)) }
+    this.permits = n
+    this.free = n
+  }
+
+  /** available: permits free right now. */
+  get available(): number { return this.free }
+
+  tryAcquire(): boolean {
+    if (this.free === 0) { return false }
+    this.free = this.free - 1
+    return true
+  }
+
+  // acquire waits for a permit; an aborted signal rejects it with the reason
+  // and gives up its place in line.
+  async acquire(signal?: AbortSignal): Promise<void> {
+    const sig: AbortSignal | null = signal
+    if (sig !== null) { sig.throwIfAborted() }
+    if (this.tryAcquire()) { return }
+    let id = 0
+    const w = new SemWaiter(idle)
+    const p = new Promise<void>((resolve, reject) => {
+      w.ok = resolve
+      this.q.push(w)
+      if (sig !== null) {
+        id = sig.onAbort(() => {
+          if (!w.live) { return }
+          w.live = false
+          reject(sig.cause())
+        })
+      }
+    })
+    promiseLabel(p, "semaphore (acquire)")
+    try {
+      await p
+    } finally {
+      if (sig !== null) { sig.offAbort(id) }
+    }
+  }
+
+  // release returns a permit (to the oldest waiter, if any); releasing more
+  // than was acquired is a RangeError.
+  release(): void {
+    while (this.q.length > 0) {
+      const w = this.q.shift()
+      if (w !== null && w.live) {
+        w.live = false
+        w.ok()
+        return
+      }
+    }
+    if (this.free >= this.permits) { throw new RangeError("Semaphore: release without a matching acquire") }
+    this.free = this.free + 1
+  }
+
+  async withPermit<R>(fn: () => Promise<R>, signal?: AbortSignal): Promise<R> {
+    await this.acquire(signal)
+    try {
+      return await fn()
+    } finally {
+      this.release()
+    }
+  }
+}
+
+/** The proof of a held Mutex: release() (or `using`) unlocks it, once. */
+export final class MutexGuard {
+  private m: Mutex
+  private held: boolean = true
+  constructor(m: Mutex) { this.m = m }
+
+  release(): void {
+    if (!this.held) { return }
+    this.held = false
+    this.m.unlock()
+  }
+
+  dispose(): void { this.release() }
+}
+
+/** A Mutex is a Semaphore of one that gives back a guard: `using _ = await m.lock()`. */
+export final class Mutex {
+  private sem: Semaphore = new Semaphore(1)
+
+  get locked(): boolean { return this.sem.available === 0 }
+
+  unlock(): void { this.sem.release() }
+
+  tryLock(): MutexGuard | null {
+    if (!this.sem.tryAcquire()) { return null }
+    return new MutexGuard(this)
+  }
+
+  async lock(signal?: AbortSignal): Promise<MutexGuard> {
+    await this.sem.acquire(signal)
+    return new MutexGuard(this)
+  }
+
+  async withLock<R>(fn: () => Promise<R>, signal?: AbortSignal): Promise<R> {
+    return await this.sem.withPermit(fn, signal)
   }
 }
 

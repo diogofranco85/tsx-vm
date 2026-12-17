@@ -321,6 +321,34 @@ ready; with none ready it waits on all and the first to fire wins (the others
 are disarmed). Why an API and not syntax: it needs no new keyword, and the
 result narrows with the same `kind` discriminant as every other union.
 
+Stage 45 adds, in `flow.tsv`:
+
+- **Direction.** `ch.reader: ChannelReader<T>` (`receive`, `receiveResult`,
+  `tryReceive`, `recv()`, `for await`) and `ch.writer: ChannelWriter<T>` (`send`,
+  `trySend`, `sendCase`, `close`) are thin wrapper classes, so a reader has no
+  `close` (compile error). `Channel<T>` keeps its whole API.
+- **Constructors.** `boundedChannel<T>(n)`, `unboundedChannel<T>()` (capacity
+  `Infinity`: `send` never waits) and `rendezvousChannel<T>()` (0). They are
+  functions because a generic class cannot declare statics (stage 11b).
+- **`receiveResult()`** resolves to `IteratorResult<T, null>`: `{ done: false,
+  value }` (value may be `null`) or `{ done: true, value: null }`. `for await`
+  uses it, so it no longer stops at a `null` value.
+- **`closeWith(e)`**: close with a failure; buffered values are still received,
+  then `receive` rejects with `e` (as does a waiting receiver, and a `recv()`
+  case of `select`); waiting senders reject with `e`.
+- **`g.produce(fn(out), cap = 0)`, `g.fanOut(src, n, fn, cap?)`, `g.fanIn(srcs,
+  cap?)`** are `TaskGroup` methods (the workers are children of the group; there
+  is no implicit "current group"). The channel closes when the last worker
+  ends; an error closes it with `closeWith` and fails the group; a cancelled
+  group closes it with the cancellation reason, which also unblocks a `send`.
+  `fanOut` results are unordered.
+- **`Semaphore(n)`** (`acquire(signal?)`, `tryAcquire`, `release`, `withPermit`,
+  `available`) and **`Mutex`** (`lock(signal?)` gives a `MutexGuard` with
+  `release()`/`dispose()`, so `using _ = await m.lock()`; `tryLock`,
+  `withLock`, `locked`). FIFO: `release` hands the permit to the oldest live
+  waiter. An aborted waiter leaves the line. `release` with all permits free is
+  a `RangeError`. Labels in the deadlock report: `semaphore (acquire)`.
+
 ## 15. Structured concurrency
 
 `await taskGroup(async (g) => { g.spawn((signal) => child(signal)) })` (it is
