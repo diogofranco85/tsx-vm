@@ -58,12 +58,28 @@ padrão.
 ## Inferência
 
 Os argumentos de tipo vêm, nesta ordem, da lista explícita (`f<number>(1)`), da inferência a
-partir dos argumentos e do padrão. O tipo de retorno nunca guia a inferência. Um arrow sem
+partir dos argumentos e do padrão. Um arrow sem
 anotação é conferido por último, com os tipos que os outros argumentos já fixaram:
 
 ```ts
 function mapAll<T, U>(xs: T[], f: (x: T) => U): U[] { return xs.map(f) }
 mapAll([1, 2, 3], x => `n${x}`)   // T = number, U = string
+```
+
+Um arrow `async` também fixa o parâmetro pelo tipo que devolve: em `fn: () => Promise<R>`,
+`async () => 42` dá `R = number`, e um corpo sem `return` dá `R = void`:
+
+```ts
+async function twice<R>(fn: () => Promise<R>): Promise<R> { return await fn() }
+const n = await twice(async () => 41 + 1)          // R = number
+const v = await db.transaction(async (tx) => 7)    // Promise<number>
+```
+
+Um parâmetro que nenhum argumento menciona (como o `T` de `after<T>(ms)`) vem do tipo esperado
+naquele ponto ou, dentro de um array, dos outros elementos:
+
+```ts
+const r = await select([ch.recv(), after(50)])   // T vem de ch.recv()
 ```
 
 Quando um parâmetro fica sem tipo:

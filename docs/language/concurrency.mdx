@@ -85,6 +85,16 @@ param, o grupo espera todos e relança o **primeiro erro** (não um `AggregateEr
 são fibras criadas dentro da chamada e herdam o contexto da fibra, então os escopos de DI
 (`"di"`) são herdados. Um sinal externo opcional (`taskGroup(corpo, signal)`) cancela o grupo.
 
+`taskGroup` devolve o valor do corpo (`Promise<R>`, com `R` inferido da arrow `async`), entregue
+depois que todos os filhos terminaram:
+
+```typescript
+const total = await taskGroup(async (g) => {
+  g.spawn((s) => trabalho("a", 10, false, s))
+  return 42
+})   // number
+```
+
 ## Channels
 
 `new Channel<T>(capacidade = 0, nome?)` é uma fila entre fibras. Com capacidade 0 é sem
@@ -124,7 +134,7 @@ async function main(): Promise<void> {
   const jobs = new Channel<string>()
   setTimeout(() => { jobs.send("job-1") }, 20)
   for (let rodada = 0; rodada < 2; rodada++) {
-    const r = await select<string>([jobs.recv(), after<string>(50)])
+    const r = await select([jobs.recv(), after(50)])   // T = string, vindo de jobs.recv()
     if (r.kind === "recv") { console.log("recebi", r.value) } else { console.log("tempo esgotado") }
   }
 }
