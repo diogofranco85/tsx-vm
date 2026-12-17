@@ -437,12 +437,13 @@ export class OrderedSeq<T> extends Seq<T> {
   private cmps: ((a: T, b: T) => number)[]
 
   constructor(base: Iterable<T>, cmps: ((a: T, b: T) => number)[]) {
-    // The walk is given to the base class (not an override of iterator():
-    // calls of Seq<T> methods are direct, and Seq<T> is laid out before this).
-    super(new Thunk<T>(() => sortedGen<T>(base, cmps)))
+    super()
     this.base = base
     this.cmps = cmps
   }
+
+  /** The walk: the source, sorted when it starts. */
+  override iterator(): Iterator<T, null, null> { return sortedGen<T>(this.base, this.cmps) }
 
   thenBy<K>(key: (x: T) => K): OrderedSeq<T> {
     return new OrderedSeq<T>(this.base, this.cmps.concat([(a: T, b: T) => cmp<K>(key(a), key(b))]))

@@ -217,7 +217,7 @@ func BuildLibrary(entry string, opts ...BuildOptions) (*LibraryResult, error) {
 		srcs = append(srcs, s)
 		own[fileID(m.Name)] = true
 	}
-	info, err := checkAll(mods, checkOpts{keep: func(m *Module, _ Stmt) bool { return !m.Std }})
+	info, err := checkAll(mods, checkOpts{keep: func(m *Module, _ Stmt) bool { return !m.Std }, open: true})
 	if err != nil {
 		return nil, err
 	}

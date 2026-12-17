@@ -242,6 +242,8 @@ type checker struct {
 
 	file string
 	info *Info
+	// devirt are the virtual calls devirtualize may make direct.
+	devirt []devirtSite
 	generics
 	// di is what the dependency-injection pass collects (check_di.go).
 	di diState

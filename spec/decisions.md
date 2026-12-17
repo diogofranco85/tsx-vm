@@ -1862,3 +1862,14 @@ No bytecode change, no new natives. Proposal: `docs/superpowers/specs/2026-12-16
 | Shape (taken without consultation) | `kind` for table/view, `declaredType` beside `ColumnType`, `primaryKey` as a position on the column (the key list is derived), `origin` on indexes. |
 | SQLite | `sqlite_master` and `pragma_*(?)` functions with the name bound; checked to exist first (`TDBC_NOT_FOUND`). No allowlist change. |
 | Limits | Main database only; no check constraints, triggers, comments or generated-column info; views have columns but no keys. Migrations are the next step. |
+
+## Dispatch fix (2026-12-17)
+
+No bytecode change. Soundness fix: the checker decided `CALL` versus `INVOKE_VIRTUAL` when it met the call, looking only at the subclasses seen so far, so a subclass in a module checked later (or a consumer's subclass of a compiled library's class) never received calls already compiled as `CALL`.
+
+| Topic | Decision |
+|---|---|
+| When | `super.m()` and `final` methods (or methods of a `final class`) are direct at once; every other call starts as `INVOKE_VIRTUAL` and `checker.devirtualize` (`compiler/check_class.go`) makes it direct after the whole program is checked, when no subclass overrides the slot. |
+| Open hierarchies | `tsv build --lib` and `tsv repl` keep non-final calls virtual. A consumer keeps calls of a linked library class's methods virtual (the `.d.tsv` hides the library's private subclasses). |
+| Workarounds | `OrderedSeq` (`stdlib/modules/seq.tsv`) overrides `iterator()` again instead of handing its walk to `super(...)`. The TDBC `*Ext` roots plus `*Base` classes of stage 48 are no longer required, but are kept for API stability. |
+| Tests | `compiler/dispatch_test.go`. |

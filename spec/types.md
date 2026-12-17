@@ -640,7 +640,13 @@ A function value is a pair of (code pointer, captured environment).
   variance holds for method overrides only, plain function types stay exact.
   `final` on a method forbids overriding it; `final class` forbids extending
   it. Methods are dispatched through a vtable (`INVOKE_VIRTUAL`); a `final`
-  method, or one no subclass overrides, is devirtualized to a direct `CALL`.
+  method (or a method of a `final class`), or one no subclass in the complete
+  program overrides, is devirtualized to a direct `CALL`. The decision is made
+  after every module and generic instance is checked, so a subclass declared
+  later still receives the calls. A compiled library keeps its calls of
+  non-final methods virtual (the consumer may subclass), and a consumer keeps
+  its calls of a linked library class's methods virtual (the library's
+  private subclasses are not in its declarations).
 - **Getters and setters.** `get x(): T { ... }` and `set x(v: T) { ... }`,
   also `static`, `private`, `protected`, `override`, `final`, and
   `abstract get x(): T;` in an abstract class. They compile to hidden methods

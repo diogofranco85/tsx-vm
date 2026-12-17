@@ -1206,10 +1206,45 @@ func (c *checker) objectMember(m *Member, t Type) (Type, error) {
 // methodAccess says how a call of the vtable method mi on a receiver of
 // class type t compiles: direct when no subclass can replace it.
 func (c *checker) methodAccess(k *classInfo, t Type, mi *methodInfo, isSuper bool) *Access {
-	if isSuper || ((mi.final || !k.overridden(mi.slot)) && k.vtable[mi.slot].fn != nil) {
-		return &Access{Kind: AccDirect, Type: t, Slot: mi.slot, Func: c.info.FuncOf[k.vtable[mi.slot].fn]}
+	return c.dispatch(k, t, mi.slot, mi.final, isSuper)
+}
+
+// dispatch is the Access of a call of vtable slot on class k. `super.m()`
+// and a final method are direct now; any other call is INVOKE_VIRTUAL until
+// devirtualize, after the whole program is checked, proves no subclass
+// replaces the method: a subclass declared later, in a module checked later
+// or as a later generic instance can still override it.
+func (c *checker) dispatch(k *classInfo, t Type, slot int, final, isSuper bool) *Access {
+	fn := k.vtable[slot].fn
+	if fn == nil && !isSuper {
+		return &Access{Kind: AccVirtual, Type: t, Slot: slot}
 	}
-	return &Access{Kind: AccVirtual, Type: t, Slot: mi.slot}
+	acc := &Access{Kind: AccDirect, Type: t, Slot: slot, Func: c.info.FuncOf[fn]}
+	if !isSuper && !final && !k.decl.Final {
+		acc.Kind = AccVirtual
+		c.devirt = append(c.devirt, devirtSite{acc, k, fn})
+	}
+	return acc
+}
+
+// devirtSite is a virtual call devirtualize may turn into a direct one.
+type devirtSite struct {
+	acc *Access
+	k   *classInfo
+	fn  *FuncDecl
+}
+
+// devirtualize makes direct every pending call whose method no subclass in
+// the complete program overrides. A library's hierarchy is open (the
+// consumer may subclass any non-final class), so it keeps them virtual; so
+// does a consumer for a class a linked library implements, whose private
+// subclasses its declarations do not show.
+func (c *checker) devirtualize(open bool) {
+	for _, d := range c.devirt {
+		if !open && d.k.decl.Linked == "" && !d.k.overridden(d.acc.Slot) {
+			d.acc.Kind, d.acc.Func = AccDirect, c.info.FuncOf[d.fn]
+		}
+	}
 }
 
 // accessorMember checks `o.x` where x is a getter or a setter. A plain
@@ -1353,14 +1388,10 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 			return TypeInvalid, c.errAt(m.NamePos,
 				"method '%s' can be overridden and is called through 'this' in a constructor; make it 'final' or 'private', or the class 'final'", m.Name)
 		}
-		switch {
-		case isSuper && mi.fn == nil:
+		if isSuper && mi.fn == nil {
 			return TypeInvalid, c.errAt(m.NamePos, "abstract method '%s' cannot be called through 'super'", m.Name)
-		case isSuper || ((mi.final || !k.overridden(mi.slot)) && k.vtable[mi.slot].fn != nil):
-			acc = &Access{Kind: AccDirect, Type: t, Slot: mi.slot, Func: c.info.FuncOf[k.vtable[mi.slot].fn]}
-		default:
-			acc = &Access{Kind: AccVirtual, Type: t, Slot: mi.slot}
 		}
+		acc = c.dispatch(k, t, mi.slot, mi.final, isSuper)
 	default:
 		mem, slot, ok := viewSlot(t, m.Name)
 		if !ok || !mem.Method {
@@ -1373,10 +1404,7 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 		acc = &Access{Kind: AccInterface, Type: t, Slot: slot}
 	}
 	if alt := c.textSibling(call, t, m.Name); alt != nil {
-		fnType, acc = alt.typ, &Access{Kind: AccVirtual, Type: t, Slot: alt.slot}
-		if !c.classOf2(t).overridden(alt.slot) && c.classOf2(t).vtable[alt.slot].fn != nil {
-			acc = &Access{Kind: AccDirect, Type: t, Slot: alt.slot, Func: c.info.FuncOf[c.classOf2(t).vtable[alt.slot].fn]}
-		}
+		fnType, acc = alt.typ, c.dispatch(c.classOf2(t), t, alt.slot, false, false)
 	}
 	params := fnType.Params()
 	if mi := c.methodOf(t, m.Name); mi != nil {

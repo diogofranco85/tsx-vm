@@ -281,6 +281,9 @@ type checkOpts struct {
 	globals []string
 	// inputs are the first lines of the inputs of a `tsv repl` session.
 	inputs []int
+	// open: classes may gain subclasses this check does not see (a compiled
+	// library, a `tsv repl` session), so calls stay virtual.
+	open bool
 }
 
 // checkAll is checkModules for callers that want more. The Info built so far
@@ -386,6 +389,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	c.info.LocalCount[module] = c.modFn.maxSlot
 	c.info.LocalNames[module] = c.modFn.localNames
 	c.info.Captures[module] = c.modFn.captures
+	c.devirtualize(o.open || o.globals != nil)
 	c.info.Classes = append(c.allClasses, c.instClasses...)
 	c.info.Literals = c.literalSigs(mods)
 	c.info.Insts = c.instOf
