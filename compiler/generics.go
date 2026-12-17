@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/diogofranco85/tsx-vm/stdlib"
@@ -34,8 +35,10 @@ type generics struct {
 	gifaces  map[string]*InterfaceDecl
 
 	cinst map[string]*classInfo
-	iinst map[string]Type
-	finst map[string]int
+	// shosts are the stand-in owners of the static methods of generic classes.
+	shosts map[*ClassDecl]*classInfo
+	iinst  map[string]Type
+	finst  map[string]int
 	// instOf records the generic and the arguments of every class and
 	// interface instance, to infer from an argument of type Box<number>.
 	instOf map[Type]instRec
@@ -452,6 +455,7 @@ func (c *checker) instClass(d *ClassDecl, args []Type, at Pos) (Type, error) {
 		return TypeInvalid, err
 	}
 	nd.Name, nd.TypeParams = name, nil
+	nd.Members = slices.DeleteFunc(nd.Members, func(m *ClassMember) bool { return m.Static }) // statics belong to staticHost
 	k := &classInfo{decl: nd, name: name, smethods: map[string]*FuncDecl{}, tenv: env, inst: in,
 		gmethods: map[string]*ClassMember{}, gstatics: map[string]*ClassMember{}}
 	k.typ = newObjectType(typeClass, &objInfo{name: name, class: k})
@@ -897,6 +901,8 @@ func (in *inferer) unify(n *TypeNode, t Type) {
 			}
 		} else if el, ok := in.c.iteratedElem(t); ok && n.Name == "Iterable" && len(n.Args) == 1 {
 			in.unify(n.Args[0], el) // Iterable is structural
+		} else if el, ok := in.c.asyncIteratedElem(t); ok && n.Name == "AsyncIterable" && len(n.Args) == 1 {
+			in.unify(n.Args[0], el)
 		}
 	case in.isParam(n.Name):
 		in.bind(n.Name, t)
@@ -1315,8 +1321,8 @@ func substNode(n *TypeNode, sub map[string]*TypeNode) *TypeNode {
 func (c *checker) checkTemplates() error {
 	for _, d := range c.gclasses {
 		for _, m := range d.Members {
-			if m.Static {
-				return c.errAt(m.NamePos, "a generic class cannot declare static members; declare them outside the class")
+			if err := c.checkStaticOfGeneric(d, m); err != nil {
+				return err
 			}
 		}
 	}
@@ -1435,4 +1441,81 @@ func (c *checker) resolvePseudo(tn *TypeNode) (Type, error) {
 		return t.Elem(), nil
 	}
 	return TypeInvalid, c.errAt(tn.Pos, "type %s is not a string or an array", t)
+}
+
+// checkStaticOfGeneric enforces stage 47: a generic class may declare static
+// methods (the class's type parameters are not in scope there, as in TS, so
+// a static that needs a type declares its own); static fields and accessors stay refused.
+func (c *checker) checkStaticOfGeneric(d *ClassDecl, m *ClassMember) error {
+	if !m.Static {
+		return nil
+	}
+	switch {
+	case m.Fn == nil:
+		return c.errAt(m.NamePos, "a generic class cannot declare static fields; declare them outside the class")
+	case m.Accessor != "":
+		return c.errAt(m.NamePos, "a generic class cannot declare static accessors; declare them outside the class")
+	}
+	// ponytail: a token scan, so a local variable named like a class
+	// parameter is refused too; the scope of a type is not tracked here.
+	own := map[string]bool{}
+	for _, p := range m.Fn.TypeParams {
+		own[p.Name] = true
+	}
+	for _, p := range d.TypeParams {
+		if own[p.Name] {
+			continue
+		}
+		for _, t := range m.Toks {
+			if t.Kind == TokIdent && t.Text == p.Name {
+				return c.errAt(Pos{Line: t.Line, Col: t.Col, File: t.File}, "type parameter %q of class %q is not in scope in a static method", p.Name, d.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// staticHost is the stand-in owner of the static methods of a generic class:
+// they are instantiated per call, with no binding for the class's parameters.
+func (c *checker) staticHost(d *ClassDecl) *classInfo {
+	if k, ok := c.shosts[d]; ok {
+		return k
+	}
+	k := &classInfo{decl: d, name: d.Name, smethods: map[string]*FuncDecl{}, tenv: map[string]Type{},
+		gmethods: map[string]*ClassMember{}, gstatics: map[string]*ClassMember{}}
+	for _, m := range d.Members {
+		if m.Static && m.Fn != nil && m.Accessor == "" {
+			k.gstatics[m.Name] = m
+		}
+	}
+	if c.shosts == nil {
+		c.shosts = map[*ClassDecl]*classInfo{}
+	}
+	c.shosts[d] = k
+	return k
+}
+
+// genericStaticCall checks `Box.make<U>(args)` on a generic class.
+func (c *checker) genericStaticCall(call *Call, m *Member, d *ClassDecl) (Type, error) {
+	k := c.staticHost(d)
+	gm, ok := k.gstatics[m.Name]
+	if !ok {
+		return TypeInvalid, c.noProperty(m, "class '"+d.Name+"'")
+	}
+	return c.genericMethodCall(call, m, TypeInvalid, k, gm)
+}
+
+// genericClassOf reports a name that stands for a generic class.
+func (c *checker) genericClassOf(e Expr) (*ClassDecl, bool) {
+	name, ok := c.nameOf(e)
+	if !ok {
+		return nil, false
+	}
+	if id, plain := e.(*Ident); plain {
+		if _, isVar := c.scope.lookup(id.Name); isVar {
+			return nil, false
+		}
+	}
+	d, ok := c.gclasses[name]
+	return d, ok
 }

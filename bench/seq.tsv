@@ -1,0 +1,29 @@
+// Benchmark: a lazy Seq pipeline against chained array map/filter (stage 47).
+// Seq does one pass and builds no intermediate array, but pays a generator
+// resume per element and stage; the arrays pay an allocation per stage.
+// Node cannot run this file (Seq is a TSX-VM library); `make bench` shows its error.
+const N = 200000
+const xs: number[] = []
+for (let i = 0; i < N; i++) { xs.push(i) }
+
+let a = 0
+for (let r = 0; r < 5; r++) {
+  const ys = xs.map((x) => x * 2).filter((x) => x % 3 === 0).map((x) => x + 1)
+  a += ys.length
+}
+
+let b = 0
+for (let r = 0; r < 5; r++) {
+  b += xs.seq().map((x) => x * 2).filter((x) => x % 3 === 0).map((x) => x + 1).count()
+}
+
+// the case Seq is for: the first few results of a long pipeline
+let c = 0
+for (let r = 0; r < 5; r++) {
+  c += xs.map((x) => x * 2).filter((x) => x % 3 === 0).slice(0, 10).length
+}
+let d = 0
+for (let r = 0; r < 5; r++) {
+  d += xs.seq().map((x) => x * 2).filter((x) => x % 3 === 0).take(10).count()
+}
+console.log(a, b, c, d)

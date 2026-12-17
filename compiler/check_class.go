@@ -1103,7 +1103,7 @@ func (c *checker) classOf(e Expr) (*classInfo, bool) {
 func (c *checker) checkAccess(at Pos, name, access string, owner *classInfo, recv Type) error {
 	switch access {
 	case "private":
-		if c.class != owner {
+		if c.class != owner && !c.sameGeneric(c.class, owner) {
 			return c.errAt(at, "property '%s' is private and only accessible within class '%s'", name, owner.name)
 		}
 	case "protected":
@@ -1941,4 +1941,14 @@ func (c *checker) textSibling(call *Call, t Type, name string) *methodInfo {
 		return nil
 	}
 	return k.method(name + "$text")
+}
+
+// sameGeneric reports an instance of the generic class that owner stands in
+// for (the private static methods of a generic class).
+func (c *checker) sameGeneric(k, owner *classInfo) bool {
+	if k == nil || k.inst == nil {
+		return false
+	}
+	r, ok := c.instOf[k.typ]
+	return ok && c.shosts[owner.decl] == owner && r.generic == owner.decl.Name
 }

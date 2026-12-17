@@ -490,9 +490,13 @@ without a type the call is an error asking for explicit arguments.
   `function` must be declared at top level, not inside another function
   (`a generic function must be declared at top level`).
 - A generic method is not virtual: it cannot be `abstract`, appear in an
-  interface or object type, or be overridden. A generic class cannot declare
-  `static` members (there is no one class to name: `Box.make` would not say
-  which `Box`); a generic `static` method of a plain class is fine.
+  interface or object type, or be overridden. A generic class may declare
+  `static` methods (stage 47): the class's type parameters are not in scope
+  there (`type parameter "T" of class "Box" is not in scope in a static
+  method`), so a static that needs a type declares its own,
+  `static of<U>(x: U): Box<U>`, and is called `Box.of(1)` or `Box.of<number>(1)`.
+  Static fields and accessors stay refused (`a generic class cannot declare
+  static fields`): there is no one `Box` to hold them.
 - `instanceof` needs a non-generic class.
 - Function types do not take type parameters.
 

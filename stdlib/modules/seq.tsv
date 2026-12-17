@@ -1,0 +1,793 @@
+// Seq<T> and AsyncSeq<T> (stage 47): lazy sequence queries in the style of
+// JS arrays and LINQ, written in TSX-VM over `iterator()` and generators; see
+// spec/seq.md.
+//
+// A Seq holds an Iterable and asks it for a fresh iterator on every walk, so a
+// Seq can be enumerated more than once and each walk re-runs the pipeline.
+// Nothing runs until a terminal (toArray, count, first, for...of...) pulls.
+//
+// ponytail: callbacks take the element only (`xs.map(x => ...)`); use
+// withIndex() for an index. An array is not an Iterable in this language, so
+// the entries for arrays are xs.seq(), Seq.of(...) and Seq.fromArray(xs).
+// orderBy keys are compared with `<` and `>`: number, string or bigint.
+
+import { Iterable, Iterator, IterableIterator, AsyncIterable, AsyncIterator, AsyncIterableIterator, iterate } from "tsv:iter"
+
+// Thunk is an Iterable made of a function that starts a walk.
+class Thunk<T> {
+  constructor(private f: () => Iterator<T, null, null>) {}
+  iterator(): Iterator<T, null, null> { return this.f() }
+}
+
+class AsyncThunk<T> {
+  constructor(private f: () => AsyncIterator<T, null, null>) {}
+  asyncIterator(): AsyncIterator<T, null, null> { return this.f() }
+}
+
+function lazy<T>(f: () => Iterator<T, null, null>): Seq<T> { return new Seq<T>(new Thunk<T>(f)) }
+
+function lazyAsync<T>(f: () => AsyncIterator<T, null, null>): AsyncSeq<T> { return new AsyncSeq<T>(new AsyncThunk<T>(f)) }
+
+function cmp<K>(a: K, b: K): number { return a < b ? -1 : a > b ? 1 : 0 }
+
+// --- lazy stages (Seq) ---
+
+function* mapGen<T, U>(src: Iterable<T>, fn: (x: T) => U): IterableIterator<U> {
+  for (const x of src) { yield fn(x) }
+}
+
+function* filterGen<T>(src: Iterable<T>, fn: (x: T) => boolean): IterableIterator<T> {
+  for (const x of src) { if (fn(x)) { yield x } }
+}
+
+function* flatMapGen<T, U>(src: Iterable<T>, fn: (x: T) => U[]): IterableIterator<U> {
+  for (const x of src) { for (const y of fn(x)) { yield y } }
+}
+
+function* flatMapSeqGen<T, U>(src: Iterable<T>, fn: (x: T) => Seq<U>): IterableIterator<U> {
+  for (const x of src) { for (const y of fn(x)) { yield y } }
+}
+
+function* takeGen<T>(src: Iterable<T>, n: number): IterableIterator<T> {
+  if (n <= 0) { return }
+  let i = 0
+  for (const x of src) {
+    yield x
+    i = i + 1
+    if (i >= n) { return }
+  }
+}
+
+function* skipGen<T>(src: Iterable<T>, n: number): IterableIterator<T> {
+  let i = 0
+  for (const x of src) {
+    if (i >= n) { yield x }
+    i = i + 1
+  }
+}
+
+function* takeWhileGen<T>(src: Iterable<T>, fn: (x: T) => boolean): IterableIterator<T> {
+  for (const x of src) {
+    if (!fn(x)) { return }
+    yield x
+  }
+}
+
+function* skipWhileGen<T>(src: Iterable<T>, fn: (x: T) => boolean): IterableIterator<T> {
+  let skipping = true
+  for (const x of src) {
+    if (skipping && fn(x)) { continue }
+    skipping = false
+    yield x
+  }
+}
+
+function* distinctGen<T>(src: Iterable<T>): IterableIterator<T> {
+  const seen = new Set<T>()
+  for (const x of src) {
+    if (!seen.has(x)) { seen.add(x); yield x }
+  }
+}
+
+function* distinctByGen<T, K>(src: Iterable<T>, key: (x: T) => K): IterableIterator<T> {
+  const seen = new Set<K>()
+  for (const x of src) {
+    const k = key(x)
+    if (!seen.has(k)) { seen.add(k); yield x }
+  }
+}
+
+function* concatGen<T>(a: Iterable<T>, b: Iterable<T>): IterableIterator<T> {
+  for (const x of a) { yield x }
+  for (const x of b) { yield x }
+}
+
+function* zipGen<T, U>(a: Iterable<T>, b: Iterable<U>): IterableIterator<[T, U]> {
+  const ib = b.iterator()
+  try {
+    for (const x of a) {
+      const r = ib.next(null)
+      if (r.done) { return }
+      yield [x, r.value]
+    }
+  } finally {
+    ib.close()
+  }
+}
+
+function* chunkGen<T>(src: Iterable<T>, n: number): IterableIterator<T[]> {
+  let buf: T[] = []
+  for (const x of src) {
+    buf.push(x)
+    if (buf.length === n) { yield buf; buf = [] }
+  }
+  if (buf.length > 0) { yield buf }
+}
+
+function* windowGen<T>(src: Iterable<T>, n: number): IterableIterator<T[]> {
+  const buf: T[] = []
+  for (const x of src) {
+    buf.push(x)
+    if (buf.length > n) { buf.shift() }
+    if (buf.length === n) { yield buf.slice() }
+  }
+}
+
+function* indexGen<T>(src: Iterable<T>): IterableIterator<[number, T]> {
+  let i = 0
+  for (const x of src) { yield [i, x]; i = i + 1 }
+}
+
+function* reverseGen<T>(src: Iterable<T>): IterableIterator<T> {
+  const buf: T[] = []
+  for (const x of src) { buf.push(x) }
+  for (let i = buf.length - 1; i >= 0; i--) { yield buf[i] }
+}
+
+function* groupGen<T, K>(src: Iterable<T>, key: (x: T) => K): IterableIterator<Grouping<K, T>> {
+  const groups = new Map<K, T[]>()
+  for (const x of src) {
+    const k = key(x)
+    const g = groups.get(k)
+    if (g === null) { groups.set(k, [x]) } else { g.push(x) }
+  }
+  for (const e of groups) { yield new Grouping<K, T>(e[0], e[1]) }
+}
+
+function* innerJoinGen<T, U, K, R>(outer: Iterable<T>, inner: Iterable<U>, ok: (x: T) => K, ik: (y: U) => K, pick: (x: T, y: U) => R): IterableIterator<R> {
+  const index = new Map<K, U[]>()
+  for (const y of inner) {
+    const k = ik(y)
+    const g = index.get(k)
+    if (g === null) { index.set(k, [y]) } else { g.push(y) }
+  }
+  for (const x of outer) {
+    const g = index.get(ok(x))
+    if (g !== null) { for (const y of g) { yield pick(x, y) } }
+  }
+}
+
+function* groupJoinGen<T, U, K, R>(outer: Iterable<T>, inner: Iterable<U>, ok: (x: T) => K, ik: (y: U) => K, pick: (x: T, ys: Seq<U>) => R): IterableIterator<R> {
+  const index = new Map<K, U[]>()
+  for (const y of inner) {
+    const k = ik(y)
+    const g = index.get(k)
+    if (g === null) { index.set(k, [y]) } else { g.push(y) }
+  }
+  for (const x of outer) {
+    const g = index.get(ok(x))
+    yield pick(x, g === null ? new Seq<U>() : new Seq<U>(new Thunk<U>(() => iterate<U>(g))))
+  }
+}
+
+function* rangeGen(start: number, count: number): IterableIterator<number> {
+  for (let i = 0; i < count; i++) { yield start + i }
+}
+
+function* repeatGen<T>(x: T, n: number): IterableIterator<T> {
+  for (let i = 0; i < n; i++) { yield x }
+}
+
+function* generateGen<T>(fn: (i: number) => T): IterableIterator<T> {
+  let i = 0
+  while (true) { yield fn(i); i = i + 1 }
+}
+
+export class Seq<T> {
+  private src: Iterable<T>
+
+  /** `new Seq<T>(iterable)` wraps an iterable; with no argument the sequence is empty. */
+  constructor(src?: Iterable<T>) {
+    this.src = src === null ? new Thunk<T>(() => iterate<T>([])) : src
+  }
+
+  /** The walk, so a Seq works in `for...of`. */
+  iterator(): Iterator<T, null, null> { return this.src.iterator() }
+
+  // --- entries ---
+
+  /** Seq.from(iterable): a Set, a Map, a generator, another Seq... */
+  static from<U>(src: Iterable<U>): Seq<U> { return new Seq<U>(src) }
+
+  /** Seq.fromArray(xs): the array is read on each walk, not copied. */
+  static fromArray<U>(xs: U[]): Seq<U> { return lazy<U>(() => iterate<U>(xs)) }
+
+  /** Seq.of(1, 2, 3) */
+  static of<U>(...xs: U[]): Seq<U> { return lazy<U>(() => iterate<U>(xs)) }
+
+  /** Seq.range(start, count): count numbers from start. */
+  static range(start: number, count: number): Seq<number> { return lazy<number>(() => rangeGen(start, count)) }
+
+  /** Seq.repeat(x, n): x, n times. */
+  static repeat<U>(x: U, n: number): Seq<U> { return lazy<U>(() => repeatGen<U>(x, n)) }
+
+  /** Seq.generate(fn): the infinite sequence fn(0), fn(1), ...; end it with take or takeWhile. */
+  static generate<U>(fn: (i: number) => U): Seq<U> { return lazy<U>(() => generateGen<U>(fn)) }
+
+  // --- lazy ---
+
+  map<U>(fn: (x: T) => U): Seq<U> { return lazy<U>(() => mapGen<T, U>(this, fn)) }
+  filter(fn: (x: T) => boolean): Seq<T> { return lazy<T>(() => filterGen<T>(this, fn)) }
+
+  /** flatMap: fn returns an array, as in JS. */
+  flatMap<U>(fn: (x: T) => U[]): Seq<U> { return lazy<U>(() => flatMapGen<T, U>(this, fn)) }
+
+  /** flatMapSeq: fn returns a Seq (a function type is exact, so not an Iterable). */
+  flatMapSeq<U>(fn: (x: T) => Seq<U>): Seq<U> { return lazy<U>(() => flatMapSeqGen<T, U>(this, fn)) }
+  take(n: number): Seq<T> { return lazy<T>(() => takeGen<T>(this, n)) }
+  skip(n: number): Seq<T> { return lazy<T>(() => skipGen<T>(this, n)) }
+  takeWhile(fn: (x: T) => boolean): Seq<T> { return lazy<T>(() => takeWhileGen<T>(this, fn)) }
+  skipWhile(fn: (x: T) => boolean): Seq<T> { return lazy<T>(() => skipWhileGen<T>(this, fn)) }
+
+  /** distinct: first occurrence of each value, by Map equality (records by value). */
+  distinct(): Seq<T> { return lazy<T>(() => distinctGen<T>(this)) }
+  distinctBy<K>(key: (x: T) => K): Seq<T> { return lazy<T>(() => distinctByGen<T, K>(this, key)) }
+  concat(other: Iterable<T>): Seq<T> { return lazy<T>(() => concatGen<T>(this, other)) }
+
+  /** zip stops at the shorter side. */
+  zip<U>(other: Iterable<U>): Seq<[T, U]> { return lazy<[T, U]>(() => zipGen<T, U>(this, other)) }
+
+  /** toAsync: the same elements as an AsyncSeq, for async stages. */
+  toAsync(): AsyncSeq<T> { return new AsyncSeq<T>(new AsyncThunk<T>(() => syncToAsync<T>(this))) }
+
+  // --- buffered (read the whole source when the walk starts) ---
+
+  /** orderBy: a stable sort by key (number, string or bigint). */
+  orderBy<K>(key: (x: T) => K): OrderedSeq<T> {
+    return new OrderedSeq<T>(this, [(a: T, b: T) => cmp<K>(key(a), key(b))])
+  }
+
+  orderByDescending<K>(key: (x: T) => K): OrderedSeq<T> {
+    return new OrderedSeq<T>(this, [(a: T, b: T) => cmp<K>(key(b), key(a))])
+  }
+
+  /** groupBy: groups in first-seen order, keys compared as Map keys. */
+  groupBy<K>(key: (x: T) => K): Seq<Grouping<K, T>> { return lazy<Grouping<K, T>>(() => groupGen<T, K>(this, key)) }
+  reverse(): Seq<T> { return lazy<T>(() => reverseGen<T>(this)) }
+
+  /** innerJoin: the pairs whose keys are equal, in the order of this sequence (inner is read first). */
+  innerJoin<U, K, R>(inner: Iterable<U>, outerKey: (x: T) => K, innerKey: (y: U) => K, pick: (x: T, y: U) => R): Seq<R> {
+    return lazy<R>(() => innerJoinGen<T, U, K, R>(this, inner, outerKey, innerKey, pick))
+  }
+
+  /** groupJoin: each element with the Seq of the inner elements that match it. */
+  groupJoin<U, K, R>(inner: Iterable<U>, outerKey: (x: T) => K, innerKey: (y: U) => K, pick: (x: T, ys: Seq<U>) => R): Seq<R> {
+    return lazy<R>(() => groupJoinGen<T, U, K, R>(this, inner, outerKey, innerKey, pick))
+  }
+
+  // --- terminals ---
+
+  toArray(): T[] {
+    const out: T[] = []
+    for (const x of this) { out.push(x) }
+    return out
+  }
+
+  /** toMap: a later element with the same key replaces the earlier one. */
+  toMap<K, V>(key: (x: T) => K, value: (x: T) => V): Map<K, V> {
+    const m = new Map<K, V>()
+    for (const x of this) { m.set(key(x), value(x)) }
+    return m
+  }
+
+  toSet(): Set<T> {
+    const s = new Set<T>()
+    for (const x of this) { s.add(x) }
+    return s
+  }
+
+  /** first: the first element (that satisfies fn); throws on none. */
+  first(fn?: (x: T) => boolean): T {
+    for (const x of this) { if (fn === null || fn(x)) { return x } }
+    throw new RangeError("Seq.first: no element")
+  }
+
+  /** firstOrNull and find: null when none (a null element is indistinguishable). */
+  firstOrNull(fn?: (x: T) => boolean): T | null {
+    for (const x of this) { if (fn === null || fn(x)) { return x } }
+    return null
+  }
+
+  find(fn: (x: T) => boolean): T | null { return this.firstOrNull(fn) }
+
+  firstOrDefault(fallback: T, fn?: (x: T) => boolean): T {
+    for (const x of this) { if (fn === null || fn(x)) { return x } }
+    return fallback
+  }
+
+  /** last: the last element (that satisfies fn); throws on none. */
+  last(fn?: (x: T) => boolean): T {
+    const a = this.filter(fn ?? ((x: T) => true)).toArray()
+    if (a.length === 0) { throw new RangeError("Seq.last: no element") }
+    return a[a.length - 1]
+  }
+
+  lastOrNull(fn?: (x: T) => boolean): T | null {
+    const a = this.filter(fn ?? ((x: T) => true)).toArray()
+    return a.length === 0 ? null : a[a.length - 1]
+  }
+
+  /** single: the only element (that satisfies fn); throws on none or on more than one. */
+  single(fn?: (x: T) => boolean): T {
+    const a = this.filter(fn ?? ((x: T) => true)).take(2).toArray()
+    if (a.length === 0) { throw new RangeError("Seq.single: no element") }
+    if (a.length > 1) { throw new RangeError("Seq.single: more than one element") }
+    return a[0]
+  }
+
+  count(fn?: (x: T) => boolean): number {
+    let n = 0
+    for (const x of this) { if (fn === null || fn(x)) { n = n + 1 } }
+    return n
+  }
+
+  some(fn?: (x: T) => boolean): boolean {
+    for (const x of this) { if (fn === null || fn(x)) { return true } }
+    return false
+  }
+
+  every(fn: (x: T) => boolean): boolean {
+    for (const x of this) { if (!fn(x)) { return false } }
+    return true
+  }
+
+  /** includes: by Map equality (records by value). */
+  includes(v: T): boolean {
+    const probe = new Set<T>()
+    probe.add(v)
+    for (const x of this) { if (probe.has(x)) { return true } }
+    return false
+  }
+
+  forEach(fn: (x: T) => void): void {
+    for (const x of this) { fn(x) }
+  }
+
+  reduce<U>(fn: (acc: U, x: T) => U, init: U): U {
+    let acc = init
+    for (const x of this) { acc = fn(acc, x) }
+    return acc
+  }
+
+  sumBy(fn: (x: T) => number): number {
+    let s = 0
+    for (const x of this) { s = s + fn(x) }
+    return s
+  }
+
+  /** averageBy: NaN on an empty sequence. */
+  averageBy(fn: (x: T) => number): number {
+    let s = 0
+    let n = 0
+    for (const x of this) { s = s + fn(x); n = n + 1 }
+    return s / n
+  }
+
+  /** minBy and maxBy: the first element with the smallest/largest key; null when empty. */
+  minBy<K>(key: (x: T) => K): T | null {
+    const a = this.toArray()
+    if (a.length === 0) { return null }
+    let best = a[0]
+    let bk = key(best)
+    for (let i = 1; i < a.length; i++) {
+      const k = key(a[i])
+      if (k < bk) { best = a[i]; bk = k }
+    }
+    return best
+  }
+
+  maxBy<K>(key: (x: T) => K): T | null {
+    const a = this.toArray()
+    if (a.length === 0) { return null }
+    let best = a[0]
+    let bk = key(best)
+    for (let i = 1; i < a.length; i++) {
+      const k = key(a[i])
+      if (k > bk) { best = a[i]; bk = k }
+    }
+    return best
+  }
+
+  // --- LINQ names, the same methods ---
+
+  where(fn: (x: T) => boolean): Seq<T> { return this.filter(fn) }
+  select<U>(fn: (x: T) => U): Seq<U> { return this.map<U>(fn) }
+  selectMany<U>(fn: (x: T) => U[]): Seq<U> { return this.flatMap<U>(fn) }
+  aggregate<U>(fn: (acc: U, x: T) => U, init: U): U { return this.reduce<U>(fn, init) }
+  any(fn?: (x: T) => boolean): boolean { return this.some(fn) }
+  all(fn: (x: T) => boolean): boolean { return this.every(fn) }
+}
+
+function* sortedGen<T>(src: Iterable<T>, cmps: ((a: T, b: T) => number)[]): IterableIterator<T> {
+  const buf: T[] = []
+  for (const x of src) { buf.push(x) }
+  const sorted = buf.sort((a: T, b: T) => {
+    for (const c of cmps) {
+      const r = c(a, b)
+      if (r !== 0) { return r }
+    }
+    return 0
+  })
+  for (const x of sorted) { yield x }
+}
+
+/** What orderBy returns: a Seq that thenBy can refine. */
+export class OrderedSeq<T> extends Seq<T> {
+  private base: Iterable<T>
+  private cmps: ((a: T, b: T) => number)[]
+
+  constructor(base: Iterable<T>, cmps: ((a: T, b: T) => number)[]) {
+    // The walk is given to the base class (not an override of iterator():
+    // calls of Seq<T> methods are direct, and Seq<T> is laid out before this).
+    super(new Thunk<T>(() => sortedGen<T>(base, cmps)))
+    this.base = base
+    this.cmps = cmps
+  }
+
+  thenBy<K>(key: (x: T) => K): OrderedSeq<T> {
+    return new OrderedSeq<T>(this.base, this.cmps.concat([(a: T, b: T) => cmp<K>(key(a), key(b))]))
+  }
+
+  thenByDescending<K>(key: (x: T) => K): OrderedSeq<T> {
+    return new OrderedSeq<T>(this.base, this.cmps.concat([(a: T, b: T) => cmp<K>(key(b), key(a))]))
+  }
+}
+
+/** One group of groupBy: the key and its elements, as a Seq. */
+export class Grouping<K, T> extends Seq<T> {
+  readonly key: K
+
+  constructor(key: K, items: T[]) {
+    super(new Thunk<T>(() => iterate<T>(items)))
+    this.key = key
+  }
+}
+
+// chunk, window and withIndex are extensions because they return a Seq of a
+// type built from T: as methods, Seq<T> would need Seq<T[]> when it is laid
+// out, and so on without end.
+export extension<T> Seq<T> {
+  /** chunk(n): arrays of n elements; the last may be shorter. */
+  chunk(n: number): Seq<T[]> {
+    if (n < 1 || !Number.isInteger(n)) { throw new RangeError("Seq.chunk: n must be a positive integer, found " + String(n)) }
+    return lazy<T[]>(() => chunkGen<T>(this, n))
+  }
+
+  /** window(n): the sliding windows of n elements (none if there are fewer). */
+  window(n: number): Seq<T[]> {
+    if (n < 1 || !Number.isInteger(n)) { throw new RangeError("Seq.window: n must be a positive integer, found " + String(n)) }
+    return lazy<T[]>(() => windowGen<T>(this, n))
+  }
+
+  /** withIndex: [index, element] pairs. */
+  withIndex(): Seq<[number, T]> { return lazy<[number, T]>(() => indexGen<T>(this)) }
+}
+
+export extension<T> AsyncSeq<T> {
+  chunk(n: number): AsyncSeq<T[]> {
+    if (n < 1 || !Number.isInteger(n)) { throw new RangeError("AsyncSeq.chunk: n must be a positive integer, found " + String(n)) }
+    return lazyAsync<T[]>(() => achunkGen<T>(this, n))
+  }
+
+  withIndex(): AsyncSeq<[number, T]> { return lazyAsync<[number, T]>(() => aindexGen<T>(this)) }
+}
+
+// join needs text-like elements, so it is an extension with a constraint (a
+// method of Seq<User> would be checked for every T and fail to compile).
+export extension<T extends string | number | boolean | bigint> Seq<T> {
+  /** join(sep): the elements as text, like Array.join (default ","). */
+  join(sep?: string): string { return this.toArray().join(sep ?? ",") }
+}
+
+export extension<T extends string | number | boolean | bigint> AsyncSeq<T> {
+  async join(sep?: string): Promise<string> { return (await this.toArray()).join(sep ?? ",") }
+}
+
+// --- numbers (Seq<number> only, so no selector is needed) ---
+
+export extension<N extends number> Seq<N> {
+  sum(): number {
+    let s = 0
+    for (const x of this) { s = s + x }
+    return s
+  }
+
+  /** average: NaN on an empty sequence. */
+  average(): number {
+    let s = 0
+    let n = 0
+    for (const x of this) { s = s + x; n = n + 1 }
+    return s / n
+  }
+
+  /** min and max: null on an empty sequence. */
+  min(): number | null {
+    let best: number | null = null
+    for (const x of this) { if (best === null || x < best) { best = x } }
+    return best
+  }
+
+  max(): number | null {
+    let best: number | null = null
+    for (const x of this) { if (best === null || x > best) { best = x } }
+    return best
+  }
+}
+
+// --- entries: xs.seq() ---
+
+export extension<T> T[] {
+  /** seq: a lazy Seq over the array (read on each walk). */
+  seq(): Seq<T> { return Seq.fromArray<T>(this) }
+}
+
+export extension<T> Iterable<T> {
+  /** seq: a lazy Seq over a Set, a Map (entries), a generator, ... */
+  seq(): Seq<T> { return new Seq<T>(this) }
+}
+
+export extension string {
+  /** seq: the characters, as for...of gives them. */
+  seq(): Seq<string> { return lazy<string>(() => stringGen(this)) }
+}
+
+function* stringGen(s: string): IterableIterator<string> {
+  for (const ch of s) { yield ch }
+}
+
+// --- async ---
+
+async function* syncToAsync<T>(src: Iterable<T>): AsyncIterableIterator<T> {
+  for (const x of src) { yield x }
+}
+
+async function* amapGen<T, U>(src: AsyncIterable<T>, fn: (x: T) => U): AsyncIterableIterator<U> {
+  for await (const x of src) { yield fn(x) }
+}
+
+async function* amapAsyncGen<T, U>(src: AsyncIterable<T>, fn: (x: T) => Promise<U>): AsyncIterableIterator<U> {
+  for await (const x of src) { yield await fn(x) }
+}
+
+async function* afilterGen<T>(src: AsyncIterable<T>, fn: (x: T) => boolean): AsyncIterableIterator<T> {
+  for await (const x of src) { if (fn(x)) { yield x } }
+}
+
+async function* afilterAsyncGen<T>(src: AsyncIterable<T>, fn: (x: T) => Promise<boolean>): AsyncIterableIterator<T> {
+  for await (const x of src) { if (await fn(x)) { yield x } }
+}
+
+async function* aflatMapGen<T, U>(src: AsyncIterable<T>, fn: (x: T) => U[]): AsyncIterableIterator<U> {
+  for await (const x of src) { for (const y of fn(x)) { yield y } }
+}
+
+async function* atakeGen<T>(src: AsyncIterable<T>, n: number): AsyncIterableIterator<T> {
+  if (n <= 0) { return }
+  let i = 0
+  for await (const x of src) {
+    yield x
+    i = i + 1
+    if (i >= n) { return }
+  }
+}
+
+async function* askipGen<T>(src: AsyncIterable<T>, n: number): AsyncIterableIterator<T> {
+  let i = 0
+  for await (const x of src) {
+    if (i >= n) { yield x }
+    i = i + 1
+  }
+}
+
+async function* atakeWhileGen<T>(src: AsyncIterable<T>, fn: (x: T) => boolean): AsyncIterableIterator<T> {
+  for await (const x of src) {
+    if (!fn(x)) { return }
+    yield x
+  }
+}
+
+async function* askipWhileGen<T>(src: AsyncIterable<T>, fn: (x: T) => boolean): AsyncIterableIterator<T> {
+  let skipping = true
+  for await (const x of src) {
+    if (skipping && fn(x)) { continue }
+    skipping = false
+    yield x
+  }
+}
+
+async function* adistinctGen<T>(src: AsyncIterable<T>): AsyncIterableIterator<T> {
+  const seen = new Set<T>()
+  for await (const x of src) {
+    if (!seen.has(x)) { seen.add(x); yield x }
+  }
+}
+
+async function* adistinctByGen<T, K>(src: AsyncIterable<T>, key: (x: T) => K): AsyncIterableIterator<T> {
+  const seen = new Set<K>()
+  for await (const x of src) {
+    const k = key(x)
+    if (!seen.has(k)) { seen.add(k); yield x }
+  }
+}
+
+async function* aconcatGen<T>(a: AsyncIterable<T>, b: AsyncIterable<T>): AsyncIterableIterator<T> {
+  for await (const x of a) { yield x }
+  for await (const x of b) { yield x }
+}
+
+async function* achunkGen<T>(src: AsyncIterable<T>, n: number): AsyncIterableIterator<T[]> {
+  let buf: T[] = []
+  for await (const x of src) {
+    buf.push(x)
+    if (buf.length === n) { yield buf; buf = [] }
+  }
+  if (buf.length > 0) { yield buf }
+}
+
+async function* aindexGen<T>(src: AsyncIterable<T>): AsyncIterableIterator<[number, T]> {
+  let i = 0
+  for await (const x of src) { yield [i, x]; i = i + 1 }
+}
+
+// concurrentGen keeps at most n calls of fn running and yields the results in
+// the order of the source (a slow head holds back the window, never the order).
+async function* concurrentGen<T, U>(src: AsyncIterable<T>, n: number, fn: (x: T) => Promise<U>): AsyncIterableIterator<U> {
+  const win: Promise<U>[] = []
+  try {
+    for await (const x of src) {
+      const p = fn(x)
+      p.catch((e: Error) => {}) // a failure is thrown when the head reaches it; the rest must not be unhandled
+      win.push(p)
+      if (win.length >= n) {
+        const head = win.shift()
+        if (head !== null) { yield await head }
+      }
+    }
+    while (win.length > 0) {
+      const head = win.shift()
+      if (head !== null) { yield await head }
+    }
+  } finally {
+    for (const p of win) { p.catch((e: Error) => {}) }
+  }
+}
+
+export class AsyncSeq<T> {
+  private src: AsyncIterable<T>
+
+  /** `new AsyncSeq<T>(asyncIterable)`; with no argument the sequence is empty. */
+  constructor(src?: AsyncIterable<T>) {
+    this.src = src === null ? new AsyncThunk<T>(() => syncToAsync<T>(new Seq<T>())) : src
+  }
+
+  asyncIterator(): AsyncIterator<T, null, null> { return this.src.asyncIterator() }
+
+  /** AsyncSeq.from(x): a channel, a Body, a Socket, an async generator... */
+  static from<U>(src: AsyncIterable<U>): AsyncSeq<U> { return new AsyncSeq<U>(src) }
+
+  // --- lazy ---
+
+  map<U>(fn: (x: T) => U): AsyncSeq<U> { return lazyAsync<U>(() => amapGen<T, U>(this, fn)) }
+
+  /** mapAsync: fn is async; one element at a time. */
+  mapAsync<U>(fn: (x: T) => Promise<U>): AsyncSeq<U> { return lazyAsync<U>(() => amapAsyncGen<T, U>(this, fn)) }
+
+  /** mapConcurrent(n, fn): up to n calls of the async fn at once; results come in source order. */
+  mapConcurrent<U>(n: number, fn: (x: T) => Promise<U>): AsyncSeq<U> {
+    if (n < 1 || !Number.isInteger(n)) { throw new RangeError("AsyncSeq.mapConcurrent: n must be a positive integer, found " + String(n)) }
+    return lazyAsync<U>(() => concurrentGen<T, U>(this, n, fn))
+  }
+  filter(fn: (x: T) => boolean): AsyncSeq<T> { return lazyAsync<T>(() => afilterGen<T>(this, fn)) }
+  filterAsync(fn: (x: T) => Promise<boolean>): AsyncSeq<T> { return lazyAsync<T>(() => afilterAsyncGen<T>(this, fn)) }
+  flatMap<U>(fn: (x: T) => U[]): AsyncSeq<U> { return lazyAsync<U>(() => aflatMapGen<T, U>(this, fn)) }
+  take(n: number): AsyncSeq<T> { return lazyAsync<T>(() => atakeGen<T>(this, n)) }
+  skip(n: number): AsyncSeq<T> { return lazyAsync<T>(() => askipGen<T>(this, n)) }
+  takeWhile(fn: (x: T) => boolean): AsyncSeq<T> { return lazyAsync<T>(() => atakeWhileGen<T>(this, fn)) }
+  skipWhile(fn: (x: T) => boolean): AsyncSeq<T> { return lazyAsync<T>(() => askipWhileGen<T>(this, fn)) }
+  distinct(): AsyncSeq<T> { return lazyAsync<T>(() => adistinctGen<T>(this)) }
+  distinctBy<K>(key: (x: T) => K): AsyncSeq<T> { return lazyAsync<T>(() => adistinctByGen<T, K>(this, key)) }
+  concat(other: AsyncIterable<T>): AsyncSeq<T> { return lazyAsync<T>(() => aconcatGen<T>(this, other)) }
+
+  // --- terminals (all return a Promise) ---
+
+  async toArray(): Promise<T[]> {
+    const out: T[] = []
+    for await (const x of this) { out.push(x) }
+    return out
+  }
+
+  async toSet(): Promise<Set<T>> {
+    const s = new Set<T>()
+    for await (const x of this) { s.add(x) }
+    return s
+  }
+
+  async toMap<K, V>(key: (x: T) => K, value: (x: T) => V): Promise<Map<K, V>> {
+    const m = new Map<K, V>()
+    for await (const x of this) { m.set(key(x), value(x)) }
+    return m
+  }
+
+  async first(fn?: (x: T) => boolean): Promise<T> {
+    for await (const x of this) { if (fn === null || fn(x)) { return x } }
+    throw new RangeError("AsyncSeq.first: no element")
+  }
+
+  async firstOrNull(fn?: (x: T) => boolean): Promise<T | null> {
+    for await (const x of this) { if (fn === null || fn(x)) { return x } }
+    return null
+  }
+
+  async find(fn: (x: T) => boolean): Promise<T | null> { return await this.firstOrNull(fn) }
+
+  async count(fn?: (x: T) => boolean): Promise<number> {
+    let n = 0
+    for await (const x of this) { if (fn === null || fn(x)) { n = n + 1 } }
+    return n
+  }
+
+  async some(fn?: (x: T) => boolean): Promise<boolean> {
+    for await (const x of this) { if (fn === null || fn(x)) { return true } }
+    return false
+  }
+
+  async every(fn: (x: T) => boolean): Promise<boolean> {
+    for await (const x of this) { if (!fn(x)) { return false } }
+    return true
+  }
+
+  async forEach(fn: (x: T) => void): Promise<void> {
+    for await (const x of this) { fn(x) }
+  }
+
+  /** forEachAsync: fn is async; each call is awaited before the next element. */
+  async forEachAsync(fn: (x: T) => Promise<void>): Promise<void> {
+    for await (const x of this) { await fn(x) }
+  }
+
+  async reduce<U>(fn: (acc: U, x: T) => U, init: U): Promise<U> {
+    let acc = init
+    for await (const x of this) { acc = fn(acc, x) }
+    return acc
+  }
+
+  async sumBy(fn: (x: T) => number): Promise<number> {
+    let s = 0
+    for await (const x of this) { s = s + fn(x) }
+    return s
+  }
+
+  // --- LINQ names ---
+
+  where(fn: (x: T) => boolean): AsyncSeq<T> { return this.filter(fn) }
+  select<U>(fn: (x: T) => U): AsyncSeq<U> { return this.map<U>(fn) }
+  selectMany<U>(fn: (x: T) => U[]): AsyncSeq<U> { return this.flatMap<U>(fn) }
+  async aggregate<U>(fn: (acc: U, x: T) => U, init: U): Promise<U> { return await this.reduce<U>(fn, init) }
+  async any(fn?: (x: T) => boolean): Promise<boolean> { return await this.some(fn) }
+  async all(fn: (x: T) => boolean): Promise<boolean> { return await this.every(fn) }
+}
+
+export extension<T> AsyncIterable<T> {
+  /** seq: an AsyncSeq over a channel reader, a Body, a Socket, an async generator... */
+  seq(): AsyncSeq<T> { return new AsyncSeq<T>(this) }
+}

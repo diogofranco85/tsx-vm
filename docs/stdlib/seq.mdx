@@ -1,0 +1,83 @@
+---
+title: "seq"
+description: "Seq<T> e AsyncSeq<T>: consultas preguiçosas sobre qualquer iterável, com os nomes do JS e os apelidos do LINQ."
+---
+
+`Seq<T>` e `AsyncSeq<T>` (módulo `tsv:seq`, escrito em TSX-VM) encadeiam operações **preguiçosas**: nada roda
+até um terminal (`toArray`, `count`, `first`, `for...of`) pedir os valores. `Seq`, `AsyncSeq` e `.seq()`
+não precisam de import.
+
+```typescript
+class User { constructor(public nome: string, public idade: number) {} }
+
+const users = [new User("ana", 30), new User("bia", 17), new User("cai", 40)]
+
+// nomes do JS
+const a = users.seq().filter((u) => u.idade > 18).map((u) => u.nome).take(3).toArray()
+
+// os mesmos, com nomes do LINQ
+const b = users.seq().where((u) => u.idade > 18).select((u) => u.nome).take(3).toArray()
+
+let lista = new Seq<User>()          // vazia sem argumento; aceita um Iterable
+```
+
+## Entradas
+
+| | |
+|---|---|
+| `xs.seq()` | `Array`, `Set`, `Map` (pares `[K, V]`), `string` (os caracteres), geradores |
+| `Seq.of(1, 2, 3)`, `Seq.fromArray(xs)` | valores e arrays |
+| `Seq.from(iterable)`, `new Seq<T>(iterable)` | qualquer `Iterable<T>` (um array não é `Iterable` nesta linguagem: use `.seq()`) |
+| `Seq.range(inicio, n)`, `Seq.repeat(x, n)` | números e repetição |
+| `Seq.generate((i) => ...)` | infinita; termine com `take` ou `takeWhile` |
+
+Uma `Seq` pode ser percorrida várias vezes; cada percurso roda o encadeamento de novo. Sair cedo (`break`, `take`, `first`) para a fonte.
+
+## Operadores
+
+Os callbacks recebem só o elemento (para o índice, `withIndex()`).
+
+| Grupo | Métodos |
+|---|---|
+| Preguiçosos | `map`, `filter`, `flatMap` (o callback devolve array), `flatMapSeq` (devolve `Seq`), `take`, `skip`, `takeWhile`, `skipWhile`, `distinct`, `distinctBy`, `concat`, `zip`, `chunk(n)`, `window(n)`, `withIndex()` |
+| Com buffer | `orderBy`, `orderByDescending`, `thenBy`, `thenByDescending` (ordenação estável), `groupBy`, `reverse`, `innerJoin`, `groupJoin` |
+| Terminais | `toArray`, `toMap(chave, valor)`, `toSet`, `first`, `last`, `single`, `firstOrNull`, `lastOrNull`, `find`, `firstOrDefault(d)`, `count`, `some`, `every`, `includes`, `forEach`, `reduce(fn, init)`, `join(sep)`, `sumBy`, `averageBy`, `minBy`, `maxBy` |
+| Números | `sum()`, `average()`, `min()`, `max()` em `Seq<number>` |
+
+Apelidos do LINQ: `where` = `filter`, `select` = `map`, `selectMany` = `flatMap`, `aggregate` = `reduce`, `any` = `some`, `all` = `every`.
+O `join` relacional é `innerJoin`/`groupJoin`, porque `join(sep)` é o do JS.
+
+`first`, `last` e `single` lançam `RangeError` quando não há elemento (o `single`, também quando há mais de um); as versões `OrNull` devolvem `null`.
+`distinct`, `groupBy`, `includes`, `toSet` e `toMap` comparam como chaves de `Map`, então um [`record`](/language/records) compara por valor.
+
+```typescript
+record Point(x: number, y: number)
+
+Seq.of(new Point(1, 2), new Point(1, 2), new Point(3, 4)).distinct().count()   // 2
+
+users.seq().orderByDescending((u) => u.idade).thenBy((u) => u.nome).toArray()
+users.seq().groupBy((u) => u.idade > 18).map((g) => g.key + ": " + g.count()).toArray()
+[1, 2, 3, 4] |> Seq.fromArray(%).skip(1).take(2).toArray()   // pipe
+```
+
+## `AsyncSeq<T>`
+
+Sobre um `AsyncIterable<T>`: geradores assíncronos, `Channel<T>` e `ChannelReader<T>` (`ch.reader.seq()`), e `seq.toAsync()`.
+Os terminais devolvem `Promise`. Os seletores são síncronos (`map`, `filter`) ou assíncronos (`mapAsync`, `filterAsync`, `forEachAsync`).
+
+```typescript
+const ids = await ch.reader.seq()
+  .filter((x) => x !== 3)
+  .mapConcurrent(4, async (id) => await buscar(id))   // até 4 ao mesmo tempo, resultados na ordem da fonte
+  .toArray()
+```
+
+`mapConcurrent(n, fn)` mantém no máximo `n` chamadas iniciadas e ainda não entregues. Uma falha é lançada quando o resultado dela chega na vez; as chamadas já iniciadas não são canceladas.
+
+## Limites
+
+- Sem índice nos callbacks (`withIndex()` no lugar).
+- `chunk`, `window`, `withIndex`, `join`, `sum`, `average`, `min` e `max` são extensões; usam-se como métodos.
+- `orderBy` e `groupBy` não existem em `AsyncSeq`.
+- `Body` (`http`), `Socket` (`net`) e cursores do TDBC ainda não viram `AsyncSeq` com `.seq()`.
+- Para uma passada completa, `Seq` é mais lenta que `map`/`filter` encadeados em arrays (`bench/seq.tsv`: cerca de 3 vezes no teste local); ela ganha quando o encadeamento para cedo (`take`, `first`).

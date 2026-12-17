@@ -142,6 +142,13 @@ func (c *checker) packRest(call *Call, params []Param, callee string) error {
 // of them a rest parameter: a declared function, or a value of a rest function
 // type.
 func (c *checker) packRestN(call *Call, n int, callee string) error {
+	// A receiver that is itself a call (`of(1, 2).ext()`) is checked twice by
+	// the extension rewrite; the second time its arguments are packed already.
+	if len(call.Args) == n {
+		if lit, ok := call.Args[n-1].(*ArrayLit); ok && c.isRest(lit) {
+			return nil
+		}
+	}
 	args, err := c.packRestArgs(call.Pos, call.Args, call.Names, call.NamePos, n, callee)
 	if err != nil {
 		return err

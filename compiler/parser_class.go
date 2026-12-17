@@ -500,7 +500,7 @@ func (p *parser) method(d *ClassDecl, m *ClassMember, name Token, startIdx int) 
 		bindParams(fn)
 	}
 	m.Fn = fn
-	if len(tparams) > 0 {
+	if len(tparams) > 0 || (m.Static && len(d.TypeParams) > 0) {
 		m.Toks = p.capture(startIdx)
 	}
 	d.Members = append(d.Members, m)

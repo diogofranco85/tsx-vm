@@ -161,7 +161,9 @@ Como `null` marca o fim, `receive()` num `Channel<T | null>` não distingue um v
 
 `ch.reader` é um `ChannelReader<T>` (`receive`, `receiveResult`, `tryReceive`, `recv()`, `for await`) e `ch.writer` um `ChannelWriter<T>` (`send`, `trySend`, `sendCase`, `close`). Passe só a ponta de que a função precisa: um consumidor com `ChannelReader` não consegue fechar o canal (`r.close()` é erro de compilação). `Channel<T>` continua inteiro e vale para os dois lados.
 
-Como uma classe genérica não pode ter membros `static`, os construtores nomeados são funções globais: `boundedChannel<T>(n)`, `unboundedChannel<T>()` (nunca espera no `send`) e `rendezvousChannel<T>()` (capacidade 0). `new Channel<T>(n)` continua valendo.
+Os construtores nomeados são métodos `static` de `Channel`: `Channel.bounded<T>(n)`, `Channel.unbounded<T>()` (nunca espera no `send`) e `Channel.rendezvous<T>()` (capacidade 0); todos aceitam um nome opcional para o relatório de deadlock. As funções globais `boundedChannel<T>(n)`, `unboundedChannel<T>()` e `rendezvousChannel<T>()` (etapa 45) continuam como apelidos. `new Channel<T>(n)` também vale.
+
+Um `ChannelReader<T>` (e o próprio `Channel<T>`) vira uma sequência com `.seq()`: veja [`tsv:seq`](/stdlib/seq).
 
 `receiveResult()` resolve para `{ done: false, value }` ou `{ done: true, value: null }` (um `IteratorResult<T, null>`), então um valor `null` não se confunde com o fim; o `for await` usa essa forma.
 

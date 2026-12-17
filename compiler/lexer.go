@@ -399,6 +399,10 @@ func tokenize(source, file string) ([]Token, []Comment, error) {
 			// A method called `any` (`static any(...)`, as AbortSignal.any) too.
 			afterDot := len(toks) > 0 && (toks[len(toks)-1].Kind == PuncDot ||
 				(toks[len(toks)-1].Kind == TokIdent && toks[len(toks)-1].Text == "static"))
+			// `any(` declares a method (Seq.any, the LINQ name of some).
+			if text == "any" && l.i < len(l.src) && l.src[l.i] == '(' {
+				afterDot = true
+			}
 			if why, banned := rejected[text]; banned && why != "" && !afterDot {
 				return nil, nil, newError(l.file, l.line, col, "%s", why)
 			}

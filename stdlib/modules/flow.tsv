@@ -260,6 +260,15 @@ export final class Channel<T> {
     }
   }
 
+  /** `Channel.bounded<T>(n)`: send waits when n values are buffered. */
+  static bounded<U>(n: number, name?: string): Channel<U> { return new Channel<U>(n, name) }
+
+  /** `Channel.unbounded<T>()`: send never waits. */
+  static unbounded<U>(name?: string): Channel<U> { return new Channel<U>(Infinity, name) }
+
+  /** `Channel.rendezvous<T>()`: capacity 0, send waits for a receiver. */
+  static rendezvous<U>(name?: string): Channel<U> { return new Channel<U>(0, name) }
+
   /** reader and writer are this channel seen through one end only. */
   get reader(): ChannelReader<T> { return new ChannelReader<T>(this) }
 
@@ -457,7 +466,11 @@ export final class Channel<T> {
 
   sendCase(v: T): Case<T> { return new SendCase<T>(this, v) }
 
-  async *asyncIterator(): AsyncIterableIterator<T> {
+  // asyncIterator returns the interface type, so a Channel is an
+  // AsyncIterable<T> (a method's type must match exactly): .seq() works on it.
+  asyncIterator(): AsyncIterator<T, null, null> { return this.drain() }
+
+  private async *drain(): AsyncIterableIterator<T> {
     while (true) {
       const r = await this.receiveResult()
       if (r.done) { return }
@@ -474,7 +487,7 @@ export final class ChannelReader<T> {
   receiveResult(): Promise<IteratorResult<T, null>> { return this.ch.receiveResult() }
   tryReceive(): T | null { return this.ch.tryReceive() }
   recv(): Case<T> { return this.ch.recv() }
-  asyncIterator(): AsyncIterableIterator<T> { return this.ch.asyncIterator() }
+  asyncIterator(): AsyncIterator<T, null, null> { return this.ch.asyncIterator() }
 }
 
 /** The sending end of a channel: it cannot receive. close() ends it. */
@@ -487,9 +500,8 @@ export final class ChannelWriter<T> {
   close(): void { this.ch.close() }
 }
 
-// A generic class cannot have static members (stage 11b), so the named
-// constructors are functions: boundedChannel<T>(n), unboundedChannel<T>() and
-// rendezvousChannel<T>() (capacity 0) stand for Channel.bounded and so on.
+// Aliases of Channel.bounded, Channel.unbounded and Channel.rendezvous (stage
+// 45, before a generic class could declare static methods).
 export function boundedChannel<T>(n: number, name?: string): Channel<T> { return new Channel<T>(n, name) }
 
 export function unboundedChannel<T>(name?: string): Channel<T> { return new Channel<T>(Infinity, name) }

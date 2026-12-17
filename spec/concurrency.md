@@ -327,9 +327,11 @@ Stage 45 adds, in `flow.tsv`:
   `tryReceive`, `recv()`, `for await`) and `ch.writer: ChannelWriter<T>` (`send`,
   `trySend`, `sendCase`, `close`) are thin wrapper classes, so a reader has no
   `close` (compile error). `Channel<T>` keeps its whole API.
-- **Constructors.** `boundedChannel<T>(n)`, `unboundedChannel<T>()` (capacity
-  `Infinity`: `send` never waits) and `rendezvousChannel<T>()` (0). They are
-  functions because a generic class cannot declare statics (stage 11b).
+- **Constructors.** `Channel.bounded<T>(n, name?)`, `Channel.unbounded<T>(name?)`
+  (capacity `Infinity`: `send` never waits) and `Channel.rendezvous<T>(name?)`
+  (0), static methods of the generic class (stage 47). The global functions
+  `boundedChannel<T>(n)`, `unboundedChannel<T>()` and `rendezvousChannel<T>()` of
+  stage 45 stay as aliases. `new Channel<T>(n)` works too.
 - **`receiveResult()`** resolves to `IteratorResult<T, null>`: `{ done: false,
   value }` (value may be `null`) or `{ done: true, value: null }`. `for await`
   uses it, so it no longer stops at a `null` value.

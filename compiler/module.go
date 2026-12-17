@@ -92,7 +92,7 @@ type exportEntry struct {
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
 	"buffer": "bytes", "crypto": "crypto", "url": "url", "querystring": "querystring", "util": "util", "os": "os", "child_process": "child_process", "cluster": "cluster", "dotenv": "dotenv", "logger": "logger",
-	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter",
+	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter", "seq": "seq",
 	"events": "events", "test": "test", "test/di": "test_di", "test/http": "test_http",
 	"regex": "regex", "tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
 }

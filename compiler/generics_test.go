@@ -36,7 +36,11 @@ func TestGenericsReject(t *testing.T) {
 		{`function f<T>(x: T): T { return x + 1 } f("a");`, `a.tsv:1:35: operator '+' cannot be applied to string and number`},
 		{`type P<T> = { a: T }; const q: P = null;`, `a.tsv:1:32: generic type "P" needs type arguments, e.g. 'P<T>'`},
 		{`type A = number; let x: A<string> = 1;`, `a.tsv:1:25: type "A" is not generic`},
-		{`class A<T> { static n = 1 }`, `a.tsv:1:21: a generic class cannot declare static members; declare them outside the class`},
+		{`class A<T> { static n = 1 }`, `a.tsv:1:21: a generic class cannot declare static fields; declare them outside the class`},
+		{`class A<T> { static n(): T[] { return [] } }`, `a.tsv:1:26: type parameter "T" of class "A" is not in scope in a static method`},
+		{"class A<T> {\n  static make<U>(x: U): T { return x }\n}", `a.tsv:2:25: type parameter "T" of class "A" is not in scope in a static method`},
+		{`class A<T> { static get x(): number { return 1 } }`, `a.tsv:1:25: a generic class cannot declare static accessors; declare them outside the class`},
+		{`class A<T> { static make<U>(x: U): A<U> { return new A<U>() } } A.nope<number>(1);`, `a.tsv:1:67: property 'nope' does not exist on class 'A'`},
 		{`function f<T, U>(x: T, y: U): T { return x } f<number, string, boolean>(1, "a");`,
 			`a.tsv:1:47: "f" expects at most 2 type argument(s), found 3`},
 		{`function f<T = number, U>(x: T): T { return x }`, `a.tsv:1:24: a required type parameter cannot follow one with a default`},
@@ -138,4 +142,20 @@ func TestGenericsReview11b(t *testing.T) {
 			t.Errorf("%s\n  got  %v\n  want %s", c.src, err, c.want)
 		}
 	}
+}
+
+func TestGenericStaticMethods(t *testing.T) {
+	buildOK(t, `class Box<T> {
+		constructor(public v: T) {}
+		static of<U>(x: U): Box<U> { return new Box<U>(x) }
+		static pair<A, B>(a: A, b: B): Box<[A, B]> { return Box.of<[A, B]>([a, b]) }
+		get(): T { return this.v }
+		static count(): number { return 7 }
+		private static secret<U>(x: U): U { return x }
+		peek(): T { return Box.secret<T>(this.v) }
+	}
+	const b = Box.of<number>(3)
+	console.log(Box.count())
+	const p = Box.pair("a", 1)
+	console.log(b.get(), p.get()[0], b.peek())`)
 }

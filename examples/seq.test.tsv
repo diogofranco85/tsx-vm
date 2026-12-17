@@ -1,0 +1,233 @@
+// Stage 47: Seq<T> and AsyncSeq<T> (tsv:seq), Channel.bounded and friends.
+import { test, expect } from "tsv:test"
+import { Grouping } from "tsv:seq"
+import { Channel, taskGroup, sleep } from "tsv:flow"
+
+record Point(x: number, y: number)
+
+class User {
+  constructor(public nome: string, public idade: number) {}
+}
+
+const users = [new User("ana", 30), new User("bia", 17), new User("cai", 40), new User("dan", 22), new User("eli", 40)]
+
+test("entries", () => {
+  expect(Seq.of(1, 2, 3).toArray()).toEqual([1, 2, 3])
+  expect(Seq.range(5, 3).toArray()).toEqual([5, 6, 7])
+  expect(Seq.repeat("a", 3).toArray()).toEqual(["a", "a", "a"])
+  expect(Seq.generate((i) => i * i).take(4).toArray()).toEqual([0, 1, 4, 9])
+  expect([1, 2].seq().toArray()).toEqual([1, 2])
+  expect(new Set<number>([3, 4]).seq().toArray()).toEqual([3, 4])
+  expect(new Map<string, number>([["a", 1]]).seq().toArray()).toEqual([["a", 1]])
+  expect("héy".seq().toArray()).toEqual(["h", "é", "y"])
+  expect(Seq.from(new Set<number>([1])).toArray()).toEqual([1])
+  expect(Seq.fromArray([7, 8]).toArray()).toEqual([7, 8])
+  expect(new Seq<number>().count()).toBe(0)
+  expect(new Seq<number>(new Set<number>([1, 2])).count()).toBe(2)
+})
+
+test("the owner's example: JS names and LINQ names", () => {
+  let list = new Seq<User>()
+  expect(list.count()).toBe(0)
+  list = users.seq()
+  const names = list.where((u) => u.idade > 18).select((u) => u.nome).take(3).toArray()
+  expect(names).toEqual(["ana", "cai", "dan"])
+  const same = list.filter((u) => u.idade > 18).map((u) => u.nome).take(3).toArray()
+  expect(same).toEqual(names)
+  expect(list.selectMany((u) => [u.nome, u.nome]).count()).toBe(10)
+  expect(list.aggregate((a, u) => a + u.idade, 0)).toBe(149)
+  expect(list.any((u) => u.idade < 18)).toBe(true)
+  expect(list.all((u) => u.idade < 18)).toBe(false)
+  expect(list.some()).toBe(true)
+})
+
+test("pipe", () => {
+  const r = [5, 6, 7, 8] |> Seq.fromArray(%).skip(1).take(2).toArray()
+  expect(r).toEqual([6, 7])
+})
+
+test("it is lazy and can be walked twice", () => {
+  let calls = 0
+  const s = Seq.generate((i) => { calls = calls + 1; return i }).filter((x) => x % 2 === 0).map((x) => x * 10).take(3)
+  expect(calls).toBe(0)
+  expect(s.toArray()).toEqual([0, 20, 40])
+  expect(calls).toBe(5)
+  expect(s.toArray()).toEqual([0, 20, 40])
+  expect(calls).toBe(10)
+  expect(s.first()).toBe(0)
+  expect(calls).toBe(11)
+})
+
+test("early exit stops the source", () => {
+  let pulled = 0
+  const s = Seq.range(0, 1000).map((x) => { pulled = pulled + 1; return x })
+  for (const x of s) { if (x === 2) { break } }
+  expect(pulled).toBe(3)
+  expect(s.any((x) => x === 4)).toBe(true)
+  expect(pulled).toBe(8)
+})
+
+test("lazy operators", () => {
+  const s = Seq.of(1, 2, 3, 4, 5, 6)
+  expect(s.skip(2).take(2).toArray()).toEqual([3, 4])
+  expect(s.takeWhile((x) => x < 4).toArray()).toEqual([1, 2, 3])
+  expect(s.skipWhile((x) => x < 4).toArray()).toEqual([4, 5, 6])
+  expect(s.flatMap((x) => [x, -x]).take(4).toArray()).toEqual([1, -1, 2, -2])
+  expect(s.flatMapSeq((x) => Seq.range(0, x)).count()).toBe(21)
+  expect(Seq.of(1, 2, 1, 3, 2).distinct().toArray()).toEqual([1, 2, 3])
+  expect(users.seq().distinctBy((u) => u.idade).count()).toBe(4)
+  expect(s.take(2).concat(Seq.of(9)).toArray()).toEqual([1, 2, 9])
+  expect(Seq.of(1, 2, 3).zip(Seq.of("a", "b")).toArray()).toEqual([[1, "a"], [2, "b"]])
+  expect(s.chunk(4).toArray()).toEqual([[1, 2, 3, 4], [5, 6]])
+  expect(s.window(3).take(2).toArray()).toEqual([[1, 2, 3], [2, 3, 4]])
+  expect(Seq.of("a", "b").withIndex().toArray()).toEqual([[0, "a"], [1, "b"]])
+  expect(s.take(0).toArray()).toEqual([])
+  expect(s.reverse().toArray()).toEqual([6, 5, 4, 3, 2, 1])
+  expect(() => s.chunk(0)).toThrow("positive integer")
+})
+
+test("orderBy is stable and thenBy refines", () => {
+  const byAge = users.seq().orderBy((u) => u.idade).select((u) => u.nome).toArray()
+  expect(byAge).toEqual(["bia", "dan", "ana", "cai", "eli"])
+  const desc = users.seq().orderByDescending((u) => u.idade).select((u) => u.nome).toArray()
+  expect(desc).toEqual(["cai", "eli", "ana", "dan", "bia"])
+  const two = users.seq().orderByDescending((u) => u.idade).thenBy((u) => u.nome).select((u) => u.nome).toArray()
+  expect(two).toEqual(["cai", "eli", "ana", "dan", "bia"])
+  const three = users.seq().orderBy((u) => u.idade).thenByDescending((u) => u.nome).take(2).select((u) => u.nome).toArray()
+  expect(three).toEqual(["bia", "dan"])
+  expect(Seq.of("b", "a", "c").orderBy((s) => s).toArray()).toEqual(["a", "b", "c"])
+})
+
+test("groupBy keeps first-seen order; records group by value", () => {
+  const g = users.seq().groupBy((u) => u.idade)
+  const keys = g.map((x) => x.key).toArray()
+  expect(keys).toEqual([30, 17, 40, 22])
+  const gs: Grouping<number, User>[] = g.toArray()
+  expect(gs[2].select((u) => u.nome).toArray()).toEqual(["cai", "eli"])
+  const pts = Seq.of(new Point(1, 2), new Point(1, 2), new Point(3, 4), new Point(1, 2))
+  expect(pts.distinct().count()).toBe(2)
+  const byPoint = pts.groupBy((p) => p)
+  expect(byPoint.count()).toBe(2)
+  expect(byPoint.first().count()).toBe(3)
+  expect(pts.distinctBy((p) => new Point(p.x, 0)).count()).toBe(2)
+  expect(pts.includes(new Point(3, 4))).toBe(true)
+  expect(pts.includes(new Point(9, 9))).toBe(false)
+})
+
+test("joins", () => {
+  const owners = [new User("ana", 1), new User("bia", 2), new User("zed", 3)]
+  const pets = [new Point(1, 10), new Point(1, 11), new Point(2, 12)]
+  const j = owners.seq().innerJoin(pets.seq(), (o) => o.idade, (p) => p.x, (o, p) => o.nome + String(p.y)).toArray()
+  expect(j).toEqual(["ana10", "ana11", "bia12"])
+  const gj = owners.seq().groupJoin(pets.seq(), (o) => o.idade, (p) => p.x, (o, ps) => o.nome + String(ps.count())).toArray()
+  expect(gj).toEqual(["ana2", "bia1", "zed0"])
+})
+
+test("terminals", () => {
+  const s = users.seq()
+  expect(s.toMap((u) => u.nome, (u) => u.idade).get("cai")).toBe(40)
+  expect(Seq.of(1, 2, 2).toSet().size).toBe(2)
+  expect(s.first().nome).toBe("ana")
+  expect(s.first((u) => u.idade < 20).nome).toBe("bia")
+  expect(s.firstOrNull((u) => u.idade > 99)).toBe(null)
+  expect(s.find((u) => u.idade === 22)?.nome).toBe("dan")
+  expect(s.firstOrDefault(users[1], (u) => u.idade > 99).nome).toBe("bia")
+  expect(s.last().nome).toBe("eli")
+  expect(s.lastOrNull((u) => u.idade === 40)?.nome).toBe("eli")
+  expect(s.single((u) => u.idade === 17).nome).toBe("bia")
+  expect(() => s.single()).toThrow("more than one")
+  expect(() => s.single((u) => u.idade > 99)).toThrow("no element")
+  expect(() => new Seq<number>().first()).toThrow("no element")
+  expect(s.count()).toBe(5)
+  expect(s.count((u) => u.idade === 40)).toBe(2)
+  expect(s.every((u) => u.idade > 10)).toBe(true)
+  expect(s.sumBy((u) => u.idade)).toBe(149)
+  expect(s.averageBy((u) => u.idade)).toBeCloseTo(29.8)
+  expect(s.minBy((u) => u.idade)?.nome).toBe("bia")
+  expect(s.maxBy((u) => u.idade)?.nome).toBe("cai")
+  expect(new Seq<User>().minBy((u) => u.idade)).toBe(null)
+  expect(s.reduce((a, u) => a + u.nome, "")).toBe("anabiacaidaneli")
+  const out: string[] = []
+  s.take(2).forEach((u) => out.push(u.nome))
+  expect(out).toEqual(["ana", "bia"])
+  expect(Seq.of(3, 1, 2).sum()).toBe(6)
+  expect(Seq.of(3, 1, 2).average()).toBe(2)
+  expect(Seq.of(3, 1, 2).min()).toBe(1)
+  expect(Seq.of(3, 1, 2).max()).toBe(3)
+  expect(new Seq<number>().max()).toBe(null)
+  expect(Seq.of("a", "b").join("-")).toBe("a-b")
+  expect(Seq.of(1, 2).join()).toBe("1,2")
+  expect(Seq.of(1, 2).includes(2)).toBe(true)
+})
+
+test("AsyncSeq over a generator", async () => {
+  async function* nums(): AsyncIterableIterator<number> {
+    for (let i = 1; i <= 6; i++) { yield i }
+  }
+  const s = new AsyncSeq<number>(nums())
+  expect(await s.where((x) => x % 2 === 0).select((x) => x * 10).toArray()).toEqual([20, 40, 60])
+  const g = nums().seq()
+  expect(await g.count()).toBe(6)
+  expect(await Seq.of(1, 2, 3).toAsync().map((x) => x + 1).toArray()).toEqual([2, 3, 4])
+  expect(await nums().seq().skip(1).take(2).toArray()).toEqual([2, 3])
+  expect(await nums().seq().chunk(4).toArray()).toEqual([[1, 2, 3, 4], [5, 6]])
+  expect(await nums().seq().first((x) => x > 3)).toBe(4)
+  expect(await nums().seq().reduce((a, x) => a + x, 0)).toBe(21)
+  expect(await nums().seq().some((x) => x === 6)).toBe(true)
+  expect(await nums().seq().every((x) => x < 6)).toBe(false)
+  expect(await nums().seq().distinct().withIndex().take(1).toArray()).toEqual([[0, 1]])
+  expect(await nums().seq().join("")).toBe("123456")
+  expect(await nums().seq().mapAsync(async (x) => x * 2).filterAsync(async (x) => x > 8).toArray()).toEqual([10, 12])
+  expect(await new AsyncSeq<number>().count()).toBe(0)
+  const got: number[] = []
+  await nums().seq().take(2).forEachAsync(async (x) => { got.push(x) })
+  expect(got).toEqual([1, 2])
+})
+
+test("mapConcurrent: at most n at once, results in order", async () => {
+  async function* nums(): AsyncIterableIterator<number> {
+    for (let i = 1; i <= 6; i++) { yield i }
+  }
+  let running = 0
+  let peak = 0
+  const out = await nums().seq().mapConcurrent(3, async (x) => {
+    running = running + 1
+    if (running > peak) { peak = running }
+    await sleep(40 - x * 5)
+    running = running - 1
+    return x * 100
+  }).toArray()
+  expect(out).toEqual([100, 200, 300, 400, 500, 600])
+  expect(peak).toBe(3)
+  expect(() => nums().seq().mapConcurrent(0, async (x) => x)).toThrow("positive integer")
+})
+
+test("mapConcurrent: an error surfaces and the rest do not go unhandled", async () => {
+  async function* nums(): AsyncIterableIterator<number> {
+    for (let i = 1; i <= 4; i++) { yield i }
+  }
+  const run = nums().seq().mapConcurrent(4, async (x) => {
+    await sleep(x * 5)
+    if (x === 2) { throw new Error("boom") }
+    return x
+  }).toArray()
+  await expect(run).rejects.toThrow("boom")
+})
+
+test("a channel reader is an AsyncSeq", async () => {
+  const ch = Channel.bounded<number>(2)
+  const total = await taskGroup(async (g) => {
+    g.spawn(async (sig) => {
+      for (let i = 1; i <= 5; i++) { await ch.send(i) }
+      ch.close()
+    })
+    return await ch.reader.seq().filter((x) => x !== 3).map((x) => x * 2).toArray()
+  })
+  expect(total).toEqual([2, 4, 8, 10])
+})
+
+test("Channel static constructors", () => {
+  expect(Channel.bounded<number>(2).capacity).toBe(2)
+  expect(Channel.unbounded<string>().capacity).toBe(Infinity)
+  expect(Channel.rendezvous<number>("r").name).toBe("r")
+})

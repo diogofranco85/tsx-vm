@@ -91,6 +91,7 @@
               "stdlib/math",
               "stdlib/number",
               "stdlib/collections",
+              "stdlib/seq",
               "stdlib/json",
               "stdlib/date",
               "stdlib/intl",

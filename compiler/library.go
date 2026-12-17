@@ -312,6 +312,9 @@ func (c *checker) memberCall(call *Call, m *Member) (Type, error) {
 	if k, ok := c.classOf(m.Object); ok && !m.Optional {
 		return c.staticCall(call, m, k)
 	}
+	if d, ok := c.genericClassOf(m.Object); ok && !m.Optional {
+		return c.genericStaticCall(call, m, d)
+	}
 	if e, ok := c.enumOf(m.Object); ok && !m.Optional {
 		if e.variants != nil {
 			return c.variantCall(call, m, e)

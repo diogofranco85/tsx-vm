@@ -112,21 +112,30 @@ func (c *checker) extFor(t Type, name string) (string, bool) {
 // iteratedElem is T for a value whose `iterator()` returns an Iterator<T, ...>
 // or a Generator<T, ...>.
 func (c *checker) iteratedElem(t Type) (Type, bool) {
+	return c.protocolElem(t, "iterator", "Iterator", "Generator")
+}
+
+// asyncIteratedElem is the same for `asyncIterator()`.
+func (c *checker) asyncIteratedElem(t Type) (Type, bool) {
+	return c.protocolElem(t, "asyncIterator", "AsyncIterator", "AsyncGenerator")
+}
+
+func (c *checker) protocolElem(t Type, method, iface, gen string) (Type, bool) {
 	t = t.NonNull()
 	if !t.hasMembers() {
 		return TypeInvalid, false
 	}
 	ft := TypeInvalid
-	if m, ok := t.obj().member("iterator"); ok {
+	if m, ok := t.obj().member(method); ok {
 		ft = m.Type
-	} else if t.IsClass() && t.obj().class.method("iterator") != nil {
-		ft = t.obj().class.method("iterator").typ
+	} else if t.IsClass() && t.obj().class.method(method) != nil {
+		ft = t.obj().class.method(method).typ
 	}
 	if !ft.IsFunc() {
 		return TypeInvalid, false
 	}
 	rec, ok := c.instOf[ft.Result()]
-	if !ok || len(rec.args) == 0 || (rec.generic != "Iterator" && rec.generic != "Generator") {
+	if !ok || len(rec.args) == 0 || (rec.generic != iface && rec.generic != gen) {
 		return TypeInvalid, false
 	}
 	return rec.args[0], true
