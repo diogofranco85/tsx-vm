@@ -1,0 +1,163 @@
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { TDBC, Connection, TdbcError, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam } from "tsv:tdbc"
+import { AbortController } from "tsv:flow"
+
+// Stage 49: cursors and fetchSize (spec/tdbc.md section 17), on SQLite and on
+// a driver that has no cursor of its own (the core pages its result).
+
+interface N { n: number }
+
+let db: Connection = await TDBC.connect("sqlite::memory:")
+
+class Pages implements DriverStatement {
+  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
+    const rows: Cell[][] = []
+    for (let i = 1; i <= 7; i++) { rows.push([i]) }
+    return { columns: ["n"], rows: rows, changes: 0, lastInsertId: 0 }
+  }
+  async close(): Promise<void> {}
+}
+
+class PagesConnection implements DriverConnection {
+  async prepare(text: string): Promise<DriverStatement> { return new Pages() }
+  async execScript(text: string): Promise<number> { return 0 }
+  async begin(): Promise<void> {}
+  async commit(): Promise<void> {}
+  async rollback(): Promise<void> {}
+  async savepoint(name: string): Promise<void> {}
+  async release(name: string): Promise<void> {}
+  async rollbackTo(name: string): Promise<void> {}
+  async close(): Promise<void> {}
+}
+
+class PagesDriver implements Driver {
+  readonly name: string = "pages"
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> { return new PagesConnection() }
+}
+TDBC.registerDriver(new PagesDriver())
+
+describe("cursor on SQLite", () => {
+  beforeEach(async () => {
+    db = await TDBC.connect("sqlite::memory:")
+    await db.exec("create table t (n integer, big integer)")
+    await db.batch("insert into t (n) values (?)", [[1], [2], [3], [4], [5], [6], [7]])
+  })
+  afterEach(async () => { await db.close() })
+
+  test("stream reads every row in blocks", async () => {
+    const seen: number[] = []
+    for await (const r of db.stream<N>("select n from t order by n", [], { fetchSize: 3 })) { seen.push(r.n) }
+    expect(seen).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  test("stream is an AsyncSeq and can be iterated twice", async () => {
+    const s = db.stream<N>("select n from t order by n", [], { fetchSize: 2 })
+    expect(await s.map((r) => r.n).take(3).toArray()).toEqual([1, 2, 3])
+    expect(await s.count()).toBe(7)
+  })
+
+  test("blocks have fetchSize rows and the last is short", async () => {
+    const st = await db.prepare("select n from t where n > ? order by n")
+    await using cur = await st.cursor<N>([2], { fetchSize: 2 })
+    expect((await cur.nextBlock()).length).toBe(2)
+    expect((await cur.nextBlock()).length).toBe(2)
+    expect((await cur.nextBlock()).length).toBe(1)
+    expect((await cur.nextBlock()).length).toBe(0)
+  })
+
+  test("leaving the loop early frees the statement", async () => {
+    const st = await db.prepare("select n from t order by n")
+    const cur = await st.cursor<N>([], { fetchSize: 2 })
+    for await (const r of cur) { if (r.n === 1) { break } }
+    expect((await st.all<N>()).length).toBe(7)
+  })
+
+  test("a statement with an open cursor refuses to run again", async () => {
+    const st = await db.prepare("select n from t order by n")
+    await using cur = await st.cursor<N>([], { fetchSize: 2 })
+    let code = ""
+    try { await st.all<N>() } catch (e) { if (e instanceof TdbcError) { code = e.code } }
+    expect(code).toBe("TDBC_BUSY")
+  })
+
+  test("other statements of the connection run while a cursor is open", async () => {
+    const st = await db.prepare("select n from t order by n")
+    await using cur = await st.cursor<N>([], { fetchSize: 2 })
+    expect((await cur.nextBlock()).length).toBe(2)
+    expect((await db.query<N>("select n from t")).length).toBe(7)
+    expect((await cur.nextBlock()).length).toBe(2)
+  })
+
+  test("a row that does not fit T is a TDBC_TYPE error and closes the cursor", async () => {
+    let code = ""
+    try {
+      for await (const r of db.stream<{ n: string }>("select n from t")) { console.log(r.n) }
+    } catch (e) { if (e instanceof TdbcError) { code = e.code } }
+    expect(code).toBe("TDBC_TYPE")
+  })
+
+  test("an aborted signal stops the next block", async () => {
+    const ctl = new AbortController()
+    let kind = ""
+    try {
+      for await (const r of db.stream<N>("select n from t", [], { fetchSize: 2, signal: ctl.signal })) {
+        if (r.n === 2) { ctl.abort() }
+      }
+    } catch (e) { if (e instanceof TdbcError) { kind = e.kind } }
+    expect(kind).toBe("canceled")
+  })
+
+  test("timeoutMs interrupts a block that never ends", async () => {
+    let kind = ""
+    try {
+      for await (const r of db.stream<N>("with recursive r(n) as (select 1 union all select n + 1 from r) select n from r where n < 0", [], { timeoutMs: 30 })) { console.log(r.n) }
+    } catch (e) { if (e instanceof TdbcError) { kind = e.kind } }
+    expect(kind).toBe("timeout")
+  })
+
+  test("maxResultSize applies to each block, not to the whole", async () => {
+    const small = await TDBC.connect("sqlite::memory:", { maxResultSize: 1500 })
+    await small.exec("create table t (n integer)")
+    await small.batch("insert into t values (?)", [[1], [2], [3], [4], [5], [6], [7], [8], [9], [10]])
+    let total = 0
+    for await (const r of small.stream<N>("select n from t", [], { fetchSize: 2 })) { total += r.n }
+    expect(total).toBe(55)
+    let code = ""
+    try { await small.query<N>("select t.n as n, u.n as m, u.n as o from t, t as u") } catch (e) { if (e instanceof TdbcError) { code = e.code } }
+    expect(code).toBe("TDBC_TOO_LARGE")
+    await small.close()
+  })
+
+  test("a bad fetchSize is refused", async () => {
+    let code = ""
+    try { await db.stream<N>("select n from t", [], { fetchSize: 0 }).toArray() } catch (e) { if (e instanceof TdbcError) { code = e.code } }
+    expect(code).toBe("TDBC_ERROR")
+  })
+
+  test("iterate reads through a cursor", async () => {
+    const st = await db.prepare("select n from t order by n")
+    let sum = 0
+    for await (const r of st.iterate<N>()) { sum += r.n }
+    expect(sum).toBe(28)
+  })
+
+  test("closing the connection with a cursor open is fine", async () => {
+    const st = await db.prepare("select n from t")
+    const cur = await st.cursor<N>([], { fetchSize: 2 })
+    await cur.nextBlock()
+    await db.close()
+    db = await TDBC.connect("sqlite::memory:")
+  })
+})
+
+describe("cursor on a driver without cursors", () => {
+  test("the core pages the whole result", async () => {
+    const p = await TDBC.connect("pages:x")
+    const sizes: number[] = []
+    const cur = await (await p.prepare("select")).cursor<N>([], { fetchSize: 3 })
+    for (let i = 0; i < 4; i++) { sizes.push((await cur.nextBlock()).length) }
+    expect(sizes).toEqual([3, 3, 1, 0])
+    expect(await p.stream<N>("select", [], { fetchSize: 4 }).map((r) => r.n).toArray()).toEqual([1, 2, 3, 4, 5, 6, 7])
+    await p.close()
+  })
+})

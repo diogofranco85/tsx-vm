@@ -161,7 +161,7 @@ Manifest: `permissions.read` and `permissions.write` (docs/tooling/permissions.m
 
 ## 7. Memory
 
-A result set is fetched whole (`ponytail:` in `tdbc_core.tsv`); `iterate` streams from memory. The
+A `query` fetches the result set whole; a cursor (section 17) reads it in blocks. The
 set is built under a byte budget (Security P2): `Stmt.Run(params, names, maxBytes)` adds `RowBytes`
 (32 bytes per cell plus text and blob lengths) per row and stops with `TDBC_TOO_LARGE` past the budget,
 which is the smaller of the connection's `maxResultSize` (default 256 MiB, `Infinity` for none) and
@@ -181,7 +181,7 @@ statement changed (`total_changes` delta), so DDL and pragmas report 0.
 
 ## 9. Known gaps (for network drivers)
 
-Left for later: streaming (cursors instead of whole result sets) and the semantics of
+Left for later: the semantics of
 `lastInsertId` for databases without a rowid (Postgres uses `RETURNING`, section 14). Transaction
 options, batch, column types, timeouts and `Date` are stage 48 (sections 12 to 16).
 
@@ -306,3 +306,96 @@ has both kinds.
 `Date`: when `supportsDate()` is true (and `supportsOptions()`), `runWith` receives `Date`
 values as they are; otherwise the core binds the ISO text as before. SQLite does not: it keeps the
 ISO 8601 text (`toISOString`), which reads back as `Date`.
+
+## 17. Stage 49: cursors and fetchSize
+
+`db.stream<T>(sql, params?, { fetchSize?, signal?, timeoutMs? })` returns a lazy `AsyncSeq<T>`
+(`tsv:seq`): each iteration prepares the statement, opens a cursor, yields the rows and, however the
+iteration ends (end, `break`, error), closes the cursor and the statement. `st.cursor<T>(params?,
+options?)` resolves to a `Cursor<T>`: an `AsyncIterable<T>` and `AsyncDisposable` (`await using`), with
+`nextBlock(): Promise<T[]>` and `close()`. `fetchSize` is an integer >= 1 (default 500); anything else
+is `TDBC_ERROR`. `Statement.iterate` is `cursor` plus a `for await`.
+
+Blocks: `nextBlock` returns up to `fetchSize` rows, each checked against `T` (`TDBC_TYPE` as in
+`query`); fewer than `fetchSize` is the last block and closes the cursor; a closed cursor gives `[]`.
+An error closes the cursor. `signal` is checked before each block (`TDBC_CANCELED`) and interrupts a
+block in flight; `timeoutMs` (default `queryTimeoutMs`) bounds each block, not the whole read.
+`maxResultSize` and `--max-memory` apply to each block: a cursor reads a result far larger than the
+budget as long as every block fits. The logger sees one `cursor` entry (open) and one `fetch` per block.
+
+Driver: `DriverStatementBase` has `supportsCursor()` (false) and `open(values, names, fetchSize,
+options): Promise<DriverCursor>`; `DriverCursor { fetch(n): Promise<RawResult>; close(): Promise<void> }`
+(fewer than `n` rows: the end; `close` is called once). A driver without it (`fake.test.tsv`) is run
+whole and paged from memory by the core, so the API is the same, only the memory is not saved.
+
+SQLite: `sqlite3_step` in blocks on the connection's goroutine (`Db.cursorOpen`, `Db.cursorFetch`,
+`Db.cursorClose`; `Stmt.OpenCursor/Fetch/CloseCursor`). The cursor is the statement: **a statement with
+an open cursor is busy**, running it or opening another cursor on it is `TDBC_BUSY` (so `db.stream`
+prepares its own). The connection is **not** locked: other statements of the connection run between
+blocks (SQLite interleaves them), which allows updating while reading; whether a write to the table being
+read shows up in the cursor is undefined (SQLite's rule). An open cursor holds a read lock on the
+database file, so close it promptly (a writer on another connection waits, `SQLITE_BUSY`), and a
+`ROLLBACK` of the transaction it reads in aborts it (the next block fails). Closing the connection
+finalizes its cursors; a cursor never closed lives until its connection closes or the program ends
+(`stopDB` joins every connection), like a statement.
+
+## 18. Stage 50: connection pool
+
+`TDBC.pool(dsn, options?)` returns a `Pool` at once (no connection is opened yet; connections open on
+demand). `PoolOptions` is `ConnectOptions` plus: `max` (default 10), `min` (default 0), `idleTimeoutMs`
+and `maxLifetimeMs` (0: none), `acquireTimeoutMs` (0: wait for ever), `validate` (`"ping"`, the default, or
+`"none"`). Bad values are `TDBC_ERROR`.
+
+`Pool` has the read and write API of `Connection`: `exec`, `execScript`, `run`, `batch`, `query`,
+`queryOne`, `rows`, `try*`, `stream` and `transaction`. Each call borrows a connection and returns it;
+`transaction(fn, options)` and `stream` keep one connection until they end. There is no shared `Queryable`
+type: the language has no generic methods in interfaces (nor abstract ones), so `Pool`, `PooledConnection`
+and `Connection` just have the same method names. `prepare` is only on `PooledConnection`.
+
+`acquire(signal?)` returns a `PooledConnection` (the same API plus `prepare`, `beginTransaction`,
+`commit`, `rollBack`, `connection`), returned with `release()` or `await using`; afterwards its calls are
+`TDBC_CLOSED`. `withConnection(fn, signal?)` borrows around `fn`. `stats()` is `{ max, open, idle, inUse,
+waiting }`. `close()` closes the idle connections now and the lent ones when they come back; later
+`acquire` is `TDBC_CLOSED`.
+
+Waiting: a `Semaphore` of `max` permits, so waiters are served in order. `acquireTimeoutMs` ends the wait
+with a `TdbcError` `TDBC_TIMEOUT` (kind `timeout`); a `signal` abort rejects with its reason; either leaves the line.
+
+State: a connection returned inside a transaction is rolled back before it goes idle; one whose last error
+was kind `connection` (or whose rollback fails) is closed, not reused. With `validate: "ping"` an idle
+connection runs `select 1` before it is lent, and a failing one is replaced.
+
+No timers: `idleTimeoutMs` (closing idle connections above `min`) and `maxLifetimeMs` are checked when a
+connection is borrowed or returned, so a pool never keeps the program alive and never needs closing to
+let it end. The cost is that an idle pool holds its connections until the next use or `close()`. `min`
+is the floor idle eviction respects, not a warm-up.
+
+DI: a pool is a plain object; register it as a singleton, e.g. `container.register(Pool, () =>
+TDBC.pool(env.DB_URL, { max: 10 }))`, and give `scoped` code `pool.acquire()` in the scope's `asyncDispose`.
+
+SQLite: works over a file, but several writers on one file contend (`SQLITE_BUSY` after the 5 s
+`busy_timeout`; prefer `journal_mode = WAL` set once, and short transactions). `sqlite::memory:` with
+`max` above 1 is `TDBC_UNSUPPORTED` at `TDBC.pool`: each connection would be its own empty database; with
+`max: 1` it works (one connection, kept).
+
+## 19. Stage 51: schema metadata
+
+`db.meta` (also `pool.meta` and `pooledConnection.meta`) is a `Meta`: `tables()`, `columns(table)`,
+`primaryKey(table)`, `indexes(table)`, `foreignKeys(table)` and `serverVersion()`. Types: `TableInfo
+{ name, kind: "table" | "view" }`; `ColumnInfo { name, declaredType, type: ColumnType, nullable, default: string | null,
+primaryKey }` (`primaryKey` is the 1-based position in the key, 0 for none; a primary key column is not
+`nullable`; `default` is the DEFAULT expression as SQL text); `IndexInfo { name, unique, columns, origin:
+"create" | "unique" | "primaryKey" }`; `ForeignKeyInfo { columns, refTable, refColumns, onUpdate, onDelete }`.
+`primaryKey` is derived from `columns`, in key order.
+
+Driver: `DriverConnectionBase.supportsMeta()` (false) and `metaTables`, `metaColumns`, `metaIndexes`,
+`metaForeignKeys`, `metaVersion`; a driver without them (or that only implements the interface) gets
+`TDBC_UNSUPPORTED`. A missing table or view is `TDBC_NOT_FOUND` (lookup ignores case, as SQLite does); an empty
+name or one with NUL is `TDBC_PARAM`. A pool runs the call on a borrowed connection.
+
+SQLite: `sqlite_master` (engine tables `sqlite_*` are left out) and the table-valued pragma functions
+`pragma_table_info(?)`, `pragma_index_list(?)`, `pragma_index_info(?)`, `pragma_foreign_key_list(?)`. The table name
+is a bound value, never SQL text, and is first checked to exist. The pragma allowlist of the binding did not
+change (the functions are read-only). `references t` with no column gives the primary key of `t` in `refColumns`.
+`serverVersion()` is the library version (`3.45.1`). An expression in an index shows as `(expression)`. Only the
+main database is described (ATTACH is refused). Migrations (`tsv:tdbc/migrate`) are the next step.

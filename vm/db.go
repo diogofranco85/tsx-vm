@@ -350,6 +350,26 @@ func (m *Machine) resultRoom(bound int) (int, error) {
 	return bound, nil
 }
 
+// bindArgs reads the values and names of a run or a cursor into cells.
+func bindArgs(values, namesV Value) ([]sqlite.Cell, []string, error) {
+	vals := asArr(values).Slots()
+	cells := make([]sqlite.Cell, len(vals))
+	var err error
+	for i, v := range vals {
+		if cells[i], err = param(v); err != nil {
+			return nil, nil, err
+		}
+	}
+	var names []string
+	if !isNull(namesV) {
+		names = stringsOf(namesV)
+		if len(names) != len(cells) {
+			return nil, nil, dbFail("TDBC_PARAM", "every named parameter needs a value")
+		}
+	}
+	return cells, names, nil
+}
+
 func (m *Machine) dbResult(v Value) (*sqlite.Result, error) {
 	r := m.db.results[int(asNum(v))]
 	if r == nil {
@@ -482,19 +502,9 @@ func init() {
 			if err != nil {
 				return Null, err
 			}
-			vals := asArr(a[1]).Slots()
-			cells := make([]sqlite.Cell, len(vals))
-			for i, v := range vals {
-				if cells[i], err = param(v); err != nil {
-					return Null, err
-				}
-			}
-			var names []string
-			if !isNull(a[2]) {
-				names = stringsOf(a[2])
-				if len(names) != len(cells) {
-					return Null, dbFail("TDBC_PARAM", "every named parameter needs a value")
-				}
+			cells, names, err := bindArgs(a[1], a[2])
+			if err != nil {
+				return Null, err
 			}
 			budget, err := m.resultRoom(s.conn.maxResult)
 			if err != nil {
@@ -514,6 +524,74 @@ func init() {
 					res, err = s.st.RunLimit(cells, names, budget, call)
 					c.end()
 				} else {
+					err = &sqlite.Error{Code: "SQLITE_INTERRUPT", Ext: 9, Msg: "interrupted before it started"}
+				}
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, dbError(err)
+					}
+					if err := m.fitsErr(dbResultSize(res)); err != nil {
+						return Null, err
+					}
+					id := m.db.id()
+					m.db.results[id] = res
+					return Num(float64(id)), nil
+				})
+			}))
+			return Ref(p), nil
+		},
+		// cursorOpen(stmt, params, names) binds the statement and leaves it
+		// open for cursorFetch (stage 49). The statement is busy until the
+		// cursor ends or closes; the cursor is the statement's id.
+		"Db.cursorOpen": func(m *Machine, a []Value) (Value, error) {
+			s, err := m.dbStmt(a[0])
+			if err != nil {
+				return Null, err
+			}
+			cells, names, err := bindArgs(a[1], a[2])
+			if err != nil {
+				return Null, err
+			}
+			p, done := m.beginAsyncWith(false)
+			s.conn.submit(done.guard(func() {
+				err := s.st.OpenCursor(cells, names)
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, dbError(err)
+					}
+					return Null, nil
+				})
+			}))
+			return Ref(p), nil
+		},
+		// cursorFetch(stmt, n, timeoutMs, token) reads the next block of up to
+		// n rows and resolves to the id of a result set; fewer than n rows
+		// is the last block. maxResultSize and --max-memory apply per block.
+		"Db.cursorFetch": func(m *Machine, a []Value) (Value, error) {
+			s, err := m.dbStmt(a[0])
+			if err != nil {
+				return Null, err
+			}
+			n := int(asNum(a[1]))
+			budget, err := m.resultRoom(s.conn.maxResult)
+			if err != nil {
+				return Null, err
+			}
+			call := time.Duration(0)
+			if ms := asNum(a[2]); ms >= 1 {
+				call = msDuration(ms)
+			}
+			token := int(asNum(a[3]))
+			p, done := m.beginAsyncWith(false)
+			c := s.conn
+			c.submit(done.guard(func() {
+				var res *sqlite.Result
+				var err error
+				if c.begin(token) {
+					res, err = s.st.Fetch(n, budget, call)
+					c.end()
+				} else {
+					s.st.CloseCursor()
 					err = &sqlite.Error{Code: "SQLITE_INTERRUPT", Ext: 9, Msg: "interrupted before it started"}
 				}
 				done(func(m *Machine) (Value, error) {
@@ -836,6 +914,13 @@ func init() {
 
 func init() {
 	register(map[string]NativeFunc{
+		// cursorClose(stmt) ends the statement's cursor (no-op without one).
+		"Db.cursorClose": func(m *Machine, a []Value) (Value, error) {
+			if s := m.db.stmts[int(asNum(a[0]))]; s != nil {
+				s.conn.submit(s.st.CloseCursor)
+			}
+			return Null, nil
+		},
 		"Db.stmtClose": func(m *Machine, a []Value) (Value, error) {
 			id := int(asNum(a[0]))
 			if s := m.db.stmts[id]; s != nil {

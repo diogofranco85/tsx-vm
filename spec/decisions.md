@@ -1803,3 +1803,39 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | SQLSTATE | SQLite has none; the four integrity kinds report the standard class 23 values. |
 | `Date` | SQLite keeps ISO text; `supportsDate` exists for Postgres. |
 | Limits | `connectTimeoutMs` has no effect on SQLite. The `tsv test` virtual clock stands still during a running statement, so the mid-statement interrupt is tested in Go (`vm/db_test.go`). `batch` and `runBatch` are not queued behind `transaction()` (section 8). |
+
+## Stage 49: cursors and fetchSize
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 47". Spec: `spec/tdbc.md` section 17.
+
+| Topic | Decision |
+|---|---|
+| API | `db.stream<T>` (lazy `AsyncSeq<T>`, re-iterable) and `st.cursor<T>` (`Cursor<T>`, `AsyncIterable`, `AsyncDisposable`, plus `nextBlock`). `iterate` is a loop over `cursor`. |
+| Driver | `DriverCursor` through the stage 48 pattern (`supportsCursor`/`open` in `DriverStatementExt`/`Base`); a plain driver is run whole and paged by the core (`MemoryCursor`). `fetch(n)` has no options: signal and timeout are given at `open`. |
+| Busy (taken without consultation) | The proposal says the SQLite connection is busy until close. Chosen: only the **statement** is busy (`TDBC_BUSY`); the connection is not, because queueing would deadlock the usual loop that updates while it reads, and SQLite supports several active statements. Visibility of concurrent writes is undefined (documented). |
+| Budget | `maxResultSize` and `--max-memory` per block. |
+| Leaks | No finalizer: a cursor is released with its connection or at program end, as statements are. |
+
+## Stage 50: connection pool
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 48". Spec: `spec/tdbc.md` section 18.
+
+| Topic | Decision |
+|---|---|
+| `Queryable` (taken without consultation) | The proposal's common interface is not possible: interfaces cannot declare generic methods and abstract methods cannot be generic. `Pool`, `PooledConnection` and `Connection` share method names only. |
+| Timers | None. Idle and lifetime limits are lazy (checked on borrow and return), so the pool cannot keep the event loop alive. `min` is an eviction floor, not a warm-up. |
+| Waiting | `Semaphore` (FIFO); the timeout is a `TdbcError` `TDBC_TIMEOUT`, kind `timeout`. |
+| Dirty return | Open transactions are rolled back; kind `connection` errors discard the connection. |
+| `sqlite::memory:` | Refused with `TDBC_UNSUPPORTED` unless `max` is 1 (the safe option over a shared-cache URI, which the binding does not accept). |
+| Limits | `transaction` on the pool takes the callback's `R` through an await of the promise twice (as `Connection.transaction`). A statement from `prepare` on a `PooledConnection` is valid only while it is held. No `beforeExit` hook: connections are released with the program (`stopDB`). |
+
+## Stage 51: schema metadata
+
+No bytecode change, no new natives. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 49". Spec: `spec/tdbc.md` section 19.
+
+| Topic | Decision |
+|---|---|
+| Hook | Through the stage 48 pattern (`supportsMeta` plus five `meta*` methods in `DriverConnectionExt`/`Base`); a plain driver gets `TDBC_UNSUPPORTED`. |
+| Shape (taken without consultation) | `kind` for table/view, `declaredType` beside `ColumnType`, `primaryKey` as a position on the column (the key list is derived), `origin` on indexes. |
+| SQLite | `sqlite_master` and `pragma_*(?)` functions with the name bound; checked to exist first (`TDBC_NOT_FOUND`). No allowlist change. |
+| Limits | Main database only; no check constraints, triggers, comments or generated-column info; views have columns but no keys. Migrations are the next step. |

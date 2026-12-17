@@ -334,8 +334,9 @@ func (db *DB) timeoutErrFor(limit time.Duration) error {
 
 // Stmt is a prepared statement of a DB.
 type Stmt struct {
-	db *DB
-	h  *C.sqlite3_stmt
+	db     *DB
+	h      *C.sqlite3_stmt
+	active bool // a cursor is open (OpenCursor)
 }
 
 func (db *DB) fail(rc C.int) error {
@@ -575,38 +576,81 @@ func (s *Stmt) RunLimit(params []Cell, names []string, maxBytes int, call time.D
 	if s.h == nil {
 		return nil, misuse("the statement is closed")
 	}
+	if s.active {
+		return nil, busyErr()
+	}
+	defer C.sqlite3_reset(s.h) // releases the locks of a statement that stopped early
+	if err := s.start(params, names); err != nil {
+		return nil, err
+	}
 	db := s.db
-	limit := db.timeout
+	limit := s.limit(call)
+	res, decl := s.header()
+	before := C.sqlite3_total_changes(db.h)
+	disarm := db.guardFor(limit)
+	defer disarm()
+	if _, err := s.collect(res, 0, maxBytes); err != nil {
+		return nil, s.timedOut(err, disarm(), limit)
+	}
+	s.finish(res, decl, before)
+	return res, nil
+}
+
+func busyErr() error {
+	return &Error{Code: "TDBC_BUSY", Msg: "the statement has an open cursor; close the cursor first"}
+}
+
+// limit is the time bound of one call: the shorter of the connection's
+// statementTimeout and the call's own.
+func (s *Stmt) limit(call time.Duration) time.Duration {
+	limit := s.db.timeout
 	if call > 0 && (limit <= 0 || call < limit) {
 		limit = call
 	}
+	return limit
+}
+
+// timedOut turns the interrupt a fired timer caused into the timeout error.
+func (s *Stmt) timedOut(err error, fired bool, limit time.Duration) error {
+	if e, ok := err.(*Error); ok && fired && e.Code == "SQLITE_INTERRUPT" {
+		return s.db.timeoutErrFor(limit)
+	}
+	return err
+}
+
+// start readies the statement: read-only check, reset, binding.
+func (s *Stmt) start(params []Cell, names []string) error {
+	db := s.db
 	if db.roTx && C.sqlite3_stmt_readonly(s.h) == 0 {
-		return nil, roErr()
+		return roErr()
 	}
 	C.sqlite3_reset(s.h)
 	C.sqlite3_clear_bindings(s.h)
-	defer C.sqlite3_reset(s.h) // releases the locks of a statement that stopped early
 	if names == nil {
 		if n := int(C.sqlite3_bind_parameter_count(s.h)); n != len(params) {
-			return nil, &Error{Code: "SQLITE_RANGE", Msg: plural(n, "parameter") + " expected, " + plural(len(params), "value") + " given"}
+			return &Error{Code: "SQLITE_RANGE", Msg: plural(n, "parameter") + " expected, " + plural(len(params), "value") + " given"}
 		}
 	}
 	for i, c := range params {
 		idx := C.int(i + 1)
 		if names != nil {
 			if idx = s.index(names[i]); idx == 0 {
-				return nil, &Error{Code: "SQLITE_RANGE", Msg: "no parameter named " + names[i] + " in the statement"}
+				return &Error{Code: "SQLITE_RANGE", Msg: "no parameter named " + names[i] + " in the statement"}
 			}
 		}
 		if rc := s.bind(idx, c); rc != 0 {
 			if rc == 18 {
-				return nil, &Error{Code: "SQLITE_TOOBIG", Msg: "a string or blob parameter is larger than " + strconv.Itoa(maxBindLen) + " bytes"}
+				return &Error{Code: "SQLITE_TOOBIG", Msg: "a string or blob parameter is larger than " + strconv.Itoa(maxBindLen) + " bytes"}
 			}
-			return nil, db.fail(rc)
+			return db.fail(rc)
 		}
 	}
+	return nil
+}
+
+// header is a Result with the column names, and the declared types.
+func (s *Stmt) header() (*Result, []string) {
 	res := &Result{}
-	before := C.sqlite3_total_changes(db.h)
 	ncol := int(C.sqlite3_column_count(s.h))
 	decl := make([]string, ncol)
 	for i := 0; i < ncol; i++ {
@@ -615,25 +659,34 @@ func (s *Stmt) RunLimit(params []Cell, names []string, maxBytes int, call time.D
 			decl[i] = C.GoString(d)
 		}
 	}
-	disarm := db.guardFor(limit)
-	defer disarm()
+	return res, decl
+}
+
+func (s *Stmt) finish(res *Result, decl []string, before C.int) {
+	res.ColTypes = columnTypes(decl, res.Rows)
+	// The delta, not sqlite3_changes(): that one keeps the count of the last
+	// write after a DDL statement or a pragma.
+	res.Changes = int64(C.sqlite3_total_changes(s.db.h) - before)
+	res.LastID = int64(C.sqlite3_last_insert_rowid(s.db.h))
+}
+
+// collect steps the statement into res.Rows: up to max rows (0: to the end),
+// and reports whether it reached the end. maxBytes bounds this call's rows.
+func (s *Stmt) collect(res *Result, max, maxBytes int) (bool, error) {
+	ncol := len(res.Columns)
 	size := 64
-	for {
+	for max <= 0 || len(res.Rows) < max {
 		rc := C.sqlite3_step(s.h)
 		if rc == 101 {
-			break
+			return true, nil
 		}
 		if rc != 100 {
-			err := db.fail(rc)
-			if disarm() {
-				err = db.timeoutErrFor(limit)
-			}
-			return nil, err
+			return false, s.db.fail(rc)
 		}
 		row := make([]Cell, ncol)
 		size += 32 * ncol
 		if maxBytes > 0 && size > maxBytes {
-			return nil, TooLarge(maxBytes)
+			return false, TooLarge(maxBytes)
 		}
 		for i := range row {
 			room := -1 // no bound
@@ -642,19 +695,72 @@ func (s *Stmt) RunLimit(params []Cell, names []string, maxBytes int, call time.D
 			}
 			c, err := s.cell(C.int(i), room, maxBytes)
 			if err != nil {
-				return nil, err
+				return false, err
 			}
 			row[i] = c
 			size += len(c.S) + len(c.B)
 		}
 		res.Rows = append(res.Rows, row)
 	}
-	res.ColTypes = columnTypes(decl, res.Rows)
-	// The delta, not sqlite3_changes(): that one keeps the count of the last
-	// write after a DDL statement or a pragma.
-	res.Changes = int64(C.sqlite3_total_changes(db.h) - before)
-	res.LastID = int64(C.sqlite3_last_insert_rowid(db.h))
+	return false, nil
+}
+
+// OpenCursor binds the statement and leaves it ready to be read by Fetch, in
+// blocks, until the end or CloseCursor. The statement is busy meanwhile: Run
+// and another OpenCursor fail with TDBC_BUSY (other statements of the
+// connection are not held back; SQLite interleaves them).
+func (s *Stmt) OpenCursor(params []Cell, names []string) error {
+	if s.h == nil {
+		return misuse("the statement is closed")
+	}
+	if s.active {
+		return busyErr()
+	}
+	if err := s.start(params, names); err != nil {
+		C.sqlite3_reset(s.h)
+		return err
+	}
+	s.active = true
+	return nil
+}
+
+// Fetch reads up to n rows of the open cursor (maxBytes bounds this block, call
+// is its time limit). The cursor closes itself at the end of the rows and on
+// any error; a block with fewer than n rows is the last.
+func (s *Stmt) Fetch(n, maxBytes int, call time.Duration) (*Result, error) {
+	if s.h == nil {
+		return nil, misuse("the statement is closed")
+	}
+	if !s.active {
+		return nil, &Error{Code: "TDBC_CLOSED", Msg: "the cursor is closed"}
+	}
+	if n < 1 {
+		n = 1
+	}
+	db := s.db
+	limit := s.limit(call)
+	res, decl := s.header()
+	before := C.sqlite3_total_changes(db.h)
+	disarm := db.guardFor(limit)
+	defer disarm()
+	done, err := s.collect(res, n, maxBytes)
+	if err != nil {
+		s.CloseCursor()
+		return nil, s.timedOut(err, disarm(), limit)
+	}
+	if done {
+		s.CloseCursor()
+	}
+	s.finish(res, decl, before)
 	return res, nil
+}
+
+// CloseCursor ends the cursor and releases its locks; safe to call twice.
+func (s *Stmt) CloseCursor() {
+	if s.h != nil && s.active {
+		C.sqlite3_reset(s.h)
+	}
+	s.active = false
 }
 
 func plural(n int, w string) string {

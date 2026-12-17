@@ -63,9 +63,9 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 46 | [`record`](/language/records): classes de dados imutáveis com `equals`, `hashCode`, `toString` e `copy(campo: v)`; `Map`/`Set` por valor; `JSON.parse<R>` e `query<R>` | concluída |
 | 47 | [`Seq<T>` e `AsyncSeq<T>`](/stdlib/seq) (nomes do JS e apelidos do LINQ): sequências preguiçosas sobre qualquer iterável, em TSV (`tsv:seq`); `static` em classes genéricas e `Channel.bounded<T>(n)` | concluída |
 | 48 | TDBC 2: isolamento e `readOnly` em transações, batch, `RETURNING`/chaves geradas, tipo de coluna, categorias de erro (`kind`, `SQLSTATE`), `Result`, timeout e `AbortSignal` | concluída |
-| 49 | TDBC: cursores e `fetchSize` (`db.stream<T>` → `AsyncSeq<T>`) | proposta |
-| 50 | TDBC: pool de conexões na stdlib (`TDBC.pool`) | proposta |
-| 51 | TDBC: metadados (`db.meta`: tabelas, colunas, índices, chaves) e base para migrations | proposta |
+| 49 | TDBC: cursores e `fetchSize` (`db.stream<T>` → `AsyncSeq<T>`, `st.cursor<T>`) | concluída |
+| 50 | TDBC: pool de conexões na stdlib (`TDBC.pool`) | concluída |
+| 51 | TDBC: metadados (`db.meta`: tabelas, colunas, índices, chaves) e base para migrations | concluída |
 
 As etapas 42 a 51 são uma proposta ainda sem decisão do dono (detalhes, dependências e perguntas abertas em `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, que as numera 40 a 49). Ordem sugerida: 42 → 43 → 44 → 45, com 46 e 47 ao lado; 31 → 32 → 48 → 49 → 50 → 51; a 27 ganha com 43, 48 e 50.
 

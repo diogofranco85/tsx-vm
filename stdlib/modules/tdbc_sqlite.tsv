@@ -8,13 +8,17 @@
 // DSN: sqlite:PATH or sqlite::memory:, then optionally ?mode=ro (read only)
 // or ?mode=rw (the same as the default, which creates a missing file).
 
-import { Driver, DriverConnection, DriverStatement, DriverStatementBase, DriverConnectionBase, ConnectOptions, RawResult, ColumnType, Cell, DriverParam, Param, QueryOptions, TransactionOptions, TdbcError } from "tsv:tdbc/core"
+import { AbortSignal } from "tsv:flow"
+import { Driver, DriverConnection, DriverStatement, DriverStatementBase, DriverConnectionBase, ConnectOptions, RawResult, ColumnType, Cell, DriverParam, Param, QueryOptions, DriverCursor, TableInfo, ColumnInfo, IndexInfo, ForeignKeyInfo, TransactionOptions, TdbcError } from "tsv:tdbc/core"
 
 native "Db.open" function dbOpen(path: string, readOnly: boolean, maxResultSize: number, statementTimeout: number): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void
 native "Db.exec" function dbExec(id: number, text: string): Promise<number>
 native "Db.prepare" function dbPrepare(id: number, text: string): Promise<number>
 native "Db.run" function dbRun(stmt: number, values: DriverParam[], names: string[] | null, timeoutMs: number, token: number): Promise<number>
+native "Db.cursorOpen" function dbCursorOpen(stmt: number, values: DriverParam[], names: string[] | null): Promise<void>
+native "Db.cursorFetch" function dbCursorFetch(stmt: number, n: number, timeoutMs: number, token: number): Promise<number>
+native "Db.cursorClose" function dbCursorClose(stmt: number): void
 native "Db.stmtClose" function dbStmtClose(stmt: number): void
 native "Db.close" function dbClose(id: number): Promise<void>
 native "Db.resColumns" function dbResColumns(res: number): string[]
@@ -31,6 +35,75 @@ native "Db.resFree" function dbResFree(res: number): void
 // nextToken numbers the cancelable calls: Db.interrupt stops the statement a
 // token started, never another one that runs on the connection later.
 let nextToken: number = 1
+
+// rawResult reads a result set of the host into a RawResult and frees it.
+function rawResult(res: number): RawResult {
+  try {
+    const info = dbResInfo(res)
+    return { columns: dbResColumns(res), rows: dbResRows(res), reals: dbResReals(res), columnTypes: cast<ColumnType[]>(dbResColTypes(res)), changes: info[1], lastInsertId: dbResLastId(res) }
+  } finally {
+    dbResFree(res)
+  }
+}
+
+// SqliteCursor reads a statement opened by SqliteStatement.open, one block of
+// rows per fetch. signal and timeoutMs apply to each block.
+function cellStr(c: Cell): string { return typeof c === "string" ? c : "" }
+function cellNum(c: Cell): number { return typeof c === "number" ? c : (typeof c === "bigint" ? Number(c) : 0) }
+
+// declType is the ColumnType of a declared type, by SQLite's affinity words
+// (the same rules as vm/sqlite ColumnType, spec/tdbc.md section 12).
+function declType(decl: string): ColumnType {
+  const d = decl.toUpperCase()
+  if (d === "") { return "unknown" }
+  if (d.includes("BOOL")) { return "bool" }
+  if (d.includes("INT")) { return "int" }
+  if (d.includes("JSON")) { return "json" }
+  if (d.includes("UUID")) { return "uuid" }
+  if (d.includes("DATE") || d.includes("TIME")) { return "timestamp" }
+  if (d.includes("CHAR") || d.includes("CLOB") || d.includes("TEXT")) { return "text" }
+  if (d.includes("BLOB")) { return "bytes" }
+  if (d.includes("REAL") || d.includes("FLOA") || d.includes("DOUB")) { return "float" }
+  if (d.includes("NUMERIC") || d.includes("DECIMAL")) { return "numeric" }
+  return "unknown"
+}
+
+class SqliteCursor implements DriverCursor {
+  private stmt: number
+  private conn: number
+  private signal: AbortSignal | null
+  private ms: number
+
+  constructor(stmt: number, conn: number, signal: AbortSignal | null, ms: number) {
+    this.stmt = stmt
+    this.conn = conn
+    this.signal = signal
+    this.ms = ms
+  }
+
+  async fetch(n: number): Promise<RawResult> {
+    const signal = this.signal
+    let token = 0
+    if (signal !== null) {
+      if (signal.aborted) { throw new TdbcError("the cursor was canceled", "TDBC_CANCELED") }
+      token = nextToken
+      nextToken = nextToken + 1
+    }
+    const off = signal === null ? 0 : signal.onAbort((): void => { dbInterrupt(this.conn, token) })
+    try {
+      return rawResult(await dbCursorFetch(this.stmt, n, this.ms, token))
+    } catch (e) {
+      if (token !== 0 && e instanceof TdbcError && e.code === "SQLITE_INTERRUPT") {
+        throw new TdbcError("the cursor was canceled", "TDBC_CANCELED")
+      }
+      throw e
+    } finally {
+      if (signal !== null) { signal.offAbort(off) }
+    }
+  }
+
+  async close(): Promise<void> { dbCursorClose(this.stmt) }
+}
 
 class SqliteStatement extends DriverStatementBase {
   private id: number
@@ -76,12 +149,18 @@ class SqliteStatement extends DriverStatementBase {
       }
       throw e
     }
-    try {
-      const info = dbResInfo(res)
-      return { columns: dbResColumns(res), rows: dbResRows(res), reals: dbResReals(res), columnTypes: cast<ColumnType[]>(dbResColTypes(res)), changes: info[1], lastInsertId: dbResLastId(res) }
-    } finally {
-      dbResFree(res)
-    }
+    return rawResult(res)
+  }
+
+  override supportsCursor(): boolean { return true }
+
+  // open binds the statement and reads it in blocks of SQLite steps on the
+  // connection's goroutine; the statement is busy until the cursor closes.
+  override async open(values: Param[], names: string[] | null, fetchSize: number, options: QueryOptions): Promise<DriverCursor> {
+    const ms = options.timeoutMs ?? 0
+    if (ms !== ms || ms < 0) { throw new TdbcError("timeoutMs must be a number of milliseconds >= 0, found " + String(ms), "TDBC_ERROR") }
+    await dbCursorOpen(this.id, cast<DriverParam[]>(values), names)
+    return new SqliteCursor(this.id, this.conn, options.signal, ms)
   }
 
   override async close(): Promise<void> { dbStmtClose(this.id) }
@@ -125,6 +204,84 @@ class SqliteConnection extends DriverConnectionBase {
   }
 
   override supportsReturning(): boolean { return dbVersion() >= 3035000 }
+
+  // Metadata (stage 51): sqlite_master and the table-valued pragma functions
+  // (pragma_table_info(?) ...), whose argument is a bound value, never SQL text.
+  override supportsMeta(): boolean { return true }
+
+  private async cells(text: string, values: DriverParam[]): Promise<Cell[][]> {
+    const st = await this.prepare(text)
+    try {
+      return (await st.run(values, null)).rows
+    } finally {
+      await st.close()
+    }
+  }
+
+  private async mustExist(table: string): Promise<void> {
+    const r = await this.cells("select 1 from sqlite_master where name = ? collate nocase and type in ('table', 'view')", [table])
+    if (r.length === 0) { throw new TdbcError("no such table: " + table, "TDBC_NOT_FOUND") }
+  }
+
+  override async metaTables(): Promise<TableInfo[]> {
+    const rows = await this.cells("select name, type from sqlite_master where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' order by name", [])
+    return rows.map((r: Cell[]): TableInfo => ({ name: cellStr(r[0]), kind: cellStr(r[1]) === "view" ? "view" : "table" }))
+  }
+
+  override async metaColumns(table: string): Promise<ColumnInfo[]> {
+    await this.mustExist(table)
+    const rows = await this.cells("select name, type, \"notnull\", dflt_value, pk from pragma_table_info(?) order by cid", [table])
+    return rows.map((r: Cell[]): ColumnInfo => {
+      const decl = cellStr(r[1])
+      const pk = cellNum(r[4])
+      const dflt = r[3]
+      return { name: cellStr(r[0]), declaredType: decl, type: declType(decl), nullable: cellNum(r[2]) === 0 && pk === 0, default: dflt === null ? null : cellStr(dflt), primaryKey: pk }
+    })
+  }
+
+  override async metaIndexes(table: string): Promise<IndexInfo[]> {
+    await this.mustExist(table)
+    const rows = await this.cells("select name, \"unique\", origin from pragma_index_list(?) order by seq", [table])
+    const out: IndexInfo[] = []
+    for (const r of rows) {
+      const name = cellStr(r[0])
+      const cols = await this.cells("select name from pragma_index_info(?) order by seqno", [name])
+      const o = cellStr(r[2])
+      out.push({ name: name, unique: cellNum(r[1]) === 1, columns: cols.map((c: Cell[]): string => c[0] === null ? "(expression)" : cellStr(c[0])), origin: o === "pk" ? "primaryKey" : (o === "u" ? "unique" : "create") })
+    }
+    return out
+  }
+
+  override async metaForeignKeys(table: string): Promise<ForeignKeyInfo[]> {
+    await this.mustExist(table)
+    const rows = await this.cells("select id, \"table\", \"from\", \"to\", on_update, on_delete from pragma_foreign_key_list(?) order by id, seq", [table])
+    const out: ForeignKeyInfo[] = []
+    let lastId = -1
+    for (const r of rows) {
+      const id = cellNum(r[0])
+      const to = r[3] === null ? "" : cellStr(r[3])
+      if (id !== lastId) {
+        lastId = id
+        out.push({ columns: [], refTable: cellStr(r[1]), refColumns: [], onUpdate: cellStr(r[4]), onDelete: cellStr(r[5]) })
+      }
+      const fk = out[out.length - 1]
+      fk.columns.push(cellStr(r[2]))
+      if (to !== "") { fk.refColumns.push(to) }
+    }
+    // "references t" with no column means the primary key of t.
+    for (const fk of out) {
+      if (fk.refColumns.length === 0) {
+        const ref = await this.metaColumns(fk.refTable)
+        fk.refColumns = ref.filter((c: ColumnInfo): boolean => c.primaryKey > 0).sort((a: ColumnInfo, b: ColumnInfo): number => a.primaryKey - b.primaryKey).map((c: ColumnInfo): string => c.name)
+      }
+    }
+    return out
+  }
+
+  override async metaVersion(): Promise<string> {
+    const n = dbVersion()
+    return String(Math.floor(n / 1000000)) + "." + String(Math.floor((n % 1000000) / 1000)) + "." + String(n % 1000)
+  }
 
   override async commit(): Promise<void> {
     try {

@@ -30,4 +30,9 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 func (s *Stmt) RunLimit(params []Cell, names []string, maxBytes int, limit time.Duration) (*Result, error) {
 	return nil, ErrUnavailable
 }
-func (s *Stmt) Close() {}
+func (s *Stmt) Close()                                         {}
+func (s *Stmt) OpenCursor(params []Cell, names []string) error { return ErrUnavailable }
+func (s *Stmt) Fetch(n, maxBytes int, limit time.Duration) (*Result, error) {
+	return nil, ErrUnavailable
+}
+func (s *Stmt) CloseCursor() {}

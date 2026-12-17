@@ -2,9 +2,9 @@
 // driver-agnostic API, plus the SQLite driver registered on import; another
 // driver registers itself with TDBC.registerDriver, and needs no change here.
 
-import { TDBC, Connection, Statement, Row, TdbcError, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, RunResult, Cell, DriverParam, Param, Params, SqlQuery, sql, QueryLogger, QueryLogEntry, RegisterOptions, ColumnType, DbErrorKind, IsolationLevel, TransactionOptions, QueryOptions, RunOptions, DriverStatementBase, DriverConnectionBase } from "tsv:tdbc/core"
+import { TDBC, Connection, Statement, Row, TdbcError, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, RunResult, Cell, DriverParam, Param, Params, SqlQuery, sql, QueryLogger, QueryLogEntry, RegisterOptions, ColumnType, DbErrorKind, IsolationLevel, TransactionOptions, QueryOptions, RunOptions, DriverStatementBase, DriverConnectionBase, Cursor, CursorOptions, DriverCursor, Pool, PooledConnection, PoolOptions, PoolStats, Meta, TableInfo, ColumnInfo, IndexInfo, ForeignKeyInfo } from "tsv:tdbc/core"
 import { SqliteDriver } from "tsv:tdbc/sqlite"
 
 TDBC.registerDriver(new SqliteDriver())
 
-export { TDBC, Connection, Statement, Row, TdbcError, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, RunResult, Cell, DriverParam, Param, Params, SqlQuery, sql, QueryLogger, QueryLogEntry, RegisterOptions, ColumnType, DbErrorKind, IsolationLevel, TransactionOptions, QueryOptions, RunOptions, DriverStatementBase, DriverConnectionBase }
+export { TDBC, Connection, Statement, Row, TdbcError, Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, RunResult, Cell, DriverParam, Param, Params, SqlQuery, sql, QueryLogger, QueryLogEntry, RegisterOptions, ColumnType, DbErrorKind, IsolationLevel, TransactionOptions, QueryOptions, RunOptions, DriverStatementBase, DriverConnectionBase, Cursor, CursorOptions, DriverCursor, Pool, PooledConnection, PoolOptions, PoolStats, Meta, TableInfo, ColumnInfo, IndexInfo, ForeignKeyInfo }

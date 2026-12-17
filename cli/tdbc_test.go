@@ -257,3 +257,32 @@ await db.close()
 		}
 	}
 }
+
+// poolProgram uses a Pool over a file database: writes go through a pinned
+// transaction, reads run concurrently on several connections.
+const poolProgram = `import { TDBC } from "tsv:tdbc"
+async function main(): Promise<void> {
+  const pool = TDBC.pool("sqlite:" + process.argv[1], { max: 3, acquireTimeoutMs: 5000 })
+  await pool.exec("create table t (n integer)")
+  await pool.transaction(async (tx) => {
+    for (let i = 1; i <= 5; i++) { await tx.exec("insert into t values (?)", [i]) }
+  })
+  const sums = await Promise.all([1, 2, 3, 4, 5, 6].map(async (k) => (await pool.query<{ s: number }>("select sum(n) as s from t"))[0].s))
+  console.log(sums.join(","), pool.stats().open <= 3)
+  await pool.close()
+}
+main()
+`
+
+func TestTdbcPoolOnAFile(t *testing.T) {
+	needSqlite(t)
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "main.tsv")
+	if err := os.WriteFile(prog, []byte(poolProgram), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, code := tsv(t, "run", "--allow-read="+dir, "--allow-write="+dir, prog, filepath.Join(dir, "p.db"))
+	if code != 0 || strings.TrimSpace(out) != "15,15,15,15,15,15 true" {
+		t.Fatalf("code %d, out %q, stderr %s", code, out, stderr)
+	}
+}

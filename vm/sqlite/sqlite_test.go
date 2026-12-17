@@ -371,3 +371,62 @@ func TestColumnTypes(t *testing.T) {
 		t.Error("version")
 	}
 }
+
+func TestCursorBlocks(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (n integer); insert into t values (1),(2),(3),(4),(5)")
+	st, _ := db.Prepare("select n from t where n > ? order by n")
+	if err := st.OpenCursor([]Cell{{Kind: Int, I: 0}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Run([]Cell{{Kind: Int, I: 0}}, nil, 0); err == nil {
+		t.Fatal("a statement with an open cursor must refuse Run")
+	}
+	var sizes []int
+	for {
+		r, err := st.Fetch(2, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sizes = append(sizes, len(r.Rows))
+		if len(r.Rows) < 2 {
+			break
+		}
+	}
+	if len(sizes) != 3 || sizes[0] != 2 || sizes[2] != 1 {
+		t.Fatalf("blocks = %v", sizes)
+	}
+	if _, err := st.Fetch(2, 0, 0); err == nil {
+		t.Fatal("fetch after the end must fail: the cursor closed itself")
+	}
+	if r, err := st.Run([]Cell{{Kind: Int, I: 3}}, nil, 0); err != nil || len(r.Rows) != 2 {
+		t.Fatalf("the statement is free again: %v %v", r, err)
+	}
+}
+
+func TestCursorBudgetPerBlockAndEarlyClose(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (s text); insert into t values (hex(zeroblob(1000))),(hex(zeroblob(1000))),(hex(zeroblob(1000)))")
+	st, _ := db.Prepare("select s from t")
+	st.OpenCursor(nil, nil)
+	if _, err := st.Fetch(1, 3000, 0); err != nil {
+		t.Fatalf("one 2000-byte row fits a 3000-byte block: %v", err)
+	}
+	if _, err := st.Fetch(2, 3000, 0); err == nil {
+		t.Fatal("two rows exceed the block budget")
+	}
+	st.OpenCursor(nil, nil)
+	st.Fetch(1, 0, 0)
+	st.CloseCursor()
+	if _, err := st.Fetch(1, 0, 0); err == nil {
+		t.Fatal("closed cursor")
+	}
+	// a timeout during a block closes the cursor with TDBC_TIMEOUT
+	slow, _ := db.Prepare("with recursive r(n) as (select 1 union all select n + 1 from r) select n from r where n < 0")
+	slow.OpenCursor(nil, nil)
+	_, err := slow.Fetch(1, 0, 50*time.Millisecond)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != "TDBC_TIMEOUT" {
+		t.Fatalf("err = %v", err)
+	}
+}

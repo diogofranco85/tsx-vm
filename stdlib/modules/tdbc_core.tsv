@@ -19,7 +19,9 @@
 // transaction (as with PDO); give each concurrent unit of work its own
 // connection, or serialize them with transaction().
 
-import { AbortSignal } from "tsv:flow"
+import { AbortSignal, AbortController, Semaphore } from "tsv:flow"
+import { AsyncIterable, AsyncIterator, AsyncIterableIterator } from "tsv:iter"
+import { AsyncSeq } from "tsv:seq"
 
 native "Tdbc.now" function tdbcNow(): number
 native "Tdbc.isMap" function tdbcIsMap(v: $any): boolean
@@ -180,16 +182,132 @@ export interface QueryOptions {
   timeoutMs?: number
 }
 
+// CursorOptions: fetchSize is how many rows a block holds (default 500, an
+// integer >= 1); signal and timeoutMs apply to each block (stage 49).
+export interface CursorOptions extends QueryOptions {
+  fetchSize?: number
+}
+
 // RunOptions adds returning: the columns of the written rows to get back in
 // RunResult.generated (SQL "RETURNING"), for a driver that supports it.
 export interface RunOptions extends QueryOptions {
   returning?: string[]
 }
 
+// --- schema metadata (stage 51, spec/tdbc.md section 19) ---
+
+// TableInfo: a table or a view of the database (not the engine's own tables).
+export interface TableInfo {
+  name: string
+  kind: "table" | "view"
+}
+
+// ColumnInfo: declaredType is the type as written in the schema ("" if none),
+// type its ColumnType; nullable is false for a NOT NULL column and for one
+// of the primary key; default is the DEFAULT expression as SQL text (null:
+// none); primaryKey is the 1-based position in the key, 0 for no.
+export interface ColumnInfo {
+  name: string
+  declaredType: string
+  type: ColumnType
+  nullable: boolean
+  default: string | null
+  primaryKey: number
+}
+
+// IndexInfo: origin is "create" (CREATE INDEX), "unique" (a UNIQUE constraint)
+// or "primaryKey". An expression in the index shows as "(expression)".
+export interface IndexInfo {
+  name: string
+  unique: boolean
+  columns: string[]
+  origin: "create" | "unique" | "primaryKey"
+}
+
+// ForeignKeyInfo: columns of this table that reference refColumns of refTable;
+// onUpdate and onDelete are the action ("NO ACTION", "CASCADE", "SET NULL"...).
+export interface ForeignKeyInfo {
+  columns: string[]
+  refTable: string
+  refColumns: string[]
+  onUpdate: string
+  onDelete: string
+}
+
+/**
+ * Meta reads the schema of the database: `db.meta.tables()`. It needs a driver
+ * that extends DriverConnectionBase and overrides supportsMeta (SQLite does);
+ * any other is TDBC_UNSUPPORTED. A table name is a plain value to the driver,
+ * never SQL text, and a missing table is TDBC_NOT_FOUND.
+ */
+export final class Meta {
+  private conn: Connection | null
+  private pool: Pool | null
+
+  constructor(conn: Connection | null, pool: Pool | null) {
+    this.conn = conn
+    this.pool = pool
+  }
+
+  private async on<R>(fn: (ext: DriverConnectionExt) => Promise<R>): Promise<R> {
+    const c = this.conn
+    if (c !== null) { return await fn(c.metaExt()) }
+    const p = this.pool
+    if (p === null) { throw new TdbcError("this Meta has no connection", "TDBC_ERROR") }
+    return await p.withConnection<R>(async (pc: PooledConnection): Promise<R> => await fn(pc.connection.metaExt()))
+  }
+
+  private static name(table: string): string {
+    if (table === "" || table.indexOf("\u0000") >= 0) { throw new TdbcError("a table name must be a non-empty string without NUL", "TDBC_PARAM") }
+    return table
+  }
+
+  /** The tables and views, by name. */
+  async tables(): Promise<TableInfo[]> {
+    return await this.on<TableInfo[]>(async (e: DriverConnectionExt): Promise<TableInfo[]> => await e.metaTables())
+  }
+
+  /** The columns of a table or view, in order. */
+  async columns(table: string): Promise<ColumnInfo[]> {
+    const t = Meta.name(table)
+    return await this.on<ColumnInfo[]>(async (e: DriverConnectionExt): Promise<ColumnInfo[]> => await e.metaColumns(t))
+  }
+
+  /** The names of the primary key columns, in key order ([] when there is none). */
+  async primaryKey(table: string): Promise<string[]> {
+    const cols = (await this.columns(table)).filter((c: ColumnInfo): boolean => c.primaryKey > 0)
+    return cols.sort((a: ColumnInfo, b: ColumnInfo): number => a.primaryKey - b.primaryKey).map((c: ColumnInfo): string => c.name)
+  }
+
+  async indexes(table: string): Promise<IndexInfo[]> {
+    const t = Meta.name(table)
+    return await this.on<IndexInfo[]>(async (e: DriverConnectionExt): Promise<IndexInfo[]> => await e.metaIndexes(t))
+  }
+
+  async foreignKeys(table: string): Promise<ForeignKeyInfo[]> {
+    const t = Meta.name(table)
+    return await this.on<ForeignKeyInfo[]>(async (e: DriverConnectionExt): Promise<ForeignKeyInfo[]> => await e.metaForeignKeys(t))
+  }
+
+  /** The database engine's version, "3.45.1" for SQLite. */
+  async serverVersion(): Promise<string> {
+    return await this.on<string>(async (e: DriverConnectionExt): Promise<string> => await e.metaVersion())
+  }
+}
+
 export interface DriverStatement {
   // run binds values (by position, or by names[i] when names is not null),
   // executes and returns every row.
   run(values: DriverParam[], names: string[] | null): Promise<RawResult>
+  close(): Promise<void>
+}
+
+// DriverCursor reads the rows of one execution in blocks (stage 49). fetch(n)
+// gives up to n rows in a RawResult; fewer than n (or none) is the end, after
+// which the core calls close. close releases what the driver holds; the core
+// calls it exactly once.
+export interface DriverCursor {
+  fetch(n: number): Promise<RawResult>
   close(): Promise<void>
 }
 
@@ -229,6 +347,8 @@ export abstract class DriverStatementExt implements DriverStatement {
   abstract runWith(values: Param[], names: string[] | null, options: QueryOptions): Promise<RawResult>
   abstract supportsBatch(): boolean
   abstract runBatch(values: Param[][], names: (string[] | null)[], options: QueryOptions): Promise<number[]>
+  abstract supportsCursor(): boolean
+  abstract open(values: Param[], names: string[] | null, fetchSize: number, options: QueryOptions): Promise<DriverCursor>
 }
 
 export abstract class DriverConnectionExt implements DriverConnection {
@@ -244,6 +364,12 @@ export abstract class DriverConnectionExt implements DriverConnection {
   abstract beginWith(options: TransactionOptions): Promise<void>
   abstract supportsDate(): boolean
   abstract supportsReturning(): boolean
+  abstract supportsMeta(): boolean
+  abstract metaTables(): Promise<TableInfo[]>
+  abstract metaColumns(table: string): Promise<ColumnInfo[]>
+  abstract metaIndexes(table: string): Promise<IndexInfo[]>
+  abstract metaForeignKeys(table: string): Promise<ForeignKeyInfo[]>
+  abstract metaVersion(): Promise<string>
 }
 
 // DriverStatementBase: when supportsOptions() is true the core calls runWith,
@@ -262,6 +388,12 @@ export abstract class DriverStatementBase extends DriverStatementExt {
   override async runBatch(values: Param[][], names: (string[] | null)[], options: QueryOptions): Promise<number[]> {
     throw unsupported("this driver has no batch of its own")
   }
+  // supportsCursor: the driver reads in blocks (open); the default is false and
+  // the core runs the statement whole and pages the rows from memory.
+  override supportsCursor(): boolean { return false }
+  override async open(values: Param[], names: string[] | null, fetchSize: number, options: QueryOptions): Promise<DriverCursor> {
+    throw unsupported("this driver has no cursor of its own")
+  }
 }
 
 // DriverConnectionBase: beginWith starts the transaction of begin() with
@@ -274,6 +406,15 @@ export abstract class DriverConnectionBase extends DriverConnectionExt {
   }
   override supportsDate(): boolean { return false }
   override supportsReturning(): boolean { return false }
+  // Schema metadata (stage 51): supportsMeta says the driver answers the
+  // meta* calls; the default refuses them with TDBC_UNSUPPORTED. A missing
+  // table is a TdbcError coded TDBC_NOT_FOUND.
+  override supportsMeta(): boolean { return false }
+  override async metaTables(): Promise<TableInfo[]> { throw unsupported("this driver has no schema metadata") }
+  override async metaColumns(table: string): Promise<ColumnInfo[]> { throw unsupported("this driver has no schema metadata") }
+  override async metaIndexes(table: string): Promise<IndexInfo[]> { throw unsupported("this driver has no schema metadata") }
+  override async metaForeignKeys(table: string): Promise<ForeignKeyInfo[]> { throw unsupported("this driver has no schema metadata") }
+  override async metaVersion(): Promise<string> { throw unsupported("this driver has no schema metadata") }
 }
 
 export interface Driver {
@@ -554,6 +695,114 @@ function splitParams(params: Params | null): Bound {
   return { values: cast<Param[]>(params), names: null }
 }
 
+// MemoryCursor pages a result the driver gave whole: the fallback of a driver
+// with no cursor of its own.
+class MemoryCursor implements DriverCursor {
+  private res: RawResult
+  private pos: number = 0
+
+  constructor(res: RawResult) { this.res = res }
+
+  async fetch(n: number): Promise<RawResult> {
+    const nc = this.res.columns.length
+    const end = Math.min(this.pos + n, this.res.rows.length)
+    const reals: number[] = []
+    const all = this.res.reals ?? []
+    for (const r of all) {
+      if (r >= this.pos * nc && r < end * nc) { reals.push(r - this.pos * nc) }
+    }
+    const out: RawResult = { columns: this.res.columns, rows: this.res.rows.slice(this.pos, end), reals: reals, columnTypes: this.res.columnTypes, changes: 0, lastInsertId: 0 }
+    this.pos = end
+    return out
+  }
+
+  async close(): Promise<void> { this.res = { columns: [], rows: [], changes: 0, lastInsertId: 0 } }
+}
+
+// Cursor reads a query in blocks of fetchSize rows, so a large result never
+// sits in memory whole (spec/tdbc.md section 17). It is an AsyncIterable<T>:
+// `for await (const row of cursor)`; leaving the loop early, or an error,
+// closes it. close() and `await using` close it by hand; closing twice is fine.
+export final class Cursor<T> {
+  readonly sql: string
+  private inner: DriverCursor
+  private owner: Connection
+  private fetchSize: number
+  private signal: AbortSignal | null
+  private finishing: (() => Promise<void>) | null
+  private open: boolean = true
+
+  constructor(text: string, inner: DriverCursor, owner: Connection, fetchSize: number, signal: AbortSignal | null, finishing: (() => Promise<void>) | null) {
+    this.sql = text
+    this.inner = inner
+    this.owner = owner
+    this.fetchSize = fetchSize
+    this.signal = signal
+    this.finishing = finishing
+  }
+
+  asyncIterator(): AsyncIterator<T, null, null> { return this.each() }
+
+  private async *each(): AsyncIterableIterator<T> {
+    try {
+      while (this.open) {
+        const block = await this.nextBlock()
+        for (const r of block) { yield r }
+        if (block.length < this.fetchSize) { break }
+      }
+    } finally {
+      await this.close()
+    }
+  }
+
+  /**
+   * nextBlock reads the next block: up to fetchSize rows, checked against T.
+   * Fewer than fetchSize means it was the last (the cursor is then closed);
+   * a closed cursor gives [].
+   */
+  async nextBlock(): Promise<T[]> {
+    if (!this.open) { return [] }
+    try {
+      const sig = this.signal
+      if (sig !== null && sig.aborted) { throw new TdbcError("the cursor was canceled", "TDBC_CANCELED", this.sql) }
+      const res = await this.owner.timed<RawResult>("fetch", this.sql, null, async (): Promise<RawResult> => {
+        const r = await this.inner.fetch(this.fetchSize)
+        checkInts(r)
+        return r
+      }, (r: RawResult): number => r.rows.length)
+      const rows = toTyped<T>(res)
+      if (rows.length < this.fetchSize) { await this.close() }
+      return rows
+    } catch (e) {
+      await this.close()
+      throw withSql(e, this.sql)
+    }
+  }
+
+  /** Closes the cursor and what it holds; safe to call twice. */
+  async close(): Promise<void> {
+    if (!this.open) { return }
+    this.open = false
+    try {
+      await this.inner.close()
+    } finally {
+      const f = this.finishing
+      this.finishing = null
+      if (f !== null) { await f() }
+    }
+  }
+
+  /** asyncDispose is close, for `await using` (stage 43). */
+  async asyncDispose(): Promise<void> { await this.close() }
+}
+
+// StreamSource makes db.stream re-iterable: every iteration opens its own cursor.
+class StreamSource<T> implements AsyncIterable<T> {
+  private f: () => AsyncIterator<T, null, null>
+  constructor(f: () => AsyncIterator<T, null, null>) { this.f = f }
+  asyncIterator(): AsyncIterator<T, null, null> { return this.f() }
+}
+
 export final class Statement {
   readonly sql: string
   private inner: DriverStatement
@@ -681,10 +930,57 @@ export final class Statement {
     return toRows(await this.execAs("query", params ?? null, options ?? null))
   }
 
-  // iterate yields the rows one by one; see the ponytail note on streaming.
-  async *iterate<T>(params?: Params, options?: QueryOptions): AsyncGenerator<T> {
-    const rows = await this.all<T>(params, options)
-    for (const r of rows) { yield r }
+  /**
+   * cursor runs the statement and reads it in blocks of `fetchSize` rows
+   * (default 500) instead of whole. Close it (`await using`, or leave a
+   * `for await` loop). A driver without cursors pages the whole result from
+   * memory. While a cursor of a statement is open the statement cannot run
+   * again; other statements of the connection can (spec/tdbc.md section 17).
+   * @example
+   * await using cur = await st.cursor<User>([18], { fetchSize: 100 })
+   * for await (const u of cur) { console.log(u.name) }
+   */
+  async cursor<T>(params?: Params, options?: CursorOptions): Promise<Cursor<T>> {
+    if (!this.open) { throw new TdbcError("the statement is closed", "TDBC_CLOSED", this.sql) }
+    return await this.openCursor<T>(params ?? null, options ?? null, null)
+  }
+
+  // openCursor is cursor with a hook that runs when the cursor closes (db.stream
+  // closes the statement it prepared). Internal.
+  async openCursor<T>(params: Params | null, options: CursorOptions | null, finishing: (() => Promise<void>) | null): Promise<Cursor<T>> {
+    const size = options === null ? null : options.fetchSize
+    const fetchSize = size ?? 500
+    if (!(fetchSize >= 1) || !Number.isInteger(fetchSize)) {
+      throw new TdbcError("fetchSize must be an integer >= 1, found " + String(fetchSize), "TDBC_ERROR", this.sql)
+    }
+    const signal = options === null ? null : options.signal
+    const given = params ?? this.bound
+    const inner = await this.owner.timed<DriverCursor>("cursor", this.sql, given, async (): Promise<DriverCursor> => {
+      const bound = splitParams(given)
+      try {
+        return await this.openInner(this.convert(bound), bound.names, fetchSize, options)
+      } catch (e) {
+        throw withSql(e, this.sql)
+      }
+    }, (c: DriverCursor): number => -1)
+    return new Cursor<T>(this.sql, inner, this.owner, fetchSize, signal, finishing)
+  }
+
+  private async openInner(values: Param[], names: string[] | null, fetchSize: number, options: CursorOptions | null): Promise<DriverCursor> {
+    const signal = options === null ? null : options.signal
+    const own = options === null ? null : options.timeoutMs
+    const ext = stmtExt(this.inner)
+    if (ext !== null && ext.supportsOptions() && ext.supportsCursor()) {
+      if (signal !== null && signal.aborted) { throw new TdbcError("the cursor was canceled before it started", "TDBC_CANCELED") }
+      return await ext.open(values, names, fetchSize, { signal: signal, timeoutMs: own ?? this.owner.queryTimeout() })
+    }
+    return new MemoryCursor(await this.call(values, names, options))
+  }
+
+  // iterate yields the rows one by one, read in blocks through a cursor.
+  async *iterate<T>(params?: Params, options?: CursorOptions): AsyncGenerator<T> {
+    const cur = await this.cursor<T>(params, options)
+    for await (const r of cur) { yield r }
   }
 
   /** Closes the connection. */
@@ -739,6 +1035,17 @@ export final class Connection {
       const ext = connExt(inner)
       this.st.dateNative = ext !== null && ext.supportsDate()
     }
+  }
+
+  /** Schema metadata: tables, columns, indexes, foreign keys. */
+  get meta(): Meta { return new Meta(this, null) }
+
+  // metaExt is the driver's metadata hook, or TDBC_UNSUPPORTED. Internal: used by Meta.
+  metaExt(): DriverConnectionExt {
+    this.live()
+    const ext = connExt(this.inner)
+    if (ext === null || !ext.supportsMeta()) { throw unsupported("this driver has no schema metadata") }
+    return ext
   }
 
   // keepsDate says the driver binds Date itself. Internal: used by Statement.
@@ -965,6 +1272,28 @@ export final class Connection {
     }
   }
 
+  /**
+   * stream runs a query and gives the rows as a lazy `AsyncSeq<T>`, read in
+   * blocks of `fetchSize` rows (default 500) through a cursor: the whole result
+   * never sits in memory. Every iteration of the sequence runs the query again;
+   * leaving it early closes the cursor and the statement.
+   * @example
+   * for await (const u of db.stream<User>("select * from users", [], { fetchSize: 200 })) { ... }
+   * const n = await db.stream<User>("select * from users").filter((u) => u.age > 30).count()
+   */
+  stream<T>(query: string | SqlQuery, params?: Params, options?: CursorOptions): AsyncSeq<T> {
+    return new AsyncSeq<T>(new StreamSource<T>((): AsyncIterator<T, null, null> => this.streamRows<T>(query, params ?? null, options ?? null)))
+  }
+
+  private async *streamRows<T>(query: string | SqlQuery, params: Params | null, options: CursorOptions | null): AsyncIterableIterator<T> {
+    const st = await this.prepare(query)
+    const cur = await st.openCursor<T>(params, options, async (): Promise<void> => { await st.close() }).catch(async (e: Error): Promise<Cursor<T>> => {
+      await st.close()
+      throw e
+    })
+    for await (const r of cur) { yield r }
+  }
+
   /** tryQuery is query, with a TdbcError returned as `{ ok: false, error }` instead of thrown (for `?` and `match`). */
   async tryQuery<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T[], TdbcError>> {
     try {
@@ -1109,6 +1438,420 @@ export final class Connection {
   async asyncDispose(): Promise<void> { await this.close() }
 }
 
+// --- pool (stage 50, spec/tdbc.md section 18) ---
+
+// PoolOptions are the ConnectOptions of every connection plus the pool's own:
+// max (default 10) and min (default 0: connections kept past idleTimeoutMs),
+// idleTimeoutMs and maxLifetimeMs (0: none), acquireTimeoutMs (0: wait for
+// ever) and validate ("ping", the default, runs `select 1` on a connection
+// that sat idle; "none").
+export interface PoolOptions extends ConnectOptions {
+  min?: number
+  max?: number
+  idleTimeoutMs?: number
+  maxLifetimeMs?: number
+  acquireTimeoutMs?: number
+  validate?: "ping" | "none"
+}
+
+export interface PoolStats {
+  max: number
+  open: number
+  idle: number
+  inUse: number
+  waiting: number
+}
+
+// Slot is one pooled connection and its age.
+class Slot {
+  conn: Connection
+  born: number
+  idleSince: number
+  constructor(conn: Connection, now: number) {
+    this.conn = conn
+    this.born = now
+    this.idleSince = now
+  }
+}
+
+function optMs(name: string, v: number | null, dflt: number): number {
+  const x = v ?? dflt
+  if (!(x >= 0)) { throw new TdbcError(name + " must be a number of milliseconds >= 0, found " + String(x), "TDBC_ERROR") }
+  return x
+}
+
+// PooledConnection is a connection on loan from a Pool: use it like a
+// Connection, and give it back with release() or `await using` (it is
+// AsyncDisposable). After that every call is TDBC_CLOSED. An error of kind
+// "connection" makes the pool discard the connection instead of reusing it.
+export final class PooledConnection {
+  private pool: Pool
+  private slot: Slot
+  private held: boolean = true
+  private broken: boolean = false
+
+  constructor(pool: Pool, slot: Slot) {
+    this.pool = pool
+    this.slot = slot
+  }
+
+  /** Schema metadata of this connection. */
+  get meta(): Meta { return this.slot.conn.meta }
+
+  /** The underlying Connection (do not close it: release this instead). */
+  get connection(): Connection {
+    this.live()
+    return this.slot.conn
+  }
+
+  private live(): void {
+    if (!this.held) { throw new TdbcError("the pooled connection was already released", "TDBC_CLOSED") }
+  }
+
+  private async use<R>(fn: (c: Connection) => Promise<R>): Promise<R> {
+    this.live()
+    try {
+      return await fn(this.slot.conn)
+    } catch (e) {
+      if (e instanceof TdbcError && e.kind === "connection") { this.broken = true }
+      throw e
+    }
+  }
+
+  async exec(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<number> {
+    return await this.use<number>(async (c: Connection): Promise<number> => await c.exec(query, params, options))
+  }
+  async execScript(text: string): Promise<number> {
+    return await this.use<number>(async (c: Connection): Promise<number> => await c.execScript(text))
+  }
+  async run(query: string | SqlQuery, params?: Params, options?: RunOptions): Promise<RunResult> {
+    return await this.use<RunResult>(async (c: Connection): Promise<RunResult> => await c.run(query, params, options))
+  }
+  async batch(query: string | SqlQuery, rows: Params[], options?: QueryOptions): Promise<number[]> {
+    return await this.use<number[]>(async (c: Connection): Promise<number[]> => await c.batch(query, rows, options))
+  }
+  async query<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<T[]> {
+    return await this.use<T[]>(async (c: Connection): Promise<T[]> => await c.query<T>(query, params, options))
+  }
+  async queryOne<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<T | null> {
+    return await this.use<T | null>(async (c: Connection): Promise<T | null> => await c.queryOne<T>(query, params, options))
+  }
+  async rows(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Row[]> {
+    return await this.use<Row[]>(async (c: Connection): Promise<Row[]> => await c.rows(query, params, options))
+  }
+  async tryQuery<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T[], TdbcError>> {
+    return await this.use<Result<T[], TdbcError>>(async (c: Connection): Promise<Result<T[], TdbcError>> => await c.tryQuery<T>(query, params, options))
+  }
+  async tryQueryOne<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T | null, TdbcError>> {
+    return await this.use<Result<T | null, TdbcError>>(async (c: Connection): Promise<Result<T | null, TdbcError>> => await c.tryQueryOne<T>(query, params, options))
+  }
+  async tryRun(query: string | SqlQuery, params?: Params, options?: RunOptions): Promise<Result<RunResult, TdbcError>> {
+    return await this.use<Result<RunResult, TdbcError>>(async (c: Connection): Promise<Result<RunResult, TdbcError>> => await c.tryRun(query, params, options))
+  }
+  stream<T>(query: string | SqlQuery, params?: Params, options?: CursorOptions): AsyncSeq<T> {
+    this.live()
+    return this.slot.conn.stream<T>(query, params, options)
+  }
+  async transaction<R>(fn: (tx: Connection) => Promise<R>, options?: TransactionOptions): Promise<R> {
+    this.live()
+    try {
+      const p = this.slot.conn.transaction(fn, options)
+      await p
+      return await p
+    } catch (e) {
+      if (e instanceof TdbcError && e.kind === "connection") { this.broken = true }
+      throw e
+    }
+  }
+  async prepare(query: string | SqlQuery): Promise<Statement> {
+    return await this.use<Statement>(async (c: Connection): Promise<Statement> => await c.prepare(query))
+  }
+  async beginTransaction(options?: TransactionOptions): Promise<void> {
+    await this.use<number>(async (c: Connection): Promise<number> => { await c.beginTransaction(options); return 0 })
+  }
+  async commit(): Promise<void> { await this.use<number>(async (c: Connection): Promise<number> => { await c.commit(); return 0 }) }
+  async rollBack(): Promise<void> { await this.use<number>(async (c: Connection): Promise<number> => { await c.rollBack(); return 0 }) }
+
+  /** Gives the connection back to the pool (an open transaction is rolled back). Safe to call twice. */
+  async release(): Promise<void> {
+    if (!this.held) { return }
+    this.held = false
+    await this.pool.giveBack(this.slot, this.broken)
+  }
+
+  /** asyncDispose is release, for `await using`. */
+  async asyncDispose(): Promise<void> { await this.release() }
+}
+
+/**
+ * Pool keeps connections to one DSN and lends them: it has the
+ * API of a Connection: where every call borrows a connection, runs and returns it.
+ * `transaction` and `acquire` pin one connection. Waiters are served in order.
+ * There are no timers: idle and lifetime limits are checked when a connection
+ * is borrowed or returned, so an idle pool never keeps the program alive.
+ * @example
+ * const pool = TDBC.pool("sqlite:./app.db", { max: 4, acquireTimeoutMs: 2000 })
+ * const users = await pool.query<User>("select * from users")
+ * await using c = await pool.acquire()
+ */
+export final class Pool {
+  readonly dsn: string
+  private opts: PoolOptions
+  private max: number
+  private min: number
+  private idleMs: number
+  private lifeMs: number
+  private acquireMs: number
+  private ping: boolean
+  private sem: Semaphore
+  private idle: Slot[] = []
+  private open: number = 0
+  private waiting: number = 0
+  private closed: boolean = false
+
+  constructor(dsn: string, options: PoolOptions) {
+    this.dsn = dsn
+    this.opts = options
+    this.max = options.max ?? 10
+    this.min = options.min ?? 0
+    if (!Number.isInteger(this.max) || this.max < 1) { throw new TdbcError("pool max must be an integer >= 1, found " + String(this.max), "TDBC_ERROR") }
+    if (!Number.isInteger(this.min) || this.min < 0 || this.min > this.max) { throw new TdbcError("pool min must be an integer from 0 to max, found " + String(this.min), "TDBC_ERROR") }
+    this.idleMs = optMs("idleTimeoutMs", options.idleTimeoutMs, 0)
+    this.lifeMs = optMs("maxLifetimeMs", options.maxLifetimeMs, 0)
+    this.acquireMs = optMs("acquireTimeoutMs", options.acquireTimeoutMs, 0)
+    const v = options.validate ?? "ping"
+    if (v !== "ping" && v !== "none") { throw new TdbcError("pool validate must be \"ping\" or \"none\", found " + JSON.stringify(v), "TDBC_ERROR") }
+    this.ping = v === "ping"
+    // Each connection of a private in-memory database is another database.
+    if (dsn.startsWith("sqlite::memory:") && this.max > 1) {
+      throw new TdbcError("a pool over sqlite::memory: needs max 1: every connection would be a different, empty database; use a file database", "TDBC_UNSUPPORTED")
+    }
+    this.sem = new Semaphore(this.max)
+  }
+
+  /** Schema metadata, read on a borrowed connection. */
+  get meta(): Meta { return new Meta(null, this) }
+
+  /** stats: connections open, idle, lent out, and calls waiting for one. */
+  stats(): PoolStats {
+    return { max: this.max, open: this.open, idle: this.idle.length, inUse: this.open - this.idle.length, waiting: this.waiting }
+  }
+
+  private expired(slot: Slot, now: number): boolean {
+    return this.lifeMs > 0 && now - slot.born >= this.lifeMs
+  }
+
+  private async drop(slot: Slot): Promise<void> {
+    this.open--
+    try { await slot.conn.close() } catch (e) { /* a connection that will not close is gone anyway */ }
+  }
+
+  // sweep closes idle connections past idleTimeoutMs (above min) and maxLifetimeMs.
+  private async sweep(): Promise<void> {
+    const now = tdbcNow()
+    const keep: Slot[] = []
+    const gone: Slot[] = []
+    let open = this.open
+    for (const s of this.idle) {
+      const old = this.idleMs > 0 && now - s.idleSince >= this.idleMs && open > this.min
+      if (old || this.expired(s, now)) {
+        gone.push(s)
+        open--
+      } else {
+        keep.push(s)
+      }
+    }
+    this.idle = keep
+    for (const s of gone) { await this.drop(s) }
+  }
+
+  /**
+   * acquire waits (FIFO) for a connection and lends it. `signal` cancels the
+   * wait; `acquireTimeoutMs` ends it with a TdbcError, kind "timeout".
+   * @example
+   * await using c = await pool.acquire()
+   */
+  async acquire(signal?: AbortSignal): Promise<PooledConnection> {
+    if (this.closed) { throw new TdbcError("the pool is closed", "TDBC_CLOSED") }
+    await this.permit(signal ?? null)
+    try {
+      if (this.closed) { throw new TdbcError("the pool is closed", "TDBC_CLOSED") }
+      return new PooledConnection(this, await this.take())
+    } catch (e) {
+      this.sem.release()
+      throw e
+    }
+  }
+
+  private async permit(outer: AbortSignal | null): Promise<void> {
+    if (this.sem.tryAcquire()) { return }
+    const ctl = new AbortController()
+    let timer: Timeout | null = null
+    let id = 0
+    if (this.acquireMs > 0) {
+      timer = setTimeout(() => {
+        ctl.abort(new TdbcError("no connection became free within acquireTimeoutMs (" + String(this.acquireMs) + " ms): max " + String(this.max) + " in use, " + String(this.waiting) + " waiting", "TDBC_TIMEOUT"))
+      }, this.acquireMs)
+    }
+    if (outer !== null) {
+      outer.throwIfAborted()
+      id = outer.onAbort(() => { ctl.abort(outer.cause()) })
+    }
+    this.waiting++
+    try {
+      await this.sem.acquire(ctl.signal)
+    } finally {
+      this.waiting--
+      if (timer !== null) { clearTimeout(timer) }
+      if (outer !== null) { outer.offAbort(id) }
+    }
+  }
+
+  // take hands out an idle connection that is still good, or opens one.
+  private async take(): Promise<Slot> {
+    await this.sweep()
+    while (this.idle.length > 0) {
+      const s = this.idle[this.idle.length - 1]
+      this.idle = this.idle.slice(0, this.idle.length - 1)
+      if (!this.ping) { return s }
+      try {
+        await s.conn.query<{ one: number }>("select 1 as one")
+        return s
+      } catch (e) {
+        await this.drop(s)
+      }
+    }
+    this.open++
+    try {
+      return new Slot(await TDBC.connect(this.dsn, this.opts), tdbcNow())
+    } catch (e) {
+      this.open--
+      throw e
+    }
+  }
+
+  // giveBack returns a connection: a transaction left open is rolled back, a
+  // broken or old connection (or any, when the pool is closed) is closed.
+  async giveBack(slot: Slot, broken: boolean): Promise<void> {
+    try {
+      let bad = broken || this.closed || this.expired(slot, tdbcNow())
+      if (!bad) {
+        try {
+          while (slot.conn.inTransaction()) { await slot.conn.rollBack() }
+        } catch (e) {
+          bad = true
+        }
+      }
+      if (bad) {
+        await this.drop(slot)
+      } else {
+        slot.idleSince = tdbcNow()
+        this.idle.push(slot)
+      }
+    } finally {
+      this.sem.release()
+    }
+  }
+
+  /** withConnection lends a connection to fn and takes it back, whatever fn does. */
+  async withConnection<R>(fn: (c: PooledConnection) => Promise<R>, signal?: AbortSignal): Promise<R> {
+    const c = await this.acquire(signal)
+    try {
+      return await fn(c)
+    } finally {
+      await c.release()
+    }
+  }
+
+  async exec(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<number> {
+    return await this.withConnection<number>(async (c: PooledConnection): Promise<number> => await c.exec(query, params, options))
+  }
+  async execScript(text: string): Promise<number> {
+    return await this.withConnection<number>(async (c: PooledConnection): Promise<number> => await c.execScript(text))
+  }
+  async run(query: string | SqlQuery, params?: Params, options?: RunOptions): Promise<RunResult> {
+    return await this.withConnection<RunResult>(async (c: PooledConnection): Promise<RunResult> => await c.run(query, params, options))
+  }
+  async batch(query: string | SqlQuery, rows: Params[], options?: QueryOptions): Promise<number[]> {
+    return await this.withConnection<number[]>(async (c: PooledConnection): Promise<number[]> => await c.batch(query, rows, options))
+  }
+  async query<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<T[]> {
+    return await this.withConnection<T[]>(async (c: PooledConnection): Promise<T[]> => await c.query<T>(query, params, options))
+  }
+  async queryOne<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<T | null> {
+    return await this.withConnection<T | null>(async (c: PooledConnection): Promise<T | null> => await c.queryOne<T>(query, params, options))
+  }
+  async rows(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Row[]> {
+    return await this.withConnection<Row[]>(async (c: PooledConnection): Promise<Row[]> => await c.rows(query, params, options))
+  }
+  async tryQuery<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T[], TdbcError>> {
+    try {
+      return Ok(await this.query<T>(query, params, options))
+    } catch (e) {
+      if (e instanceof TdbcError) { return Err(e) }
+      throw e
+    }
+  }
+  async tryQueryOne<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T | null, TdbcError>> {
+    try {
+      return Ok(await this.queryOne<T>(query, params, options))
+    } catch (e) {
+      if (e instanceof TdbcError) { return Err(e) }
+      throw e
+    }
+  }
+  async tryRun(query: string | SqlQuery, params?: Params, options?: RunOptions): Promise<Result<RunResult, TdbcError>> {
+    try {
+      return Ok(await this.run(query, params, options))
+    } catch (e) {
+      if (e instanceof TdbcError) { return Err(e) }
+      throw e
+    }
+  }
+
+  /** transaction runs fn on one borrowed connection (see Connection.transaction). */
+  async transaction<R>(fn: (tx: Connection) => Promise<R>, options?: TransactionOptions): Promise<R> {
+    // Written out (not withConnection<R>): R may be void.
+    const c = await this.acquire()
+    try {
+      const p = c.transaction(fn, options)
+      await p
+      return await p
+    } finally {
+      await c.release()
+    }
+  }
+
+  // stream keeps one connection until the sequence ends or is left.
+  stream<T>(query: string | SqlQuery, params?: Params, options?: CursorOptions): AsyncSeq<T> {
+    return new AsyncSeq<T>(new StreamSource<T>((): AsyncIterator<T, null, null> => this.streamRows<T>(query, params ?? null, options ?? null)))
+  }
+
+  private async *streamRows<T>(query: string | SqlQuery, params: Params | null, options: CursorOptions | null): AsyncIterableIterator<T> {
+    const c = await this.acquire()
+    try {
+      for await (const r of c.stream<T>(query, params, options)) { yield r }
+    } finally {
+      await c.release()
+    }
+  }
+
+  /**
+   * close closes the idle connections now and the lent ones as they come back;
+   * later acquire calls are TDBC_CLOSED.
+   */
+  async close(): Promise<void> {
+    if (this.closed) { return }
+    this.closed = true
+    const idle = this.idle
+    this.idle = []
+    for (const s of idle) { await this.drop(s) }
+  }
+
+  /** asyncDispose is close, for `await using`. */
+  async asyncDispose(): Promise<void> { await this.close() }
+}
+
 function noop(): void {}
 
 function errorText(e: Error): string {
@@ -1139,6 +1882,14 @@ export final class TDBC {
       throw new TdbcError("a driver named " + JSON.stringify(driver.name) + " is already registered; pass { replace: true } to replace it", "TDBC_ERROR")
     }
     drivers.set(driver.name, driver)
+  }
+
+  /**
+   * pool makes a Pool of connections to `dsn`, opened as needed (none now).
+   * @throws TdbcError for bad options, or a pool over `sqlite::memory:` with max above 1
+   */
+  static pool(dsn: string, options?: PoolOptions): Pool {
+    return new Pool(dsn, options ?? {})
   }
 
   static drivers(): string[] {

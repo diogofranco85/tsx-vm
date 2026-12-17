@@ -461,9 +461,74 @@ Um driver que só implementa as interfaces continua valendo. Para usar o resto, 
 `DriverConnectionBase` e `DriverStatementBase` (elas implementam as interfaces, então os métodos delas
 levam `override`) e sobrescreva: `beginWith(options)` (isolamento e `readOnly`), `supportsDate()` (receber
 `Date` em vez do texto ISO), `supportsReturning()`, `supportsOptions()` com `runWith(values, names, options)`
-(`signal`, `timeoutMs`) e `supportsBatch()` com `runBatch(...)`. Sem eles o núcleo faz o batch num laço,
+(`signal`, `timeoutMs`), `supportsBatch()` com `runBatch(...)` e `supportsCursor()` com `open(values, names, fetchSize, options)` (devolve um `DriverCursor` com `fetch(n)` e `close()`). Sem eles o núcleo faz o batch num laço,
 usa texto ISO para `Date` e recusa o resto com `TDBC_UNSUPPORTED`. O SQLite grava `Date` como texto ISO 8601.
 Exemplo completo: `examples/tdbc/driver_ext.test.tsv`.
+
+## Cursores e `fetchSize`
+
+`query` traz o resultado inteiro. Para um resultado grande, leia em blocos:
+
+```ts
+for await (const u of db.stream<User>("select * from users", [], { fetchSize: 500 })) {
+  console.log(u.name)
+}
+const adultos = await db.stream<User>("select * from users").filter((u) => u.age >= 18).take(10).toArray()
+
+const st = await db.prepare("select * from users where age > ?")
+await using cur = await st.cursor<User>([18], { fetchSize: 100 })
+for await (const u of cur) { ... }       // sair do laço fecha o cursor
+const bloco = await cur.nextBlock()       // ou bloco a bloco
+```
+
+`db.stream` devolve um `AsyncSeq<T>` (`map`, `filter`, `take`...) e prepara o próprio comando; `st.cursor`
+devolve um `Cursor<T>` (`AsyncIterable` e `AsyncDisposable`). `fetchSize` é um inteiro >= 1 (padrão 500).
+`signal` e `timeoutMs` valem para cada bloco; `maxResultSize` e `--max-memory` também. No SQLite um comando com
+cursor aberto está ocupado (`TDBC_BUSY` se rodar de novo), mas a conexão não: outros comandos rodam entre os
+blocos. O cursor mantém um lock de leitura no arquivo, então feche logo. Um driver sem cursor próprio roda o
+comando inteiro e o núcleo pagina da memória (a API é a mesma, sem economia de memória). Detalhes em `spec/tdbc.md` §17.
+
+## Pool de conexões
+
+```ts
+const pool = TDBC.pool("sqlite:./app.db", { max: 10, idleTimeoutMs: 30000, acquireTimeoutMs: 5000 })
+const users = await pool.query<User>("select * from users")      // pega, usa, devolve
+await pool.transaction(async (tx) => { await tx.exec("...") })     // presa a uma conexão
+{
+  await using conn = await pool.acquire()                          // devolvida ao sair do bloco
+  await conn.exec("...")
+}
+console.log(pool.stats())   // { max, open, idle, inUse, waiting }
+```
+
+O `Pool` tem a API de leitura e escrita da `Connection` (`exec`, `run`, `batch`, `query`, `queryOne`,
+`rows`, `try*`, `stream`, `transaction`), mais `acquire(signal?)`, `withConnection(fn)`, `stats()` e `close()`.
+Opções: `max` (10), `min`, `idleTimeoutMs`, `maxLifetimeMs`, `acquireTimeoutMs` e `validate` (`"ping"` ou
+`"none"`), além das de `connect`. Quem espera uma conexão entra numa fila FIFO; estourar `acquireTimeoutMs` dá
+`TdbcError` de `kind: "timeout"`. Uma conexão devolvida no meio de uma transação sofre `ROLLBACK`; uma com erro de
+`kind: "connection"` é descartada. **Não há timers**: os limites de ociosidade e vida são checados ao emprestar
+e devolver, então o pool nunca segura o programa. `Pool`, `PooledConnection` e `Connection` não têm um tipo
+comum (a linguagem não tem métodos genéricos em interfaces). Com DI, registre o pool como singleton.
+
+No SQLite funciona sobre arquivo, mas várias conexões escrevendo disputam o lock (`SQLITE_BUSY` após 5 s; use
+`journal_mode = WAL` e transações curtas). `sqlite::memory:` com `max` maior que 1 é `TDBC_UNSUPPORTED`
+(cada conexão seria outro banco, vazio); com `max: 1` funciona.
+
+## Metadados do schema
+
+```ts
+const tabelas = await db.meta.tables()                 // [{ name: "users", kind: "table" }, ...]
+const colunas = await db.meta.columns("users")         // name, declaredType, type, nullable, default, primaryKey
+const pk = await db.meta.primaryKey("posts")           // ["id", "user_id"]
+const indices = await db.meta.indexes("posts")         // name, unique, columns, origin
+const fks = await db.meta.foreignKeys("posts")         // columns, refTable, refColumns, onUpdate, onDelete
+console.log(await db.meta.serverVersion())             // "3.45.1"
+```
+
+Também em `pool.meta`. Uma tabela que não existe dá `TdbcError` `TDBC_NOT_FOUND`; o nome da tabela é sempre um
+valor, nunca SQL. Um driver que só implementa as interfaces dá `TDBC_UNSUPPORTED`; para oferecer, estenda
+`DriverConnectionBase` e sobrescreva `supportsMeta()` e `metaTables`, `metaColumns`, `metaIndexes`,
+`metaForeignKeys`, `metaVersion`. Migrations ficam para a próxima etapa. Detalhes em `spec/tdbc.md` §19.
 
 ## Como o SQLite roda
 
@@ -481,7 +546,7 @@ Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect(
 
 ## Limites
 
-- O resultado é lido por inteiro antes da primeira linha (`iterate` itera sobre a memória), mas **a
+- O resultado é lido por inteiro antes da primeira linha (`query`; para ler em blocos use cursores), mas **a
   montagem para cedo**: o laço de leitura recebe um orçamento em bytes, o menor entre `maxResultSize`
   (opção de `connect`, padrão 256 MiB) e o que `--max-memory` ainda deixa livre, e falha com
   `TdbcError` de código `TDBC_TOO_LARGE` em vez de montar milhões de linhas e só então conferir. Use
@@ -491,4 +556,4 @@ Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect(
   `SQLITE_LIMIT_LENGTH` de 1e9 e, com `--max-memory`, com `sqlite3_hard_heap_limit64` igual ao limite
   (o limite do SQLite vale para o processo todo).
 - `prepare` aceita um comando (comentários e espaços depois dele são aceitos); use `exec` para um script. Um byte NUL no SQL é erro.
-- Sem cursores, sem `blob` incremental, sem funções definidas pelo usuário.
+- Sem `blob` incremental, sem funções definidas pelo usuário.

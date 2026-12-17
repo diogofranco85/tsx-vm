@@ -1,0 +1,126 @@
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { TDBC, Connection, TdbcError, Driver, DriverConnection, DriverStatement, ConnectOptions } from "tsv:tdbc"
+
+// Stage 51: schema metadata (spec/tdbc.md section 19), on SQLite and on a
+// driver that has none.
+
+let db: Connection = await TDBC.connect("sqlite::memory:")
+
+async function codeOf<T>(p: Promise<T>): Promise<string> {
+  try { await p; return "no error" } catch (e) { return e instanceof TdbcError ? e.code : "other" }
+}
+
+class NoMetaConnection implements DriverConnection {
+  async prepare(text: string): Promise<DriverStatement> { throw new TdbcError("no", "X") }
+  async execScript(text: string): Promise<number> { return 0 }
+  async begin(): Promise<void> {}
+  async commit(): Promise<void> {}
+  async rollback(): Promise<void> {}
+  async savepoint(name: string): Promise<void> {}
+  async release(name: string): Promise<void> {}
+  async rollbackTo(name: string): Promise<void> {}
+  async close(): Promise<void> {}
+}
+class NoMetaDriver implements Driver {
+  readonly name: string = "nometa"
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> { return new NoMetaConnection() }
+}
+TDBC.registerDriver(new NoMetaDriver())
+
+describe("meta without driver support", () => {
+  test("a plain driver is TDBC_UNSUPPORTED", async () => {
+    const c = await TDBC.connect("nometa:x")
+    expect(await codeOf(c.meta.tables())).toBe("TDBC_UNSUPPORTED")
+    expect(await codeOf(c.meta.columns("t"))).toBe("TDBC_UNSUPPORTED")
+    expect(await codeOf(c.meta.serverVersion())).toBe("TDBC_UNSUPPORTED")
+    await c.close()
+  })
+})
+
+describe("meta on SQLite", () => {
+  beforeEach(async () => {
+    db = await TDBC.connect("sqlite::memory:")
+    await db.execScript(`
+      create table users (id integer primary key, name text not null default 'x', age integer, born date, score real, photo blob, unique (name));
+      create table posts (id integer, user_id integer not null references users(id) on delete cascade, tag text, primary key (id, user_id));
+      create table loose (a integer references users);
+      create index posts_tag on posts (tag);
+      create view v_users as select id, name from users;
+    `)
+  })
+  afterEach(async () => { await db.close() })
+
+  test("tables lists tables and views, not the engine's own", async () => {
+    const t = await db.meta.tables()
+    expect(t.map((x) => x.name)).toEqual(["loose", "posts", "users", "v_users"])
+    expect(t[3].kind).toBe("view")
+    expect(t[0].kind).toBe("table")
+  })
+
+  test("columns give type, nullability, default and key position", async () => {
+    const c = await db.meta.columns("users")
+    expect(c.map((x) => x.name)).toEqual(["id", "name", "age", "born", "score", "photo"])
+    expect(c[0].type).toBe("int")
+    expect(c[0].primaryKey).toBe(1)
+    expect(c[0].nullable).toBe(false)
+    expect(c[1].nullable).toBe(false)
+    expect(c[1].default).toBe("'x'")
+    expect(c[2].nullable).toBe(true)
+    expect(c[2].default).toBe(null)
+    expect(c[3].type).toBe("timestamp")
+    expect(c[3].declaredType).toBe("date")
+    expect(c[4].type).toBe("float")
+    expect(c[5].type).toBe("bytes")
+  })
+
+  test("primaryKey is in key order, [] when there is none", async () => {
+    expect(await db.meta.primaryKey("posts")).toEqual(["id", "user_id"])
+    expect(await db.meta.primaryKey("v_users")).toEqual([])
+  })
+
+  test("indexes: created, unique constraint and primary key", async () => {
+    const ix = await db.meta.indexes("posts")
+    const tag = ix.filter((i) => i.name === "posts_tag")[0]
+    expect(tag.columns).toEqual(["tag"])
+    expect(tag.unique).toBe(false)
+    expect(tag.origin).toBe("create")
+    const u = (await db.meta.indexes("users")).filter((i) => i.unique)
+    expect(u.length).toBe(1)
+    expect(u[0].origin).toBe("unique")
+    expect(u[0].columns).toEqual(["name"])
+    expect(ix.filter((i) => i.origin === "primaryKey").length).toBe(1)
+  })
+
+  test("foreignKeys, with the referenced primary key filled in", async () => {
+    const fk = await db.meta.foreignKeys("posts")
+    expect(fk.length).toBe(1)
+    expect(fk[0].columns).toEqual(["user_id"])
+    expect(fk[0].refTable).toBe("users")
+    expect(fk[0].refColumns).toEqual(["id"])
+    expect(fk[0].onDelete).toBe("CASCADE")
+    expect((await db.meta.foreignKeys("loose"))[0].refColumns).toEqual(["id"])
+    expect((await db.meta.foreignKeys("users")).length).toBe(0)
+  })
+
+  test("serverVersion looks like a version", async () => {
+    const v = (await db.meta.serverVersion()).split(".")
+    expect(v.length).toBe(3)
+    expect(v[0]).toBe("3")
+  })
+
+  test("a missing table is TDBC_NOT_FOUND; the name is never SQL", async () => {
+    expect(await codeOf(db.meta.columns("nope"))).toBe("TDBC_NOT_FOUND")
+    expect(await codeOf(db.meta.columns("users') ; drop table users; --"))).toBe("TDBC_NOT_FOUND")
+    expect(await codeOf(db.meta.columns(""))).toBe("TDBC_PARAM")
+    expect((await db.meta.columns("USERS")).length).toBe(6)
+    expect((await db.query<{ n: number }>("select count(*) as n from users"))[0].n).toBe(0)
+  })
+
+  test("the pool has meta too", async () => {
+    const pool = TDBC.pool("sqlite::memory:", { max: 1 })
+    await pool.exec("create table t (a integer primary key)")
+    expect((await pool.meta.tables()).length).toBe(1)
+    expect(await pool.meta.primaryKey("t")).toEqual(["a"])
+    await pool.close()
+  })
+})
