@@ -326,7 +326,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 			m.Access = t.Str
 		}
 	}
-	if p.at(KwAsync) && (isNameToken(p.ahead(1)) || p.ahead(1).Kind == PuncLt || p.ahead(1).Kind == PuncStar) && p.ahead(1).Kind != PuncLParen {
+	if p.at(KwAsync) && (isNameToken(p.ahead(1)) || p.ahead(1).Kind == PuncStar) && p.ahead(1).Kind != PuncLParen {
 		p.advance()
 		m.Async = true
 	}

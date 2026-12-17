@@ -1,0 +1,143 @@
+// Stage 44: g.async, withTimeout, supervisedGroup, taskGroupHandle.
+import { test, expect } from "tsv:test"
+import { scoped, container } from "tsv:di"
+import { Task, TimeoutError, AbortError, taskGroup, supervisedGroup, taskGroupHandle, withTimeout, withTimeoutOrNull, sleep } from "tsv:flow"
+
+let nextCtx = 1
+@scoped("request")
+class Ctx { readonly id: number = nextCtx++ }
+
+const log: string[] = []
+function reset(): void { while (log.length > 0) { log.pop() } }
+
+async function work(name: string, ms: number, fail: boolean, s: AbortSignal): Promise<string> {
+  defer log.push(name + " end")
+  await sleep(ms, s)
+  if (fail) { throw new Error(name + " failed") }
+  return name
+}
+
+test("async values", async () => {
+  const r = await taskGroup(async (g) => {
+    const a = g.async((s) => work("a", 20, false, s))
+    const n = g.async(async (s) => 7)
+    return (await a.promise) + String(await n.promise) + String(a.done)
+  })
+  expect(r).toBe("a7true")
+})
+
+test("a failing task cancels the siblings and the group throws", async () => {
+  reset()
+  let msg = ""
+  try {
+    await taskGroup(async (g) => {
+      g.async((s) => work("slow", 100, false, s))
+      g.async((s) => work("bad", 10, true, s))
+      g.spawn(async (s) => { await work("sp", 50, false, s) })
+    })
+  } catch (e) { msg = e.message }
+  expect(msg).toBe("bad failed")
+  expect(log.length).toBe(3)
+  expect(log[0]).toBe("bad end")
+})
+
+test("cancel one task: it rejects with the reason, the group goes on", async () => {
+  reset()
+  const r = await taskGroup(async (g) => {
+    const a = g.async((s) => work("a", 100, false, s))
+    const b = g.async((s) => work("b", 20, false, s))
+    a.cancel()
+    let name = ""
+    try { await a.promise } catch (e) { name = e.name }
+    return name + " " + (await b.promise) + " " + String(a.cancelled)
+  })
+  expect(r).toBe("AbortError b true")
+  expect(log.indexOf("a end") >= 0).toBe(true)
+  let why = ""
+  await taskGroup(async (g) => {
+    const t = g.async((s) => work("c", 100, false, s))
+    t.cancel(new Error("because"))
+    try { await t.promise } catch (e) { why = e.message }
+  })
+  expect(why).toBe("because")
+})
+
+test("withTimeout and withTimeoutOrNull", async () => {
+  expect(await withTimeout(50, async (s) => await work("ok", 10, false, s))).toBe("ok")
+  let name = ""
+  try { await withTimeout(20, async (s) => await work("late", 500, false, s)) } catch (e) { name = e.name }
+  expect(name).toBe("TimeoutError")
+  let ignored = ""
+  try { await withTimeout(20, async (s) => { await sleep(200); return 1 }) } catch (e) { ignored = e.name }
+  expect(ignored).toBe("TimeoutError")
+  expect(await withTimeoutOrNull(20, async (s) => await work("late", 500, false, s))).toBe(null)
+  expect(await withTimeoutOrNull(50, async (s) => await work("fast", 5, false, s))).toBe("fast")
+  let other = ""
+  try { await withTimeoutOrNull(50, async (s): Promise<number> => { throw new Error("mine") }) } catch (e) { other = e.message }
+  expect(other).toBe("mine")
+})
+
+test("supervisedGroup keeps siblings and collects errors", async () => {
+  reset()
+  let errs: string[] = []
+  const r = await supervisedGroup(async (g) => {
+    const bad = g.async((s) => work("bad", 10, true, s))
+    g.spawn(async (s) => { await work("x", 20, true, s) })
+    const ok = g.async((s) => work("ok", 40, false, s))
+    const v = await ok.promise
+    errs = g.errors().map((e) => e.message)
+    return v
+  })
+  expect(r).toBe("ok")
+  expect(errs.length).toBe(2)
+  expect(errs[0]).toBe("bad failed")
+})
+
+test("supervisedGroup: the body's throw cancels everything", async () => {
+  reset()
+  let msg = ""
+  try {
+    await supervisedGroup(async (g) => {
+      g.async((s) => work("w", 100, false, s))
+      await sleep(5)
+      throw new Error("body")
+    })
+  } catch (e) { msg = e.message }
+  expect(msg).toBe("body")
+  expect(log.indexOf("w end") >= 0).toBe(true)
+})
+
+test("await using a handle cancels and waits", async () => {
+  reset()
+  let t: Task<string> | null = null
+  {
+    await using g = taskGroupHandle()
+    t = g.async((s) => work("h", 500, false, s))
+    g.spawn(async (s) => { await work("h2", 500, false, s) })
+  }
+  expect(log.length).toBe(2)
+  expect(t !== null && t.done).toBe(true)
+})
+
+test("a handle rethrows an earlier failure", async () => {
+  let msg = ""
+  try {
+    await using g = taskGroupHandle()
+    g.async((s) => work("boom", 5, true, s))
+    await sleep(20)
+  } catch (e) { msg = e.message }
+  expect(msg).toBe("boom failed")
+})
+
+test("g.async children inherit the DI scope", async () => {
+  const ids: number[] = []
+  await container.scope("request", async (): Promise<void> => {
+    const here = container.resolve(Ctx).id
+    await taskGroup(async (g) => {
+      const t = g.async(async (s) => container.resolve(Ctx).id)
+      ids.push(await t.promise)
+    })
+    ids.push(here)
+  })
+  expect(ids[0]).toBe(ids[1])
+})

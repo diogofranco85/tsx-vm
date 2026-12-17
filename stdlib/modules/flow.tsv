@@ -551,18 +551,86 @@ export async function select<T>(cases: Case<T>[], signal?: AbortSignal): Promise
 
 // --- task groups ---
 
-// A TaskGroup owns the child fibers started with spawn. taskGroup does not
-// return until every one of them ended.
+/**
+ * A Task is a child started with g.async: await task.promise for its value.
+ * cancel() aborts task.signal and rejects the promise at once with the reason
+ * (an AbortError by default), whether or not the function watches the signal;
+ * the group still waits for the function to end. A cancelled task does not
+ * fail the group.
+ */
+export final class Task<T> {
+  readonly promise: Promise<T>
+  readonly signal: AbortSignal
+  private ctl: AbortController
+  private settled: boolean = false
+  private stopped: boolean = false
+  private ok: (v: T) => void = (v: T) => {}
+  private bad: (e: Error) => void = (e: Error) => {}
+
+  constructor(group: AbortSignal) {
+    this.ctl = new AbortController()
+    this.signal = AbortSignal.any([group, this.ctl.signal])
+    let ok: (v: T) => void = (v: T) => {}
+    let bad: (e: Error) => void = (e: Error) => {}
+    const p = new Promise<T>((resolve, reject) => {
+      ok = resolve
+      bad = reject
+    })
+    promiseLabel(p, "a task of a taskGroup")
+    // A task nobody awaits must not report its failure as unhandled: the
+    // group reports it.
+    p.catch((e) => 0)
+    this.promise = p
+    this.ok = ok
+    this.bad = bad
+  }
+
+  /** done: the promise is settled (finished, failed or cancelled). */
+  get done(): boolean { return this.settled }
+
+  get cancelled(): boolean { return this.stopped }
+
+  cancel(reason?: Error): void {
+    if (this.settled) { return }
+    this.stopped = true
+    this.ctl.abort(reason)
+    this.finishWith(this.ctl.signal.cause())
+  }
+
+  finish(v: T): void {
+    if (this.settled) { return }
+    this.settled = true
+    this.ok(v)
+  }
+
+  finishWith(e: Error): void {
+    if (this.settled) { return }
+    this.settled = true
+    this.bad(e)
+  }
+}
+
+/**
+ * A TaskGroup owns the child fibers started with spawn and async. taskGroup
+ * does not return until every one of them ended. As a handle
+ * (taskGroupHandle) it lives as long as an object: `await using g = ...`
+ * cancels the children and waits for them.
+ */
 export final class TaskGroup {
   readonly signal: AbortSignal
   private ctl: AbortController
   private pending: number = 0
   private failure: Error | null = null
+  private errs: Error[] = []
   private wake: () => void = idle
+  private super: boolean = false
+  private closing: boolean = false
+  private unhook: () => void = idle
 
-  constructor(ctl: AbortController) {
+  constructor(ctl: AbortController, supervised?: boolean) {
     this.ctl = ctl
     this.signal = ctl.signal
+    this.super = supervised ?? false
   }
 
   // spawn starts fn in a child fiber; it gets the group's signal, which
@@ -570,6 +638,16 @@ export final class TaskGroup {
   spawn(fn: (signal: AbortSignal) => Promise<void>): void {
     this.pending = this.pending + 1
     this.run(fn)
+  }
+
+  // async starts fn in a child fiber and gives back its Task. fn gets the
+  // task's signal: it aborts with the group's or with task.cancel(). A failure
+  // cancels the group like spawn's (unless the group is supervised).
+  async<T>(fn: (signal: AbortSignal) => Promise<T>): Task<T> {
+    const t = new Task<T>(this.signal)
+    this.pending = this.pending + 1
+    this.runTask<T>(t, fn)
+    return t
   }
 
   // cancel aborts the group's signal; the children are expected to stop.
@@ -585,36 +663,78 @@ export final class TaskGroup {
 
   error(): Error | null { return this.failure }
 
+  // errors are the failures of the children: all of them in a supervised
+  // group (minus the echoes of its own cancellation), the first otherwise.
+  errors(): Error[] { return this.errs.slice() }
+
+  setSupervised(): void { this.super = true }
+
+  setUnhook(fn: () => void): void { this.unhook = fn }
+
+  private childFailed(e: Error): void {
+    if (this.closing && e === this.signal.reason) { return }
+    if (this.super) {
+      if (this.signal.aborted && e === this.signal.reason) { return }
+      this.errs.push(e)
+    } else if (this.failure === null) {
+      this.errs.push(e)
+      this.fail(e)
+    }
+  }
+
   private async run(fn: (signal: AbortSignal) => Promise<void>): Promise<void> {
     try {
       await fn(this.signal)
     } catch (e) {
-      this.fail(e)
+      this.childFailed(e)
     } finally {
-      this.pending = this.pending - 1
-      if (this.pending === 0) { this.wake() }
+      this.ended()
     }
+  }
+
+  private async runTask<T>(t: Task<T>, fn: (signal: AbortSignal) => Promise<T>): Promise<void> {
+    try {
+      t.finish(await fn(t.signal))
+    } catch (e) {
+      t.finishWith(e)
+      if (!t.cancelled) { this.childFailed(e) }
+    } finally {
+      this.ended()
+    }
+  }
+
+  private ended(): void {
+    this.pending = this.pending - 1
+    if (this.pending === 0) { this.wake() }
   }
 
   // drain waits for every child.
   async drain(): Promise<void> {
     while (this.pending > 0) {
-      await new Promise<void>((resolve, reject) => { this.wake = resolve })
+      const p = new Promise<void>((resolve, reject) => { this.wake = resolve })
+      promiseLabel(p, "taskGroup (waiting for " + String(this.pending) + " children)")
+      await p
     }
+  }
+
+  // asyncDispose ends a handle: it cancels the children, waits for them and
+  // rethrows the first failure that happened before (a child that stops
+  // because of this cancellation is not one).
+  async asyncDispose(): Promise<void> {
+    this.closing = true
+    this.unhook()
+    this.ctl.abort()
+    await this.drain()
+    const e = this.failure
+    if (e !== null) { throw e }
   }
 }
 
 function idle(): void {}
 
-// taskGroup runs body with a group; it returns once body and every child
-// spawned in it ended. When one fails (body included) the others are
-// cancelled, and the first error is rethrown after all of them ended, so no
-// child outlives the call. The children inherit the fiber context (DI scopes).
-// An aborted outer signal cancels the group the same way. It gives back the
-// value body returned (R is inferred from the async arrow; void for none).
-export async function taskGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?: AbortSignal): Promise<R> {
+async function runGroup<R>(supervised: boolean, body: (g: TaskGroup) => Promise<R>, signal: AbortSignal | null): Promise<R> {
   const ctl = new AbortController()
-  const g = new TaskGroup(ctl)
+  const g = new TaskGroup(ctl, supervised)
   let id = 0
   const outer: AbortSignal | null = signal
   if (outer !== null) { id = outer.onAbort(() => { g.fail(outer.cause()) }) }
@@ -630,6 +750,69 @@ export async function taskGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?: 
   const e = g.error()
   if (e !== null) { throw e }
   return await result
+}
+
+// taskGroup runs body with a group; it returns once body and every child
+// spawned in it ended. When one fails (body included) the others are
+// cancelled, and the first error is rethrown after all of them ended, so no
+// child outlives the call. The children inherit the fiber context (DI scopes).
+// An aborted outer signal cancels the group the same way. It gives back the
+// value body returned (R is inferred from the async arrow; void for none).
+export async function taskGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?: AbortSignal): Promise<R> {
+  return await runGroup(false, body, signal)
+}
+
+// supervisedGroup is taskGroup where a child's failure does not cancel its
+// siblings: the failures are in g.errors(). A throw of the body, or an aborted
+// outer signal, still cancels everything and is rethrown (the first one).
+export async function supervisedGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?: AbortSignal): Promise<R> {
+  return await runGroup(true, body, signal)
+}
+
+// taskGroupHandle is a group with the life of an object: spawn and async
+// whenever, and `await using g = taskGroupHandle()` (or g.asyncDispose())
+// cancels what still runs, waits for it and rethrows an earlier failure. An
+// aborted outer signal cancels it.
+export function taskGroupHandle(signal?: AbortSignal): TaskGroup {
+  const g = new TaskGroup(new AbortController())
+  const outer: AbortSignal | null = signal
+  if (outer !== null) {
+    const id = outer.onAbort(() => { g.fail(outer.cause()) })
+    g.setUnhook(() => { outer.offAbort(id) })
+  }
+  return g
+}
+
+// --- timeouts ---
+
+async function timed<R>(ms: number, fn: (signal: AbortSignal) => Promise<R>, te: TimeoutError): Promise<R> {
+  const ctl = new AbortController()
+  const t = setTimeout(() => { ctl.abort(te) }, ms)
+  try {
+    // abortable: a body that ignores the signal is still given up on at ms.
+    return await taskGroup(async (g) => await abortable(fn(g.signal), g.signal), ctl.signal)
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+// withTimeout runs fn in a group whose signal aborts after ms milliseconds;
+// it then rejects with a TimeoutError. The work behind fn is only asked to
+// stop (through the signal), like abortable.
+export async function withTimeout<R>(ms: number, fn: (signal: AbortSignal) => Promise<R>): Promise<R> {
+  return await timed(ms, fn, new TimeoutError("timed out after " + String(ms) + " ms"))
+}
+
+// withTimeoutOrNull is withTimeout that gives null on the timeout; any other
+// error is rethrown.
+export async function withTimeoutOrNull<R>(ms: number, fn: (signal: AbortSignal) => Promise<R>): Promise<R | null> {
+  const te = new TimeoutError()
+  try {
+    return await timed(ms, fn, te)
+  } catch (e) {
+    if (e === te) { return null }
+    throw e
+  }
 }
 
 // --- resources: `using` and `await using` (stage 43) ---

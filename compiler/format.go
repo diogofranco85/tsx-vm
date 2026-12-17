@@ -387,7 +387,7 @@ func (f *formatter) noSpaceBefore(t Token, r role, p *emitted) bool {
 	case roleAngleOpen:
 		// `f<T>` and `Array<T>` stick to the name; the `<T>` of a generic
 		// arrow (`const id = <T>(x: T)`) keeps its space after '='.
-		return p.kind == TokIdent
+		return p.kind == TokIdent || p.kind == KwAsync // `async<T>()` is a method named async
 	}
 	return false
 }
@@ -453,6 +453,8 @@ func (f *formatter) needSpace(ti int, r role, text string) bool {
 	case t.Kind == PuncLParen && p.kind == TokIdent && p.text == "readonly" && f.readonlyType(ti-1):
 	case t.Kind == PuncLParen && calleeLike(p) && !(&parser{toks: f.toks, i: ti - 1}).atMatch():
 		space = false
+	case t.Kind == PuncLParen && (p.kind == KwAsync || p.kind == KwCatch) && ti >= 2 && (f.toks[ti-2].Kind == PuncDot || f.toks[ti-2].Kind == PuncQuestionDot):
+		space = false // `g.async(fn)`, `p.catch(fn)`: a member named like a keyword
 	case t.Kind == PuncLParen && (p.kind == KwReturn || p.kind == KwThrow) && f.methodParams(ti):
 		space = false
 	case t.Kind == PuncLParen && overloadable[p.kind] && ti >= 2 && f.toks[ti-2].Kind == TokIdent && f.toks[ti-2].Str == "operator":

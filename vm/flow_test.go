@@ -236,6 +236,19 @@ await main()
 	}
 }
 
+func TestDeadlockNamesTheTaskGroup(t *testing.T) {
+	_, _, err := runAsync(t, `
+const never = new Channel<number>(0, "never")
+async function main(): Promise<void> {
+  await taskGroup(async (g) => { g.async((s) => never.receive()) })
+}
+await main()
+`, 0, false)
+	if err == nil || !strings.Contains(err.Error(), "deadlock") || !strings.Contains(err.Error(), "taskGroup (waiting for 1 children)") {
+		t.Fatalf("want a deadlock naming the taskGroup, got %v", err)
+	}
+}
+
 func TestGeneratorErrorsAndMisuse(t *testing.T) {
 	out, _, err := runAsync(t, `
 function* g(): Generator<number, null, null> {

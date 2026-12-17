@@ -1737,3 +1737,19 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | Stacks | `DisposableStack`/`AsyncDisposableStack`: `use`, `adopt`, `defer`, `move`, `dispose()`/`asyncDispose()`, `disposed`. An error in one disposer does not stop the others; they chain as SuppressedError. `AsyncDisposableStack.useSync` takes a sync resource. Both are themselves Disposable. |
 | Adoption | `asyncDispose()` (alias of `close()`) on TDBC `Connection` and `Statement` and on the `serve` `Server`; `dispose()` on `net` `Socket`/`Listener` and `Channel`. There is no `fs/promises` FileHandle, so nothing there. Driver interfaces are untouched. |
 | Limits | `stack.use(null)` with a bare `null` literal does not infer `T` (pass a `D \| null` value); a `using` whose type is a union of two different disposable classes is not accepted (needs one type with the method); the hidden names are `$uerrN`, `$ueN`, `$udN`. |
+
+## Stage 44: structured concurrency
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 42". Everything is in `stdlib/modules/flow.tsv`.
+
+| Topic | Decision |
+|---|---|
+| Awaiting a task (owner, 2026-12-17) | `await task.promise`. `Task<T>` is not awaitable itself: the checker has no awaitable protocol. |
+| Cancelled task | `task.cancel(reason?)` rejects `task.promise` immediately with the reason (default `AbortError`), like AbortSignal-based APIs. The function behind it is only asked to stop; the group waits for it. A cancelled task never fails the group. `done` is true once the promise settled (cancel included). |
+| Unhandled | `task.promise` is created already handled (`.catch`), so a task nobody awaits does not raise an unhandled rejection; its failure is the group's. |
+| `withTimeout` | Own timer (cleared on return, so it does not keep the program alive), aborts with a `TimeoutError` ("timed out after N ms"); the body is wrapped in `abortable`, so a body that ignores the signal is given up on at `ms` (the work itself is not stopped). `withTimeoutOrNull` compares by identity with its own error, so a `TimeoutError` thrown by the body is rethrown. |
+| `supervisedGroup` | `g.errors()` = child failures minus echoes of the group's own cancellation. In a plain group `errors()` holds the first failure. |
+| Handle | `taskGroupHandle(signal?)` returns the `TaskGroup` itself (it has `asyncDispose()`), not a second type. |
+| Parser | `async<T>(...)` as a method name: `async` followed by `<` is no longer taken as a modifier (an async generic method is `async name<T>()`). |
+| Deadlock | The promise a group waits on is labeled `taskGroup (waiting for N children)`; the report prints the label and the fiber's stack. No VM change. |
+| Limits | A task of type `Task<void>` needs an explicit `Promise<void>` arrow (inference binds `R = void` only through the std rule). `withTimeoutOrNull` with a `void` body is not expressible (`void` cannot be in a union). |

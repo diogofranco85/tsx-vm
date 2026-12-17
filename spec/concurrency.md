@@ -333,6 +333,31 @@ cancellation, and the others are usually its echoes of `AbortError`). Children
 are fibers started inside the call, so they inherit the fiber context and with
 it the DI scope. A `signal` argument makes an outer abort cancel the group.
 
+Stage 44 adds, all in `flow.tsv`:
+
+- `g.async<T>(fn(signal)): Task<T>` (Kotlin's `async`; `spawn` is `launch`). A
+  `Task` has `promise: Promise<T>`, `signal`, `cancel(reason?)`, `done` and
+  `cancelled`. It is awaited with **`await task.promise`** (owner decision: no
+  awaitable protocol in the checker). A failure cancels the group like
+  `spawn`'s. `task.cancel()` aborts only that task's signal (which also
+  follows the group's) and **rejects `task.promise` at once with the reason**
+  (an `AbortError` by default), even if `fn` ignores the signal; the group
+  still waits for `fn` to end, and a cancelled task does not fail the group.
+- `withTimeout(ms, fn(signal))` runs `fn` in a group whose signal aborts after
+  `ms` with a `TimeoutError` (the one `AbortSignal.timeout` uses); the call
+  gives up at `ms` even if `fn` ignores the signal. `withTimeoutOrNull`
+  gives `null` instead of throwing; other errors are rethrown.
+- `supervisedGroup(body)`: a child's failure neither cancels the siblings nor
+  fails the group; failures are in `g.errors()`. A throw of the body (or an
+  outer abort) still cancels all and is rethrown.
+- `taskGroupHandle(signal?)` returns a `TaskGroup` with the life of an object;
+  `await using g = taskGroupHandle()` calls `asyncDispose()`: cancel, wait for
+  every child, rethrow an earlier failure (a child that stops because of this
+  cancellation is not one).
+- A group waiting for children labels its promise, so the deadlock report reads
+  `awaiting taskGroup (waiting for N children) created at ...` with the
+  fiber's stack.
+
 ## 16. Deadlock reports with channels
 
 A pending channel operation labels its promise (`Promise.label`), and the report

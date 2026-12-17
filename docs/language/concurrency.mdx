@@ -95,6 +95,36 @@ const total = await taskGroup(async (g) => {
 })   // number
 ```
 
+## Tarefas, timeout e supervisão
+
+`g.async<T>(fn)` inicia uma filha e devolve um `Task<T>` (o `async`/`Deferred` do Kotlin; `spawn` é o `launch`). O valor vem de **`await task.promise`**. Uma falha cancela o grupo, como em `spawn`.
+
+```typescript
+const perfil = await taskGroup(async (g) => {
+  const user = g.async((signal) => api.user(id, signal))
+  const posts = g.async((signal) => api.posts(id, signal))
+  return { user: await user.promise, posts: await posts.promise }
+})
+```
+
+`task.cancel(motivo?)` aborta só aquela tarefa e **rejeita `task.promise` na hora com o motivo** (um `AbortError` por padrão), mesmo que a função ignore o sinal; o grupo continua esperando a função terminar e uma tarefa cancelada não derruba o grupo. `task.done` é verdadeiro quando a promise se resolveu (cancelamento incluso).
+
+`withTimeout(ms, fn)` roda `fn(signal)` num grupo cujo sinal aborta depois de `ms` e lança `TimeoutError`; `withTimeoutOrNull` devolve `null`. Se `fn` ignora o sinal, a chamada desiste em `ms` mesmo assim (o trabalho em si não é interrompido).
+
+`supervisedGroup(corpo)` é o `supervisorScope`: a falha de uma filha não cancela as irmãs nem o grupo; os erros ficam em `g.errors()`. Um `throw` do corpo ainda cancela tudo e é relançado.
+
+```typescript
+const r = await supervisedGroup(async (g) => {
+  g.spawn(async (s) => { throw new Error("quebrou") })
+  const ok = g.async(async (s) => 1)
+  const v = await ok.promise
+  console.log(g.errors().length)   // 1
+  return v
+})
+```
+
+Para grupos com vida de objeto (um servidor, um worker), `taskGroupHandle(signal?)` devolve o grupo e `await using g = taskGroupHandle()` cancela o que ainda roda, espera todas as filhas e relança uma falha anterior. As filhas herdam o contexto da fibra (escopos de DI), também em `g.async`. Num deadlock, o relatório nomeia o grupo (`taskGroup (waiting for N children)`).
+
 ## Channels
 
 `new Channel<T>(capacidade = 0, nome?)` é uma fila entre fibras. Com capacidade 0 é sem
@@ -166,5 +196,5 @@ deadlock: every fiber is blocked and nothing can make progress
 ## Limites
 
 - `AbortSignal.timeout` mantém o programa vivo até disparar (o Node não).
-- Um `taskGroup` rebaixa os erros dos irmãos: só o primeiro é relançado.
+- Um `taskGroup` rebaixa os erros dos irmãos: só o primeiro é relançado (`supervisedGroup` os guarda em `g.errors()`).
 - `taskGroup` continua sendo uma função, não um recurso: para um recurso de vida limitada use [`await using`](/language/generators#using-e-await-using).
