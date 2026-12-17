@@ -1,6 +1,9 @@
 # Proposta de etapas 40 a 49: TDBC 2, `using`, concorrência estruturada, channels, records e `Seq<T>`
 
 Estado: **proposta**, para o dono decidir. Nada aqui foi implementado.
+
+No roadmap (`docs/roadmap.mdx`, `AGENTS.md`) estas etapas viraram **42 a 51** (some 2 a cada número daqui), porque 40 (compatibilidade com o Node) e 41 (sintaxe do TS) já estavam ocupadas. A lacuna L10 (`-tags nosqlite`) já foi corrigida em `9d98cc9`.
+
 Base: `main` em `5afe6de` (2026-12-16).
 
 Cada item foi conferido contra o código (`spec/`, `compiler/`, `stdlib/modules/`) e contra o

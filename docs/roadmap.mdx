@@ -56,6 +56,18 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 39c | [Assinatura ed25519 opcional](/language/creating-packages#assinar-uma-biblioteca) com `trustedKeys`/`requireSigned` no manifesto, `tsv keygen`, `tsv build --lib --sign` e distribuição de `.tsvl` por `tsv add`/`tsv.sum`/`tsv vendor` | concluída |
 | 40 | Compatibilidade com módulos do Node: [`querystring`](/stdlib/querystring), paridade do `Buffer` e códigos de erro, [`os`](/stdlib/os) com `--allow-sys`, [`child_process`](/stdlib/child_process) com `--allow-run`, [`cluster`](/stdlib/cluster), [`util.promisify`](/stdlib/util), [`Intl`](/stdlib/intl) (ECMA-402) com os `toLocale*` | em andamento (`promisify` e `Intl` prontos) |
 | 41 | Sintaxe do TS: spread em objetos, desestruturação, rest em arrows, tipos de função e construtores | concluída |
+| 42 | Inferência que falta: argumento de tipo a partir de arrow `async` e do contexto de array (`after(ms)` em `select`), extensões genéricas (`extension<T> T[]`) | proposta |
+| 43 | `using` e `await using` sobre `Disposable`/`AsyncDisposable` (métodos `dispose`/`asyncDispose`, açúcar sobre `defer`), `DisposableStack`, adoção na stdlib (TDBC, `net`, `fs`) | proposta |
+| 44 | Concorrência estruturada completa: `taskGroup` com valor, `g.async<T>` → `Task<T>`, `withTimeout`, supervisão (`supervisedGroup`), `using` de tarefas | proposta |
+| 45 | Channels estilo CSP: `ChannelReader`/`ChannelWriter`, `Channel.bounded/unbounded/rendezvous`, `produce`, `Mutex`/`Semaphore`, pipelines (`fanOut`/`fanIn`) | proposta |
+| 46 | `record`: classes de dados imutáveis com `equals`, `hashCode`, `toString` e `copy(campo: v)`; `Map`/`Set` por valor | proposta |
+| 47 | `Seq<T>` e `AsyncSeq<T>` (estilo LINQ): sequências preguiçosas sobre qualquer iterável, em TSV (`tsv:seq`) | proposta |
+| 48 | TDBC 2: isolamento e `readOnly` em transações, batch, `RETURNING`/chaves geradas, tipo de coluna, categorias de erro (`kind`, `SQLSTATE`), `Result`, timeout e `AbortSignal` | proposta |
+| 49 | TDBC: cursores e `fetchSize` (`db.stream<T>` → `AsyncSeq<T>`) | proposta |
+| 50 | TDBC: pool de conexões na stdlib (`TDBC.pool`) | proposta |
+| 51 | TDBC: metadados (`db.meta`: tabelas, colunas, índices, chaves) e base para migrations | proposta |
+
+As etapas 42 a 51 são uma proposta ainda sem decisão do dono (detalhes, dependências e perguntas abertas em `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, que as numera 40 a 49). Ordem sugerida: 42 → 43 → 44 → 45, com 46 e 47 ao lado; 31 → 32 → 48 → 49 → 50 → 51; a 27 ganha com 43, 48 e 50.
 
 ## Já reconhecido, ainda recusado
 
