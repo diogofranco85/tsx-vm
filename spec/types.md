@@ -846,18 +846,26 @@ bytecode image. Imports are static and resolved at compile time:
 
 ```ts
 import { a, b as c } from "./x.tsv"      // named, renamed
-import * as ns from "./x.tsv"            // namespace: ns.f(), ns.T, new ns.C()
+import path from "tsv:path"              // a standard module's default is the namespace of its named exports
 import d from "./x.tsv"                  // the default export
 import type { T } from "./x.tsv"         // a type only
 export const k = 1                       // function, class, interface, type, enum, const, let
 export { a, b as c }                     // a list
 export { a } from "./y.tsv"              // a re-export
-export * from "./y.tsv"                  // every named export of y (not default)
 export default function () {}            // also a class, an interface or an expression
 ```
 
-- The path is relative and ends in `.tsv`; a missing extension or file is an
-  error naming the path. Aliases and remote packages are in "Packages" below.
+- The path is relative and may omit the extension, like Node (decided 2026-12-17):
+  `X` is tried as `X.tsv`, then `X.tsvl` (a compiled library with its `.d.tsv`),
+  then `X/index.tsv` (or `index.tsvl`). `X.tsv` and `X.tsvl` both existing is an
+  error naming both; an explicit extension is used as written; a missing file
+  lists the candidates tried. The same holds for aliases and remote packages.
+- There is no `import * as ns` and no `export * from`: both are compile errors with
+  a hint (`tsv fix` rewrites them). A user module has a default import only if it
+  declares `export default`. Every standard module's default import is the
+  compile-time namespace of its named exports (`import fs from "tsv:fs"`;
+  `fs.readFileSync(...)`, `fs.Stats` as a type), except modules that declare a real
+  default (`process`, `cluster`: an object). It is not a value: `const x = fs` is an error.
 - Standard modules are imported as `tsv:<name>` (`tsv:fs`, `tsv:fs/promises`,
   `tsv:path`, `tsv:process`, `tsv:crypto`, `tsv:di`, `tsv:test`, `tsv:tdbc`...),
   the canonical form; every future library uses `tsv:`. The bare name (`"fs"`)
@@ -885,7 +893,7 @@ export default function () {}            // also a class, an interface or an exp
 
 **Resolution order** of an import specifier, in one resolver
 (`compiler/module.go`, shared by build, run, disasm and fmt):
-1. relative (`./`, `../`): must end in `.tsv`, or in `.tsvl` for a compiled library (below);
+1. relative (`./`, `../`): extension optional (`.tsv`, then `.tsvl`, then `index.tsv`), or `.tsvl` for a compiled library (below);
 2. an alias of the importing package's `tsv.config.json`;
 3. a standard module (`tsv:fs`, `fs`, `node:fs`...);
 4. a remote package `host/owner/repo[/path]`, from `vendor/` when it exists,

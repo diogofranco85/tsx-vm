@@ -80,7 +80,7 @@ func docSource(b docBlock, name, file string) (string, error) {
 		code[i-1] = "__tsvtest.docEq(" + expr + ", " + strconv.Quote(strings.TrimSpace(want)) + ", " + strconv.Itoa(b.First+i) + ")"
 		code[i] = ""
 	}
-	return strings.Join(code, "\n") + "\nimport * as __tsvtest from \"tsv:test\"\n" +
+	return strings.Join(code, "\n") + "\nimport __tsvtest from \"tsv:test\"\n" +
 		"__tsvtest.test(" + strconv.Quote(name) + ", () => { __tsvtest.docCheck() })\nawait __tsvtest.runAll()\n", nil
 }
 

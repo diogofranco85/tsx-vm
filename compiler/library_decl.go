@@ -327,7 +327,7 @@ func (g *declGen) imports_() error {
 				return g.errAt(s, imp.Ref.Pos, "a compiled library may import only its own files and the standard library, not %q", path)
 			}
 			if imp.Namespace != "" || imp.Default != "" {
-				return g.errAt(s, imp.Pos, "a compiled library cannot use `import * as` or a default import of its own files")
+				return g.errAt(s, imp.Pos, "a compiled library cannot use a default import of its own files")
 			}
 			for _, n := range imp.Names {
 				if n.Alias != n.Name {

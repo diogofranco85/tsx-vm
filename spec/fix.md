@@ -6,7 +6,7 @@ the canonical `tsv:` form.
 - Default path `.`; walks `*.tsv` like `tsv fmt` (hidden directories and
   `.d.tsv` skipped) and also skips `vendor/`.
 - The edits come from the parser's import nodes (`import ... from`, side-effect
-  `import`, `export ... from`, `export * from`). Only the specifier text
+  `import`, `export ... from`, `export * from`). The specifier text
   changes (`node:` becomes `tsv:`); the quote style and the rest of the file
   are untouched. Strings and comments that merely contain `"node:x"` are never
   edited. The language has no dynamic `import()`.
@@ -19,3 +19,17 @@ the canonical `tsv:` form.
   file mode. The command is idempotent.
 - `node:` specifiers of unknown or TSX-VM-only modules (`node:tdbc`) are
   rewritten too, so that the result compiles.
+
+## Namespaces (2026-12-17)
+
+`import * as` and `export * from` no longer exist in the language, and `tsv fix` rewrites them:
+
+- `import * as x from "tsv:..."` (or `node:`) becomes `import x from "tsv:..."`.
+- `import * as ns from "./m"` becomes `import { m1, m2 } from "./m"` with the members used
+  (`ns.m1` becomes `m1`, in types too).
+- `export * from "./y"` becomes `export { a, b } from "./y"` with every named export of y.
+
+A file is left untouched, reported on stderr as `cannot fix:` and makes the command exit
+non-zero (also without `--check`) when: a member collides with a local name, the namespace is
+used other than as `ns.member`, `import d, * as ns` mixes both, or the exports of y cannot be
+listed (y has an error, or is a `.tsvl`).

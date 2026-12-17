@@ -113,4 +113,3 @@ export function config(options?: DotenvConfigOptions): DotenvConfigOutput {
   return { parsed: parsed, error: failure }
 }
 
-export default config

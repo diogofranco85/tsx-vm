@@ -609,6 +609,9 @@ func (a *Analysis) resolveName(m *Module, name string, depth int) (declInfo, boo
 				}
 			}
 		}
+		if d.Default == name && ri.target.Std && ri.target.exports["default"] == nil {
+			return declInfo{Name: name, Kind: "namespace", Pos: Pos{Line: 1, Col: 1, File: fileID(ri.target.Name)}, Node: ri.target, Mod: ri.target}, true
+		}
 		if d.Default == name {
 			if e := ri.target.exports["default"]; e != nil {
 				return a.resolveName(e.mod, e.name, depth+1)

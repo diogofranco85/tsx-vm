@@ -192,7 +192,7 @@ membros e de tipos. Um erro que o compilador de quem usa aponta dentro de uma fu
 
 **O que ainda não é aceito** em uma biblioteca compilada (erro em `tsv build --lib`, com arquivo, linha e
 coluna): variáveis exportadas (exporte uma função que as devolve), classes e métodos genéricos, campos
-`static`, decorators, `trait`, `enum` com dados, `export ... from`, `export * from`, `export { a as b }`,
+`static`, decorators, `trait`, `enum` com dados, `export ... from`, `export { a as b }`,
 genéricos escritos como `const f = <T>(...) =>`, e uma subclasse sem construtor escrito. Uma biblioteca compilada
 também não importa outra, nem pacotes remotos. `tsv dev` e `tsv repl` ainda não aceitam programas que a usam.
 

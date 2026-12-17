@@ -12,7 +12,7 @@ Também existe como `node:os`. As funções que revelam a máquina exigem `--all
 Um programa completo está em `examples/os.tsv` (`tsv run --allow-sys examples/os.tsv`).
 
 ```typescript
-import * as os from "tsv:os"
+import os from "tsv:os"
 
 console.log(os.platform(), os.arch(), os.EOL === "\n")
 const eu = os.userInfo()

@@ -7,7 +7,7 @@ import (
 
 func TestHashesAndHMACKnownAnswers(t *testing.T) {
 	expect(t, `
-import * as crypto from "tsv:crypto"
+import crypto from "tsv:crypto"
 console.log(crypto.createHash("sha256").update("abc").digest("hex"))
 console.log(crypto.createHash("sha256").update("").digest("hex"))
 console.log(crypto.createHash("sha1").update("abc").digest("hex"))
@@ -40,7 +40,7 @@ try { crypto.createHash("whirlpool") } catch (e) { console.log(e.message) }
 
 func TestRandomAndPasswordHashing(t *testing.T) {
 	expect(t, `
-import * as crypto from "tsv:crypto"
+import crypto from "tsv:crypto"
 const id = crypto.randomUUID()
 console.log(id.length, id.charAt(14), "89ab".includes(id.charAt(19)), id !== crypto.randomUUID())
 console.log(crypto.randomBytes(16).length, crypto.randomBytes(0).length)

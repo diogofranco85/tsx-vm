@@ -22,7 +22,7 @@ import (
 // `tsv test` (stage 22); see spec/testing.md.
 
 // testTail runs the registered tests once the file has registered them.
-const testTail = "\nimport * as __tsvtest from \"tsv:test\"\nawait __tsvtest.runAll()\n"
+const testTail = "\nimport __tsvtest from \"tsv:test\"\nawait __tsvtest.runAll()\n"
 
 const testUsage = "usage: tsv test [flags] [paths...]"
 
@@ -283,7 +283,7 @@ func runTestSource(o *testOptions, label, path, source string) fileResult {
 		// The container is put back after every test, so the isolation call
 		// must run before the runner starts.
 		// Appended, never prepended, so the user's line numbers hold.
-		isolated := strings.Replace(source, "await __tsvtest.runAll()", "import * as __tsvdi from \"tsv:test/di\"\n__tsvdi.isolateContainer()\nawait __tsvtest.runAll()", 1)
+		isolated := strings.Replace(source, "await __tsvtest.runAll()", "import __tsvdi from \"tsv:test/di\"\n__tsvdi.isolateContainer()\nawait __tsvtest.runAll()", 1)
 		prog, _, err = compiler.BuildSourceUses(path, isolated, o.build)
 	}
 	if err != nil {

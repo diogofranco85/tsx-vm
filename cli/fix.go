@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,7 +37,11 @@ func cmdFix(args []string) error {
 			continue
 		}
 		changed, err := fixFile(path, check, bare)
-		if err != nil {
+		var unfixable *compiler.UnfixableError
+		if errors.As(err, &unfixable) {
+			fmt.Fprintln(os.Stderr, "cannot fix:", err)
+			failed++
+		} else if err != nil {
 			fmt.Fprintln(os.Stderr, "skipped:", err) // unparsable files are skipped, not a failure (some examples are broken on purpose)
 		} else if changed {
 			fmt.Println(path)
@@ -71,7 +76,7 @@ func fixFile(path string, check, bare bool) (bool, error) {
 	if strings.Contains(slash, "/stdlib/") || strings.HasPrefix(slash, "stdlib/") {
 		name = "@std/" + name // as fmt: the stdlib syntax
 	}
-	text, n, err := compiler.Fix(string(src), name, bare)
+	text, n, err := compiler.Fix(string(src), name, bare, func(spec string) ([]string, error) { return compiler.ExportNames(path, spec) })
 	if err != nil {
 		return false, err
 	}

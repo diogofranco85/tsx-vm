@@ -265,7 +265,7 @@ func TestLibraryImportResolution(t *testing.T) {
 	data, _ := r.Lib.Marshal()
 	os.WriteFile(filepath.Join(dir, "out", "lib.tsvl"), data, 0o644)
 	os.WriteFile(filepath.Join(dir, "out", "pkg", "index.tsvl"), data, 0o644)
-	for spec, ok := range map[string]bool{"./lib.tsvl": true, "@lib": true, "./out/pkg": false, "./out/pkg/index.tsvl": true, "./nope.tsvl": false, "./lib": false} {
+	for spec, ok := range map[string]bool{"./lib.tsvl": true, "@lib": true, "./out/pkg": true, "./out/pkg/index.tsvl": true, "./nope.tsvl": false, "./lib": false} {
 		src := `import { add } from "` + spec + `"` + "\nconsole.log(add(1, 2))\n"
 		os.WriteFile(filepath.Join(dir, "main.tsv"), []byte(src), 0o644)
 		_, err := BuildFile(filepath.Join(dir, "main.tsv"))

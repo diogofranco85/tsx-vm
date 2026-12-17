@@ -234,6 +234,9 @@ func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := noNamespaces(f, name); err != nil {
+		return nil, err
+	}
 	m := &Module{Key: key, Name: name, File: f, Std: ctx == nil, ctx: ctx}
 	if !m.Std {
 		m.Dir = filepath.Dir(key)
@@ -346,9 +349,6 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		return nil, errAt("a standard module can only import other standard modules")
 	}
 	if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
-		if !strings.HasSuffix(spec, ".tsv") && !strings.HasSuffix(spec, LibSuffix) {
-			return nil, errAt("import path %q must end with \".tsv\"; did you mean %q?", spec, spec+".tsv")
-		}
 		abs := filepath.Join(from.Dir, filepath.FromSlash(spec))
 		if from.ctx.remote != nil && !within(from.ctx.root, abs) {
 			return nil, errAt("import %q leaves the root of %s: a remote package can only import its own files and its dependencies", spec, from.ctx.remote.mod)
@@ -376,13 +376,54 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 	return nil, errAt("cannot import %q: it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (%s)", spec, stdList)
 }
 
-// entryFile is the file a path names: itself when it ends in ".tsv", else
-// the index.tsv of the directory it names.
-func entryFile(path string) string {
-	if strings.HasSuffix(path, ".tsv") || strings.HasSuffix(path, LibSuffix) {
-		return path
+func hasExt(path string) bool {
+	return strings.HasSuffix(path, ".tsv") || strings.HasSuffix(path, LibSuffix)
+}
+
+// find resolves an import target like Node: a path with an explicit extension
+// is that file; otherwise X.tsv, then X.tsvl, then X/index.tsv (or .tsvl). A
+// dir path (the specifier ends in "/" or names the root itself) only has the
+// index candidates. It returns the file's bytes and path, or the candidates
+// tried when none exists.
+func (l *loader) find(abs string, dir bool) ([]byte, string, []string, error) {
+	if hasExt(abs) {
+		data, found, err := l.readModule(abs)
+		return data, found, []string{abs}, err
 	}
-	return filepath.Join(path, "index.tsv")
+	var tried []string
+	if !dir {
+		tsv, e1 := l.read(abs + ".tsv")
+		lib, e2 := l.read(abs + LibSuffix)
+		switch {
+		case e1 == nil && e2 == nil:
+			return nil, abs, nil, fmt.Errorf("ambiguous import: both %s and %s exist; import one of them with its extension",
+				abs+".tsv", abs+LibSuffix)
+		case e1 == nil:
+			return tsv, abs + ".tsv", nil, nil
+		case e2 == nil:
+			return lib, abs + LibSuffix, nil, nil
+		}
+		tried = append(tried, abs+".tsv", abs+LibSuffix)
+	}
+	idx := filepath.Join(abs, "index.tsv")
+	data, found, err := l.readModule(idx)
+	if err == nil {
+		return data, found, nil, nil
+	}
+	return nil, abs, append(tried, idx, filepath.Join(abs, "index"+LibSuffix)), err
+}
+
+// isDirSpec reports whether spec can only name a directory.
+func isDirSpec(spec string) bool {
+	return spec == "" || strings.HasSuffix(spec, "/") || strings.HasSuffix(spec, "..") || strings.HasSuffix(spec, "/.")
+}
+
+func (l *loader) names(ctx *pkgCtx, paths []string) string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = l.nameOf(ctx, p)
+	}
+	return strings.Join(out, ", ")
 }
 
 // load reads and parses the file at abs (a path inside the package of from)
@@ -391,11 +432,17 @@ func (l *loader) load(from *Module, abs, spec string, errAt func(string, ...any)
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
-	src, abs, err := l.readModule(abs)
-	if err != nil {
-		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(from.ctx, abs))
+	src, found, tried, err := l.find(abs, isDirSpec(spec))
+	if tried == nil && err != nil {
+		return nil, errAt("%v", err)
 	}
-	return l.parse(abs, l.nameOf(from.ctx, abs), string(src), from.ctx)
+	if err != nil {
+		return nil, errAt("cannot find module %q (tried %s)", spec, l.names(from.ctx, tried))
+	}
+	if m, ok := l.mods[found]; ok {
+		return m, nil
+	}
+	return l.parse(found, l.nameOf(from.ctx, found), string(src), from.ctx)
 }
 
 // nameOf is how diagnostics call a file of package ctx.
@@ -427,26 +474,26 @@ func aliasRoot(ctx *pkgCtx) string {
 func (l *loader) viaAlias(from *Module, r *aliasRule, star, spec string, errAt func(string, ...any) error) (*Module, error) {
 	var tried []string
 	for _, t := range r.targets {
-		abs := entryFile(strings.Replace(t, "*", star, 1))
+		abs := filepath.Clean(strings.Replace(t, "*", star, 1))
 		if !within(aliasRoot(from.ctx), abs) { // a "*" holding ".." must not climb out of the root
 			return nil, errAt("import %q leaves the root of %s", spec, l.rootName(from.ctx))
 		}
 		if m, ok := l.mods[abs]; ok {
 			return m, nil
 		}
-		if src, found, err := l.readModule(abs); err == nil {
+		src, found, cands, err := l.find(abs, false)
+		if cands == nil && err != nil {
+			return nil, errAt("%v", err)
+		}
+		if err == nil {
 			if m, ok := l.mods[found]; ok {
 				return m, nil
 			}
 			return l.parse(found, l.nameOf(from.ctx, found), string(src), from.ctx)
 		}
-		tried = append(tried, l.nameOf(from.ctx, abs))
+		tried = append(tried, l.names(from.ctx, cands))
 	}
-	hint := ""
-	if !strings.HasSuffix(spec, ".tsv") {
-		hint = "; an alias import names a \".tsv\" file or a directory with an index.tsv"
-	}
-	return nil, errAt("cannot find module %q: alias %q has no existing target (tried %s)%s", spec, r.pattern, strings.Join(tried, ", "), hint)
+	return nil, errAt("cannot find module %q: alias %q has no existing target (tried %s)", spec, r.pattern, strings.Join(tried, ", "))
 }
 
 // allowImport is the `import` permission (stage 26a): it gates each remote
@@ -494,18 +541,20 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 	if !within(dir, abs) {
 		return nil, errAt("import %q leaves the root of %s", spec, mod)
 	}
-	abs = entryFile(abs)
 	if m, ok := l.mods[abs]; ok {
 		return m, nil
 	}
-	src, abs, err := l.readModule(abs)
+	src, found, cands, err := l.find(abs, rest == "" || isDirSpec(rest))
+	if cands == nil && err != nil {
+		return nil, errAt("%v", err)
+	}
 	if err != nil {
-		return nil, errAt("cannot find module %q: %s does not exist or cannot be read", spec, l.nameOf(ctx, abs))
+		return nil, errAt("cannot find module %q (tried %s)", spec, l.names(ctx, cands))
 	}
-	if m, ok := l.mods[abs]; ok {
+	if m, ok := l.mods[found]; ok {
 		return m, nil
 	}
-	return l.parse(abs, l.nameOf(ctx, abs), string(src), ctx)
+	return l.parse(found, l.nameOf(ctx, found), string(src), ctx)
 }
 
 // packageOf is the context of the remote package n: its own aliases and its
@@ -704,33 +753,6 @@ func (l *loader) buildExports(m *Module) error {
 			return err
 		}
 	}
-	fromStar := map[string]*exportEntry{}
-	for _, ref := range m.File.Stars {
-		target := l.target(m, ref)
-		names := make([]string, 0, len(target.exports))
-		for n := range target.exports {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, n := range names {
-			if n == "default" {
-				continue
-			}
-			src := target.exports[n]
-			if prev := fromStar[n]; prev != nil {
-				if prev.mod != src.mod || prev.name != src.name {
-					return newError(m.Name, ref.Pos.Line, ref.Pos.Col, "module %q has already exported a member named %q; the `export *` are ambiguous", ref.Path, n)
-				}
-				continue
-			}
-			if _, dup := m.exports[n]; dup {
-				continue // an explicit export wins over `export *`, as in ES
-			}
-			e := &exportEntry{mod: src.mod, name: src.name, internal: src.internal, pos: ref.Pos}
-			fromStar[n] = e
-			m.exports[n] = e
-		}
-	}
 	return nil
 }
 
@@ -798,4 +820,63 @@ func buildModules(mods []*Module) (*vm.Program, error) {
 		return nil, err
 	}
 	return Compile(mods[len(mods)-1].File, info)
+}
+
+// noNamespaces rejects `import * as` and `export * from`: the language has
+// neither (spec/decisions.md, 2026-12-17); `tsv fix` rewrites them.
+func noNamespaces(f *File, name string) error {
+	for _, d := range f.Imports {
+		if d.Namespace == "" {
+			continue
+		}
+		hint := "import the names you use: import { a, b } from " + strQuote(d.Ref.Path)
+		if _, ok, _ := stdSpec(d.Ref.Path); ok {
+			hint = "use the default import of the module: import " + d.Namespace + " from " + strQuote(d.Ref.Path)
+		}
+		return newError(name, d.Pos.Line, d.Pos.Col, "'import * as' does not exist in this language; %s (`tsv fix` rewrites it)", hint)
+	}
+	for _, r := range f.Stars {
+		return newError(name, r.Pos.Line, r.Pos.Col, "'export * from' does not exist in this language; list the names: export { a, b } from %s (`tsv fix` rewrites it)", strQuote(r.Path))
+	}
+	return nil
+}
+
+// ExportNames lists the named exports (not `default`) of the module a
+// relative specifier names from the file `from`, sorted; `tsv fix` expands
+// `export * from` with it.
+func ExportNames(from, spec string) ([]string, error) {
+	if !strings.HasPrefix(spec, "./") && !strings.HasPrefix(spec, "../") {
+		return nil, nil
+	}
+	abs, err := filepath.Abs(filepath.Join(filepath.Dir(from), filepath.FromSlash(spec)))
+	if err != nil {
+		return nil, err
+	}
+	l := &loader{read: osRead}
+	src, found, tried, err := l.find(abs, isDirSpec(spec))
+	_ = src
+	if err != nil {
+		if tried == nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("cannot find module %q", spec)
+	}
+	if strings.HasSuffix(found, LibSuffix) {
+		return nil, nil
+	}
+	mods, err := LoadProgram(found, osRead)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for n := range mods[len(mods)-1].exports {
+		if n != "default" {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	if out == nil {
+		out = []string{}
+	}
+	return out, nil
 }

@@ -171,7 +171,7 @@ func TestProcessExitIsAnErrorTheCLIUnwraps(t *testing.T) {
 
 func TestPathPosix(t *testing.T) {
 	expect(t, `
-import * as path from "tsv:path"
+import path from "tsv:path"
 console.log(path.join("a", "", "../b", "c/"), path.join(), path.normalize("/a//b/../c/."), path.normalize("../../x"))
 console.log(path.dirname("/a/b/"), path.dirname("a"), path.dirname("/a"), path.basename("/a/b.txt"), path.basename("/a/b.txt", ".txt"))
 console.log(path.extname(".bashrc"), path.extname("a.tar.gz"), path.extname("a."), path.isAbsolute("/x"), path.isAbsolute("x"))

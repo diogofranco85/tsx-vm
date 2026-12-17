@@ -1,7 +1,7 @@
 // tsv:os, the Node `os` module. Constants are free; everything that reveals
 // the machine needs --allow-sys (all) or --allow-sys=<function>,...
 //   tsv run --allow-sys examples/os.tsv
-import * as os from "tsv:os"
+import os from "tsv:os"
 
 // Free: known at build time, no permission.
 console.log("platform:", os.platform(), os.arch(), os.type(), os.endianness())

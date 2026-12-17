@@ -1,5 +1,5 @@
 // The global `crypto` of the Web: randomUUID and getRandomValues only. The
-// full module is `import * as crypto from "tsv:crypto"`.
+// full module is `import crypto from "tsv:crypto"`.
 //
 // ponytail: no crypto.subtle.
 

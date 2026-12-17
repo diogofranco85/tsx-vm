@@ -215,7 +215,7 @@ func (p *parser) exportDecl(out *File) error {
 	case p.at(PuncStar):
 		p.advance()
 		if t := p.peek(); t.Kind == TokIdent && t.Str == "as" {
-			return p.errorAt(t, "'export * as name' is not supported; import the module with 'import * as name' and export that")
+			return p.errorAt(t, "'export * as name' is not supported; list the names: export { a, b } from \"./y\"")
 		}
 		if t := p.peek(); t.Kind != TokIdent || t.Str != "from" {
 			return p.errorAt(t, "expected 'from', found %s", describe(t))

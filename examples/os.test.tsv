@@ -1,5 +1,5 @@
 import { test, describe, expect } from "tsv:test"
-import * as os from "tsv:os"
+import os from "tsv:os"
 
 // Free functions run always. The gated ones are denied by default, which the
 // first group checks; the second runs only under `tsv test --allow-sys`.

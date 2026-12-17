@@ -493,7 +493,7 @@ console.log("up")
 }
 
 func TestManifestPermissionChangeAppliesOnRestart(t *testing.T) {
-	const src = `import * as fs from "tsv:fs"
+	const src = `import fs from "tsv:fs"
 try { fs.readFileSync("/etc/hostname", "utf8"); console.log("read ok") } catch (e) { console.log("denied") }
 setInterval(() => {}, 10)
 `

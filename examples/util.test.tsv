@@ -1,6 +1,6 @@
 import { test, describe, expect } from "tsv:test"
 import { promisify } from "tsv:util"
-import * as util from "tsv:util"
+import util from "tsv:util"
 import { exec, execFile, ExecError, execFileSync } from "tsv:child_process"
 
 // Node-style callback functions of the shapes promisify accepts.

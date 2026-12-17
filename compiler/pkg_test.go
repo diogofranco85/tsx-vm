@@ -108,6 +108,7 @@ func TestAliases(t *testing.T) {
 		{"wildcard", "import { user } from \"@app/user.tsv\"\n"},
 		{"second target", "import { util } from \"@lib/util.tsv\"\n"},
 		{"exact", "import { conf } from \"@cfg\"\n"},
+		{"no extension", "import { user } from \"@app/user\"\n"},
 		{"directory index", "import { idx } from \"@lib/\"\n"},
 		{"longest prefix", "import { util } from \"@app/deep/util.tsv\"\n"},
 	}
@@ -119,8 +120,8 @@ func TestAliases(t *testing.T) {
 	bad := []struct{ name, entry, want string }{
 		{"no match in files", "import { x } from \"@app/nope.tsv\"\n",
 			`m.tsv:1:19: cannot find module "@app/nope.tsv": alias "@app/*" has no existing target (tried src/app/nope.tsv)`},
-		{"no extension", "import { x } from \"@app/user\"\n",
-			`; an alias import names a ".tsv" file or a directory with an index.tsv`},
+		{"no extension, missing", "import { x } from \"@app/nope\"\n",
+			`alias "@app/*" has no existing target (tried src/app/nope.tsv, src/app/nope.tsvl, src/app/nope/index.tsv, src/app/nope/index.tsvl)`},
 		{"unknown specifier", "import { x } from \"@nothing/x.tsv\"\n", `m.tsv:1:19: cannot import "@nothing/x.tsv"`},
 	}
 	for _, c := range bad {

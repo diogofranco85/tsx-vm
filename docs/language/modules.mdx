@@ -14,24 +14,32 @@ tsv run examples/modules/main.tsv
 ## Importar e exportar
 
 ```typescript
-import { a, b as c } from "./x.tsv"   // nomeado, com renomeação
-import * as ns from "./x.tsv"         // namespace: ns.f(), ns.Tipo, new ns.Classe()
-import d from "./x.tsv"               // o export default
-import type { T } from "./x.tsv"      // só o tipo
+import { a, b as c } from "./x"       // nomeado, com renomeação
+import d from "./x"                   // o export default (só se x declara `export default`)
+import type { T } from "./x"          // só o tipo
+import path from "tsv:path"           // módulo da stdlib: o default é o namespace (path.join(...))
 
 export const k = 1                    // function, class, interface, type, enum, const, let
 export { a, b as c }                  // uma lista
-export { a } from "./y.tsv"           // re-export
-export * from "./y.tsv"               // todos os exports nomeados de y (menos o default)
+export { a } from "./y"               // re-export
 export default function () {}         // também class, interface ou uma expressão
 ```
 
-O caminho é **relativo** e termina em `.tsv`. Sem a extensão, ou com um arquivo que não
-existe, o erro cita o caminho:
+O caminho **não precisa de extensão**, como no Node. `X` é procurado nesta ordem:
+`X.tsv`, `X.tsvl` (biblioteca compilada, com o `.d.tsv`), `X/index.tsv`. Se `X.tsv` e
+`X.tsvl` existem juntos, é erro de ambiguidade (importe um com a extensão). Um caminho com
+`.tsv` ou `.tsvl` continua valendo. Vale para caminhos relativos, aliases (`@app/report`) e
+pacotes remotos. Se nada existe, o erro lista o que foi tentado:
 
 ```text
-i.tsv:1:19: import path "./b" must end with ".tsv"; did you mean "./b.tsv"?
+i.tsv:1:19: cannot find module "./b" (tried b.tsv, b.tsvl, b/index.tsv, b/index.tsvl)
 ```
+
+Não existem `import * as ns from` nem `export * from`: importe os nomes que usa
+(`import { a, b } from "./x"`) e liste o que re-exporta (`export { a, b } from "./y"`). Os
+módulos da stdlib têm um `default` que é o namespace dos seus exports nomeados
+(`import fs from "tsv:fs"; fs.readFileSync(...)`); `process` e `cluster` têm um default de
+verdade (um objeto). `tsv fix` converte os usos antigos.
 
 Pacotes remotos e aliases de caminho chegam na etapa 17. Os módulos da biblioteca padrão
 (`tsv:fs`, `tsv:fs/promises`, `tsv:path`, `tsv:process`...) são importados pelo nome com o
@@ -212,7 +220,7 @@ senão do cache).
 ### Diferenças do TS `paths` e dos módulos do Go
 
 - No TS os aliases não reescrevem a saída e exigem configurar o bundler; aqui o compilador resolve e
-  a extensão `.tsv` continua obrigatória.
+  a extensão é opcional (`@app/report` acha `report.tsv`, `report.tsvl` ou `report/index.tsv`).
 - Versões com pré-lançamento seguem o semver: `v1.0.0-rc.2` < `v1.0.0-rc.10` < `v1.0.0`.
 - Como no Go: `tsv.sum` com hash de árvore, MVS e `vendor/`. Diferente do Go: sem `replace`,
   sem versões major no caminho e sem proxy; clona com `git`.
@@ -228,7 +236,7 @@ senão do cache).
 
 ```typescript examples/modules/main.tsv
 import greet, { Counter, add } from "./lib.tsv"
-import * as geometry from "./geometry.tsv"
+import { Square, UNIT, describe } from "./geometry.tsv"
 import type { Shape } from "./geometry.tsv"
 import { total } from "./reexport.tsv"
 ```
@@ -284,7 +292,7 @@ Regras:
 
 | TypeScript | TSX-VM |
 |---|---|
-| `from "./x"` | a extensão `.tsv` é obrigatória |
+| `import * as ns` / `export * from` | não existem: `import { a } from`; na stdlib, `import path from "tsv:path"` |
 | ciclos de import funcionam | são erro de compilação |
 | `import()` dinâmico | recusado: `dynamic import is not supported; use a static 'import' at the top of the file` |
 | `export * as ns from` | não suportado |

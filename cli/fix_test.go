@@ -13,7 +13,7 @@ func TestFixCommand(t *testing.T) {
 		"bad.tsv":      "import { x from \"node:fs\"\n",
 		"vendor/v.tsv": "import \"node:fs\"\n",
 		"sub/ok.tsv":   "import \"tsv:fs\"\n",
-		"sub/b.tsv":    "export * from \"node:path\"\n",
+		"sub/b.tsv":    "export { x } from \"node:path\"\n",
 		"sub/bare.tsv": "import \"fs\"\n",
 	})
 	if err := os.Chmod(filepath.Join(d, "a.tsv"), 0o600); err != nil {
@@ -29,7 +29,7 @@ func TestFixCommand(t *testing.T) {
 		t.Fatalf("fix: %d %q", code, errs)
 	}
 	if read("a.tsv") != "import { readFileSync } from 'tsv:fs'\nconst s = \"node:path\"\n" ||
-		read("sub/b.tsv") != "export * from \"tsv:path\"\n" || read("bad.tsv") != "import { x from \"node:fs\"\n" ||
+		read("sub/b.tsv") != "export { x } from \"tsv:path\"\n" || read("bad.tsv") != "import { x from \"node:fs\"\n" ||
 		read("vendor/v.tsv") != "import \"node:fs\"\n" || read("sub/bare.tsv") != "import \"fs\"\n" {
 		t.Error("unexpected contents")
 	}

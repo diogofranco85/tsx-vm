@@ -43,9 +43,9 @@ func TestModuleErrors(t *testing.T) {
 			"sub/c.tsv": "import { a } from \"../a.tsv\"\nexport const c = 3\n",
 		}, "a.tsv", "sub/c.tsv:1:19: import cycle: a.tsv -> b.tsv -> sub/c.tsv -> a.tsv"},
 		{"missing extension", map[string]string{"m.tsv": "import { x } from \"./b\"\n"}, "m.tsv",
-			"m.tsv:1:19: import path \"./b\" must end with \".tsv\"; did you mean \"./b.tsv\"?"},
+			"m.tsv:1:19: cannot find module \"./b\" (tried b.tsv, b.tsvl, b/index.tsv, b/index.tsvl)"},
 		{"missing file", map[string]string{"m.tsv": "import { x } from \"./nope.tsv\"\n"}, "m.tsv",
-			"m.tsv:1:19: cannot find module \"./nope.tsv\": nope.tsv does not exist or cannot be read"},
+			"m.tsv:1:19: cannot find module \"./nope.tsv\" (tried nope.tsv)"},
 		{"internal elsewhere", map[string]string{
 			"sub/lib.tsv": "export internal function secret(): number { return 1 }\n",
 			"m.tsv":       "import { secret } from \"./sub/lib.tsv\"\n",
@@ -86,9 +86,8 @@ func TestModuleInitOrderNamesAndTraces(t *testing.T) {
 		"main.tsv": `import { boom } from "./lib.tsv"
 import { x as ax } from "./a.tsv"
 import { x as bx } from "./b.tsv"
-import * as ns from "./a.tsv"
 const x = "main"
-console.log(x, ax, bx, ns.x)
+console.log(x, ax, bx, ax)
 boom()
 `,
 		"lib.tsv": "console.log(\"lib\")\nexport function boom(): void {\n  throw new Error(\"bad\")\n}\n",
@@ -99,7 +98,7 @@ boom()
 	if want := "lib\na\nb\nmain a b a\n"; out != want || code != 1 {
 		t.Errorf("exit %d out %q want %q", code, out, want)
 	}
-	if want := "Uncaught Error: bad\n    at boom (lib.tsv:3)\n    at <module> (main.tsv:7)\n"; stderr != want {
+	if want := "Uncaught Error: bad\n    at boom (lib.tsv:3)\n    at <module> (main.tsv:6)\n"; stderr != want {
 		t.Errorf("trace %q want %q", stderr, want)
 	}
 }
@@ -107,11 +106,11 @@ boom()
 func TestDefaultNamespaceAndReExports(t *testing.T) {
 	dir := project(t, map[string]string{
 		"main.tsv": `import fn, { K } from "./all.tsv"
-import * as m from "./all.tsv"
+import { double } from "./all.tsv"
 import { total } from "./re.tsv"
-console.log(fn(2), K, m.double(4), total)
+console.log(fn(2), K, double(4), total)
 `,
-		"all.tsv": "export * from \"./d.tsv\"\nexport const K = 5\nexport default function twice(n: number): number { return n * 2 }\n",
+		"all.tsv": "export { double } from \"./d.tsv\"\nexport const K = 5\nexport default function twice(n: number): number { return n * 2 }\n",
 		"d.tsv":   "export function double(n: number): number { return n * 2 }\nexport const K = 1\n",
 		"re.tsv":  "export { total } from \"./c.tsv\"\n",
 		"c.tsv":   "export const total = 7\n",
@@ -363,5 +362,16 @@ func TestManifestEnvFiles(t *testing.T) {
 	stdout, stderr, code := tsv(t, "run", "--allow-env", dir+"/m.tsv")
 	if code != 0 || stdout != "hi\n" {
 		t.Errorf("manifest envFiles: %q %q %d", stdout, stderr, code)
+	}
+}
+
+func TestExtensionlessImportAndStdDefault(t *testing.T) {
+	dir := project(t, map[string]string{
+		"main.tsv":      "import path from \"tsv:path\"\nimport { k } from \"./lib\"\nimport { d } from \"./pkg\"\nconsole.log(path.join(\"a\", \"b\"), k, d)\n",
+		"lib.tsv":       "export const k = 1\n",
+		"pkg/index.tsv": "export const d = 2\n",
+	})
+	if out, stderr, code := runIn(t, dir, "run", "--verify", filepath.Join(dir, "main.tsv")); code != 0 || out != "a/b 1 2\n" {
+		t.Errorf("exit %d out %q err %q", code, out, stderr)
 	}
 }

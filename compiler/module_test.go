@@ -43,11 +43,12 @@ func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
 			"m.tsv:1:19: cannot import \"https://x.dev/a.tsv\": it is not a relative path ('./x.tsv'), an alias of tsv.config.json, a remote package (github.com/user/repo) or a standard module (tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:querystring, tsv:util, tsv:os, tsv:child_process, tsv:cluster, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite)"},
 		{"type used as a value", map[string]string{"m.tsv": "import { T } from \"./l.tsv\"\nconst x = T\n", "l.tsv": "export interface T { a: number }\n"},
 			"m.tsv:2:11: undefined variable \"T\""},
-		// Two `export *` providing the same name are ambiguous, as in ES/TS.
-		{"ambiguous export star", map[string]string{
-			"m.tsv": "import { x } from \"./star.tsv\"\n", "star.tsv": "export * from \"./a.tsv\"\nexport * from \"./b.tsv\"\n",
-			"a.tsv": "export const x = \"a\"\n", "b.tsv": "export const x = \"b\"\n"},
-			"star.tsv:2:15: module \"./b.tsv\" has already exported a member named \"x\"; the `export *` are ambiguous"},
+		{"export star", map[string]string{"m.tsv": "import { x } from \"./star.tsv\"\n", "star.tsv": "\nexport * from \"./a.tsv\"\n", "a.tsv": "export const x = \"a\"\n"},
+			"star.tsv:2:15: 'export * from' does not exist in this language; list the names: export { a, b } from './a.tsv' (`tsv fix` rewrites it)"},
+		{"import star of a user module", map[string]string{"m.tsv": "import * as ns from \"./a.tsv\"\n", "a.tsv": "export const x = 1\n"},
+			"m.tsv:1:1: 'import * as' does not exist in this language; import the names you use: import { a, b } from './a.tsv' (`tsv fix` rewrites it)"},
+		{"import star of a std module", map[string]string{"m.tsv": "\nimport * as p from \"tsv:path\"\n"},
+			"m.tsv:2:1: 'import * as' does not exist in this language; use the default import of the module: import p from 'tsv:path' (`tsv fix` rewrites it)"},
 		// An internal declaration stays internal under every name its file exports it as.
 		{"internal re-exported under another name", map[string]string{
 			"m.tsv":       "import { pub } from \"./sub/lib.tsv\"\n",
@@ -57,14 +58,17 @@ func TestModuleDiagnosticsNameTheRightFile(t *testing.T) {
 			"m.tsv":       "import d from \"./sub/lib.tsv\"\n",
 			"sub/lib.tsv": "export internal function secret(): number { return 1 }\nexport { secret as default }\n"},
 			"m.tsv:1:1: \"default\" is 'internal' to the directory of sub/lib.tsv: an internal export can only be imported by files in the same directory"},
-		{"internal through import star", map[string]string{
-			"m.tsv":       "import * as ns from \"./sub/lib.tsv\"\nconsole.log(ns.pub())\n",
-			"sub/lib.tsv": "export internal function secret(): number { return 1 }\nexport { secret as pub }\n"},
-			"m.tsv:2:13: \"ns\" is a module namespace and cannot be used as a value; access one of its exports, e.g. 'ns.name'"},
+		{"std default namespace", map[string]string{"m.tsv": "import path from \"tsv:path\"\nconsole.log(path.sep)\n"}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			err := link(t, c.files, "m.tsv")
+			if c.want == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
 			if err == nil || err.Error() != c.want {
 				t.Errorf("got  %v\nwant %s", err, c.want)
 			}
@@ -95,7 +99,7 @@ func TestStdlibNamesAreGlobalsAndUserNamesWin(t *testing.T) {
 
 func TestStdModulesLoadWithAndWithoutNodePrefix(t *testing.T) {
 	for _, spec := range []string{"fs", "node:fs", "path", "node:path", "fs/promises", "node:fs/promises"} {
-		src := "import * as m from \"" + spec + "\"\n"
+		src := "import m from \"" + spec + "\"\n"
 		if err := link(t, map[string]string{"m.tsv": src}, "m.tsv"); err != nil {
 			t.Errorf("%s: %v", spec, err)
 		}
@@ -129,7 +133,7 @@ func TestSameNamedPrivateTypesDoNotCollide(t *testing.T) {
 			"h.tsv": "interface A { other: number }\nexport const z = 1\n",
 		},
 		"alias": {
-			"m.tsv": "import * as d from \"./d.tsv\"\ntype U = d.U\nconst u: U = null\nconsole.log(u)\n",
+			"m.tsv": "import { U as DU } from \"./d.tsv\"\ntype U = DU\nconst u: U = null\nconsole.log(u)\n",
 			"d.tsv": "export type U = number | null\n",
 		},
 	} {
@@ -161,25 +165,25 @@ func TestStdSpecifierForms(t *testing.T) {
 	node := []string{"fs", "fs/promises", "path", "process", "buffer", "crypto", "url", "net", "http"}
 	for _, n := range append(append([]string{}, node...), tsvOnly...) {
 		for _, spec := range []string{n, "tsv:" + n} {
-			if err := link(t, map[string]string{"m.tsv": "import * as m from \"" + spec + "\"\n"}, "m.tsv"); err != nil {
+			if err := link(t, map[string]string{"m.tsv": "import m from \"" + spec + "\"\n"}, "m.tsv"); err != nil {
 				t.Errorf("%s: %v", spec, err)
 			}
 		}
 	}
 	for _, n := range node {
-		if err := link(t, map[string]string{"m.tsv": "import * as m from \"node:" + n + "\"\n"}, "m.tsv"); err != nil {
+		if err := link(t, map[string]string{"m.tsv": "import m from \"node:" + n + "\"\n"}, "m.tsv"); err != nil {
 			t.Errorf("node:%s: %v", n, err)
 		}
 	}
 	for _, n := range tsvOnly {
-		err := link(t, map[string]string{"m.tsv": "\nimport * as m from \"node:" + n + "\"\n"}, "m.tsv")
-		want := "m.tsv:2:20: \"node:" + n + "\" is not a Node module; import \"tsv:" + n + "\""
+		err := link(t, map[string]string{"m.tsv": "\nimport m from \"node:" + n + "\"\n"}, "m.tsv")
+		want := "m.tsv:2:15: \"node:" + n + "\" is not a Node module; import \"tsv:" + n + "\""
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("node:%s: got %v, want %s", n, err, want)
 		}
 	}
-	err := link(t, map[string]string{"m.tsv": "import * as m from \"tsv:nope\"\n"}, "m.tsv")
-	if err == nil || !strings.Contains(err.Error(), "m.tsv:1:20: cannot import \"tsv:nope\": there is no standard module \"nope\"") {
+	err := link(t, map[string]string{"m.tsv": "import m from \"tsv:nope\"\n"}, "m.tsv")
+	if err == nil || !strings.Contains(err.Error(), "m.tsv:1:15: cannot import \"tsv:nope\": there is no standard module \"nope\"") {
 		t.Errorf("got %v", err)
 	}
 }

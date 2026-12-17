@@ -18,7 +18,7 @@ que for diagnóstico do próprio servidor vai para o stderr.
 |---|---|
 | Diagnósticos | erros de sintaxe e de tipo com a posição exata (`arquivo:linha:coluna`), a cada abertura e edição; somem quando você corrige |
 | Hover | a assinatura da declaração (`function f(a: number): string`, `let n: number`, `class A { ... }`) ou o tipo da expressão |
-| Definição | vai à declaração, **entre módulos**, passando por `as`, aliases, imports padrão e `import * as`; numa biblioteca compilada (`.tsvl`) abre o `.d.tsv` dela |
+| Definição | vai à declaração, **entre módulos**, passando por `as`, aliases e imports padrão; numa biblioteca compilada (`.tsvl`) abre o `.d.tsv` dela |
 | Autocompletar | (palavras-chave e globais da biblioteca mesmo quando o documento não carrega) membros depois de `.` (classes, interfaces, `string`, arrays, namespaces importados), nomes visíveis no escopo e palavras-chave |
 | Ajuda de assinatura | ao digitar `(` ou `,`: a assinatura da função, método ou construtor chamado, o parâmetro ativo e o `@param` de cada um |
 | Documentação | comentários `/** */` aparecem no hover, no autocompletar e na ajuda de assinatura; `@deprecated` risca o item e marca os usos |
