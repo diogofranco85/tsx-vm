@@ -509,6 +509,9 @@ func (c *checker) resolveName(tn *TypeNode) (Type, error) {
 	if tn.Name == "Promise" {
 		return c.resolvePromise(tn)
 	}
+	if tn.Name == "$Promisified" && len(tn.Args) == 1 && c.env != nil && c.env.mod.Std {
+		return c.resolvePromisified(tn)
+	}
 	if (tn.Name == "$awaited" || tn.Name == "$elem") && len(tn.Args) == 1 && c.env != nil && c.env.mod.Std {
 		return c.resolvePseudo(tn)
 	}
@@ -1075,6 +1078,16 @@ func (c *checker) ifStmt(x *If) error {
 		return err
 	}
 	whenTrue, whenFalse := c.facts(x.Cond, true), c.facts(x.Cond, false)
+	// In an instantiated generic a branch the type arguments make
+	// unreachable (a variable narrowed to never) is dropped, not checked.
+	if c.cur != nil {
+		if deadFacts(whenTrue) {
+			x.Then = &Block{Pos: x.Then.Position(), Dead: true}
+		}
+		if x.Else != nil && deadFacts(whenFalse) {
+			x.Else = &Block{Pos: x.Else.Position(), Dead: true}
+		}
+	}
 	if err := c.branch(x.Then, whenTrue); err != nil {
 		return err
 	}
@@ -1090,6 +1103,16 @@ func (c *checker) ifStmt(x *If) error {
 		c.narrow(c.survivors(whenTrue, x.Then))
 	}
 	return nil
+}
+
+// deadFacts reports a refinement that leaves a variable with no value.
+func deadFacts(refs map[*symbol]Type) bool {
+	for _, t := range refs {
+		if t == TypeNever {
+			return true
+		}
+	}
+	return false
 }
 
 // branch checks a statement used as a loop or branch body, with the given
@@ -1449,10 +1472,7 @@ func (c *checker) expect(e Expr, want Type) (Type, error) {
 		return t, nil
 	}
 	if fl, isFunc := e.(*FuncLit); isFunc {
-		ctx := want.NonNull()
-		if !ctx.IsFunc() {
-			ctx = TypeInvalid
-		}
+		ctx := soleFunc(want.NonNull())
 		t, err := c.funcLit(fl, ctx)
 		if err != nil {
 			return TypeInvalid, err
@@ -1960,7 +1980,7 @@ func (c *checker) equality(b *Binary) (Type, error) {
 				other = sym.Type
 			}
 		}
-		if other != TypeNull && !other.IsNullable() {
+		if other != TypeNull && !other.IsNullable() && c.cur == nil {
 			// Comparing a non-nullable value with null is always false, which
 			// is a bug the checker can see.
 			return TypeInvalid, c.errAt(b.Pos,
@@ -2251,6 +2271,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	if name == "applyArgs" && c.env != nil && c.env.mod.Std && len(call.Args) == 2 {
 		return c.applyArgs(call)
 	}
+	if name == "promisifyOf" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
+		return c.promisifyCall(call)
+	}
 	if name == "collectArgs" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
 		return c.collectArgs(call)
 	}
@@ -2268,6 +2291,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 		return c.libCall(call, name, f, nil, self)
 	}
 	if g, isGeneric := c.gfuncs[name]; isGeneric {
+		if t, custom := c.customPromisify(call, g); custom {
+			return t, nil
+		}
 		return c.genericCall(call, g)
 	}
 	fn, ok := c.funcs[name]
@@ -2333,7 +2359,7 @@ func (c *checker) alwaysReturns(s Stmt) bool {
 	case *DoWhile:
 		return c.alwaysReturns(x.Body) && !hasLoopJump(x.Body)
 	case *Block:
-		return c.someStmt(x.Stmts, c.alwaysReturns)
+		return x.Dead || c.someStmt(x.Stmts, c.alwaysReturns)
 	case *If:
 		return x.Else != nil && c.alwaysReturns(x.Then) && c.alwaysReturns(x.Else)
 	case *Switch:
@@ -2357,7 +2383,7 @@ func (c *checker) exits(s Stmt) bool {
 	case *DoWhile:
 		return c.exits(x.Body) && !hasLoopJump(x.Body)
 	case *Block:
-		return c.someStmt(x.Stmts, c.exits)
+		return x.Dead || c.someStmt(x.Stmts, c.exits)
 	case *If:
 		return x.Else != nil && c.exits(x.Then) && c.exits(x.Else)
 	case *Switch:
@@ -2659,6 +2685,28 @@ func (c *checker) literalType(lit *FuncLit) Type {
 		return TypeInvalid
 	}
 	return funcOf(params, result, lastIsRest(fn.Params))
+}
+
+// soleFunc is the function type a context gives an unannotated arrow: t itself,
+// or the only function type among the members of a union (`exec(cmd, options |
+// callback)`); TypeInvalid when there is none or the choice is ambiguous.
+func soleFunc(t Type) Type {
+	if t.IsFunc() {
+		return t
+	}
+	if !t.IsUnion() {
+		return TypeInvalid
+	}
+	found := TypeInvalid
+	for _, m := range t.Members() {
+		if m.IsFunc() {
+			if found != TypeInvalid {
+				return TypeInvalid
+			}
+			found = m
+		}
+	}
+	return found
 }
 
 // funcLit checks an arrow or a function expression. ctx is the function

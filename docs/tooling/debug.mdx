@@ -14,7 +14,8 @@ tsv debug --repl app.tsv      # linha de comando
 
 Com `--port` o servidor escuta só em `127.0.0.1` e imprime na stderr um **token aleatório** (128 bits).
 O cliente precisa enviá-lo na primeira mensagem, `{"command":"authenticate","arguments":{"token":"..."}}`;
-sem isso a conexão é fechada. O programa e as flags `--allow-*` da linha de comando sempre vencem: o `launch`
+sem isso a conexão é fechada. Antes da autenticação cada linha de cabeçalho tem no máximo 1 KiB e a
+mensagem no máximo 32 linhas de cabeçalho; acima disso a conexão é fechada. O programa e as flags `--allow-*` da linha de comando sempre vencem: o `launch`
 não troca o programa nem amplia permissões. O modo stdio (o do VS Code) não usa token.
 
 As flags de permissão de `tsv run` (`--allow-read`, `--allow-net`, ...) e `--virtual-clock` valem aqui também. O `tsv debug` **não lê** a seção `permissions` do `tsv.package.json` (veja [permissões](/tooling/permissions)).

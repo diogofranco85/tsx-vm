@@ -70,6 +70,11 @@ export interface ConnectOptions {
   // with a TdbcError, code TDBC_TOO_LARGE. SQLite only (the Postgres driver
   // has its own limits).
   maxResultSize?: number
+  // statementTimeout interrupts a statement that runs longer than this many
+  // milliseconds, with a TdbcError, code TDBC_TIMEOUT (default: none). It is
+  // what stops a hostile or runaway query (WITH RECURSIVE) from spinning for
+  // ever. SQLite only.
+  statementTimeout?: number
   // clock is the timer in milliseconds (default: the host clock); tests pass one.
   clock?: () => number
 }

@@ -154,3 +154,74 @@ func TestTestPathsOfDifferentManifestsAreRejected(t *testing.T) {
 		t.Errorf("%d %s", code, errs)
 	}
 }
+
+func TestSysPermission(t *testing.T) {
+	d := project(t, map[string]string{
+		"tsv.package.json": `{"tsv":{"permissions":{"sys":["hostname"],"profiles":{"dev":{"sys":["uptime"]}}}}}`,
+		"a.tsv":            "import { hostname, uptime } from \"tsv:os\"\nconsole.log(hostname().length > 0)\nconsole.log(uptime() > 0)\n",
+	})
+	if o := inDir(t, d, "permissions", "show", "--permission-profile=dev"); !strings.Contains(o, "sys: hostname, uptime") {
+		t.Errorf("show: %s", o)
+	}
+	_, errs, code := inDirFail(t, d, "run", "a.tsv")
+	if code == 0 || !strings.Contains(errs, `sys access to "uptime" denied; run with --allow-sys=uptime or add it to permissions.sys in tsv.package.json`) {
+		t.Errorf("denied: %d %s", code, errs)
+	}
+	if o := inDir(t, d, "run", "--permission-profile=dev", "a.tsv"); !strings.Contains(o, "true\ntrue") {
+		t.Errorf("profile: %s", o)
+	}
+	if o := inDir(t, d, "run", "--allow-sys", "a.tsv"); !strings.Contains(o, "true\ntrue") {
+		t.Errorf("flag: %s", o)
+	}
+	if o := inDir(t, d, "run", "--allow-all", "a.tsv"); !strings.Contains(o, "true\ntrue") {
+		t.Errorf("all: %s", o)
+	}
+	if o := inDir(t, d, "permissions", "check", "a.tsv"); !strings.Contains(o, "uses sys: Os.cpuModels") || !strings.Contains(o, "; granted") {
+		t.Errorf("check: %s", o)
+	}
+	if o, _, code := inDirFail(t, d, "permissions", "check", "--allow-sys=", "a.tsv"); code == 0 || !strings.Contains(o, "not granted (--allow-sys or permissions.sys") {
+		t.Errorf("check without grant: %d %s", code, o)
+	}
+	if _, errs, code := inDirFail(t, d, "run", "--allow-sys=nope", "a.tsv"); code == 0 || !strings.Contains(errs, `unknown name "nope"`) {
+		t.Errorf("bad scope: %s", errs)
+	}
+	if o := inDir(t, d, "permissions", "describe"); !strings.Contains(o, "--allow-sys") {
+		t.Error(o)
+	}
+}
+
+func TestRunPermission(t *testing.T) {
+	d := project(t, map[string]string{
+		"tsv.package.json": `{"tsv":{"permissions":{"run":["echo"],"profiles":{"dev":{"run":["./tool"]}}}}}`,
+		"a.tsv":            "import { spawnSync } from \"tsv:child_process\"\nconsole.log(spawnSync(\"echo\", [\"hi\"]).stdout.toString().trim())\n",
+		"b.tsv":            "import { spawnSync } from \"node:child_process\"\nconsole.log(spawnSync(\"cat\", [], { input: \"x\" }).stdout.toString())\n",
+	})
+	if o := inDir(t, d, "permissions", "show", "--permission-profile=dev"); !strings.Contains(o, "run: echo, "+d+"/tool") {
+		t.Errorf("show: %s", o)
+	}
+	if o := inDir(t, d, "run", "a.tsv"); !strings.Contains(o, "hi") {
+		t.Errorf("manifest: %s", o)
+	}
+	_, errs, code := inDirFail(t, d, "run", "b.tsv")
+	if code == 0 || !strings.Contains(errs, `run access to "cat" denied; run with --allow-run=cat or add it to permissions.run in tsv.package.json`) {
+		t.Errorf("denied: %d %s", code, errs)
+	}
+	if o := inDir(t, d, "run", "--allow-run=cat", "b.tsv"); !strings.Contains(o, "x") {
+		t.Errorf("flag: %s", o)
+	}
+	if o := inDir(t, d, "run", "--allow-run", "b.tsv"); !strings.Contains(o, "x") {
+		t.Errorf("bare flag: %s", o)
+	}
+	if o := inDir(t, d, "run", "--allow-all", "b.tsv"); !strings.Contains(o, "x") {
+		t.Errorf("all: %s", o)
+	}
+	if o := inDir(t, d, "permissions", "check", "a.tsv"); !strings.Contains(o, "uses run: Child.runSync") || !strings.Contains(o, "; granted") {
+		t.Errorf("check: %s", o)
+	}
+	if o, _, code := inDirFail(t, d, "permissions", "check", "--allow-run=", "a.tsv"); code == 0 || !strings.Contains(o, "not granted (--allow-run or permissions.run") {
+		t.Errorf("check without grant: %d %s", code, o)
+	}
+	if o := inDir(t, d, "permissions", "describe"); !strings.Contains(o, "--allow-run") {
+		t.Error(o)
+	}
+}

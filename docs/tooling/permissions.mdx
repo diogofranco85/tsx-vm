@@ -13,6 +13,8 @@ no `tsv.package.json`.
 | leitura / escrita | `--allow-read[=caminhos]`, `--allow-write[=caminhos]` | `read`, `write` |
 | ambiente | `--allow-env[=nomes]` | `env` |
 | rede | `--allow-net[=host[:porta],...]` | `net` |
+| sistema | `--allow-sys[=hostname,cpus,...]` | `sys` |
+| processos | `--allow-run[=git,ls,/usr/bin/x]` | `run` |
 | pacotes remotos | `--allow-import[=hosts]` | `import` |
 | tudo | `--allow-all` | `all` |
 
@@ -50,6 +52,8 @@ arquivos `.env` carregados antes do programa, equivalentes a `--env-file`):
 | `read`, `write` | `--allow-read`, `--allow-write` | [fs](/stdlib/fs), [tdbc](/stdlib/tdbc#permissoes) (arquivo SQLite), `config()` do [dotenv](/stdlib/dotenv#no-tsv-package-json) |
 | `env` | `--allow-env` | [process.env](/stdlib/process#no-tsv-package-json), [dotenv](/stdlib/dotenv#no-tsv-package-json), configuração do [DI](/stdlib/di) |
 | `net` | `--allow-net` | [net](/stdlib/net#no-tsv-package-json), [fetch e serve](/stdlib/http#permissao) |
+| `sys` | `--allow-sys` | [os](/stdlib/os#permissao) |
+| `run` | `--allow-run` | [child_process](/stdlib/child_process#permissao) |
 | `import` | `--allow-import` | pacotes remotos |
 | `all` | `--allow-all` | tudo |
 | `envFiles` (fora de `permissions`) | `--env-file` | [dotenv](/stdlib/dotenv#no-tsv-package-json) |
@@ -60,6 +64,13 @@ Os comandos que leem o manifesto: `tsv run`, `tsv dev` (perfil `dev`), `tsv test
 
 Caminhos relativos valem a partir da pasta do manifesto. Chaves desconhecidas e tipos errados dão
 erro com `arquivo:linha:coluna`.
+
+## Workers do cluster
+
+`cluster.fork()` ([cluster](/stdlib/cluster)) não precisa de `--allow-run`: o worker roda a mesma
+imagem do primário com **exatamente** as permissões efetivas dele, enviadas por um canal privado (não
+por flags nem pelo ambiente). Um worker nunca ganha permissão que o primário não tem, e o `env` do
+`fork` não as altera.
 
 ## Onde o manifesto é procurado
 

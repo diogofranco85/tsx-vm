@@ -126,9 +126,8 @@ func (c *checker) callLib(call *Call, operands []Expr, idx int) {
 // promiseMethod checks `p.then(f)`, `p.catch(f)` and `p.finally(f)`.
 //
 // ponytail: then takes one callback (no onRejected; use catch); catch
-// returns Promise<T>, so its callback must produce a T; a callback that
-// returns a Promise is awaited. Widen to Promise<T | U> when unions of
-// promises are supported.
+// returns Promise<T | R> as in TypeScript (a void R becomes null); a callback
+// that returns a Promise is awaited.
 func (c *checker) promiseMethod(call *Call, m *Member, t Type) (Type, error) {
 	name := m.Name
 	if name != "then" && name != "catch" && name != "finally" {
@@ -175,11 +174,23 @@ func (c *checker) promiseMethod(call *Call, m *Member, t Type) (Type, error) {
 			lib, result, targs = "promiseCatch"+suffix, PromiseOf(rr), []Type{from, rr, fnType}
 			break
 		}
-		if !assignable(rr, elem) {
-			return TypeInvalid, c.errAt(call.Args[0].Position(),
-				"the callback of 'catch' must return %s to keep the promise a %s, found %s; use try/catch to change the type", elem, t, rr)
+		if elem == TypeVoid && rr == TypeVoid {
+			lib, targs = "promiseCatch"+suffix, []Type{elem, rr, fnType}
+			break
 		}
-		lib, targs = "promiseCatch"+suffix, []Type{elem, rr, fnType}
+		if elem == TypeVoid {
+			// Promise<void> holds null on success.
+			lib, result, targs = "promiseCatchOk"+suffix, PromiseOf(UnionOf([]Type{TypeNull, rr})), []Type{elem, UnionOf([]Type{TypeNull, rr}), fnType}
+			break
+		}
+		// Like TypeScript: Promise<T | R>. A void callback contributes null
+		// (a Promise<void> holds null), so Promise<string | null>.
+		u := UnionOf([]Type{elem, voidToNull(rr)})
+		if rr == TypeVoid {
+			lib, result, targs = "promiseCatchNull"+suffix, PromiseOf(u), []Type{elem, u, fnType}
+			break
+		}
+		lib, result, targs = "promiseCatch"+suffix, PromiseOf(u), []Type{elem, u, fnType}
 	default:
 		lib = "promiseFinally" + suffix
 	}
@@ -213,12 +224,27 @@ func (c *checker) promiseStatic(call *Call, m *Member) (Type, error) {
 		if err := c.argument(call.Args[0], c.errorType(), 0, "Promise.reject"); err != nil {
 			return TypeInvalid, err
 		}
-		idx, _, err := c.stdInst("promiseRejected", []Type{TypeNull}, "<Promise.reject>", call.Pos)
+		// Promise.reject<T>(e) is a Promise<T>; without T it is a Promise<never>.
+		t := TypeNever
+		switch len(call.TypeArgs) {
+		case 0:
+		case 1:
+			var err error
+			if t, err = c.resolve(call.TypeArgs[0]); err != nil {
+				return TypeInvalid, err
+			}
+			if t == TypeVoid {
+				return TypeInvalid, c.errAt(call.TypeArgs[0].Pos, "'Promise.reject' cannot have type argument void")
+			}
+		default:
+			return TypeInvalid, c.errAt(call.Pos, "'Promise.reject' expects 1 type argument, found %d", len(call.TypeArgs))
+		}
+		idx, _, err := c.stdInst("promiseRejected", []Type{t}, fmt.Sprintf("<Promise.reject:%s>", t), call.Pos)
 		if err != nil {
 			return TypeInvalid, err
 		}
 		c.callLib(call, call.Args, idx)
-		return PromiseOf(TypeNever), nil
+		return PromiseOf(t), nil
 	case "all", "allSettled", "race", "any":
 		return c.promiseCombinator(call, m.Name)
 	}

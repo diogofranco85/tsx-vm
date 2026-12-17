@@ -43,7 +43,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 28 | Prefixo `tsv:` para a stdlib e `tsv fix`, que converte os imports `node:` em `tsv:` | concluída |
 | 29 | [IDs Snowflake](/stdlib/crypto#ids-snowflake) no pacote `crypto` | concluída |
 | 30 | [TDBC](/stdlib/tdbc) (estilo PDO/JDBC) com driver SQLite nativo | concluída |
-| 31 | Primitivas nativas para drivers em TSV: inteiros e floats binários no `Buffer`, `pbkdf2` no `crypto`, TLS no `net` e leitura de mensagens com prefixo de tamanho | planejada |
+| 31 | Primitivas nativas para drivers em TSV: inteiros e floats binários no `Buffer`, `pbkdf2` no `crypto`, TLS no `net` e leitura de mensagens com prefixo de tamanho | parcial: `Buffer` binário (leituras e escritas) e paridade com o Node prontos; faltam `pbkdf2`, TLS e o leitor com prefixo de tamanho |
 | 32 | Driver Postgres para o TDBC escrito em TSV sobre `net` (SCRAM-SHA-256, tipos principais, TLS) | planejada |
 | 33 | Operadores `?:`, `??` e `\|\|`/`&&` como no TS: truthiness controlado e ramos de tipos diferentes viram union | planejada |
 | 34 | Biblioteca de eventos `tsv:events`: `EventEmitter<Events>` tipado (com `keyof` e tipos indexados), decorators `@OnEvent` inscritos pelo DI e os eventos `exit`/`beforeExit` em `process.on` | concluída |
@@ -54,6 +54,8 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 39a | Verificador de bytecode na VM (tipos, pilha, saltos, índices), bytecode v11 | concluída |
 | 39b | [Bibliotecas compiladas](/language/creating-packages#distribuir-sem-o-codigo-fonte-biblioteca-compilada): `tsv build --lib`, `.tsvl`, declarações em `.d.tsv` com a documentação, link num único `.tsvc` | concluída |
 | 39c | [Assinatura ed25519 opcional](/language/creating-packages#assinar-uma-biblioteca) com `trustedKeys`/`requireSigned` no manifesto, `tsv keygen`, `tsv build --lib --sign` e distribuição de `.tsvl` por `tsv add`/`tsv.sum`/`tsv vendor` | concluída |
+| 40 | Compatibilidade com módulos do Node: [`querystring`](/stdlib/querystring), paridade do `Buffer` e códigos de erro, [`os`](/stdlib/os) com `--allow-sys`, [`child_process`](/stdlib/child_process) com `--allow-run`, [`cluster`](/stdlib/cluster), [`util.promisify`](/stdlib/util), [`Intl`](/stdlib/intl) (ECMA-402) com os `toLocale*` | em andamento (`promisify` e `Intl` prontos) |
+| 41 | Sintaxe do TS: spread em objetos, desestruturação, rest em arrows, tipos de função e construtores | concluída |
 
 ## Já reconhecido, ainda recusado
 

@@ -2,6 +2,8 @@
 
 package sqlite
 
+import "time"
+
 // Available is false: this build has no SQLite driver.
 func Available() bool { return false }
 
@@ -13,7 +15,11 @@ func Open(path string, readOnly bool) (*DB, error) { return nil, ErrUnavailable 
 func (db *DB) Prepare(sql string) (*Stmt, error)   { return nil, ErrUnavailable }
 func (db *DB) Exec(sql string) (int64, error)      { return 0, ErrUnavailable }
 func (db *DB) Interrupt()                          {}
-func (db *DB) Close()                              {}
+func (db *DB) SetTimeout(d time.Duration)          {}
+
+// SetHeapLimit does nothing: there is no SQLite in this build.
+func SetHeapLimit(n int64) {}
+func (db *DB) Close()      {}
 func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error) {
 	return nil, ErrUnavailable
 }

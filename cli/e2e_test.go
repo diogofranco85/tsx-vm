@@ -722,6 +722,15 @@ func TestEveryExampleRuns(t *testing.T) {
 		if e.Name() == "http.tsv" {
 			args = []string{"run", "--allow-net=127.0.0.1", name} // its server listens on the loopback
 		}
+		if e.Name() == "os.tsv" {
+			args = []string{"run", "--allow-sys", name} // reads the machine's facts
+		}
+		if e.Name() == "child_process.tsv" {
+			args = []string{"run", "--allow-run", name} // starts echo, cat and sh
+		}
+		if e.Name() == "cluster.tsv" {
+			args = []string{"run", "--allow-net=127.0.0.1", name} // workers share a loopback port
+		}
 		if e.Name() == "http_app.tsv" {
 			args = []string{"run", "--allow-net=127.0.0.1", "--allow-read=examples/http_app_assets", name}
 		}
@@ -1232,5 +1241,22 @@ func TestVersion(t *testing.T) {
 	out := runOK(t, "--version")
 	if !regexp.MustCompile(`^tsv \S+ \(commit \S+, built .+, go\S+ \w+/\w+\)\n$`).MatchString(out) {
 		t.Fatalf("tsv --version printed %q", out)
+	}
+}
+
+func TestPromiseCatchUnionRuns(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "c.tsv")
+	prog := `Promise.resolve(1).then((v: number): string => "v=" + String(v)).catch((e) => console.log(e.message))
+const r = await Promise.reject<number>(new Error("boom")).then((v: number): string => "v=" + String(v)).catch((e): string => { console.log(e.message); return "falhou" })
+console.log(r)
+const u: number = await Promise.reject<number>(new Error("x")).catch((e) => 0)
+const w = await Promise.resolve("a").catch((e) => { })
+console.log(u, w)
+`
+	if err := os.WriteFile(src, []byte(prog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := runOK(t, "run", "--verify", src), "boom\nfalhou\n0 a\n"; got != want {
+		t.Errorf("got %q want %q", got, want)
 	}
 }

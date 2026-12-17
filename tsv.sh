@@ -104,6 +104,12 @@ cmd_examples() {
       tsv run --virtual-clock "$f" # its output is the order of its timers
     elif [ "$f" = examples/http.tsv ]; then
       tsv run --allow-net=127.0.0.1 "$f" # its server listens on the loopback
+    elif [ "$f" = examples/os.tsv ]; then
+      tsv run --allow-sys "$f" # reads the machine's facts
+    elif [ "$f" = examples/child_process.tsv ]; then
+      tsv run --allow-run "$f" # starts echo, cat and sh
+    elif [ "$f" = examples/cluster.tsv ]; then
+      tsv run --allow-net=127.0.0.1 "$f" # workers share a loopback port
     elif [ "$f" = examples/http_app.tsv ]; then
       tsv run --allow-net=127.0.0.1 --allow-read=examples/http_app_assets "$f" # router + static mount
     else

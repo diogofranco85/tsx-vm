@@ -297,7 +297,8 @@ const db = await TDBC.connect("sqlite::memory:", { logger: cap })
 | `debug` | `false` | uma linha por operação em stderr |
 | `logger` | `null` | um `QueryLogger`; com `debug: true` junto, **só o logger** roda |
 | `logParams` | `false` | cada valor de parâmetro vira `"?"` no log; `true` mostra os valores (ajuda de desenvolvimento) |
-| `maxResultSize` | 256 MiB | bytes que um resultado pode ter; `Infinity` tira o teto (veja [Limites](#limites)) |
+| `maxResultSize` | 256 MiB | bytes que um resultado pode ter; `Infinity` tira o teto; `NaN` ou negativo é erro, e `0` ou uma fração menor que 1 volta ao padrão (veja [Limites](#limites)) |
+| `statementTimeout` | sem limite | milissegundos que um comando pode rodar; passou, ele é interrompido com `TdbcError` de código `TDBC_TIMEOUT` e a conexão continua usável. É o que para um `WITH RECURSIVE` hostil. Só SQLite |
 | `clock` | relógio da VM | uma função `() => number` em milissegundos, para testes |
 
 <Warning>O padrão de `logParams` mudou para `false` (antes era `true`): com `true`, os valores dos
@@ -444,6 +445,10 @@ Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect(
   montagem para cedo**: o laço de leitura recebe um orçamento em bytes, o menor entre `maxResultSize`
   (opção de `connect`, padrão 256 MiB) e o que `--max-memory` ainda deixa livre, e falha com
   `TdbcError` de código `TDBC_TOO_LARGE` em vez de montar milhões de linhas e só então conferir. Use
-  `limit` ou leia em páginas. `maxResultSize` vale para o driver SQLite.
+  `limit` ou leia em páginas. `maxResultSize` vale para o driver SQLite. O tamanho de cada célula é
+  perguntado ao SQLite **antes** de copiá-la, então um único blob enorme também para cedo.
+- Texto e blob de parâmetro passam de 1 000 000 000 bytes? `TdbcError` `SQLITE_TOOBIG`. O SQLite roda com
+  `SQLITE_LIMIT_LENGTH` de 1e9 e, com `--max-memory`, com `sqlite3_hard_heap_limit64` igual ao limite
+  (o limite do SQLite vale para o processo todo).
 - `prepare` aceita um comando (comentários e espaços depois dele são aceitos); use `exec` para um script. Um byte NUL no SQL é erro.
 - Sem cursores, sem `blob` incremental, sem funções definidas pelo usuário.

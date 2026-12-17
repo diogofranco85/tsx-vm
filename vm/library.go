@@ -131,7 +131,8 @@ func (l *Library) content() ([]byte, error) {
 // UnmarshalLibrary parses a .tsvl. The trailer is checked first, and the
 // embedded program goes through Unmarshal (every index, opcode and jump);
 // Link and Verify then prove it against the consumer.
-func UnmarshalLibrary(data []byte) (*Library, error) {
+func UnmarshalLibrary(data []byte) (lib *Library, err error) {
+	defer recoverLoad(&err, &lib)
 	if len(data) < ChecksumSize+6 {
 		return nil, fmt.Errorf("not a .tsvl file: too short")
 	}
@@ -150,7 +151,6 @@ func UnmarshalLibrary(data []byte) (*Library, error) {
 	}
 	r.b = body
 	l := &Library{Checksum: hex.EncodeToString(data[len(body):])}
-	var err error
 	if l.Name, err = r.str(); err != nil {
 		return nil, err
 	}
@@ -196,6 +196,9 @@ func UnmarshalLibrary(data []byte) (*Library, error) {
 		return nil, err
 	}
 	if l.Prog, err = Unmarshal(img); err != nil {
+		return nil, fmt.Errorf("the library's program: %w", err)
+	}
+	if err := validateLinkable(l.Prog); err != nil {
 		return nil, fmt.Errorf("the library's program: %w", err)
 	}
 	l.signed = body[:r.i]

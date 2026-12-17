@@ -227,7 +227,7 @@ func (c *checker) bindParams(params []TypeParam, given []Type, what string, at P
 		if p.Extends == nil {
 			continue
 		}
-		if ok, pseudo := pseudoBound(p.Extends.Name, full[i], isStdFile(fileName(p.Extends.Pos.File))); pseudo {
+		if ok, pseudo := c.pseudoBound(p.Extends.Name, full[i], isStdFile(fileName(p.Extends.Pos.File))); pseudo {
 			if !ok {
 				return nil, nil, c.errAt(at, "type %s does not satisfy the constraint %s of type parameter %q in %s",
 					full[i], pseudoBounds[p.Extends.Name], p.Name, what)
@@ -1354,11 +1354,11 @@ func (c *checker) stdFunc(name string) (*gfunc, error) {
 // no type of the language says them: any function, a string or an array, any
 // promise. The "test" module uses them so a matcher exists only for the
 // values it makes sense for (`expect(1).toThrow()` is a compile error).
-var pseudoBounds = map[string]string{"$fn": "a function of no parameters", "$len": "a string or an array", "$prom": "a Promise", "$route": "a string literal"}
+var pseudoBounds = map[string]string{"$fn": "a function of no parameters", "$len": "a string or an array", "$prom": "a Promise", "$route": "a string literal", "$cb": "a function whose last parameter is a callback (err: Error | null, value) => void"}
 
 // pseudoBound reports whether t meets the pseudo-bound name, and whether name
 // is one at all (in a standard-library file).
-func pseudoBound(name string, t Type, std bool) (ok, pseudo bool) {
+func (c *checker) pseudoBound(name string, t Type, std bool) (ok, pseudo bool) {
 	if _, is := pseudoBounds[name]; !is || !std {
 		return false, false
 	}
@@ -1370,6 +1370,9 @@ func pseudoBound(name string, t Type, std bool) (ok, pseudo bool) {
 		return t.IsFunc() && len(t.Params()) == 0, true
 	case "$len":
 		return t == TypeString || t.IsArray(), true
+	case "$cb":
+		_, ok := c.callbackShape(t)
+		return ok, true
 	case "$route":
 		return t.IsLiteral() && t.litBase() == TypeString && t.lit().enum == nil, true
 	}

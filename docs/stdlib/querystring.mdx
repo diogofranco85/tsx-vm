@@ -1,0 +1,48 @@
+---
+title: "querystring"
+description: "parse, stringify, escape e unescape no formato legado da query string do Node."
+---
+
+```typescript
+import { parse, stringify, escape, unescape, QueryValue } from "tsv:querystring"
+```
+
+Também existe como `node:querystring`. Escrito em TSX-VM, sem nativos
+(`stdlib/modules/querystring.tsv`).
+
+```typescript
+const m = parse("foo=bar&abc=xyz&abc=123")
+console.log(m.get("foo"), m.get("abc"))
+const q = new Map<string, QueryValue | QueryValue[]>()
+const lista: QueryValue[] = ["qux", "quux"]
+q.set("foo", "bar")
+q.set("baz", lista)
+console.log(stringify(q), escape("a b/é"))
+```
+
+```text
+bar [ 'xyz', '123' ]
+foo=bar&baz=qux&baz=quux a%20b%2F%C3%A9
+```
+
+| Função | Observação |
+|---|---|
+| `parse(str, sep = "&", eq = "=", { maxKeys, decodeURIComponent }?)` (`decode`) | `Map<string, string \| string[]>` na ordem de inserção |
+| `stringify(mapa, sep = "&", eq = "=", { encodeURIComponent }?)` (`encode`) | `Map<string, QueryValue \| QueryValue[]>` |
+| `escape(str)` | UTF-8 em `%XX`; mantém `A-Za-z0-9 - _ . ! ~ * ' ( )` |
+| `unescape(str)` | decodifica `%XX`; sequência malformada fica como está |
+
+`parse`: no máximo 1000 pares (`maxKeys: 0` não limita), `+` vira espaço, chave repetida vira
+array, chave sem `=` tem valor `""`, segmentos vazios são ignorados. Um decodificador
+customizado que lança cai em `unescape`.
+
+`stringify`: `string`, `number` finito, `bigint` e `boolean` são escritos; `null` e números
+não finitos viram `""`; um array repete a chave e um array vazio não escreve nada.
+
+## Diferenças em relação ao Node
+
+- Não há index signatures: `parse` devolve um `Map` e `stringify` recebe um `Map`, como o
+  `dotenv.parse`. `stringify` é genérica no tipo do valor: aceita o resultado de `parse`,
+  `Map<string, number>`, `Map<string, string[]>`, `Map<string, QueryValue | QueryValue[]>` etc.
+- `stringify` não aceita `URLSearchParams`, a alternativa WHATWG (veja [url](/stdlib/url)).
+- Strings são UTF-8 e não têm surrogates soltos, então `escape` nunca lança `URIError`.

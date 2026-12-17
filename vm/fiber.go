@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -161,10 +160,8 @@ func (m *Machine) safeExec() (err error) {
 		switch x := r.(type) {
 		case kindMismatch:
 			err = m.trapKind(KindTypeError, "%s", string(x))
-		case runtime.Error:
-			err = m.internalFault(x)
-		default:
-			panic(r)
+		default: // a runtime.Error or a panic("...") of a stdlib helper
+			err = m.internalFault(r)
 		}
 	}()
 	return m.exec()
@@ -191,8 +188,8 @@ func (e *InternalError) Error() string {
 	return sb.String()
 }
 
-func (m *Machine) internalFault(r runtime.Error) *InternalError {
-	return &InternalError{Detail: r.Error(), Frames: m.trace()}
+func (m *Machine) internalFault(r any) *InternalError {
+	return &InternalError{Detail: fmt.Sprint(r), Frames: m.trace()}
 }
 
 // resume continues a suspended fiber with the outcome of what it awaited.
@@ -353,7 +350,7 @@ func (h *timerHeap) Pop() any {
 // repeat. Like Node, a delay under 1 ms (or NaN) is 1 ms, so timeouts of 0
 // and 1 keep their order of creation.
 func (m *Machine) addTimer(cb *Closure, ms float64, repeat bool) int {
-	if !(ms >= 1) {
+	if !(ms >= 1) || ms > math.MaxInt32 { // Node: NaN, < 1 and > 2^31-1 all mean 1 ms
 		ms = 1
 	}
 	m.nextTimer++

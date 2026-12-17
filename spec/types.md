@@ -401,6 +401,9 @@ are written (*stage 9a*):
   has type `... => R`, so `x => x` serves where `(x: number) => number | null`
   is expected. Where the context expects `void`, an expression body's value is
   discarded: `xs.forEach(x => out.push(x))`.
+- An unannotated arrow passed where the context is a union takes its parameter types from the
+  union's only function type (`exec(cmd, options | callback)`); with two function types it is
+  an error, as before.
 - A callback may declare fewer parameters than the caller passes, as in JS
   (`xs.map(x => ...)` ignores the index and the array). This is a property of
   the callback methods, not general assignability, which stays exact (§7).
@@ -413,6 +416,12 @@ Literal types arise only from a context that lists them (§4), so a plain
 Each distinct instantiation of a generic produces its own specialized code and
 its own entry in the function table. `identity<number>` and `identity<string>`
 are two functions in the bytecode.
+
+**Narrowing in generic bodies.** An instance's body is checked with concrete
+types, so inside any instantiation the "always true/false" comparison
+diagnostics are off (the test still compiles), and an `if`/`else` branch whose
+condition narrows a variable to `never` is dropped unchecked and uncompiled.
+Non-generic code keeps the diagnostics (spec/decisions.md).
 
 **Why not erasure.** Erasure needs one uniform representation for `T`, so every
 `T` becomes a boxed pointer. That would box every element of `Array<number>`
@@ -799,10 +808,10 @@ an ES module). `await` of anything that is not a promise is an error.
 | API | Type |
 |-----|------|
 | `p.then(f)` | `Promise<R>`; `f` takes the value and returns `R` or `Promise<R>` |
-| `p.catch(f)` | `Promise<T>`, or `Promise<R>` after `Promise.reject`; `f` takes an `Error` |
+| `p.catch(f)` | `Promise<T \| R>` as in TS; `f` takes an `Error` and returns `R` or `Promise<R>`; a `void` `f` contributes `null` (`Promise<T \| null>`), so the result needs narrowing before use as a `T` |
 | `p.finally(f)` | `Promise<T>` |
 | `new Promise<T>((resolve, reject) => ...)` | `Promise<T>`; the type argument is required |
-| `Promise.resolve(v)`, `Promise.reject(e)` | `Promise<T>`, `Promise<never>` |
+| `Promise.resolve(v)`, `Promise.reject(e)` | `Promise<T>`, `Promise<never>`; `Promise.reject<T>(e)` is a `Promise<T>` |
 | `Promise.all([a, b])` | `Promise<[A, B]>` for a tuple or literal of different promises, `Promise<T[]>` for an array |
 | `Promise.allSettled(...)` | the same, with `PromiseSettledResult<T>` elements |
 | `Promise.race(...)`, `Promise.any(...)` | `Promise<T>`, or `Promise<A \| B>` for a tuple |

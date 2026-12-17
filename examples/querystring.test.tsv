@@ -1,0 +1,138 @@
+import { test, describe, expect } from "tsv:test"
+import { parse, decode, stringify, encode, escape, unescape, QueryValue } from "tsv:querystring"
+
+type Q = Map<string, QueryValue | QueryValue[]>
+
+function q(pairs: [string, QueryValue][]): Q {
+  const m: Q = new Map<string, QueryValue | QueryValue[]>()
+  for (const p of pairs) { m.set(p[0], p[1]) }
+  return m
+}
+
+describe("parse", () => {
+  test("Node's documented example", () => {
+    const m = parse("foo=bar&abc=xyz&abc=123")
+    expect(m.size).toBe(2)
+    expect(m.get("foo")).toBe("bar")
+    expect(m.get("abc")).toEqual(["xyz", "123"])
+    expect([...m.keys()]).toEqual(["foo", "abc"])
+  })
+
+  test("a key repeated three times keeps growing the array", () => {
+    expect(parse("a=1&a=2&a=3").get("a")).toEqual(["1", "2", "3"])
+  })
+
+  test("custom separator and eq", () => {
+    const m = parse("w:%D6%D0%CE%C4;foo:bar", ";", ":", { decodeURIComponent: (s: string) => s.toUpperCase() })
+    expect(m.get("FOO")).toBe("BAR")
+    expect(m.get("W")).toBe("%D6%D0%CE%C4")
+    const n = parse("a--1**b--2", "**", "--")
+    expect(n.get("a")).toBe("1")
+    expect(n.get("b")).toBe("2")
+  })
+
+  test("keys without eq, empty values, empty keys, empty parts", () => {
+    const m = parse("x&y=&=z&&w=a=b")
+    expect(m.get("x")).toBe("")
+    expect(m.get("y")).toBe("")
+    expect(m.get("")).toBe("z")
+    expect(m.get("w")).toBe("a=b")
+    expect(m.size).toBe(4)
+    expect(parse("").size).toBe(0)
+  })
+
+  test("maxKeys", () => {
+    expect(parse("a=1&b=2&c=3", "&", "=", { maxKeys: 2 }).size).toBe(2)
+    expect(parse("a=1&b=2&c=3", "&", "=", { maxKeys: 0 }).size).toBe(3)
+    let big = "k0=0"
+    for (let i = 1; i < 1500; i++) { big += "&k" + String(i) + "=" + String(i) }
+    expect(parse(big).size).toBe(1000)
+    expect(parse(big, "&", "=", { maxKeys: 0 }).size).toBe(1500)
+  })
+
+  test("+ is a space, also in keys; %2B is a plus", () => {
+    const m = parse("a+b=c+d&e=%2B")
+    expect(m.get("a b")).toBe("c d")
+    expect(m.get("e")).toBe("+")
+  })
+
+  test("malformed percent sequences are kept", () => {
+    const m = parse("a=%zz&b=%4&c=%E2%82%AC&d=100%")
+    expect(m.get("a")).toBe("%zz")
+    expect(m.get("b")).toBe("%4")
+    expect(m.get("c")).toBe("€")
+    expect(m.get("d")).toBe("100%")
+  })
+
+  test("a throwing decoder falls back to unescape", () => {
+    const m = parse("a=%41", "&", "=", { decodeURIComponent: (s: string): string => { throw new Error("no") } })
+    expect(m.get("a")).toBe("A")
+  })
+
+  test("decode is parse", () => {
+    expect(decode("a=1").get("a")).toBe("1")
+  })
+})
+
+describe("stringify", () => {
+  test("Node's documented example", () => {
+    const m: Q = new Map<string, QueryValue | QueryValue[]>()
+    const arr: QueryValue[] = ["qux", "quux"]
+    m.set("foo", "bar")
+    m.set("baz", arr)
+    m.set("corge", "")
+    expect(stringify(m)).toBe("foo=bar&baz=qux&baz=quux&corge=")
+    expect(encode(m, ";", ":")).toBe("foo:bar;baz:qux;baz:quux;corge:")
+  })
+
+  test("numbers, booleans, bigint, null and non-finite", () => {
+    expect(stringify(q([["n", 1.5], ["t", true], ["f", false], ["b", 12n], ["z", null], ["nan", NaN], ["inf", 1 / 0]])))
+      .toBe("n=1.5&t=true&f=false&b=12&z=&nan=&inf=")
+  })
+
+  test("arrays: scalars of any kind, empty writes nothing", () => {
+    const m: Q = new Map<string, QueryValue | QueryValue[]>()
+    const nums: QueryValue[] = [1, 2]
+    const none: QueryValue[] = []
+    m.set("e", none)
+    m.set("n", nums)
+    m.set("k", "v")
+    expect(stringify(m)).toBe("n=1&n=2&k=v")
+    expect(stringify(new Map<string, QueryValue | QueryValue[]>())).toBe("")
+  })
+
+  test("is generic over the value type", () => {
+    expect(stringify(parse("a=1&a=2&b=x"))).toBe("a=1&a=2&b=x")
+    expect(stringify(new Map<string, number>([["a", 1], ["b", 2]]))).toBe("a=1&b=2")
+    expect(stringify(new Map<string, string[]>([["a", ["x", "y"]]]))).toBe("a=x&a=y")
+  })
+
+  test("keys and values are escaped", () => {
+    expect(stringify(q([["a b", "c&d=e"], ["é", "€"]]))).toBe("a%20b=c%26d%3De&%C3%A9=%E2%82%AC")
+  })
+
+  test("custom encoder", () => {
+    expect(stringify(q([["a", "b c"]]), "&", "=", { encodeURIComponent: (s: string) => s.replaceAll(" ", "_") })).toBe("a=b_c")
+  })
+})
+
+describe("escape and unescape", () => {
+  test("unreserved characters stay", () => {
+    expect(escape("AZaz09-_.!~*'()")).toBe("AZaz09-_.!~*'()")
+  })
+
+  test("everything else is percent-encoded as UTF-8", () => {
+    expect(escape("a b/?#&=+%")).toBe("a%20b%2F%3F%23%26%3D%2B%25")
+    expect(escape("héllo €😀")).toBe("h%C3%A9llo%20%E2%82%AC%F0%9F%98%80")
+  })
+
+  test("roundtrip", () => {
+    const s = "ação: 日本語 😀 100% [x]=y&z"
+    expect(unescape(escape(s))).toBe(s)
+  })
+
+  test("unescape keeps malformed sequences, accepts lowercase hex, does not touch +", () => {
+    expect(unescape("%zz%4%e2%82%ac+%")).toBe("%zz%4€+%")
+    expect(unescape("plain")).toBe("plain")
+  })
+})

@@ -28,7 +28,7 @@ native "Http.fetch" function httpFetch(method: string, url: string, headers: str
 native "Http.gone" function httpGone(id: number): Promise<boolean>
 native "Http.bodyRead" function httpBodyRead(id: number): Promise<$any>
 native "Http.bodyClose" function httpBodyClose(id: number): void
-native "Http.serve" function httpServe(host: string, port: number, tls: boolean, certPem: string, certPath: string, keyPem: string, keyPath: string, minVersion: string, protocols: string[], h2c: boolean, maxBodySize: number, maxHeaderSize: number, headersTimeout: number, idleTimeout: number, bodyTimeout: number): string[]
+native "Http.serve" function httpServe(host: string, port: number, tls: boolean, certPem: string, certPath: string, keyPem: string, keyPath: string, minVersion: string, protocols: string[], h2c: boolean, maxBodySize: number, maxHeaderSize: number, headersTimeout: number, idleTimeout: number, bodyTimeout: number, maxConnections: number): string[]
 native "Http.next" function httpNext(id: number): Promise<string[]>
 native "Http.respond" function httpRespond(id: number, status: number, headers: string[], body: Uint8Array | null): Promise<void>
 native "Http.head" function httpHead(id: number, status: number, headers: string[]): Promise<void>
@@ -399,7 +399,20 @@ export final class Request {
 
   bytes(): Promise<Uint8Array> { return this.body.bytes() }
 
-  json<T>(): Promise<T> { return this.body.json<T>() }
+  // A body that is not the JSON asked for throws a NetError with code
+  // "EBADJSON" (the server and the router answer 400); fetch's Response.json
+  // keeps throwing SyntaxError/TypeError.
+  async json<T>(): Promise<T> {
+    const text = await this.body.text()
+    try {
+      return JSON.parse<T>(text)
+    } catch (e) {
+      if (!(e instanceof SyntaxError || e instanceof TypeError)) { throw e }
+      const err = new NetError("EBADJSON: the request body is not the expected JSON: " + e.message)
+      err.code = "EBADJSON"
+      throw err
+    }
+  }
 }
 
 function checkStatus(status: number): void {
@@ -561,6 +574,11 @@ export interface ServeOptions {
   // bodyTimeout is the longest wait in ms for the next piece of a request
   // body (default 30000): a slow drip is cut, a long upload that progresses is not.
   bodyTimeout?: number
+  // maxConnections caps the open TCP connections (default 10000; Infinity
+  // lifts it): past it, new connections wait in the kernel's queue. HTTP/3
+  // has no connection accept to hold, so there it caps the requests in
+  // flight and answers 503.
+  maxConnections?: number
 }
 
 export final class Server {
@@ -635,6 +653,9 @@ export final class Server {
       } catch (e) {
         if (e instanceof NetError && e.code === "EMSGSIZE") {
           res = new Response("Payload Too Large", { status: 413 })
+        } else if (e instanceof NetError && e.code === "EBADJSON") {
+          console.error("serve: bad request body, answering 400: " + e.message)
+          res = new Response("Bad Request", { status: 400 })
         } else {
           console.error("serve: the handler threw, answering 500: " + (e instanceof Error ? e.stack : "unknown error"))
         }
@@ -724,7 +745,7 @@ export function serve<R extends Response | Promise<Response>>(options: ServeOpti
     const ps = options.protocols
     if (ps !== null) { for (const p of ps) { protocols.push(p) } }
   }
-  const info = httpServe(hostname, port, useTls, pemText("serve tls.cert", cert), pemPath(cert), pemText("serve tls.key", key), pemPath(key), min, protocols, h2c, options === null ? 0 : (options.maxBodySize ?? 0), options === null ? 0 : (options.maxHeaderSize ?? 0), options === null ? 0 : (options.headersTimeout ?? 0), options === null ? 0 : (options.idleTimeout ?? 0), options === null ? 0 : (options.bodyTimeout ?? 0))
+  const info = httpServe(hostname, port, useTls, pemText("serve tls.cert", cert), pemPath(cert), pemText("serve tls.key", key), pemPath(key), min, protocols, h2c, options === null ? 0 : (options.maxBodySize ?? 0), options === null ? 0 : (options.maxHeaderSize ?? 0), options === null ? 0 : (options.headersTimeout ?? 0), options === null ? 0 : (options.idleTimeout ?? 0), options === null ? 0 : (options.bodyTimeout ?? 0), options === null ? 0 : (options.maxConnections ?? 0))
   return new Server(info, (req: Request): Promise<Response> => answer<R>(handler, req))
 }
 

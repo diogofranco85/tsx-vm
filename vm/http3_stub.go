@@ -7,6 +7,6 @@ import (
 	"errors"
 )
 
-func startH3(*httpServer, string, int, *tls.Config, serveLimits) error {
+func startH3(*httpServer, string, int, *tls.Config, serveLimits, bool) error {
 	return errors.New("HTTP/3 is not available in this build (built with -tags noquic)")
 }

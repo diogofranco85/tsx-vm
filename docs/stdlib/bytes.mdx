@@ -34,22 +34,90 @@ como no JS. Um índice fora do intervalo ou fracionário lança `RangeError`.
 | `slice(inicio?, fim?)` | copia |
 | `subarray(inicio?, fim?)` | **compartilha memória**, como no JS |
 | `set(origem, deslocamento?)` | `number[]` ou `Uint8Array`; não cabendo, `RangeError` |
-| `fill(valor, inicio?, fim?)`, `values()` | `for...of` percorre os bytes |
+| `fill(valor, inicio?, fim?)`, `values()` | `for...of` percorre os bytes; `fill` num `Uint8Array` corta `inicio`/`fim` como `slice` |
+| `indexOf`, `lastIndexOf`, `includes`, `at`, `join`, `reverse`, `keys`, `entries`, `forEach`, `map`, `filter`, `some`, `every`, `find`, `findIndex` | como no `Buffer`; os callbacks recebem só o valor |
 
 ## Buffer
 
-`Buffer` estende `Uint8Array` e é `final`.
+`Buffer` estende `Uint8Array` e é `final`. Importa-se de `tsv:buffer` (ou é global).
+Segue a [API do Node](https://nodejs.org/docs/latest/api/buffer.html); abaixo, o que existe e as
+diferenças.
+
+### Codificações
+
+`utf8` (`utf-8`), `hex`, `base64`, `base64url`, `latin1` (`binary`), `ascii` e `utf16le`
+(`utf-16le`, `ucs2`, `ucs-2`), em `from`, `toString`, `write`, `byteLength`, `fill`, `indexOf`,
+`includes`, `lastIndexOf` e `transcode`. O nome não diferencia maiúsculas; um nome
+desconhecido lança `TypeError: Unknown encoding: x`.
+
+### Estáticos
 
 | Membro | Observação |
 |---|---|
-| `Buffer.from(string, encoding?)`, `Buffer.from(number[])`, `Buffer.from(bytes)` | |
-| `Buffer.alloc(n, preenchimento?)`, `Buffer.concat(lista, total?)`, `Buffer.byteLength(s, encoding?)` | |
-| `buf.toString(encoding?, inicio?, fim?)` | `utf8`, `hex`, `base64`, `base64url`, `latin1`, `ascii` |
-| `buf.equals(outro)` | |
+| `Buffer.from(string, enc?)`, `Buffer.from(number[])`, `Buffer.from(bytes)` | a terceira forma copia |
+| `Buffer.alloc(n, preenchimento?, enc?)` | `preenchimento` é número, `string` ou bytes, repetido |
+| `Buffer.allocUnsafe(n)`, `Buffer.allocUnsafeSlow(n)` | **zerados**, como `alloc`: não há memória reciclada |
+| `Buffer.concat(lista, total?)`, `Buffer.byteLength(string \| bytes, enc?)` | |
+| `Buffer.isBuffer(x)`, `Buffer.isEncoding(enc)`, `Buffer.compare(a, b)` | `isBuffer` recebe `Uint8Array \| null` |
+| `Buffer.copyBytesFrom(view, offset?, length?)`, `Buffer.poolSize` | `poolSize` é só informativo |
+
+### Instância
+
+| Membro | Observação |
+|---|---|
+| `toString(enc?, inicio?, fim?)`, `toJSON()`, `equals(outro)` | `toJSON()` é `{ type: "Buffer", data }` |
+| `write(string, offset?, length?, enc?)` | também `write(string, enc)` e `write(string, offset, enc)`; devolve os bytes escritos e nunca grava meio caractere |
+| `copy(alvo, inicioAlvo?, inicio?, fim?)`, `compare(alvo, ...)` | com as validações do Node |
+| `fill(valor, offset?, fim?, enc?)` | número, `string` ou bytes; fora do intervalo lança `RangeError` |
+| `indexOf`, `lastIndexOf`, `includes` | `number`, `string` ou bytes; offset negativo conta do fim; `""` devolve o offset |
+| `swap16()`, `swap32()`, `swap64()`, `reverse()` | no próprio buffer; tamanho errado lança `RangeError` |
+| `at(i)`, `keys()`, `entries()`, `values()`, `join(sep?)` | `at` devolve `null` onde o Node devolve `undefined`; `keys`, `entries` e `values` são cópias |
+| `forEach`, `map`, `filter`, `some`, `every`, `find`, `findIndex` | o callback recebe só o valor; `map` e `filter` devolvem `Buffer` |
+| `slice`, `subarray` | num `Buffer` os dois compartilham memória com o original (como no Node); `Uint8Array.slice` copia |
+
+### Leitura e escrita binária
+
+Todas devolvem (leituras) o valor, e (escritas) `offset + bytes escritos`; o `offset` é
+opcional, exceto nas variantes de largura variável.
+
+| Leitura | Escrita |
+|---|---|
+| `readUInt8`, `readInt8` | `writeUInt8`, `writeInt8` |
+| `readUInt16LE/BE`, `readInt16LE/BE` | `writeUInt16LE/BE`, `writeInt16LE/BE` |
+| `readUInt32LE/BE`, `readInt32LE/BE` | `writeUInt32LE/BE`, `writeInt32LE/BE` |
+| `readUIntLE/BE(offset, byteLength)`, `readIntLE/BE(offset, byteLength)` (1 a 6 bytes) | `writeUIntLE/BE(valor, offset, byteLength)`, `writeIntLE/BE(...)` |
+| `readBigInt64LE/BE`, `readBigUInt64LE/BE` (`bigint`) | `writeBigInt64LE/BE`, `writeBigUInt64LE/BE` |
+| `readFloatLE/BE`, `readDoubleLE/BE` | `writeFloatLE/BE`, `writeDoubleLE/BE` |
+
+Os apelidos `readUint16LE`, `writeUint32BE`, `readBigUint64LE`... também existem.
+
+```typescript
+import { Buffer } from "tsv:buffer"
+
+const b = Buffer.alloc(8)
+b.writeUInt32BE(0xdecafafe, 0)
+b.writeInt16LE(-2, 4)
+console.log(b.readUInt32BE(0), b.readInt16LE(4), b.readUIntBE(0, 6))
+try { b.writeUInt8(256, 0) } catch (e) { console.log(e.message) }
+```
+
+```text
+3737844478 -2 244963375775487
+The value of "value" is out of range. It must be >= 0 and <= 255. Received 256
+```
+
+Um valor fora do intervalo, um `offset` fracionário ou além do fim lançam `RangeError` com a
+mensagem do Node (`The value of "offset" is out of range. It must be >= 0 and <= 4. Received
+5`; números acima de 2^32 levam `_`: `4_294_967_297`). Um valor fracionário é truncado.
+
+### Módulo `tsv:buffer`
+
+`Buffer`, `constants` (`MAX_LENGTH`, `MAX_STRING_LENGTH`), `kMaxLength`, `kStringMaxLength`,
+`INSPECT_MAX_BYTES`, `isUtf8(bytes)`, `isAscii(bytes)`, `transcode(bytes, de, para)` (um
+caractere que o destino não tem vira `?`), `atob` e `btoa`.
 
 O decodificador de base64 é leniente como o do Node: aceita os dois alfabetos, ignora o que
-não é do alfabeto e para no `=`. `hex` para no primeiro par inválido. Um encoding
-desconhecido lança `TypeError: Unknown encoding: x`.
+não é do alfabeto e para no `=`. `hex` para no primeiro par inválido.
 
 `console.log` imprime como o Node: `Uint8Array(3) [ 1, 2, 3 ]` e `<Buffer 68 69>` (50 bytes
 no máximo, depois `... N more bytes`).
@@ -72,12 +140,33 @@ inválida, ambos com `InvalidCharacterError` (uma subclasse de `Error`).
 Vale o mesmo para `readFile` em `fs/promises`. `writeFileSync` e `appendFileSync` aceitam
 `string | Uint8Array`. Veja [fs](/stdlib/fs).
 
+## Erros
+
+Os erros de `Buffer` e `Uint8Array` têm a mensagem e o `code` do Node. São instâncias de
+`BufferRangeError` (subclasse de `RangeError`) ou `BufferTypeError` (subclasse de `TypeError`),
+ambas globais, com `name` `"RangeError"`/`"TypeError"` e `code: string`; `catch (e)` com
+`instanceof RangeError` continua valendo.
+
+| `code` | Classe | Quando |
+|---|---|---|
+| `ERR_OUT_OF_RANGE` | `BufferRangeError` | offset, valor, tamanho ou `byteLength` fora do intervalo ou não inteiro |
+| `ERR_BUFFER_OUT_OF_BOUNDS` | `BufferRangeError` | acesso fora do buffer (`Attempt to access memory outside buffer bounds`, `set`) |
+| `ERR_INVALID_BUFFER_SIZE` | `BufferRangeError` | `swap16/32/64` com tamanho errado |
+| `ERR_ENCODING_NOT_SUPPORTED` | `BufferRangeError` | `new TextDecoder("x")` |
+| `ERR_UNKNOWN_ENCODING` | `BufferTypeError` | nome de codificação desconhecido |
+| `ERR_INVALID_ARG_VALUE` | `BufferTypeError` | valor de `fill` que vira zero bytes |
+| `ERR_ENCODING_INVALID_ENCODED_DATA` | `BufferTypeError` | `TextDecoder` com `fatal` e UTF-8 inválido |
+
+`buf[i]` fora do intervalo continua sendo um `RangeError` simples, sem `code`.
+
 ## Diferenças em relação ao Node
 
-- Só existe `Uint8Array`: não há `ArrayBuffer`, `Uint16Array`, `DataView` nem `buf.readUInt32LE`.
+- Só existe `Uint8Array`: não há `ArrayBuffer`, `Uint16Array` nem `DataView`; faltam também `buf.buffer`, `byteOffset`, `Blob`, `sort`, `reduce`, `copyWithin`.
 - `new Uint8Array(buffer, deslocamento, tamanho)` não existe; use `subarray`.
 - A iteração percorre uma cópia (`values()`), como em `Map` e `Set`.
-- `Buffer` não tem `write*`, `indexOf`, `compare` nem `copy`.
+- `buf[i]` fora do intervalo lança `RangeError` (o Node lê `undefined` e ignora a escrita); `at` e `find` devolvem `null`.
+- `kMaxLength` é 2 GiB, não 2^53-1.
+- `Buffer.isBuffer` recebe `Uint8Array | null`.
 - `Buffer.concat(partes)` com `partes: Buffer[]` não compila (`expects Uint8Array[], found Buffer[]`), porque arrays são invariantes; monte um `Uint8Array[]`.
 - `JSON.stringify` escreve um `Buffer` como `{"type":"Buffer","data":[...]}` e um `Uint8Array` como objeto indexado, como o Node.
 - As variantes `nome$text` das funções de `fs` e `crypto` são detalhe de implementação; chamar `fs.readFileSync` por um valor de função (`const g = fs.readFileSync`) aceita só um argumento.

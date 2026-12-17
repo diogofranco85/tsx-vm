@@ -1,0 +1,109 @@
+import { test, describe, expect } from "tsv:test"
+import { spawn, exec, execSync, execFileSync, spawnSync, ExecError, SpawnError } from "tsv:child_process"
+
+// Denied by default, which the first group checks; the rest runs only under
+// `tsv test --allow-run`. Nothing here depends on timing: every child ends by
+// itself, or is killed once it said it started.
+
+function granted(): boolean {
+  try {
+    execFileSync("echo", ["probe"])
+    return true
+  } catch (e) {
+    return false
+  }
+}
+
+describe("denied by default", () => {
+  test("starting a program throws PermissionDenied naming the flag", () => {
+    if (granted()) { return }
+    expect(() => spawn("echo", ["a"])).toThrow("--allow-run=echo")
+    expect(() => execSync("echo a")).toThrow("--allow-run=/bin/sh")
+    expect(() => spawnSync("echo", ["a"])).toThrow("--allow-run=echo")
+  })
+})
+
+describe("with --allow-run", () => {
+  test("spawnSync reports status, signal and the output", () => {
+    if (!granted()) { return }
+    const ok = spawnSync("echo", ["hi"])
+    expect(ok.status).toBe(0)
+    expect(ok.signal).toBe(null)
+    expect(ok.stdout.toString()).toBe("hi\n")
+    const bad = spawnSync("sh", ["-c", "echo e >&2; exit 4"])
+    expect(bad.status).toBe(4)
+    expect(bad.stderr.toString()).toBe("e\n")
+    expect(spawnSync("cat", [], { input: "abc" }).stdout.toString()).toBe("abc")
+  })
+
+  test("a missing program is an error with code and errno", () => {
+    if (!granted()) { return }
+    const r = spawnSync("tsv-no-such-program", ["x"])
+    expect(r.status).toBe(null)
+    const e = r.error
+    expect(e === null).toBe(false)
+    if (e !== null) {
+      expect(e.code).toBe("ENOENT")
+      expect(e.errno).toBe(-2)
+      expect(e.syscall).toBe("spawnSync tsv-no-such-program")
+      expect(e.spawnargs.length).toBe(1)
+    }
+  })
+
+  test("execFileSync throws an ExecError on a non-zero exit", () => {
+    if (!granted()) { return }
+    try {
+      execFileSync("sh", ["-c", "exit 3"])
+      expect(false).toBe(true)
+    } catch (e) {
+      expect(e instanceof ExecError).toBe(true)
+      if (e instanceof ExecError) { expect(e.status).toBe(3) }
+    }
+  })
+
+  test("spawn streams stdout and ends with exit and close", async () => {
+    if (!granted()) { return }
+    const events: string[] = []
+    const c = spawn("sh", ["-c", "echo one; exit 5"])
+    c.stdout?.on("data", (d: Buffer) => { events.push("data " + d.toString().trim()) })
+    c.on("exit", (code, signal) => { events.push("exit " + String(code)) })
+    await new Promise<void>((resolve) => { c.on("close", (code, signal) => { events.push("close " + String(code)); resolve() }) })
+    expect(events.indexOf("data one") >= 0).toBe(true)
+    expect(events.indexOf("exit 5") >= 0).toBe(true)
+    expect(events[events.length - 1]).toBe("close 5")
+  })
+
+  test("kill ends a child that is still running", async () => {
+    if (!granted()) { return }
+    const c = spawn("sleep", ["60"])
+    await new Promise<void>((resolve) => { c.on("spawn", () => { resolve() }) })
+    expect(c.kill("SIGTERM")).toBe(true)
+    await new Promise<void>((resolve) => { c.on("exit", (code, signal) => { expect(signal).toBe("SIGTERM"); resolve() }) })
+    expect(c.killed).toBe(true)
+    expect(c.exitCode).toBe(null)
+  })
+
+  test("exec gives the callback the output and an ExecError", async () => {
+    if (!granted()) { return }
+    await new Promise<void>((resolve) => {
+      exec("echo out; echo err >&2; exit 2", (error, out, err) => {
+        expect(out).toBe("out\n")
+        expect(err).toBe("err\n")
+        expect(error === null).toBe(false)
+        if (error !== null) { expect(error.code).toBe(2) }
+        resolve()
+      })
+    })
+  })
+
+  test("maxBuffer stops a chatty child", async () => {
+    if (!granted()) { return }
+    await new Promise<void>((resolve) => {
+      exec("yes | head -c 100000", { maxBuffer: 100 }, (error, out, err) => {
+        expect(error === null ? "" : String(error.code)).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+        expect(out.length).toBe(100)
+        resolve()
+      })
+    })
+  })
+})

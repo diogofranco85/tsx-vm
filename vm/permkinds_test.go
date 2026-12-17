@@ -19,6 +19,9 @@ func TestNativePermissionTable(t *testing.T) {
 	if k := NativePermissions("Http.fetch"); len(k) != 2 || k[1] != "read" {
 		t.Errorf("Http.fetch: %v", k)
 	}
+	if NativePermission("Os.hostname") != "sys" || NativePermission("Os.setPriority") != "sys" || NativePermission("Os.platform") != "" || NativePermission("Os.parallelism") != "" {
+		t.Error("os natives")
+	}
 	if NativePermission("Process.env") != "env" || NativePermission("Http.fetch") != "net" || NativePermission("Math.abs") != "" {
 		t.Error("table")
 	}

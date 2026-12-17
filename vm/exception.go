@@ -226,7 +226,7 @@ func (m *Machine) materialize(t *Trap) *Object {
 		}
 	}
 	set("message", t.Detail)
-	set("name", s.Info.Name)
+	set("name", strings.TrimPrefix(s.Info.Name, "Buffer")) // Node: BufferRangeError.name is "RangeError"
 	set("code", t.Code)
 	set("sql", "") // TdbcError's statement, which the TSX-VM side fills in
 	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))

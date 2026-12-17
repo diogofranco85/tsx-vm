@@ -1372,6 +1372,9 @@ type Block struct {
 	Stmts []Stmt
 	// End is the closing brace of a parsed block, zero for a synthesized one.
 	End Pos
+	// Dead marks a branch an instance's types make unreachable: it is empty
+	// and counts as leaving, so what follows is checked as if it had returned.
+	Dead bool
 }
 
 // If is `if (Cond) Then [else Else]`. Else is nil when absent.

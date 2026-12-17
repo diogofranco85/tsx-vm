@@ -34,7 +34,7 @@ func (c *realClock) Now() float64 { return float64(time.Since(c.start)) / float6
 func (c *realClock) WaitUntil(t float64, io <-chan func(*Machine)) func(*Machine) {
 	var wake <-chan time.Time
 	if !math.IsInf(t, 1) {
-		timer := time.NewTimer(time.Duration((t - c.Now()) * float64(time.Millisecond)))
+		timer := time.NewTimer(msDuration(t - c.Now()))
 		defer timer.Stop()
 		wake = timer.C
 	}

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"slices"
 )
 
 // vstate is the abstract machine state before an instruction: the type of
@@ -27,10 +28,34 @@ type fverify struct {
 	todo  []int
 	insts map[int]instruction
 	hints map[int]uint32
+	// work and slots bound the verifier's own cost, which the instruction
+	// count does not: every state cloned, merged or compared costs its
+	// locals and stack, and every state kept costs memory (a 65535-local
+	// function with 20000 jump targets would hold 5 GB).
+	work, slots int
+	hlast       map[int][]uint32 // handler pc -> locals last merged into it
+}
+
+// Budgets of one function's verification, in state slots.
+const (
+	maxVerifyWork  = 100_000_000
+	maxVerifySlots = 32_000_000
+)
+
+func (fv *fverify) charge(n int, keep bool) error {
+	fv.work += n
+	if keep {
+		fv.slots += n
+	}
+	if fv.work > maxVerifyWork || fv.slots > maxVerifySlots {
+		return fmt.Errorf("verify: function %q: its %d locals and %d jump targets and handlers make the verifier copy more than %d state slots (%d kept); it is rejected as too costly to verify",
+			fv.f.Name, fv.f.LocalCount, len(fv.in), maxVerifyWork, maxVerifySlots)
+	}
+	return nil
 }
 
 func (v *verifier) function(idx int, f *Function) error {
-	fv := &fverify{v: v, a: v.a, p: v.p, f: f, idx: idx, in: map[int]*vstate{}, insts: map[int]instruction{}, hints: map[int]uint32{}}
+	fv := &fverify{v: v, a: v.a, p: v.p, f: f, idx: idx, in: map[int]*vstate{}, insts: map[int]instruction{}, hints: map[int]uint32{}, hlast: map[int][]uint32{}}
 	fv.decl = make([]uint32, len(f.LocalTypes))
 	for i, t := range f.LocalTypes {
 		fv.decl[i] = v.canon[t]
@@ -87,7 +112,11 @@ func (fv *fverify) fail(pc int, format string, args ...any) error {
 
 // merge records st as the state at target and queues it when it grew.
 func (fv *fverify) merge(from, target int, st *vstate) error {
+	n := len(st.loc) + len(st.stack)
 	old := fv.in[target]
+	if err := fv.charge(n, old == nil); err != nil {
+		return err
+	}
 	if old == nil {
 		fv.in[target] = st.clone()
 		fv.todo = append(fv.todo, target)
@@ -118,6 +147,9 @@ func (fv *fverify) merge(from, target int, st *vstate) error {
 func (fv *fverify) run(pc int) error {
 	st := fv.in[pc].clone()
 	f := fv.f
+	if err := fv.charge(len(st.loc)+len(st.stack), false); err != nil {
+		return err
+	}
 	for {
 		ins, ok := fv.insts[pc]
 		if !ok {
@@ -127,6 +159,17 @@ func (fv *fverify) run(pc int) error {
 		// they are before this instruction.
 		for _, h := range f.Handlers {
 			if int(h.StartPC) <= pc && pc < int(h.EndPC) {
+				// Unchanged locals add nothing to what the last pass merged.
+				if slices.Equal(fv.hlast[int(h.HandlerPC)], st.loc) {
+					if err := fv.charge(len(st.loc)+1, false); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := fv.charge(len(st.loc), true); err != nil {
+					return err
+				}
+				fv.hlast[int(h.HandlerPC)] = append([]uint32(nil), st.loc...)
 				hs := &vstate{stack: []uint32{fv.a.objAny}, loc: st.loc}
 				if err := fv.merge(pc, int(h.HandlerPC), hs); err != nil {
 					return err

@@ -1,0 +1,178 @@
+---
+title: "child_process"
+description: "Processos filhos: spawn, exec, execFile e as formas síncronas, protegidos por --allow-run."
+---
+
+```typescript
+import { spawn, exec, execFile, spawnSync, execSync, execFileSync } from "tsv:child_process"
+```
+
+Também existe como `node:child_process`. Iniciar qualquer programa exige `--allow-run`
+(veja [permissão](#permissao)). Um programa completo está em `examples/child_process.tsv`
+(`tsv run --allow-run examples/child_process.tsv`).
+
+```typescript
+import { spawn } from "tsv:child_process"
+
+const ls = spawn("ls", ["-l"])
+ls.stdout?.on("data", (chunk: Buffer) => { console.log(chunk.toString()) })
+ls.on("close", (code, signal) => { console.log("terminou com", code) })
+```
+
+```bash
+tsv run --allow-run=ls app.tsv
+```
+
+## Funções
+
+| Função | Devolve |
+|---|---|
+| `spawn(command, args?, options?)` | `ChildProcess` |
+| `exec(command, options?, callback?)` | `ChildProcess`; roda `command` no shell (`/bin/sh -c`) |
+| `execFile(file, args?, options?, callback?)` | `ChildProcess`; roda o programa direto, sem shell |
+| `spawnSync(command, args?, options?)` | `{ pid, status, signal, stdout, stderr, error }` (`stdout`/`stderr` são `Buffer`) |
+| `execSync(command, options?)` | `Buffer` com o stdout; lança `ExecError` se falhar |
+| `execFileSync(file, args?, options?)` | `Buffer` com o stdout; lança `ExecError` se falhar |
+
+`exec` e `execFile` aceitam o callback no lugar de `options` (`exec(cmd, (error, stdout, stderr) => ...)`),
+como no Node, e os parâmetros do callback dispensam anotação de tipo. O callback recebe
+`(error: ExecError | null, stdout: string, stderr: string)` (sempre utf8).
+
+As formas síncronas **bloqueiam a VM** até o filho terminar (como `readFileSync`): nenhum outro fiber
+roda nesse meio tempo. `execSync` devolve `Buffer`, como no Node: use `.toString()`. O stderr do filho
+é capturado (aparece em `ExecError.stderr`) e também repassado ao stderr do programa, a menos que
+`stdio` diga outra coisa.
+
+Não há versões `Promise` no módulo (o do Node também não tem). Use [`promisify`](/stdlib/util), que
+para `exec` e `execFile` devolve `{ stdout, stderr }` e rejeita com o `ExecError`:
+
+```typescript
+import { promisify } from "tsv:util"
+import { exec } from "tsv:child_process"
+
+const run = promisify(exec)
+const { stdout } = await run("echo oi")        // run(cmd) ou run(cmd, { cwd: "/tmp" })
+```
+
+Como um tipo de função não tem parâmetros opcionais, as opções são opcionais por um rest de no máximo
+um (`run(cmd, opts)`), e em `promisify(execFile)` os `args` são obrigatórios (`[]`). Sem `promisify`,
+o idioma é:
+
+```typescript
+function sh(cmd: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    exec(cmd, (error, stdout, stderr) => {
+      if (error !== null) { reject(error) } else { resolve(stdout) }
+    })
+  })
+}
+```
+
+## Opções
+
+| Opção | Vale para | Efeito |
+|---|---|---|
+| `cwd` | todas | diretório de trabalho do filho |
+| `env` | todas | `Map<string, string>` que **substitui** o ambiente do filho (padrão: o ambiente do processo) |
+| `stdio` | todas | `"pipe"`, `"inherit"`, `"ignore"` para os três, ou um array `[stdin, stdout, stderr]` |
+| `shell` | `spawn`, `execFile`, sync | `true` (`/bin/sh -c`) ou o caminho de um shell; o comando e os `args` viram uma linha |
+| `timeout` | todas | milissegundos; depois disso o filho recebe `killSignal` (0 = sem limite) |
+| `killSignal` | todas | nome (`"SIGKILL"`) ou número; padrão `"SIGTERM"` |
+| `maxBuffer` | `exec`, `execFile`, sync | máximo de bytes de cada saída (padrão 1 MiB); passou, o filho é morto e há erro `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` (`ENOBUFS` nas sync). Negativo ou `NaN` lança `RangeError` (`ERR_OUT_OF_RANGE`, como o Node); `Infinity` (ou mais que 2^53) tira o teto |
+| `input` | `spawnSync`, `execSync`, `execFileSync` | texto ou bytes escritos no stdin do filho |
+
+## ChildProcess
+
+`ChildProcess` é um `EventEmitter` tipado:
+
+| Evento | Listener |
+|---|---|
+| `spawn` | `() => void`; o programa foi iniciado |
+| `exit` | `(code: number \| null, signal: string \| null) => void`; `code` é `null` se um sinal o encerrou |
+| `close` | `(code, signal) => void`; depois de `exit` e do fim do stdout e do stderr |
+| `error` | `(err: Error) => void`; o programa não pôde ser iniciado (`SpawnError`, `code` `ENOENT`, `EACCES`...) |
+
+Os listeners declaram **todos** os parâmetros do evento (`(code, signal) => ...`); é uma regra do
+`EventEmitter<E>` tipado. Sem listener de `error`, uma falha ao iniciar derruba o programa, como no
+Node. Após `error` vem `close(-errno, null)`.
+
+Campos: `pid: number | null`, `exitCode`, `signalCode`, `killed`, `spawnfile`, `spawnargs`, e
+`stdin: Writable | null`, `stdout: Readable | null`, `stderr: Readable | null`. Cada fluxo é `null`
+se o `stdio` dele não for `"pipe"`, então é preciso conferir (`child.stdout?.on(...)`).
+
+`kill(signal?)` envia um sinal (nome ou número; padrão `killSignal`) e devolve `false` se o processo
+já terminou. `killed` fica `true` quando o sinal foi entregue.
+
+`Readable` (`stdout`, `stderr`): eventos `data` (`Buffer`), `end`, `close`, e `for await (const chunk of child.stdout)`.
+Os pedaços vão para os listeners assim que chegam e **são descartados se ninguém ouve**: registre o
+listener (ou comece o `for await`) logo depois do `spawn`.
+
+`Writable` (`stdin`): `write(string | Uint8Array)`, `end(dados?)`, `destroy()`. Escrever depois de `end()`
+lança erro. Um `EPIPE` (o filho fechou o stdin) vira o evento `error` só se alguém ouve.
+
+```typescript
+const cat = spawn("cat")
+cat.stdin?.write("uma linha\n")
+cat.stdin?.end()
+const out = cat.stdout
+if (out !== null) {
+  for await (const chunk of out) { console.log(chunk.toString()) }
+}
+```
+
+`stdio: "inherit"` liga o filho ao stdout/stderr do programa (o descritor real quando a VM escreve num
+arquivo ou terminal; senão a VM copia os bytes na ordem). A saída que a VM já tinha em buffer é
+descarregada antes de iniciar o filho.
+
+## Erros
+
+| Classe | Quando | Campos |
+|---|---|---|
+| `SpawnError` | o programa não iniciou (`error`, `spawnSync().error`) | `code` (`ENOENT`, `EACCES`, `ETIMEDOUT`, `ENOBUFS`), `errno` (negativo), `syscall`, `path`, `spawnargs`; mensagem `spawn nope ENOENT` |
+| `ExecError` | callback de `exec`/`execFile`, exceção das `*Sync` | `code` (código de saída ou `"ENOENT"`...), `status`, `killed`, `signal`, `cmd`, `stdout`, `stderr`; mensagem `Command failed: cmd\n<stderr>` |
+
+Um sinal desconhecido (`kill("SIGNOPE")`) é `TypeError`. Uma permissão negada lança `PermissionDenied`
+na hora, de dentro de `spawn`/`exec`, não pelo callback.
+
+## Permissão {#permissao}
+
+```bash
+tsv run --allow-run app.tsv                    # qualquer programa
+tsv run --allow-run=git,ls app.tsv             # só estes
+tsv run --allow-run=/usr/bin/git app.tsv       # por caminho absoluto
+```
+
+**Regra de correspondência.** Cada item é um nome (o programa com esse nome no `PATH` da VM) ou um caminho
+absoluto. Um programa pedido por nome é permitido se o item é esse mesmo nome, ou se o executável que o
+`PATH` acha para ele é o mesmo caminho do item (então `--allow-run=/usr/bin/git` libera `spawn("git")`, e
+`--allow-run=git` libera `spawn("/usr/bin/git")`). Um programa com barra é resolvido a partir do `cwd` do
+filho e comparado só como caminho. Os links simbólicos dos **diretórios** são resolvidos (`/bin/echo` é
+`/usr/bin/echo` num sistema com usr unificado); o link do próprio programa não, então applets do busybox
+(`ls`, `rm`) continuam sendo nomes diferentes.
+
+**Shell.** `exec`, `execSync` e `shell: true` iniciam o shell: o programa verificado é `/bin/sh` (ou o shell
+dado). Liberar o shell libera tudo que ele consegue rodar.
+
+<Warning>
+`--allow-run` **escapa da sandbox**. O processo filho é um processo comum do sistema: as permissões do tsv
+(`--allow-read`, `--allow-net`...) não o limitam, e ele enxerga todo o ambiente do processo. Libere só
+programas que você confia, e nunca um interpretador ou shell se o programa não for confiável.
+</Warning>
+
+### No tsv.package.json {#no-tsv-package-json}
+
+```json
+{ "tsv": { "permissions": { "run": ["git", "ls"], "profiles": { "dev": { "run": true } } } } }
+```
+
+Negado: `PermissionDenied: run access to "git" denied; run with --allow-run=git or add it to permissions.run in tsv.package.json`.
+`tsv permissions check app.tsv` lista os natives alcançáveis (`uses run: Child.spawn, Child.runSync`).
+
+## Diferenças do Node
+
+Não implementados: `fork` (precisa de IPC e de reentrar a VM num `.tsv`), `detached`, `uid`/`gid`, `argv0`,
+`windowsHide`, `ref`/`unref`, `ipc`, `signal` (AbortSignal), `encoding` (o `exec` entrega `string` e o resto
+`Buffer`), `setEncoding`/`pause`/`resume` nos fluxos, `stdio` com números ou streams, `send`/`disconnect`, a
+saída `output` do `spawnSync`. Um filho não é morto quando a VM termina (como no Node). O programa é procurado no
+`PATH` da VM, não no `PATH` da opção `env`. Com o relógio virtual (`--virtual-clock`, testes), `timeout` não
+dispara enquanto o filho é a única coisa pendente: nos testes use as formas síncronas.

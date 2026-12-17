@@ -41,6 +41,9 @@ padrão e codifica por porcentagem cada parte pelo conjunto do padrão WHATWG.
 `size` e `toString`. `for (const e of params)` percorre os pares `[nome, valor]`. A
 serialização é a de formulário: espaço vira `+` e o resto, `%XX`.
 
+Para o formato legado do Node (`a=1&a=2`, separadores customizados), veja
+[querystring](/stdlib/querystring); `URLSearchParams` é a alternativa WHATWG.
+
 ## Diferenças em relação ao Node
 
 - Os campos de `URL` são somente leitura: não há setters (`url.pathname = ...`), porque a

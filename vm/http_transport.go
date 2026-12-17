@@ -10,10 +10,8 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
-
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // The HTTP transports (stage 36): TLS with certificates, HTTP/2 (ALPN and
@@ -48,6 +46,7 @@ type serveLimits struct {
 	idleTO     time.Duration // keep-alive connections, and HTTP/2 and HTTP/3 idle
 	bodyTO     time.Duration // longest wait for the next piece of a request body; 0: none
 	maxStreams uint32
+	maxConns   int // open TCP connections (HTTP/3: requests in flight); 0: no cap
 }
 
 const (
@@ -57,6 +56,7 @@ const (
 	defIdleTO    = 60 * time.Second
 	defBodyTO    = 30 * time.Second
 	defStreams   = 100
+	defMaxConns  = 10000
 )
 
 // limitArg reads one numeric limit: 0 is "default", +Inf is "no limit",
@@ -100,6 +100,14 @@ func parseLimits(a []Value) (serveLimits, error) {
 		l.maxHeader = 1 << 30
 	}
 	l.headersTO, l.idleTO, l.bodyTO = msDur(vals[2]), msDur(vals[3]), msDur(bt)
+	mc, err := limitArg("maxConnections", a[5], defMaxConns)
+	if err != nil {
+		return l, err
+	}
+	if mc > 1<<30 {
+		mc = 0
+	}
+	l.maxConns = int(max(mc, 0))
 	l.maxStreams = defStreams
 	return l, nil
 }
@@ -110,7 +118,12 @@ func msDur(ms float64) time.Duration {
 	if ms < 0 {
 		return 0
 	}
-	return time.Duration(ms * float64(time.Millisecond))
+	// Beyond ~146 years the product overflows int64 (a wrapped value would
+	// expire at once); clamp.
+	if ns := ms * float64(time.Millisecond); ns < 1<<62 {
+		return time.Duration(ns)
+	}
+	return 1 << 62
 }
 
 // serveErr is the error serve() throws for a bad option.
@@ -171,14 +184,14 @@ func (h *Host) timeNow() time.Time { return time.Now() }
 
 // parseServeConfig reads Http.serve's arguments after host and port:
 // tlsOn, certPem, certPath, keyPem, keyPath, minVersion, protocols, h2c,
-// maxBodySize, maxHeaderSize, headersTimeout, idleTimeout, bodyTimeout.
+// maxBodySize, maxHeaderSize, headersTimeout, idleTimeout, bodyTimeout, maxConnections.
 func (h *Host) parseServeConfig(a []Value) (serveConfig, error) {
 	var c serveConfig
 	tlsOn, h2c := asBool(a[0]), asBool(a[7])
 	protos := stringsOf(a[6])
 	c.h2c = h2c
 	var err error
-	if c.limits, err = parseLimits(a[8:13]); err != nil {
+	if c.limits, err = parseLimits(a[8:14]); err != nil {
 		return c, err
 	}
 	if len(protos) == 0 {
@@ -252,7 +265,7 @@ func (h *Host) parseServeConfig(a []Value) (serveConfig, error) {
 // again a few times.
 func (m *Machine) listenServe(host string, port int, c serveConfig, s *httpServer) (net.Listener, error) {
 	for attempt := 0; ; attempt++ {
-		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		ln, err := m.listenTCP(host, port)
 		if err != nil {
 			return nil, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
 		}
@@ -265,7 +278,7 @@ func (m *Machine) listenServe(host string, port int, c serveConfig, s *httpServe
 			ln.Close()
 			return nil, m.host.denied("net", fmt.Sprintf("%q (listen, UDP for HTTP/3)", net.JoinHostPort(host, ps)), "--allow-net="+net.JoinHostPort(host, ps)+" (it covers TCP and UDP)")
 		}
-		if err := startH3(s, host, real, c.tls, c.limits); err != nil {
+		if err := startH3(s, host, real, c.tls, c.limits, m.sharePorts()); err != nil {
 			ln.Close()
 			if port == 0 && attempt < 8 {
 				continue
@@ -279,9 +292,17 @@ func (m *Machine) listenServe(host string, port int, c serveConfig, s *httpServe
 // serveTCP runs the TCP side: cleartext (with optional h2c) or TLS.
 func serveTCP(s *httpServer, ln net.Listener, c serveConfig) {
 	s.srv.Handler = s
+	ln = capListener(ln, c.limits.maxConns)
 	if c.tls == nil {
 		if c.h2c {
-			s.srv.Handler = h2c.NewHandler(s, &http2.Server{MaxConcurrentStreams: c.limits.maxStreams, IdleTimeout: c.limits.idleTO})
+			// Prior-knowledge h2c only (security P3): x/net's h2c.NewHandler
+			// also takes "Upgrade: h2c" and reads that request's body before
+			// our handler, past maxBodySize and bodyTimeout. Here an Upgrade
+			// request is plain HTTP/1.1 and every limit applies.
+			s.srv.HTTP2 = &http.HTTP2Config{MaxConcurrentStreams: int(c.limits.maxStreams)}
+			s.srv.Protocols = new(http.Protocols)
+			s.srv.Protocols.SetHTTP1(true)
+			s.srv.Protocols.SetUnencryptedHTTP2(true)
 		}
 		go s.srv.Serve(ln)
 		return
@@ -321,4 +342,40 @@ func (h *Host) caPool(text, path string) (*x509.CertPool, error) {
 // altSvcFor is the Alt-Svc value that advertises HTTP/3 on port.
 func altSvcFor(port int) string {
 	return fmt.Sprintf(`h3=":%d"; ma=2592000`, port)
+}
+
+// capListener holds Accept while n connections are open (n <= 0: no cap), so
+// a flood of idle connections cannot exhaust the file descriptors (security
+// P3). The excess waits in the kernel's accept queue.
+func capListener(ln net.Listener, n int) net.Listener {
+	if n <= 0 {
+		return ln
+	}
+	return &cappedListener{Listener: ln, sem: make(chan struct{}, n)}
+}
+
+type cappedListener struct {
+	net.Listener
+	sem chan struct{}
+}
+
+func (l *cappedListener) Accept() (net.Conn, error) {
+	l.sem <- struct{}{}
+	c, err := l.Listener.Accept()
+	if err != nil {
+		<-l.sem
+		return nil, err
+	}
+	return &cappedConn{Conn: c, release: func() { <-l.sem }}, nil
+}
+
+type cappedConn struct {
+	net.Conn
+	once    sync.Once
+	release func()
+}
+
+func (c *cappedConn) Close() error {
+	c.once.Do(c.release)
+	return c.Conn.Close()
 }

@@ -7,7 +7,17 @@
 // ponytail: only Uint8Array exists, not the other typed arrays or
 // ArrayBuffer; `new Uint8Array(buffer, offset, length)` is `subarray`. Add
 // the others, with a shared ArrayBuffer, when a program needs them.
-// Iteration walks `values()`, a snapshot array, like Map and Set.
+// Iteration walks `values()`, a snapshot array, like Map and Set. So do
+// `keys()` and `entries()`.
+//
+// The callbacks of map, filter, forEach... take only the value (a callback with
+// fewer parameters than the type is not assignable in TSX-VM).
+//
+// Buffer parity with Node (spec/decisions.md): `at` and `find` answer null
+// where Node answers undefined; allocUnsafe and allocUnsafeSlow are zeroed;
+// errors are BufferRangeError/BufferTypeError (stdlib/error.tsv) with Node's
+// message and `code`; reading or writing `buf[i]` out of range throws
+// RangeError. Buffer.slice shares memory (as subarray); Uint8Array.slice copies.
 
 native "Bytes.alloc" function bytesAlloc(n: number): $any
 native "Bytes.fromArray" function bytesFromArray(xs: number[]): $any
@@ -28,8 +38,43 @@ native "Bytes.equals" function bytesEquals(a: Uint8Array, b: Uint8Array): boolea
 native "Bytes.toString" function bytesToString(u: Uint8Array, encoding: string | null, start: number, end: number): string
 native "Bytes.byteLength" function bytesByteLength(s: string, encoding: string | null): number
 native "Bytes.decode" function bytesDecode(u: Uint8Array, fatal: boolean, ignoreBOM: boolean): string
+native "Bytes.write" function bytesWrite(u: Uint8Array, s: string, offset: number, length: number, encoding: string | null): number
+native "Bytes.indexOf" function bytesIndexOf(u: Uint8Array, needle: Uint8Array, offset: number, forward: boolean): number
+native "Bytes.compare" function bytesCompare(a: Uint8Array, b: Uint8Array, aStart: number, aEnd: number, bStart: number, bEnd: number): number
+native "Bytes.isUtf8" function bytesIsUtf8(u: Uint8Array): boolean
+native "Bytes.isAscii" function bytesIsAscii(u: Uint8Array): boolean
+native "Bytes.readInt" function bytesReadInt(u: Uint8Array, offset: number, n: number, signed: boolean, le: boolean): number
+native "Bytes.writeInt" function bytesWriteInt(u: Uint8Array, v: number, offset: number, n: number, le: boolean, signed: boolean): void
+native "Bytes.readFloat" function bytesReadFloat(u: Uint8Array, offset: number, size: number, le: boolean): number
+native "Bytes.writeFloat" function bytesWriteFloat(u: Uint8Array, v: number, offset: number, size: number, le: boolean): void
+native "Bytes.readBig" function bytesReadBig(u: Uint8Array, offset: number, signed: boolean, le: boolean): bigint
+native "Bytes.writeBig" function bytesWriteBig(u: Uint8Array, v: bigint, offset: number, le: boolean, signed: boolean): void
+native "Bytes.swap" function bytesSwap(u: Uint8Array, n: number): void
+native "Bytes.reverse" function bytesReverse(u: Uint8Array): void
 native "Text.btoa" function textBtoa(s: string): string
 native "Text.atob" function textAtob(s: string): string
+
+// received is how Node prints the offending value in an out-of-range error.
+function received(x: number): string {
+  const s = String(x)
+  if (!Number.isInteger(x) || Math.abs(x) <= 4294967296 || s.includes("e")) { return s }
+  let out = ""
+  let i = s.length
+  const start = s.startsWith("-") ? 1 : 0
+  while (i >= start + 4) { out = "_" + s.slice(i - 3, i) + out; i -= 3 }
+  return s.slice(0, i) + out
+}
+
+// validateInt is Node's validateInteger: an integer in [min, max].
+function validateInt(v: number, name: string, min: number, max: number): number {
+  if (!Number.isInteger(v)) {
+    throw new BufferRangeError("The value of \"" + name + "\" is out of range. It must be an integer. Received " + received(v), "ERR_OUT_OF_RANGE")
+  }
+  if (v < min || v > max) {
+    throw new BufferRangeError("The value of \"" + name + "\" is out of range. It must be >= " + String(min) + " && <= " + String(max) + ". Received " + received(v), "ERR_OUT_OF_RANGE")
+  }
+  return v
+}
 
 export class Uint8Array {
   protected h: $any = bytesAlloc(0)
@@ -77,12 +122,140 @@ export class Uint8Array {
     }
   }
 
-  fill(value: number, start?: number, end?: number): Uint8Array {
-    bytesFill(this, value, start ?? 0, end ?? this.length)
+  // fill takes a byte, or, as Buffer.fill does, a string (in encoding) or the
+  // bytes of another buffer, repeated. A plain Uint8Array clamps start and end
+  // like slice (negatives count from the end); a Buffer is strict, as in Node.
+  fill(value: number | string | Uint8Array, offset?: number | string, end?: number | string, encoding?: string): Uint8Array {
+    let start = 0
+    let stop = this.length
+    let enc = encoding
+    if (typeof offset === "string") { enc = offset }
+    else if (offset !== null) {
+      start = offset
+      if (typeof end === "string") { enc = end } else if (end !== null) { stop = end }
+    }
+    if (!(this instanceof Buffer)) {
+      if (typeof value === "number" && typeof offset !== "string" && typeof end !== "string") {
+        bytesFill(this, value, start, stop)
+        return this
+      }
+    }
+    validateInt(start, "offset", 0, this.length)
+    validateInt(stop, "end", 0, this.length)
+    if (start >= stop) { return this }
+    let pattern: Uint8Array = this
+    if (typeof value === "number") { bytesFill(this, value, start, stop); return this }
+    if (typeof value === "string") {
+      if (value.length === 0) { bytesFill(this, 0, start, stop); return this }
+      pattern = Buffer.from(value, enc)
+      if (pattern.length === 0) { throw new BufferTypeError("The argument 'value' is invalid. Received '" + value + "'", "ERR_INVALID_ARG_VALUE") }
+    } else {
+      pattern = value
+      if (pattern.length === 0) { throw new BufferTypeError("The argument 'value' is invalid. Received <Buffer >", "ERR_INVALID_ARG_VALUE") }
+    }
+    if (pattern.length === 1) { bytesFill(this, pattern[0], start, stop); return this }
+    const first = Math.min(pattern.length, stop - start)
+    bytesSetBytes(this, pattern.subarray(0, first), start)
+    let done = first // doubling: done is pattern.length * 2^k, so a copied prefix keeps the period
+    while (start + done < stop) {
+      const n = Math.min(done, stop - start - done)
+      bytesSetBytes(this, this.subarray(start, start + n), start + done)
+      done += n
+    }
     return this
   }
 
   values(): number[] { return bytesToArray(this) }
+
+  keys(): number[] {
+    const out: number[] = []
+    for (let i = 0; i < this.length; i++) { out.push(i) }
+    return out
+  }
+
+  entries(): [number, number][] {
+    const out: [number, number][] = []
+    for (let i = 0; i < this.length; i++) { out.push([i, bytesGet(this, i)]) }
+    return out
+  }
+
+  at(index: number): number | null {
+    const i = index < 0 ? this.length + index : index
+    if (!(i >= 0 && i < this.length) || !Number.isInteger(i)) { return null }
+    return bytesGet(this, i)
+  }
+
+  indexOf(value: number | string | Uint8Array, byteOffset?: number | string, encoding?: string): number {
+    return search(this, value, byteOffset, encoding, true)
+  }
+
+  lastIndexOf(value: number | string | Uint8Array, byteOffset?: number | string, encoding?: string): number {
+    return search(this, value, byteOffset, encoding, false)
+  }
+
+  includes(value: number | string | Uint8Array, byteOffset?: number | string, encoding?: string): boolean {
+    return search(this, value, byteOffset, encoding, true) !== -1
+  }
+
+  join(separator?: string): string { return this.values().join(separator ?? ",") }
+
+  reverse(): Uint8Array {
+    bytesReverse(this)
+    return this
+  }
+
+  forEach(fn: (value: number) => void): void {
+    for (let i = 0; i < this.length; i++) { fn(bytesGet(this, i)) }
+  }
+
+  map(fn: (value: number) => number): Uint8Array {
+    const out = new Uint8Array(this.length)
+    for (let i = 0; i < this.length; i++) { bytesSet(out, i, fn(bytesGet(this, i))) }
+    return out
+  }
+
+  filter(fn: (value: number) => boolean): Uint8Array {
+    const kept: number[] = []
+    for (let i = 0; i < this.length; i++) {
+      const v = bytesGet(this, i)
+      if (fn(v)) { kept.push(v) }
+    }
+    return new Uint8Array(kept)
+  }
+
+  some(fn: (value: number) => boolean): boolean {
+    for (let i = 0; i < this.length; i++) { if (fn(bytesGet(this, i))) { return true } }
+    return false
+  }
+
+  every(fn: (value: number) => boolean): boolean {
+    for (let i = 0; i < this.length; i++) { if (!fn(bytesGet(this, i))) { return false } }
+    return true
+  }
+
+  find(fn: (value: number) => boolean): number | null {
+    for (let i = 0; i < this.length; i++) {
+      const v = bytesGet(this, i)
+      if (fn(v)) { return v }
+    }
+    return null
+  }
+
+  findIndex(fn: (value: number) => boolean): number {
+    for (let i = 0; i < this.length; i++) { if (fn(bytesGet(this, i))) { return i } }
+    return -1
+  }
+}
+
+// search is indexOf, lastIndexOf and includes: a number is one byte, a string
+// is encoded (a string byteOffset is the encoding, as in Node).
+// ponytail: a utf16le needle is matched byte by byte, not aligned to 2 bytes.
+function search(buf: Uint8Array, value: number | string | Uint8Array, byteOffset: number | string | null, encoding: string | null, forward: boolean): number {
+  let offset = forward ? 0 : buf.length
+  let enc = encoding
+  if (typeof byteOffset === "string") { enc = byteOffset } else if (byteOffset !== null) { offset = byteOffset }
+  const needle: Uint8Array = typeof value === "number" ? new Uint8Array([value]) : typeof value === "string" ? Buffer.from(value, enc) : value
+  return bytesIndexOf(buf, needle, offset, forward)
 }
 
 export final class Buffer extends Uint8Array {
@@ -96,20 +269,53 @@ export final class Buffer extends Uint8Array {
     return out
   }
 
+  static poolSize: number = 8192
+
   static from(value: string | number[] | Uint8Array, encoding?: string): Buffer {
     if (typeof value === "string") { return Buffer.wrap(bytesFromString(value, encoding)) }
     return new Buffer(value)
   }
 
-  static alloc(size: number, fill?: number): Buffer {
+  // alloc fills with a byte, a string (in encoding) or the bytes of another
+  // buffer, repeated. allocUnsafe and allocUnsafeSlow are zeroed too: a
+  // program can never see recycled memory.
+  static alloc(size: number, fill?: number | string | Uint8Array, encoding?: string): Buffer {
+    validateInt(size, "size", 0, kMaxLength)
     const out = new Buffer(size)
-    if (fill !== null) { out.fill(fill) }
+    if (fill !== null && size > 0) { out.fill(fill, 0, size, encoding) }
     return out
   }
 
+  static allocUnsafe(size: number): Buffer { return Buffer.alloc(size) }
+
+  static allocUnsafeSlow(size: number): Buffer { return Buffer.alloc(size) }
+
+  static isBuffer(obj: Uint8Array | null): boolean { return obj instanceof Buffer }
+
+  static isEncoding(encoding: string | null): boolean {
+    if (encoding === null) { return false }
+    switch (encoding.toLowerCase()) {
+      case "utf8": case "utf-8": case "hex": case "base64": case "base64url": case "latin1": case "binary":
+      case "ascii": case "utf16le": case "utf-16le": case "ucs2": case "ucs-2":
+        return true
+    }
+    return false
+  }
+
+  static compare(a: Uint8Array, b: Uint8Array): number { return bytesCompare(a, b, 0, a.length, 0, b.length) }
+
   static concat(list: Uint8Array[], totalLength?: number): Buffer { return Buffer.wrap(bytesConcat(list, totalLength)) }
 
-  static byteLength(value: string, encoding?: string): number { return bytesByteLength(value, encoding) }
+  static byteLength(value: string | Uint8Array, encoding?: string): number {
+    if (typeof value === "string") { return bytesByteLength(value, encoding) }
+    return value.length
+  }
+
+  static copyBytesFrom(view: Uint8Array, offset?: number, length?: number): Buffer {
+    const start = validateInt(offset ?? 0, "offset", 0, view.length)
+    const n = validateInt(length ?? view.length - start, "length", 0, kMaxLength)
+    return Buffer.wrap(bytesSlice(view, start, Math.min(start + n, view.length)))
+  }
 
   toString(encoding?: string, start?: number, end?: number): string {
     return bytesToString(this, encoding, start ?? 0, end ?? this.length)
@@ -117,7 +323,316 @@ export final class Buffer extends Uint8Array {
 
   equals(other: Uint8Array): boolean { return bytesEquals(this, other) }
 
-  override slice(start?: number, end?: number): Buffer { return Buffer.wrap(bytesSlice(this, start ?? 0, end ?? this.length)) }
+  write(value: string, offset?: number | string, length?: number | string, encoding?: string): number {
+    let off = 0
+    let len = this.length
+    let enc = encoding
+    if (typeof offset === "string") { enc = offset }
+    else if (offset !== null) {
+      off = validateInt(offset, "offset", 0, this.length)
+      len = this.length - off
+      if (typeof length === "string") { enc = length }
+      else if (length !== null) { len = Math.min(validateInt(length, "length", 0, this.length), this.length - off) }
+    }
+    return bytesWrite(this, value, off, len, enc)
+  }
+
+  copy(target: Uint8Array, targetStart?: number, sourceStart?: number, sourceEnd?: number): number {
+    const ts = Math.trunc(targetStart ?? 0)
+    const ss = Math.trunc(sourceStart ?? 0)
+    let se = Math.trunc(sourceEnd ?? this.length)
+    if (ts < 0) { throw new BufferRangeError("The value of \"targetStart\" is out of range. It must be >= 0. Received " + received(ts), "ERR_OUT_OF_RANGE") }
+    if (ss < 0 || ss > this.length) {
+      throw new BufferRangeError("The value of \"sourceStart\" is out of range. It must be >= 0 && <= " + String(this.length) + ". Received " + received(ss), "ERR_OUT_OF_RANGE")
+    }
+    if (se < 0) { throw new BufferRangeError("The value of \"sourceEnd\" is out of range. It must be >= 0. Received " + received(se), "ERR_OUT_OF_RANGE") }
+    if (ts >= target.length || ss >= se) { return 0 }
+    se = Math.min(se, this.length, ss + target.length - ts)
+    bytesSetBytes(target, this.subarray(ss, se), ts)
+    return se - ss
+  }
+
+  compare(target: Uint8Array, targetStart?: number, targetEnd?: number, sourceStart?: number, sourceEnd?: number): number {
+    const ts = validateInt(targetStart ?? 0, "targetStart", 0, kMaxLength)
+    const te = validateInt(targetEnd ?? target.length, "targetEnd", 0, target.length)
+    const ss = validateInt(sourceStart ?? 0, "sourceStart", 0, kMaxLength)
+    const se = validateInt(sourceEnd ?? this.length, "sourceEnd", 0, this.length)
+    if (ss >= se) { return ts >= te ? 0 : -1 }
+    if (ts >= te) { return 1 }
+    return bytesCompare(this, target, ss, se, ts, te)
+  }
+
+  toJSON(): { type: string; data: number[] } { return { type: "Buffer", data: this.values() } }
+
+  override fill(value: number | string | Uint8Array, offset?: number | string, end?: number | string, encoding?: string): Buffer {
+    super.fill(value, offset, end, encoding)
+    return this
+  }
+
+  override reverse(): Buffer {
+    bytesReverse(this)
+    return this
+  }
+
+  override map(fn: (value: number) => number): Buffer { return new Buffer(super.map(fn)) }
+
+  override filter(fn: (value: number) => boolean): Buffer { return new Buffer(super.filter(fn)) }
+
+  swap16(): Buffer { return this.swap(2, 16) }
+
+  swap32(): Buffer { return this.swap(4, 32) }
+
+  swap64(): Buffer { return this.swap(8, 64) }
+
+  private swap(n: number, bits: number): Buffer {
+    if (this.length % n !== 0) { throw new BufferRangeError("Buffer size must be a multiple of " + String(bits) + "-bits", "ERR_INVALID_BUFFER_SIZE") }
+    bytesSwap(this, n)
+    return this
+  }
+
+  readUInt8(offset?: number): number { return bytesReadInt(this, offset ?? 0, 1, false, false) }
+
+  writeUInt8(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 1, false, false)
+    return o + 1
+  }
+
+  readUint8(offset?: number): number { return bytesReadInt(this, offset ?? 0, 1, false, false) }
+
+  writeUint8(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 1, false, false)
+    return o + 1
+  }
+
+  readInt8(offset?: number): number { return bytesReadInt(this, offset ?? 0, 1, true, false) }
+
+  writeInt8(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 1, false, true)
+    return o + 1
+  }
+
+  readUInt16LE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 2, false, true) }
+
+  writeUInt16LE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 2, true, false)
+    return o + 2
+  }
+
+  readUint16LE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 2, false, true) }
+
+  writeUint16LE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 2, true, false)
+    return o + 2
+  }
+
+  readUInt16BE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 2, false, false) }
+
+  writeUInt16BE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 2, false, false)
+    return o + 2
+  }
+
+  readUint16BE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 2, false, false) }
+
+  writeUint16BE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 2, false, false)
+    return o + 2
+  }
+
+  readInt16LE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 2, true, true) }
+
+  writeInt16LE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 2, true, true)
+    return o + 2
+  }
+
+  readInt16BE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 2, true, false) }
+
+  writeInt16BE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 2, false, true)
+    return o + 2
+  }
+
+  readUInt32LE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 4, false, true) }
+
+  writeUInt32LE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 4, true, false)
+    return o + 4
+  }
+
+  readUint32LE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 4, false, true) }
+
+  writeUint32LE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 4, true, false)
+    return o + 4
+  }
+
+  readUInt32BE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 4, false, false) }
+
+  writeUInt32BE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 4, false, false)
+    return o + 4
+  }
+
+  readUint32BE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 4, false, false) }
+
+  writeUint32BE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 4, false, false)
+    return o + 4
+  }
+
+  readInt32LE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 4, true, true) }
+
+  writeInt32LE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 4, true, true)
+    return o + 4
+  }
+
+  readInt32BE(offset?: number): number { return bytesReadInt(this, offset ?? 0, 4, true, false) }
+
+  writeInt32BE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteInt(this, value, o, 4, false, true)
+    return o + 4
+  }
+
+  readUIntLE(offset: number, byteLength: number): number { return bytesReadInt(this, offset, byteLength, false, true) }
+
+  writeUIntLE(value: number, offset: number, byteLength: number): number {
+    bytesWriteInt(this, value, offset, byteLength, true, false)
+    return offset + byteLength
+  }
+
+  readUintLE(offset: number, byteLength: number): number { return bytesReadInt(this, offset, byteLength, false, true) }
+
+  writeUintLE(value: number, offset: number, byteLength: number): number {
+    bytesWriteInt(this, value, offset, byteLength, true, false)
+    return offset + byteLength
+  }
+
+  readUIntBE(offset: number, byteLength: number): number { return bytesReadInt(this, offset, byteLength, false, false) }
+
+  writeUIntBE(value: number, offset: number, byteLength: number): number {
+    bytesWriteInt(this, value, offset, byteLength, false, false)
+    return offset + byteLength
+  }
+
+  readUintBE(offset: number, byteLength: number): number { return bytesReadInt(this, offset, byteLength, false, false) }
+
+  writeUintBE(value: number, offset: number, byteLength: number): number {
+    bytesWriteInt(this, value, offset, byteLength, false, false)
+    return offset + byteLength
+  }
+
+  readIntLE(offset: number, byteLength: number): number { return bytesReadInt(this, offset, byteLength, true, true) }
+
+  writeIntLE(value: number, offset: number, byteLength: number): number {
+    bytesWriteInt(this, value, offset, byteLength, true, true)
+    return offset + byteLength
+  }
+
+  readIntBE(offset: number, byteLength: number): number { return bytesReadInt(this, offset, byteLength, true, false) }
+
+  writeIntBE(value: number, offset: number, byteLength: number): number {
+    bytesWriteInt(this, value, offset, byteLength, false, true)
+    return offset + byteLength
+  }
+
+  readBigInt64LE(offset?: number): bigint { return bytesReadBig(this, offset ?? 0, true, true) }
+
+  writeBigInt64LE(value: bigint, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteBig(this, value, o, true, true)
+    return o + 8
+  }
+
+  readBigInt64BE(offset?: number): bigint { return bytesReadBig(this, offset ?? 0, true, false) }
+
+  writeBigInt64BE(value: bigint, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteBig(this, value, o, false, true)
+    return o + 8
+  }
+
+  readBigUInt64LE(offset?: number): bigint { return bytesReadBig(this, offset ?? 0, false, true) }
+
+  writeBigUInt64LE(value: bigint, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteBig(this, value, o, true, false)
+    return o + 8
+  }
+
+  readBigUint64LE(offset?: number): bigint { return bytesReadBig(this, offset ?? 0, false, true) }
+
+  writeBigUint64LE(value: bigint, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteBig(this, value, o, true, false)
+    return o + 8
+  }
+
+  readBigUInt64BE(offset?: number): bigint { return bytesReadBig(this, offset ?? 0, false, false) }
+
+  writeBigUInt64BE(value: bigint, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteBig(this, value, o, false, false)
+    return o + 8
+  }
+
+  readBigUint64BE(offset?: number): bigint { return bytesReadBig(this, offset ?? 0, false, false) }
+
+  writeBigUint64BE(value: bigint, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteBig(this, value, o, false, false)
+    return o + 8
+  }
+
+  readFloatLE(offset?: number): number { return bytesReadFloat(this, offset ?? 0, 4, true) }
+
+  writeFloatLE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteFloat(this, value, o, 4, true)
+    return o + 4
+  }
+
+  readFloatBE(offset?: number): number { return bytesReadFloat(this, offset ?? 0, 4, false) }
+
+  writeFloatBE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteFloat(this, value, o, 4, false)
+    return o + 4
+  }
+
+  readDoubleLE(offset?: number): number { return bytesReadFloat(this, offset ?? 0, 8, true) }
+
+  writeDoubleLE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteFloat(this, value, o, 8, true)
+    return o + 8
+  }
+
+  readDoubleBE(offset?: number): number { return bytesReadFloat(this, offset ?? 0, 8, false) }
+
+  writeDoubleBE(value: number, offset?: number): number {
+    const o = offset ?? 0
+    bytesWriteFloat(this, value, o, 8, false)
+    return o + 8
+  }
+
+  override slice(start?: number, end?: number): Buffer { return Buffer.wrap(bytesView(this, start ?? 0, end ?? this.length)) }
 
   override subarray(start?: number, end?: number): Buffer { return Buffer.wrap(bytesView(this, start ?? 0, end ?? this.length)) }
 }
@@ -140,7 +655,7 @@ export final class TextDecoder {
   constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean }) {
     const l = (label ?? "utf-8").trim().toLowerCase()
     if (l !== "utf-8" && l !== "utf8" && l !== "unicode-1-1-utf-8") {
-      throw new RangeError("The \"" + l + "\" encoding is not supported")
+      throw new BufferRangeError("The \"" + l + "\" encoding is not supported", "ERR_ENCODING_NOT_SUPPORTED")
     }
     if (options !== null) {
       this.fatal = options.fatal ?? false
@@ -157,3 +672,35 @@ export final class TextDecoder {
 export function btoa(data: string): string { return textBtoa(data) }
 
 export function atob(data: string): string { return textAtob(data) }
+
+// Node's `buffer` module values. kMaxLength is what newBytes accepts (2 GiB),
+// not Node's 2^53-1; kStringMaxLength is Node's and the VM's.
+export const kMaxLength: number = 2147483648
+export const kStringMaxLength: number = 536870888
+export const constants = { MAX_LENGTH: kMaxLength, MAX_STRING_LENGTH: kStringMaxLength }
+export const INSPECT_MAX_BYTES: number = 50
+
+export function isUtf8(input: Uint8Array): boolean { return bytesIsUtf8(input) }
+
+export function isAscii(input: Uint8Array): boolean { return bytesIsAscii(input) }
+
+// transcode converts between utf8, ucs2/utf16le, latin1/binary and ascii; a
+// character the target cannot hold becomes "?".
+export function transcode(source: Uint8Array, fromEnc: string, toEnc: string): Buffer {
+  const from = fromEnc.toLowerCase()
+  const to = toEnc.toLowerCase()
+  if (!isTranscodable(from) || !isTranscodable(to)) { throw new Error("Unable to transcode Buffer [U_ILLEGAL_ARGUMENT_ERROR]") }
+  const text = bytesToString(source, from, 0, source.length)
+  const limit = to === "ascii" ? 127 : to === "latin1" || to === "binary" ? 255 : 0
+  if (limit === 0) { return Buffer.from(text, to) }
+  const out: number[] = []
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 63
+    out.push(cp <= limit ? cp : 63)
+  }
+  return new Buffer(out)
+}
+
+function isTranscodable(e: string): boolean {
+  return e === "utf8" || e === "utf-8" || e === "ucs2" || e === "ucs-2" || e === "utf16le" || e === "utf-16le" || e === "latin1" || e === "binary" || e === "ascii"
+}

@@ -84,6 +84,10 @@ type Machine struct {
 	prog       *Program
 	out        *bufio.Writer
 	errOut     io.Writer
+	rawOut     io.Writer // what out writes to, for inherited child streams
+	child      childState
+	cluster    clusterState
+	reusePort  bool // this primary forked (a worker always shares): listeners set SO_REUSEPORT
 	stack      []Value
 	sp         int
 	calls      []frame
@@ -165,8 +169,9 @@ type Machine struct {
 
 // New creates a Machine. Program output goes to out; console.error goes to
 // errOut.
-func New(p *Program, out, errOut io.Writer) (*Machine, error) {
-	m := &Machine{prog: p, out: bufio.NewWriter(out), errOut: errOut,
+func New(p *Program, out, errOut io.Writer) (m *Machine, err error) {
+	defer recoverLoad(&err, &m)
+	m = &Machine{prog: p, out: bufio.NewWriter(out), rawOut: out, errOut: errOut,
 		globals: make([]Value, len(p.Globals)), plain: map[*Function]*Closure{}, heap: newHeap(),
 		timerIDs: map[int]*timer{}, completions: make(chan func(*Machine), 64),
 		ioPromises: map[*Promise]struct{}{}, budget: StepBudget, clock: NewRealClock(),
@@ -362,6 +367,7 @@ func (m *Machine) shutdown(runErr error, o Options) error {
 	m.stopSignals()
 	m.stopNet()
 	m.stopDB()
+	m.stopCluster()
 	if o.Stats != nil {
 		o.Stats(m.Stats())
 	}
@@ -671,6 +677,9 @@ func (m *Machine) exec() error {
 
 		case OpConcatStr:
 			b, a := m.popStr(), m.popStr()
+			if len(a)+len(b) > maxStringUnits {
+				return m.trapKind(KindRangeError, "invalid string length")
+			}
 			if err := m.fits(len(a) + len(b)); err != nil {
 				return err
 			}

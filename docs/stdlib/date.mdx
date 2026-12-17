@@ -27,4 +27,20 @@ console.log(when.toISOString(), when.getUTCDay(), new Date(when.getTime() + 8640
 
 ## Diferenças do JavaScript
 
-Só strings ISO 8601 são lidas; anos de 0 a 99 não viram 1900 a 1999; não há `toLocale*`.
+Só strings ISO 8601 são lidas; anos de 0 a 99 não viram 1900 a 1999.
+
+## Formatação por locale
+
+`toLocaleString`, `toLocaleDateString` e `toLocaleTimeString` aceitam `(locales?, options?)` e são o
+[`Intl.DateTimeFormat`](/stdlib/intl#datetimeformat) por baixo:
+
+```typescript
+const d = new Date("2026-12-16T15:30:45Z")
+console.log(d.toLocaleDateString("pt-BR", { timeZone: "UTC" }), d.toLocaleTimeString("en-US", { timeZone: "UTC" }))
+```
+
+```text
+16/12/2026 3:30:45 PM
+```
+
+Sem `timeZone`, vale o fuso padrão (`TZ`).

@@ -462,7 +462,7 @@ func (p *Program) disassembleClasses(sb *strings.Builder) {
 					fmt.Fprintf(sb, "[%d]", s.Param)
 				}
 			}
-			fmt.Fprintf(sb, "  (%s:%d:%d)\n", p.Files[s.File], s.Line, s.Col)
+			fmt.Fprintf(sb, "  (%s:%d:%d)\n", p.fileName(s.File), s.Line, s.Col)
 		}
 		if c.Provider != nil {
 			p.disassembleProvider(sb, c.Provider)

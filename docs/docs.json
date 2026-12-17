@@ -92,12 +92,18 @@
               "stdlib/collections",
               "stdlib/json",
               "stdlib/date",
+              "stdlib/intl",
               "stdlib/process",
               "stdlib/fs",
               "stdlib/path",
               "stdlib/bytes",
               "stdlib/crypto",
               "stdlib/url",
+              "stdlib/querystring",
+              "stdlib/util",
+              "stdlib/os",
+              "stdlib/child_process",
+              "stdlib/cluster",
               "stdlib/net",
               "stdlib/http",
               "stdlib/tdbc",
@@ -121,6 +127,7 @@
               "tooling/lsp",
               "tooling/repl",
               "tooling/permissions",
+              "tooling/security",
               "tooling/fix"
             ]
           }

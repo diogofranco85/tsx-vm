@@ -275,7 +275,7 @@ func resultBudget(n float64) int {
 	switch {
 	case math.IsInf(n, 1):
 		return 0
-	case n <= 0:
+	case !(n >= 1): // NaN, zero, negative and fractions below a byte: the default
 		return defaultMaxResult
 	case n >= 1<<53:
 		return 1 << 53
@@ -338,6 +338,13 @@ func init() {
 			}
 			path, ro := asStr(a[0]), asBool(a[1])
 			maxResult := resultBudget(asNum(a[2]))
+			timeout := msDuration(asNum(a[3]))
+			if !(asNum(a[3]) >= 1) {
+				timeout = 0
+			}
+			if m.heap.limit > 0 {
+				sqlite.SetHeapLimit(int64(m.heap.limit))
+			}
 			if path != ":memory:" {
 				if err := m.host.CheckPath(false, path); err != nil {
 					return Null, err
@@ -360,6 +367,7 @@ func init() {
 			c.submit(done.guard(func() {
 				db, err := sqlite.Open(path, ro)
 				if err == nil {
+					db.SetTimeout(timeout)
 					c.setDB(db)
 				}
 				done(func(m *Machine) (Value, error) {

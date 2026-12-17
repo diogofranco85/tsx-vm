@@ -1,0 +1,113 @@
+---
+title: "cluster"
+description: "Vários processos do mesmo programa dividindo uma porta: cluster.fork, mensagens IPC e eventos dos workers."
+---
+
+```typescript
+import cluster, { Worker, messageAs } from "tsv:cluster"
+```
+
+Também existe como `node:cluster`. Um programa completo está em `examples/cluster.tsv`
+(`tsv run --allow-net=127.0.0.1 examples/cluster.tsv`).
+
+```typescript
+import cluster from "tsv:cluster"
+
+if (cluster.isPrimary) {
+  for (let i = 0; i < 4; i++) { cluster.fork() }
+  cluster.on("exit", (worker, code, signal) => { console.log("worker", worker.id, "saiu", code) })
+} else {
+  serve({ port: 8080 }, () => new Response("olá de um worker"))
+}
+```
+
+## Como um worker nasce
+
+`cluster.fork()` inicia **outro processo do próprio binário `tsv`** (no Linux `/proc/self/exe`, o mesmo
+inode do primário; nunca uma busca no `PATH`) que roda **a mesma imagem compilada** do primário (o `.tsvc` que está na memória do
+primário, não o arquivo de fonte do disco: editar o `.tsv` entre dois forks não muda o código dos
+workers). A imagem e as permissões efetivas do primário seguem por um canal privado (o primeiro frame
+do pipe IPC), nunca por argumentos ou variáveis de ambiente.
+
+- **Permissões**: o worker tem **exatamente** as permissões do primário, nunca mais. Sem
+  `--allow-read` no primário, o worker não lê arquivos; o `env` do `fork(env)` não consegue mudá-las.
+- `fork` **não** exige `--allow-run`: ele só inicia o programa que já está rodando, com o que ele já
+  tem.
+- O `env` do `fork` **não** entra no ambiente do SO do worker (que é o do primário, sem mudança:
+  `PATH`, `LD_*`, `LOCALDOMAIN`, `SSL_CERT_FILE`... nunca são trocados). Ele vira uma camada que só o
+  programa enxerga: `process.env.get` (ainda atrás de `--allow-env`) e o ambiente padrão dos processos
+  filhos que o worker inicia com `child_process`. Os programas são procurados no `PATH` do próprio
+  processo, nunca no do `env`.
+- No máximo `max(4 × CPUs, 64)` workers vivos ao mesmo tempo: o `fork` acima disso lança um `Error`;
+  um worker que termina libera a vaga.
+- Os canais IPC (fd 3 e 4) são `close-on-exec`: os filhos de um worker não os herdam.
+- Cada canal guarda no máximo 64 MiB de mensagens não lidas: acima disso `send` devolve `false`. Uma
+  imagem maior que isso faz o `fork` lançar um `Error`.
+- `setupPrimary({ args })` troca os argumentos depois do programa (o `process.argv[0]` continua).
+- O stdout e o stderr do worker são os do primário; o stdin do worker é vazio.
+
+## Conexões compartilhadas
+
+Num worker, e num primário que já chamou `fork`, todo listener do programa (`serve`, `http.listen`,
+`net.listen`, e o UDP do HTTP/3) liga o socket com `SO_REUSEPORT`: o primário e os workers escutam
+**a mesma porta** e o kernel
+distribui as conexões. Por isso `cluster.schedulingPolicy` é só informativo (`SCHED_NONE`);
+atribuir `cluster.SCHED_RR` é aceito e não faz nada. Precisa de Linux: em outros sistemas o `fork`
+funciona, mas dividir a porta pode falhar com `EADDRINUSE`. Apenas importar `tsv:cluster` não liga
+`SO_REUSEPORT`. **O primário deve chamar `fork` antes de escutar**: um socket aberto antes não tem
+`SO_REUSEPORT` e os workers não conseguem entrar na porta dele (`EADDRINUSE`). No HTTP/3, uma conexão
+QUIC que migra de endereço pode cair em outro worker e ser descartada.
+
+Com `SO_REUSEPORT`, outro processo **do mesmo usuário** também pode se ligar à porta. Isso é do
+Linux; use portas privilegiadas ou outro usuário para isolar.
+
+## API
+
+| Item | Descrição |
+|---|---|
+| `cluster.isPrimary`, `isMaster`, `isWorker` | o papel deste processo |
+| `cluster.fork(env?: Map<string, string>)` | inicia um worker e devolve o `Worker` |
+| `cluster.workers` | `Map<number, Worker>` dos workers vivos (primário) |
+| `cluster.worker` | o `Worker` de si mesmo (`null` no primário) |
+| `cluster.settings`, `setupPrimary(settings?)`, `setupMaster` | `args` (argv dos workers depois do programa) e `silent` (descarta o stdout/stderr dos workers) |
+| `cluster.disconnect(callback?)` | desconecta todos os workers; o callback roda quando todos saíram do canal |
+| `cluster.schedulingPolicy`, `SCHED_NONE`, `SCHED_RR` | informativos |
+
+Eventos de `cluster`: `fork(worker)`, `online(worker)`, `listening(worker, address)`,
+`disconnect(worker)`, `exit(worker, code, signal)`, `message(worker, message)`, `setup(settings)`.
+
+`Worker`: `id`, `process.pid`, `exitedAfterDisconnect`, `send(message)`, `kill(signal?)`,
+`disconnect()`, `isConnected()`, `isDead()`; eventos `online`, `listening(address)`, `message`,
+`disconnect`, `exit(code, signal)`. `address` é `{ address, port, addressType }`.
+
+## Mensagens
+
+As mensagens são JSON. `send<T>(message)` serializa com `JSON.stringify`; o ouvinte de `message`
+recebe um `JsonValue`, e `messageAs<T>(message)` o converte para o tipo `T` esperado:
+
+```typescript
+worker.send<Job>({ id: 7, url: "/" })
+worker.on("message", (m: JsonValue) => { const done = messageAs<Done>(m) })
+```
+
+`send` devolve `false` com o canal fechado. No worker use `cluster.worker.send(...)` e
+`cluster.worker.on("message", ...)` (o `process.send` e o `process.on("message")` do Node não existem).
+
+## Desligar
+
+`worker.disconnect()` (no primário ou no worker) fecha os servidores do worker (esperando as
+requisições em andamento) e o canal, e o worker termina sozinho quando nada mais o mantém vivo. Se o
+primário morre, o canal fecha e o worker emite `disconnect` e sai com código 0 (como no Node). Um
+worker sem servidor continua vivo enquanto o canal estiver aberto; chame `disconnect()` ou
+`process.exit()`. Um worker que morre não derruba os outros.
+
+## Diferenças do Node
+
+Não existem: `exec`/`execArgv`/`serialization` nas settings (o worker sempre roda este programa),
+`worker.process.stdout` (`silent` descarta a saída), o evento `error` e os callbacks de `send`,
+passar handles em `send`, `process.send`/`process.on("message")` e `child_process.fork`.
+
+## Permissão
+
+Nenhuma além das que os workers usam: eles herdam as do primário. Veja
+[permissões](/tooling/permissions#workers-do-cluster).

@@ -260,8 +260,8 @@ func (f *formatter) roleOf(ti int) role {
 		if l := f.lastTok; l != nil && l.kind == TokIdent && classModifiers[l.text] && f.toks[ti+1].Kind == TokIdent {
 			return roleUnary // `private *walk()`: a generator method after a modifier
 		}
-		if valueEnd(f.lastTok) {
-			return roleBinary
+		if valueEnd(f.lastTok) || f.lastTok != nil && (f.lastTok.kind == KwImport || f.lastTok.kind == KwExport) {
+			return roleBinary // `import * as ns`, `export * from`
 		}
 		if f.lastTok != nil && (f.lastTok.kind == KwFunction || f.lastTok.kind == KwYield) {
 			return roleGenStar

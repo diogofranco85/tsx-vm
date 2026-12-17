@@ -86,6 +86,30 @@ async function promiseCatchV<T, U, F>(p: Promise<T>, f: F): Promise<U> {
   return promiseValue(p)
 }
 
+async function promiseCatchNull<T, U, F>(p: Promise<T>, f: F): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { await f(promiseReason(p)); return null }
+  return promiseValue(p)
+}
+
+async function promiseCatchNullV<T, U, F>(p: Promise<T>, f: F): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { f(promiseReason(p)); return null }
+  return promiseValue(p)
+}
+
+async function promiseCatchOk<T, U, F>(p: Promise<T>, f: F): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return await f(promiseReason(p)) }
+  return null
+}
+
+async function promiseCatchOkV<T, U, F>(p: Promise<T>, f: F): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return f(promiseReason(p)) }
+  return null
+}
+
 async function promiseFinally<T, F>(p: Promise<T>, f: F): Promise<T> {
   settle(p)
   await f()
@@ -130,8 +154,8 @@ function promiseResolvedVoid<D>(): Promise<void> {
   return p
 }
 
-function promiseRejected<D>(e: Error): Promise<never> {
-  const p = promiseNew<never>()
+function promiseRejected<T>(e: Error): Promise<T> {
+  const p = promiseNew<T>()
   promiseReject(p, e)
   return p
 }

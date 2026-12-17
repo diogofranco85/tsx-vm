@@ -1,0 +1,128 @@
+import { test, describe, expect } from "tsv:test"
+import { promisify } from "tsv:util"
+import * as util from "tsv:util"
+import { exec, execFile, ExecError, execFileSync } from "tsv:child_process"
+
+// Node-style callback functions of the shapes promisify accepts.
+
+function read(path: string, cb: (err: Error | null, data: string) => void): void {
+  setTimeout(() => {
+    if (path === "") { cb(new Error("empty path"), "") } else { cb(null, "data:" + path) }
+  }, 0)
+}
+
+function nap(ms: number, cb: (err: Error | null) => void): void {
+  setTimeout(() => { cb(null) }, ms)
+}
+
+function failNap(cb: (err: Error | null) => void): void {
+  cb(new RangeError("no nap"))
+}
+
+// Calls back before it returns.
+function now(n: number, cb: (err: Error | null, v: number) => void): void { cb(null, n * 2) }
+
+// Calls back twice; only the first counts.
+function twice(cb: (err: Error | null, v: string) => void): void {
+  cb(null, "first")
+  cb(new Error("second"), "")
+}
+
+// Several values: the first is the result.
+function pair(cb: (err: Error | null, a: number, b: string) => void): void { cb(null, 1, "b") }
+
+// A function that throws rejects, as in Node.
+function throws(cb: (err: Error | null) => void): void { throw new TypeError("boom") }
+
+class Counter {
+  n: number = 10
+  add(k: number, cb: (err: Error | null, v: number) => void): void { cb(null, this.n + k) }
+}
+
+describe("promisify", () => {
+  test("resolves with the callback value", async () => {
+    const r = promisify(read)
+    const v: string = await r("a.txt")
+    expect(v).toBe("data:a.txt")
+  })
+
+  test("rejects with the callback error", async () => {
+    await expect(promisify(read)("")).rejects.toThrow("empty path")
+  })
+
+  test("a callback with the error only gives Promise<void>", async () => {
+    const p: Promise<void> = promisify(nap)(1)
+    await p
+    await expect(promisify(failNap)()).rejects.toThrow("no nap")
+  })
+
+  test("a synchronous callback works", async () => {
+    expect(await promisify(now)(21)).toBe(42)
+  })
+
+  test("only the first callback call counts", async () => {
+    expect(await promisify(twice)()).toBe("first")
+  })
+
+  test("with several values the first is the result", async () => {
+    const v: number = await promisify(pair)()
+    expect(v).toBe(1)
+  })
+
+  test("a throw in the function rejects", async () => {
+    await expect(promisify(throws)()).rejects.toThrow("boom")
+  })
+
+  test("a method value stays bound to its object", async () => {
+    const c = new Counter()
+    const add = promisify(c.add)
+    expect(await add(5)).toBe(15)
+  })
+
+  test("an arrow and the namespace form", async () => {
+    const f = util.promisify((x: number, y: number, cb: (err: Error | null, v: number) => void): void => { cb(null, x + y) })
+    expect(await f(2, 3)).toBe(5)
+  })
+})
+
+describe("promisify of child_process", () => {
+  function granted(): boolean {
+    try {
+      execFileSync("echo", ["probe"])
+      return true
+    } catch (e) {
+      return false
+    }
+  }
+
+  test("exec resolves with { stdout, stderr }", async () => {
+    if (!granted()) { return }
+    const run = promisify(exec)
+    const r = await run("echo out; echo err >&2")
+    expect(r.stdout).toBe("out\n")
+    expect(r.stderr).toBe("err\n")
+    const cwd = await run("pwd", { cwd: "/" })
+    expect(cwd.stdout).toBe("/\n")
+  })
+
+  test("exec rejects with an ExecError that carries the output", async () => {
+    if (!granted()) { return }
+    try {
+      await promisify(exec)("echo o; echo e >&2; exit 3")
+      expect(true).toBe(false)
+    } catch (e) {
+      expect(e instanceof ExecError).toBe(true)
+      if (e instanceof ExecError) {
+        expect(e.code).toBe(3)
+        expect(e.stdout).toBe("o\n")
+        expect(e.stderr).toBe("e\n")
+      }
+    }
+  })
+
+  test("execFile resolves with { stdout, stderr }", async () => {
+    if (!granted()) { return }
+    const r = await promisify(execFile)("echo", ["a", "b"])
+    expect(r.stdout).toBe("a b\n")
+  })
+})

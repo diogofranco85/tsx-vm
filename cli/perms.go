@@ -15,7 +15,7 @@ import (
 // Permissions of a run (stage 26a; spec/permissions.md): the manifest base,
 // plus a profile, overridden kind by kind by the command line.
 
-var permClasses = []string{"read", "write", "env", "net"}
+var permClasses = []string{"read", "write", "env", "net", "sys", "run"}
 
 // permFlags is what the command line said about permissions.
 type permFlags struct {
@@ -59,6 +59,11 @@ func (f *permFlags) take(arg string) (bool, error) {
 	}
 	if class == "net" {
 		if err := vm.ValidateNetScopes(scopes); err != nil {
+			return true, err
+		}
+	}
+	if class == "sys" {
+		if err := vm.ValidateSysScopes(scopes); err != nil {
 			return true, err
 		}
 	}
@@ -118,7 +123,7 @@ func resolvePerms(dir string, f *permFlags, defProfile string) (*resolved, error
 	r.imp = spec.ImportPolicy()
 	r.all = spec.All
 	if r.all {
-		r.perms = vm.Permissions{Read: []string{""}, Write: []string{""}, Env: []string{""}, Net: []string{""}}
+		r.perms = vm.Permissions{Read: []string{""}, Write: []string{""}, Env: []string{""}, Net: []string{""}, Sys: []string{""}, Run: []string{""}}
 	}
 	manifestAll := r.all
 	for class, scopes := range f.scopes {
@@ -228,6 +233,10 @@ func set(p *vm.Permissions, class string, from *vm.Permissions) {
 		p.Env = from.Env
 	case "net":
 		p.Net = from.Net
+	case "sys":
+		p.Sys = from.Sys
+	case "run":
+		p.Run = from.Run
 	}
 }
 
@@ -239,6 +248,10 @@ func grantOf(p vm.Permissions, class string) []string {
 		return p.Write
 	case "env":
 		return p.Env
+	case "sys":
+		return p.Sys
+	case "run":
+		return p.Run
 	}
 	return p.Net
 }
@@ -295,6 +308,9 @@ const permDescribe = `Permissions are denied by default. Grant them with flags o
   write   --allow-write[=path,...]    fs writes; manifest "write"
   env     --allow-env[=NAME,...]      process.env; manifest "env"
   net     --allow-net[=host[:port],...]  net, fetch, serve; manifest "net"
+  sys     --allow-sys[=hostname,...]  tsv:os: host identity, users, network, load, memory; manifest "sys"
+  run     --allow-run[=git,/usr/bin/x,...]  tsv:child_process: programs it may start; manifest "run".
+          Not a sandbox: a child process is not limited by tsv permissions
   import  --allow-import[=host,...]   remote module hosts (github.com); manifest "import".
           With no "import" key, every package listed in the manifest is allowed.
   all     --allow-all                 everything; manifest "all": true

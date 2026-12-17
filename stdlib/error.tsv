@@ -83,6 +83,26 @@ class NetError extends Error {
   }
 }
 
+// Thrown by Buffer and Uint8Array (stage 31): Node's RangeError and TypeError
+// with its `code` (ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE...).
+class BufferRangeError extends RangeError {
+  code: string
+  constructor(message?: string, code?: string) {
+    super(message)
+    // name stays "RangeError", as in Node; only `code` and instanceof tell it apart
+    this.code = code ?? ""
+  }
+}
+
+class BufferTypeError extends TypeError {
+  code: string
+  constructor(message?: string, code?: string) {
+    super(message)
+    // name stays "TypeError", as in Node; only `code` and instanceof tell it apart
+    this.code = code ?? ""
+  }
+}
+
 // What a failed fetch rejects with: the Web's `TypeError: fetch failed`, with
 // the reason in `cause` as text (TSX-VM has no cause chain). Its name is
 // "TypeError", as in Node, so only `instanceof FetchError` tells it apart.
