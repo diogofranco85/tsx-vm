@@ -1,0 +1,148 @@
+// Stage 43: using, await using, SuppressedError, DisposableStack.
+import { test, expect } from "tsv:test"
+import { DisposableStack, AsyncDisposableStack, Disposable } from "tsv:flow"
+
+const log: string[] = []
+function reset(): void { while (log.length > 0) { log.pop() } }
+
+class Res implements Disposable {
+  constructor(public name: string, public failWith: string | null = null) {}
+  dispose(): void {
+    log.push("dispose " + this.name)
+    if (this.failWith !== null) { throw new Error(this.failWith) }
+  }
+}
+
+class ARes {
+  constructor(public name: string, public failWith: string | null = null) {}
+  async asyncDispose(): Promise<void> {
+    await Promise.resolve(0)
+    log.push("async " + this.name)
+    if (this.failWith !== null) { throw new Error(this.failWith) }
+  }
+}
+
+function early(n: number): number {
+  using a = new Res("a")
+  using b = new Res("b")
+  if (n > 0) { return n }
+  log.push("end")
+  return 0
+}
+
+function nothing(): Res | null { return null }
+
+function maybe(r: Res | null): void {
+  using x = r
+  log.push("body")
+}
+
+test("LIFO on return and on normal exit", () => {
+  reset()
+  expect(early(1)).toBe(1)
+  expect(log).toEqual(["dispose b", "dispose a"])
+  reset()
+  expect(early(0)).toBe(0)
+  expect(log).toEqual(["end", "dispose b", "dispose a"])
+})
+
+test("break, continue and throw", () => {
+  reset()
+  for (let i = 0; i < 3; i++) {
+    using r = new Res("r" + i.toString())
+    if (i === 0) { continue }
+    break
+  }
+  expect(log).toEqual(["dispose r0", "dispose r1"])
+  reset()
+  try {
+    using r = new Res("t")
+    throw new Error("boom")
+  } catch (e) {
+    expect(e.message).toBe("boom")
+  }
+  expect(log).toEqual(["dispose t"])
+})
+
+test("null is skipped", () => {
+  reset()
+  maybe(null)
+  maybe(new Res("n"))
+  expect(log).toEqual(["body", "body", "dispose n"])
+})
+
+test("a failing dispose on a normal exit propagates as is", () => {
+  let got = ""
+  try {
+    using r = new Res("x", "bad dispose")
+  } catch (e) { got = e.message }
+  expect(got).toBe("bad dispose")
+})
+
+test("SuppressedError chains", () => {
+  let hit = false
+  try {
+    using a = new Res("a", "from a")
+    using b = new Res("b", "from b")
+    throw new Error("body")
+  } catch (e) {
+    hit = true
+    expect(e instanceof SuppressedError).toBe(true)
+    if (e instanceof SuppressedError) {
+      expect(e.error.message).toBe("from a")
+      expect(e.name).toBe("SuppressedError")
+      const inner = e.suppressed
+      expect(inner instanceof SuppressedError).toBe(true)
+      if (inner instanceof SuppressedError) {
+        expect(inner.error.message).toBe("from b")
+        expect(inner.suppressed.message).toBe("body")
+      }
+    }
+  }
+  expect(hit).toBe(true)
+})
+
+test("await using", async () => {
+  reset()
+  async function f(): Promise<number> {
+    await using a = new ARes("a")
+    await using s = new Res("sync")
+    await using c = new ARes("c")
+    return 7
+  }
+  expect(await f()).toBe(7)
+  expect(log).toEqual(["async c", "dispose sync", "async a"])
+  let hit = false
+  try {
+    await using a = new ARes("a", "late")
+    throw new Error("early")
+  } catch (e) {
+    hit = e instanceof SuppressedError
+  }
+  expect(hit).toBe(true)
+})
+
+test("DisposableStack", () => {
+  reset()
+  const st = new DisposableStack()
+  st.use(new Res("one"))
+  st.use(nothing())
+  st.adopt("v", (v) => { log.push("adopt " + v) })
+  st.defer(() => { log.push("deferred") })
+  const moved = st.move()
+  expect(st.disposed).toBe(true)
+  expect(moved.disposed).toBe(false)
+  moved.dispose()
+  expect(log).toEqual(["deferred", "adopt v", "dispose one"])
+  moved.dispose()
+  expect(log.length).toBe(3)
+})
+
+test("AsyncDisposableStack", async () => {
+  reset()
+  const st = new AsyncDisposableStack()
+  st.use(new ARes("x"))
+  st.useSync(new Res("y"))
+  await st.asyncDispose()
+  expect(log).toEqual(["dispose y", "async x"])
+})

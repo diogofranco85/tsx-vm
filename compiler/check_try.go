@@ -11,7 +11,7 @@ import (
 var preludeClasses = map[string]bool{
 	"Error": true, "TypeError": true, "RangeError": true, "SyntaxError": true, "ReferenceError": true,
 	"NetError": true, "FetchError": true,
-	"BufferRangeError": true, "BufferTypeError": true,
+	"BufferRangeError": true, "BufferTypeError": true, "SuppressedError": true,
 }
 
 // errorType is the class Error, present whenever a program can throw.

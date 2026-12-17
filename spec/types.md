@@ -1370,6 +1370,24 @@ the end of each iteration), and the expression is evaluated when the block
 exits, not when `defer` runs. `defer` is contextual: `const defer = 1` still
 works.
 
+### `using` and `await using` (stage 43)
+
+`using x = e` and `await using x = e` (TC39 / TS 5.2) release a resource when the
+block exits. Like `defer` they are rewritten by the parser (`parser_using.go`)
+into `const x = e; let $err: Error | null = null; try { rest } catch ($e) {
+$err = $e; throw $e } finally { if (x !== null) { try { x.dispose() } catch
+($d) { if ($err !== null) { throw new SuppressedError($d, $err) } throw $d } } }`,
+so LIFO order and every way out come from `finally`. No bytecode change.
+The protocol has no Symbol: `dispose(): void` and `asyncDispose():
+Promise<void>`, found structurally like `iterator()`; `Disposable` and
+`AsyncDisposable` (interfaces) live in `tsv:flow`. The checker (`check_using.go`)
+picks the method: `using` needs `dispose`; `await using` prefers `asyncDispose`
+and falls back to `dispose`. A type that is never null drops the `!== null`
+guard. `using` is contextual (`const using = 1` is valid) and only legal
+directly in a block. If a dispose throws while the block throws, the error is a
+`SuppressedError(error, suppressed)`, chained across disposers; after a normal
+exit it propagates as is.
+
 ### Generators
 
 `function* f(...): Generator<T, R, N>` (or `IterableIterator<T>`, which is

@@ -932,8 +932,10 @@ since Node has the module).
   also on a half-close.
 - Stage 21. Task group: the **first error** is rethrown after every child ended
   (no AggregateError); a child receives the group's `AbortSignal`. The API is
-  `taskGroup(async (g) => { g.spawn(...) })`, not `await using`, which needs
-  `Symbol.asyncDispose`.
+  `taskGroup(async (g) => { g.spawn(...) })`. (Stage 43 revises the note that
+  refused `await using` for lack of `Symbol.asyncDispose`: a named
+  `asyncDispose()` method needs no Symbol, so `await using` exists; `taskGroup`
+  keeps its callback form.)
 - Stage 21. `select` is an API (`select([ch.recv(), ch.sendCase(v), after(ms)])`)
   returning a discriminated result, with rotating start for fairness.
   `receive()` resolves to `null` when closed and drained. A deadlock report
@@ -1720,3 +1722,18 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | `taskGroup` | Made `taskGroup<R>(body, signal?): Promise<R>` (it was trivial with the same trick). Stage 44 (`withTimeout`, `g.async`, supervision) builds on it. |
 | Array context | A call to a generic function with a type parameter that no parameter mentions (`after(5)`) takes it from the expected type of its result (`unifyExpected`, only parameters nothing else bound). In an array literal such calls are checked last: the expected element type if there is one, otherwise the join of the other elements (`select([ch.recv(), after(5)])`). All such calls and no other element still error `cannot infer type argument`. |
 | Generic extensions | `extension<T> Target { methods }`: the parser rewrites each method to `function ext$Target$m<T>(this$: Target, ...)` (tokens re-parsed, so it is monomorphized like a generic function); `genericExtFor` finds the extension whose target matches the receiver. A concrete extension wins. Methods cannot have their own type parameters; `Iterable<T>` matches structurally (a class or object with `iterator()`); arrays are not assignable to `Iterable<T>` in this language, so use `T[]`. Generic traits and defaults in generic classes stay out. |
+
+## Stage 43: `using` and `await using`
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 41".
+
+| Topic | Decision |
+|---|---|
+| Syntax | `using x = e` / `await using x = e` (optional `: T`), contextual (`const using = 1` stays valid), only directly in a block (error at top level of a file or as an unbraced `if`/`for` body). Parser rewrite to `try`/`catch`/`finally` like `defer` (`compiler/parser_using.go`). |
+| Protocol | No Symbol: `dispose(): void`, `asyncDispose(): Promise<void>`, structural like `iterator()`. `Disposable`, `AsyncDisposable`, `DisposableStack`, `AsyncDisposableStack` exported from `tsv:flow` and globals. This revises the stage 21 note that refused `await using`. |
+| Errors | Compile errors, with position of the initializer: `using` on a type without `dispose()`; `using` on a type with only `asyncDispose()` (says to write `await using`); `await using` outside async code (top level of a module is allowed). |
+| `await using` on sync | Allowed as in TC39: calls `dispose()` without awaiting. If both exist, `asyncDispose` wins. |
+| SuppressedError (owner, 2026-12-17) | Exactly TC39: `new SuppressedError(error, suppressed, message)`; `error` is the error from dispose, `suppressed` the one being propagated; disposers chain (the outer one wraps the inner `SuppressedError`). If the block ended normally, the dispose error propagates alone. Fields are `Error` (not `any`). Class in `stdlib/error.tsv`, part of the Error prelude. |
+| Stacks | `DisposableStack`/`AsyncDisposableStack`: `use`, `adopt`, `defer`, `move`, `dispose()`/`asyncDispose()`, `disposed`. An error in one disposer does not stop the others; they chain as SuppressedError. `AsyncDisposableStack.useSync` takes a sync resource. Both are themselves Disposable. |
+| Adoption | `asyncDispose()` (alias of `close()`) on TDBC `Connection` and `Statement` and on the `serve` `Server`; `dispose()` on `net` `Socket`/`Listener` and `Channel`. There is no `fs/promises` FileHandle, so nothing there. Driver interfaces are untouched. |
+| Limits | `stack.use(null)` with a bare `null` literal does not infer `T` (pass a `D \| null` value); a `using` whose type is a union of two different disposable classes is not accepted (needs one type with the method); the hidden names are `$uerrN`, `$ueN`, `$udN`. |

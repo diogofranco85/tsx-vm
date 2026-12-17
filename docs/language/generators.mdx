@@ -1,6 +1,6 @@
 ---
-title: "defer e generators"
-description: "defer, function*, yield, for...of sobre iteráveis, async function* e for await."
+title: "defer, using e generators"
+description: "defer, using, await using, function*, yield, for...of sobre iteráveis, async function* e for await."
 ---
 
 Esta página cobre as duas primeiras partes da etapa 21: `defer` e os generators, síncronos e
@@ -36,6 +36,66 @@ de um `try` cujo `finally` é o código adiado, então o custo é o do `finally`
 do Go: o escopo é o **bloco** (um `defer` dentro de um laço roda ao fim de cada volta) e a
 expressão é avaliada quando o bloco termina. `defer` é contextual: `const defer = 1` continua
 funcionando.
+
+## using e await using
+
+`using x = expr` e `await using x = expr` (a forma do TC39 e do TypeScript 5.2) liberam um
+recurso quando o bloco termina, em ordem inversa, num `return`, `throw`, `break` e `continue`.
+É açúcar sobre `defer`: o compilador gera o `try`/`finally`, sem mudar o bytecode.
+
+Não há `Symbol`: o protocolo são métodos com nome, reconhecidos pela forma, como `iterator()`.
+Um valor é **Disposable** se tem `dispose(): void` e **AsyncDisposable** se tem
+`asyncDispose(): Promise<void>`. As interfaces `Disposable` e `AsyncDisposable` são globais.
+
+```typescript
+class Arquivo {
+  constructor(public nome: string) {}
+  dispose(): void { console.log("fechou", this.nome) }
+}
+
+function copia(): void {
+  using a = new Arquivo("a")
+  using b = new Arquivo("b")
+  console.log("copiando")
+}
+copia()   // copiando, fechou b, fechou a
+
+async function consulta(id: number): Promise<User | null> {
+  await using db = await TDBC.connect(env.DB_URL)
+  await using st = await db.prepare("select * from users where id = ?")
+  return await st.one<User>([id])
+}
+```
+
+- `null` é aceito e ignorado (`using x = talvez()` com `Arquivo | null`).
+- `using` num tipo sem `dispose()` é erro de compilação; num tipo que só tem `asyncDispose()`
+  também (escreva `await using`). `await using` fora de função `async` é erro. `await using`
+  num valor que só tem `dispose()` chama `dispose()` (sem aguardar nada).
+- Só vale **dentro de um bloco**; no topo do arquivo ou como corpo de um `if` sem chaves é erro.
+  `using` é contextual: `const using = 1` continua funcionando.
+- Se um `dispose` lança enquanto o bloco já está lançando, o erro vira um **`SuppressedError`**
+  (como no TC39): `error` é o erro novo, `suppressed` o que já estava em curso, e vários
+  disposers encadeiam. Se o bloco terminou normalmente, o erro do `dispose` se propaga como está.
+
+### DisposableStack e AsyncDisposableStack
+
+Para recursos condicionais ou criados num laço, `DisposableStack` (de `tsv:flow`, também global)
+guarda disposers e os roda em ordem inversa:
+
+```typescript
+using pilha = new DisposableStack()
+const f = pilha.use(abre("x"))                 // chama f.dispose(); aceita null
+pilha.adopt(conn, (c) => c.fecha())           // recurso sem dispose()
+pilha.defer(() => console.log("fim"))
+const nova = pilha.move()                      // passa a posse e deixa esta pilha vazia
+```
+
+`pilha.disposed` diz se já foi liberada; `dispose()` é idempotente. `AsyncDisposableStack` é igual
+com `asyncDispose()`, e o `useSync(x)` aceita um recurso síncrono.
+
+Na stdlib: `TDBC` `Connection` e `Statement`, o `Server` de `serve` (`tsv:http/core`) são
+`AsyncDisposable` (`asyncDispose()` chama `close()`); `Socket` e `Listener` de `tsv:net` e o
+`Channel` são `Disposable` (`dispose()` chama `close()`).
 
 ## Generators
 

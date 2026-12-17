@@ -42,6 +42,16 @@ async function main(): Promise<void> {
 main()
 ```
 
+`Connection` e `Statement` são `AsyncDisposable`: com `await using` o `close()` roda ao fim do
+bloco, mesmo num `throw` (ver [`using`](/language/generators#using-e-await-using)).
+
+```typescript
+async function porId(id: number): Promise<User | null> {
+  await using db = await TDBC.connect("sqlite::memory:")
+  return await db.queryOne<User>("select * from users where id = ?", [id])
+}
+```
+
 ### Parâmetros
 
 `type Param = string | number | bigint | boolean | null | Uint8Array | Date`. Passe um array (por posição)

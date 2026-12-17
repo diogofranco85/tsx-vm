@@ -617,6 +617,9 @@ export final class Server {
     await this.finished
   }
 
+  /** asyncDispose is close, for `await using` (stage 43). */
+  async asyncDispose(): Promise<void> { await this.close() }
+
   private check(): void {
     if (!this.accepting && this.inflight === 0) { this.settle() }
   }

@@ -1287,6 +1287,9 @@ func (c *checker) varDecl(d *VarDecl) error {
 	if declared.IsNullable() && valueType != declared {
 		c.scope.narrowed[sym] = valueType
 	}
+	if d.Using != nil {
+		return c.usingDecl(d, declared)
+	}
 	return nil
 }
 

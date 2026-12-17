@@ -1364,6 +1364,24 @@ type VarDecl struct {
 	// as its value is typed as a tuple, since the pattern reads it by
 	// position (spec/types.md, "Destructuring").
 	Shape *BindPat
+	// Using marks a `using` / `await using` declaration (stage 43); the
+	// parser already built the try/catch/finally around the rest of the block.
+	Using *UsingInfo
+}
+
+// UsingInfo is what the checker needs to validate a `using` declaration and
+// to pick the dispose method: Call is the `x.dispose()` the parser wrote in
+// the generated finally, and Stmt the statement that holds it (awaited for
+// `await using`).
+type UsingInfo struct {
+	Await    bool
+	AwaitPos Pos
+	Stmt     *ExprStmt
+	Call     *Call
+	Method   *Member
+	// Finally is the generated finally block, whose only statement is the
+	// `if (x !== null)` guard; a type that is never null drops the guard.
+	Finally *Block
 }
 
 // Block is `{ ... }` and introduces a lexical scope.

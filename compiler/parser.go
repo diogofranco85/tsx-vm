@@ -40,8 +40,10 @@ var compound = map[TokenKind]TokenKind{
 
 type parser struct {
 	file string
-	toks []Token
-	i    int
+	// usings numbers the hidden names of `using` declarations (stage 43).
+	usings int
+	toks   []Token
+	i      int
 	// angles records the token indices of every '<' and '>' that delimit
 	// type parameters or type arguments, for the formatter: only the parser
 	// can tell `f<T>(x)` from `a < b > (c)`.
@@ -245,7 +247,7 @@ func (p *parser) topDecl(out *File) error {
 // usesErrors reports a token that needs the Error prelude.
 func usesErrors(toks []Token) bool {
 	for _, t := range toks {
-		if t.Kind == KwTry || t.Kind == KwThrow || (t.Kind == TokIdent && preludeClasses[t.Str]) {
+		if t.Kind == KwTry || t.Kind == KwThrow || (t.Kind == TokIdent && (preludeClasses[t.Str] || t.Str == "using")) {
 			return true
 		}
 	}
@@ -1082,6 +1084,9 @@ func (p *parser) stmtsInto(b *Block, open Token) error {
 		if p.at(TokEOF) {
 			return newError(p.file, open.Line, open.Col, "unterminated block, missing %s", strQuote("}"))
 		}
+		if p.atUsing() {
+			return p.usingStmt(b, open)
+		}
 		if p.atDefer() {
 			kw := p.advance()
 			deferred, err := p.deferBody()
@@ -1137,6 +1142,9 @@ func (p *parser) statement() (Stmt, error) {
 		return nil, err
 	}
 	defer func() { p.depth-- }()
+	if p.atUsing() { // stmtsInto takes the ones that stand in a block
+		return nil, p.errorAt(p.peek(), "'using' is only allowed directly in a block ({ ... }), not at the top level of a file or as the body of if, for or while")
+	}
 	return p.statementBody()
 }
 
@@ -1227,7 +1235,10 @@ func (p *parser) statementBody() (Stmt, error) {
 // varDecl parses a declaration without its terminating semicolon, so the `for`
 // initializer can reuse it.
 func (p *parser) varDecl() (*VarDecl, error) {
-	kw := p.advance() // 'let' or 'const'
+	return p.varDeclFrom(p.advance()) // 'let' or 'const'
+}
+
+func (p *parser) varDeclFrom(kw Token) (*VarDecl, error) {
 	if p.at(PuncLBracket) || p.at(PuncLBrace) {
 		return nil, p.errorAt(p.peek(), "destructuring is not supported in the initializer of a 'for' loop; declare each variable on its own")
 	}

@@ -383,6 +383,9 @@ export final class Channel<T> {
     this.sq = []
   }
 
+  /** dispose is close, for `using` (stage 43). */
+  dispose(): void { this.close() }
+
   // recv and sendCase build the cases of select.
   recv(): Case<T> { return new RecvCase<T>(this) }
 
@@ -627,4 +630,148 @@ export async function taskGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?: 
   const e = g.error()
   if (e !== null) { throw e }
   return await result
+}
+
+// --- resources: `using` and `await using` (stage 43) ---
+//
+// The protocol has no Symbol: a value is disposable when it has a
+// dispose(): void method, async-disposable when it has asyncDispose():
+// Promise<void>. The checker recognizes both structurally, like iterator().
+
+export interface Disposable {
+  dispose(): void
+}
+
+export interface AsyncDisposable {
+  asyncDispose(): Promise<void>
+}
+
+function suppress(error: Error, previous: Error | null): Error {
+  return previous === null ? error : new SuppressedError(error, previous, "An error was suppressed during disposal")
+}
+
+/**
+ * DisposableStack holds disposers for resources that are acquired
+ * conditionally or in a loop. dispose() runs them newest first; an error in
+ * one does not stop the others, and they chain as SuppressedError.
+ */
+export class DisposableStack {
+  private items: (() => void)[] = []
+  private done: boolean = false
+
+  get disposed(): boolean { return this.done }
+
+  private live(): void {
+    if (this.done) { throw new Error("the DisposableStack is already disposed") }
+  }
+
+  /** use registers x.dispose(); null is accepted and ignored. */
+  use<T extends Disposable | null>(x: T): T {
+    this.live()
+    if (x !== null) {
+      const d = x
+      this.items.push(() => d.dispose())
+    }
+    return x
+  }
+
+  /** adopt registers onDispose(value) and returns value. */
+  adopt<T>(value: T, onDispose: (v: T) => void): T {
+    this.live()
+    this.items.push(() => onDispose(value))
+    return value
+  }
+
+  /** defer registers fn. */
+  defer(fn: () => void): void {
+    this.live()
+    this.items.push(fn)
+  }
+
+  /** move hands the disposers to a new stack and leaves this one disposed. */
+  move(): DisposableStack {
+    this.live()
+    const out = new DisposableStack()
+    out.items = this.items
+    this.items = []
+    this.done = true
+    return out
+  }
+
+  dispose(): void {
+    if (this.done) { return }
+    this.done = true
+    let err: Error | null = null
+    while (this.items.length > 0) {
+      const fn = this.items.pop()
+      if (fn === null) { break }
+      try { fn() } catch (e) { err = suppress(e, err) }
+    }
+    if (err !== null) { throw err }
+  }
+}
+
+/**
+ * AsyncDisposableStack is DisposableStack for asyncDispose(). A synchronous
+ * resource goes in with useSync, or adopt/defer around an async function.
+ */
+export class AsyncDisposableStack {
+  private items: (() => Promise<void>)[] = []
+  private done: boolean = false
+
+  get disposed(): boolean { return this.done }
+
+  private live(): void {
+    if (this.done) { throw new Error("the AsyncDisposableStack is already disposed") }
+  }
+
+  use<T extends AsyncDisposable | null>(x: T): T {
+    this.live()
+    if (x !== null) {
+      const d = x
+      this.items.push(() => d.asyncDispose())
+    }
+    return x
+  }
+
+  useSync<T extends Disposable | null>(x: T): T {
+    this.live()
+    if (x !== null) {
+      const d = x
+      this.items.push(async () => { d.dispose() })
+    }
+    return x
+  }
+
+  adopt<T>(value: T, onDispose: (v: T) => Promise<void>): T {
+    this.live()
+    this.items.push(() => onDispose(value))
+    return value
+  }
+
+  defer(fn: () => Promise<void>): void {
+    this.live()
+    this.items.push(fn)
+  }
+
+  move(): AsyncDisposableStack {
+    this.live()
+    const out = new AsyncDisposableStack()
+    out.items = this.items
+    this.items = []
+    this.done = true
+    return out
+  }
+
+  async asyncDispose(): Promise<void> {
+    if (this.done) { return }
+    this.done = true
+    let err: Error | null = null
+    while (this.items.length > 0) {
+      const fn = this.items.pop()
+      if (fn === null) { break }
+      try { await fn() } catch (e) { err = suppress(e, err) }
+    }
+    if (err !== null) { throw err }
+  }
 }

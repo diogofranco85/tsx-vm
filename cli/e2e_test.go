@@ -1260,3 +1260,19 @@ console.log(u, w)
 		t.Errorf("got %q want %q", got, want)
 	}
 }
+
+// Stage 43: `using` disposes last-in first-out on every way out and chains
+// SuppressedError; the program also passes the verifier.
+func TestUsingOrder(t *testing.T) {
+	src := "class R {\n constructor(public n: string, public bad: boolean = false) {}\n" +
+		" dispose(): void { console.log(\"d\", this.n); if (this.bad) { throw new Error(\"bad \" + this.n) } }\n}\n" +
+		"function f(k: number): number {\n using a = new R(\"a\")\n using b = new R(\"b\")\n if (k === 1) { return 1 }\n if (k === 2) { throw new Error(\"x\") }\n return 0\n}\n" +
+		"function g(): void {\n using a = new R(\"ga\", true)\n using b = new R(\"gb\", true)\n throw new Error(\"body\")\n}\n" +
+		"console.log(f(0)); console.log(f(1))\ntry { f(2) } catch (e) { console.log(e.message) }\n" +
+		"try { g() } catch (e) { if (e instanceof SuppressedError) { const i = e.suppressed; if (i instanceof SuppressedError) { console.log(e.name, e.error.message, i.error.message, i.suppressed.message) } } }\n"
+	want := "d b\nd a\n0\nd b\nd a\n1\nd b\nd a\nx\nd gb\nd ga\nSuppressedError bad ga bad gb body\n"
+	out, errs, code := runSrc(t, src, "--verify")
+	if code != 0 || out != want {
+		t.Errorf("code %d\n got %q\nwant %q\nstderr %s", code, out, want, errs)
+	}
+}

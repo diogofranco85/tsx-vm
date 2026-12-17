@@ -46,6 +46,20 @@ class ReferenceError extends Error {
   }
 }
 
+// SuppressedError (stage 43): a dispose of a `using` threw while the block
+// was already throwing. `error` is the new one, `suppressed` the one that was
+// being propagated, as in TC39.
+class SuppressedError extends Error {
+  error: Error
+  suppressed: Error
+  constructor(error: Error, suppressed: Error, message?: string) {
+    super(message ?? "An error was suppressed during disposal")
+    this.name = "SuppressedError"
+    this.error = error
+    this.suppressed = suppressed
+  }
+}
+
 // Thrown by the host: a denied permission (spec/decisions.md, stage 13) and a
 // failed file-system call, whose `code` is Node's (ENOENT, EACCES...).
 class PermissionDenied extends Error {

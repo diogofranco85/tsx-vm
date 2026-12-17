@@ -1,0 +1,5 @@
+async function f(): Promise<void> {
+  await using db = await open()
+  using r: Res = make()
+  console.log(1)
+}

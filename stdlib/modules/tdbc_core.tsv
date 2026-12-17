@@ -442,6 +442,9 @@ export final class Statement {
     this.owner.forget(this)
     await this.inner.close()
   }
+
+  /** asyncDispose is close, for `await using` (stage 43). */
+  async asyncDispose(): Promise<void> { await this.close() }
 }
 
 // ConnState is what every handle of one connection shares: the root
@@ -743,6 +746,9 @@ export final class Connection {
     for (const st of this.st.statements.slice()) { await st.close() }
     await this.step("close", "", async (): Promise<void> => { await this.inner.close() })
   }
+
+  /** asyncDispose is close, for `await using` (stage 43). */
+  async asyncDispose(): Promise<void> { await this.close() }
 }
 
 function noop(): void {}

@@ -157,4 +157,4 @@ deadlock: every fiber is blocked and nothing can make progress
 
 - `AbortSignal.timeout` mantém o programa vivo até disparar (o Node não).
 - Um `taskGroup` rebaixa os erros dos irmãos: só o primeiro é relançado.
-- `await using` não existe: use `taskGroup` ou `defer`.
+- `taskGroup` continua sendo uma função, não um recurso: para um recurso de vida limitada use [`await using`](/language/generators#using-e-await-using).

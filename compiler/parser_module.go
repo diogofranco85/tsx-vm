@@ -25,6 +25,7 @@ var stdNames = map[string]string{
 	"iterate":         "iter",
 	"AbortController": "flow", "AbortSignal": "flow", "AbortError": "flow", "TimeoutError": "flow", "abortable": "flow",
 	"sleep": "flow", "Channel": "flow", "select": "flow", "after": "flow", "Selected": "flow", "Case": "flow",
+	"Disposable": "flow", "AsyncDisposable": "flow", "DisposableStack": "flow", "AsyncDisposableStack": "flow",
 	"TaskGroup": "flow", "taskGroup": "flow",
 	"fetch": "http_core", "serve": "http_core", "Server": "http_core", "Request": "http_core", "Response": "http_core", "Headers": "http_core",
 }

@@ -91,6 +91,9 @@ export final class Socket {
     this.open = false
     netClose(this.id)
   }
+
+  /** dispose is close, for `using` (stage 43). */
+  dispose(): void { this.close() }
 }
 
 export final class Listener {
@@ -120,6 +123,9 @@ export final class Listener {
     this.open = false
     netCloseListener(this.id)
   }
+
+  /** dispose is close, for `using` (stage 43). */
+  dispose(): void { this.close() }
 }
 
 export async function connect(options: ConnectOptions): Promise<Socket> {
