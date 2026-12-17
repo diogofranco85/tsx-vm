@@ -572,7 +572,7 @@ func (c *checker) resolveAlias(a *AliasDecl) (Type, error) {
 // optionalParam applies a parameter's default (checked against t) or its '?'
 // (which makes the type nullable) to its declared type t.
 func (c *checker) optionalParam(p Param, t Type) (Type, error) {
-	if p.Default != nil {
+	if p.Default != nil && !isThisDefault(p) {
 		got, err := c.expect(p.Default, t)
 		if err != nil {
 			return t, err
@@ -580,7 +580,7 @@ func (c *checker) optionalParam(p Param, t Type) (Type, error) {
 		if !assignable(got, t) {
 			return t, c.errAt(p.Default.Position(), "the default value of %q has type %s, but the parameter is %s", p.Name, got, t)
 		}
-	} else if p.Optional {
+	} else if p.Optional && !isThisDefault(p) {
 		t = t.OrNull()
 	}
 	return t, nil
@@ -2308,6 +2308,9 @@ func (c *checker) callInner(call *Call) (Type, error) {
 		if call.Optional {
 			return TypeInvalid, c.errAt(call.Pos, "method '%s' is never null; call it without '?.'", m.Name)
 		}
+		if t, done, err := c.copyCall(call, m); done {
+			return t, err
+		}
 		return c.memberCall(call, m)
 	}
 	if id, ok := call.Callee.(*Ident); ok {
@@ -2322,6 +2325,10 @@ func (c *checker) callInner(call *Call) (Type, error) {
 // function or a conversion, which compile to CALL or CALL_NATIVE.
 func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	name := callee.Name
+	if t, done, err := c.eqCall(call, callee); done {
+		return t, err
+	}
+	name = callee.Name
 	if c.inSynthetic() {
 		if asyncHelpers[name] {
 			return c.asyncHelper(call, name)
@@ -2379,6 +2386,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 			return c.conversion(call, name)
 		}
 		if _, isClass := c.classes[name]; isClass {
+			if c.classes[name].decl.Record {
+				return TypeInvalid, c.errAt(callee.Pos, "record %q is created with 'new': write 'new %s(...)'", name, name)
+			}
 			return TypeInvalid, c.errAt(callee.Pos, "class %q must be called with 'new'", name)
 		}
 		return TypeInvalid, c.errAt(callee.Pos, "undefined function %q", name)

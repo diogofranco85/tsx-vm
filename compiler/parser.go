@@ -215,6 +215,8 @@ func (p *parser) topDecl(out *File) error {
 			return err
 		}
 		out.Enums = append(out.Enums, d)
+	case p.atRecord():
+		return p.recordDecl(out)
 	case p.atClass():
 		start := p.i
 		d, err := p.classDecl()
@@ -1223,6 +1225,8 @@ func (p *parser) statementBody() (Stmt, error) {
 			return nil, p.errorAt(p.peek(), "type aliases must be declared at top level")
 		case p.atClass():
 			return nil, p.errorAt(p.peek(), "classes must be declared at top level")
+		case p.atRecord():
+			return nil, p.errorAt(p.peek(), "records must be declared at top level")
 		case p.atEnum():
 			return nil, p.errorAt(p.peek(), "enums must be declared at top level")
 		case p.at(KwInterface):

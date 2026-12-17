@@ -107,7 +107,7 @@ func TestFormatRoundTripAndIdempotence(t *testing.T) {
 }
 
 func TestFormatGolden(t *testing.T) {
-	for _, name := range []string{"messy", "comments", "spread", "accessors", "tagged", "keyof", "rest", "using"} {
+	for _, name := range []string{"messy", "comments", "spread", "accessors", "tagged", "keyof", "rest", "using", "records"} {
 		src, err := os.ReadFile("testdata/fmt/" + name + ".tsv")
 		if err != nil {
 			t.Fatal(err)

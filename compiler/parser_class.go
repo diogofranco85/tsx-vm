@@ -236,7 +236,11 @@ func (p *parser) classDecl() (*ClassDecl, error) {
 		d.Linked = p.file
 	}
 	p.decs = nil
-	if p.peek().Kind == TokIdent {
+	if t := p.peek(); t.Kind == TokIdent && t.Str == "record" {
+		// The tokens parser_record.go writes: `record class Name ...`.
+		p.advance()
+		d.Record, d.Final = true, true
+	} else if p.peek().Kind == TokIdent {
 		d.Abstract = p.advance().Str == "abstract"
 		d.Final = !d.Abstract
 		if t := p.peek(); t.Kind == TokIdent && (t.Str == "abstract" || t.Str == "final") {

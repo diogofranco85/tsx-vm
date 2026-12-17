@@ -7,7 +7,7 @@ package compiler
 // declares it. A file that mentions one of these names imports that module
 // implicitly, so Map, Set, JSON, Date and process are globals, as in JS.
 var stdNames = map[string]string{
-	"Map": "collections", "Set": "collections",
+	"Map": "collections", "Set": "collections", "$keyEq": "record", "$keyHash": "record",
 	"JSON": "json", "JsonValue": "json", "JsonArray": "json", "JsonObject": "json",
 	"Date": "date", "process": "process",
 	"Intl": "intl", "toLocaleString": "intl", "toLocaleDateString": "intl", "toLocaleTimeString": "intl",

@@ -385,6 +385,10 @@ func (p *parser) defaultValue() (Expr, error) {
 	switch e.(type) {
 	case *NumberLit, *StringLit, *BoolLit, *NullLit, *BigIntLit:
 		return e, nil
+	case *Ident:
+		if isThisDefault(Param{Default: e}) {
+			return e, nil // written by the parser for a record's copy
+		}
 	}
 	return nil, p.errorAt(t, "a default value must be a literal: a number, string, boolean, bigint or null")
 }

@@ -1,0 +1,6 @@
+export record Pair<A, B>(first: A, second: B) implements Named {
+  label(): string { return "x" + this.first }
+  map<C>(f: (a: A) => C): C { return f(this.first) }
+}
+record Point(x: number, y: number)
+record Empty()

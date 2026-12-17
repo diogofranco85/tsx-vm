@@ -180,3 +180,20 @@ export function probe<T>(items: T[], seed: T, outer: number): Box<T>[] {
 		}
 	}
 }
+
+// A record exported from a library is declared as a record in the .d.tsv
+// (its generated members are not text of the source) and works linked.
+func TestCompiledLibraryRecord(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) { os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644) }
+	write("p.tsv", "/** A point. */\nexport record Pt(x: number, y: number) {\n  /** Sum. */\n  sum(): number { return this.x + this.y }\n}\nexport function mk(): Pt { return new Pt(1, 2) }\n")
+	runOK(t, "build", "--lib", filepath.Join(dir, "p.tsv"), "-o", filepath.Join(dir, "p.tsvl"))
+	decl, _ := os.ReadFile(filepath.Join(dir, "p.d.tsv"))
+	if !strings.Contains(string(decl), "export declare record Pt(x: number, y: number) {\n  /** Sum. */\n  sum(): number;\n}") {
+		t.Errorf("declarations:\n%s", decl)
+	}
+	write("main.tsv", "import { Pt, mk } from \"./p.tsvl\"\nconst a = mk()\nconsole.log(a.sum(), a.equals(new Pt(1, 2)), a.copy(y: 9))\n")
+	if got := runOK(t, "run", filepath.Join(dir, "main.tsv")); got != "3 true Pt { x: 1, y: 9 }\n" {
+		t.Errorf("run:\n%s", got)
+	}
+}

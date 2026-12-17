@@ -31,6 +31,7 @@ statementListItem  = declaration | statement ;
 
 declaration        = functionDecl
                    | classDecl              (* top level only *)
+                   | recordDecl             (* top level only *)
                    | interfaceDecl          (* top level only *)
                    | typeAliasDecl
                    | enumDecl
@@ -107,6 +108,14 @@ enumMember         = ( propertyName | stringLiteral ) [ "=" ( stringLiteral | nu
                    | identifier "(" [ params ] ")" ;           (* a variant with data (stage 20) *)
 (* An enum is top level only. A member without an initializer counts up
    from the member before it, or from 0; after a string member it needs one. *)
+
+(* A record (stage 46, spec/types.md section 25): "record" is contextual, a
+   keyword only before an identifier and "(" or "<". The parser writes the
+   class: positional constructor, equals, hashCode, toString, copy. The body
+   holds methods only. *)
+recordDecl         = "record" identifier [ typeParams ] "(" [ recordField { "," recordField } ] ")"
+                     [ "implements" typeRef { "," typeRef } ] [ "{" { classMember } "}" ] ;
+recordField        = identifier ":" type ;
 
 classDecl          = { decorator } [ "abstract" | "final" ] "class" identifier [ typeParams ]
                      [ "extends" typeRef ] [ "implements" typeRefList ] classBody ;

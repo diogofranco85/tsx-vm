@@ -445,6 +445,10 @@ type libMember struct {
 func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (string, error) {
 	s, it := li.src, li.it
 	implicit := d.Ctor == nil || d.Ctor.Body.End.Line == 0 // the checker writes one for a class without
+	// A record's header is its constructor and its generated members are
+	// written again when the declaration is read: only the body's methods
+	// are text of the source.
+	written := func(m *ClassMember) bool { return !d.Record || m.Pos != d.NamePos && m.Pos != d.Pos }
 	switch {
 	case len(d.TypeParams) > 0:
 		return "", g.errAt(s, d.NamePos, "a generic class cannot be part of a compiled library yet (export generic functions, or ship the source)")
@@ -460,6 +464,9 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 	closing := it.end - 1
 	var mems []libMember
 	for _, m := range d.Members {
+		if !written(m) {
+			continue
+		}
 		switch {
 		case len(m.Decorators) > 0:
 			return "", g.errAt(s, m.Decorators[0].Pos, "a decorated member cannot be part of a compiled library yet")
@@ -474,13 +481,13 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 		}
 	}
 	var cut [][2]int
-	if !implicit {
+	if !implicit && !d.Record {
 		mems = append(mems, libMember{start: s.tokAt[[2]int{d.Ctor.Pos.Line, d.Ctor.Pos.Col}], body: d.Ctor.Body})
 	}
 	sort.Slice(mems, func(i, j int) bool { return mems[i].start < mems[j].start })
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s%sdeclare %s {\n", s.doc(it.start), head, strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(open)), " \t\r\n"))
-	if implicit {
+	if implicit && !d.Record {
 		sb.WriteString("  constructor();\n")
 	}
 	for i, m := range mems {

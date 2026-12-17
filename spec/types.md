@@ -1612,3 +1612,37 @@ anything else is a `SyntaxError` naming the feature.
   `expect(p).resolves.value()`, `Buffer.wrap(v)` and `adopt(v)` cannot launder a value into a native.
 - **`keyof` parameters.** A library type parameter `K extends keyof T` takes a single literal key; a union
   is an error (`must be a single key of`), so `on<"a" | "b">` cannot pick `Events["a" | "b"]`.
+
+## 25. Records (stage 46)
+
+`record Name[<T>](field: Type, ...) [implements I, ...] [{ methods }]` is a final class the parser writes
+(`compiler/parser_record.go`): tokens `record class Name ...` that `classDecl` parses like any class, so
+the checker, codegen and the VM have no record-specific code. `ClassDecl.Record` marks it (a generic record
+keeps the marker in its captured tokens, so every instance has it).
+
+- **Members.** `constructor(readonly f: T, ...) {}` (the positional constructor, so named arguments and
+  field order come from the ordinary rules); `equals(o: Name<T>): boolean`; `hashCode(): number`;
+  `toString(): string` (`recText`, the console.log text); `copy(f: T = $this, ...): Name<T>`. A body method
+  named `equals`, `hashCode` or `toString` replaces the generated one; a field in the body, a constructor
+  or `copy` is an error. Fields named like a generated member are an error. `extends` is an error, and
+  `class X extends R` says that a record is final.
+- **`record` is contextual.** `atRecord` needs `record Ident (` or `record Ident <` on one line at the top
+  level, so `record(...)` calls and a method `record` are untouched.
+- **Value equality.** The generated code calls `$rsame<T>(a, b)` and `$rhash<T>(a)` with the field's type;
+  `checker.eqCall` lowers them once `T` is known (`compiler/check_record.go`): a record by its own
+  `equals`/`hashCode`; `R | null` and arrays through `recEqOpt`/`recArrEq`/`recHashOpt`/`recArrHash`
+  (`stdlib/modules/record.tsv`, recursive through `$rsame`); `string`, `boolean`, `bigint` with `===`;
+  anything else with the host's SameValueZero (`Hash.same`). The hash combines fields as
+  `(h * 31 + field) % 2147483647` from 17, always non-negative.
+- **Map and Set.** `collections.tsv` calls `$keyEq<K>` and `$keyHash<K>`: with `K` a record (or `R | null`)
+  they are `equals`/`hashCode`; with any other `K` they are the same `Hash.same`/`Hash.code` natives as before
+  (no extra call, arrays stay by identity).
+- **`copy`.** The default `$this` (an identifier only the generated code writes) is not a literal: the
+  call site fills each omitted parameter with `receiver.field` (`fillThis`), after named arguments are
+  placed, so `copy(email: null)` can set a nullable field to null. A receiver that is not a name or a chain of
+  fields is bound once by `do { const r = e; r.copy(...) }` (`copyCall`).
+- **Arrays.** A header type `T[]` becomes `readonly T[]` (shallow immutability).
+- **JSON and TDBC.** `schemaOfMode` describes a record as an object whose shape is the class: the VM builds
+  the instance field by field (the constructor has no other effect). A record cannot be a database column.
+- **Libraries.** `tsv build --lib` writes a record as `export declare record Name(...) { methods }`; a generic
+  record falls under the generic class rule.

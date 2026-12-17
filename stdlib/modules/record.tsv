@@ -1,0 +1,41 @@
+// Helpers behind `record` (stage 46, spec/types.md section 25). The code a
+// record gets calls $rsame<T> and $rhash<T>, which the checker lowers by T:
+// a record by its own equals/hashCode, an array through the functions below,
+// anything else as the host's SameValueZero (NaN equals NaN, objects by
+// identity). Map and Set use $keyEq<K>/$keyHash<K>, the same without arrays.
+
+export native "Hash.code" function recHashCode(x: $any): number
+export native "Hash.same" function recHashSame(a: $any, b: $any): boolean
+native "Record.text" function inspect(x: $any): string
+
+export function recSame<T>(a: T, b: T): boolean { return recHashSame(a, b) }
+
+export function recHash<T>(a: T): number { return recHashCode(a) }
+
+export function recText<T>(a: T): string { return inspect(a) }
+
+export function recArrEq<U>(a: readonly U[], b: readonly U[]): boolean {
+  if (a === b) { return true }
+  if (a.length !== b.length) { return false }
+  for (let i = 0; i < a.length; i++) {
+    if (!$rsame<U>(a[i], b[i])) { return false }
+  }
+  return true
+}
+
+export function recArrHash<U>(a: readonly U[]): number {
+  let h = 7
+  for (let i = 0; i < a.length; i++) { h = (h * 31 + $rhash<U>(a[i])) % 2147483647 }
+  return h
+}
+
+export function recEqOpt<U>(a: U | null, b: U | null): boolean {
+  if (a === null) { return b === null }
+  if (b === null) { return false }
+  return $rsame<U>(a, b)
+}
+
+export function recHashOpt<U>(a: U | null): number {
+  if (a === null) { return 0 }
+  return $rhash<U>(a)
+}

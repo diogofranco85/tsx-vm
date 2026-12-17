@@ -1,0 +1,21 @@
+// Records: data classes with value equality (spec/types.md, section 22).
+record Point(x: number, y: number)
+record User(id: number, name: string, email: string | null) {
+  label(): string { return `${this.name} <${this.email ?? "-"}>` }
+}
+
+const p = new Point(1, 2)
+console.log(p)
+console.log(p.equals(new Point(1, 2)), p === new Point(1, 2))
+console.log(p.copy(y: 5))
+
+// Keys of a Map or Set that are records compare by value.
+const visits = new Map<Point, number>()
+visits.set(new Point(0, 0), 1)
+visits.set(new Point(0, 0), 2)
+console.log(visits.size, visits.get(new Point(0, 0)))
+
+const u = JSON.parse<User>("{\"id\":1,\"name\":\"ana\",\"email\":null}")
+console.log(u.label(), u.copy(email: "ana@example.com").label())
+
+console.log(match (p) { when Point { x: 0, y }: y; default: p.x })

@@ -1,0 +1,163 @@
+import { test, describe, expect } from "tsv:test"
+import { TDBC } from "tsv:tdbc"
+
+record Point(x: number, y: number)
+record User(id: number, name: string, email: string | null) {
+  label(): string { return `${this.name} <${this.email ?? "-"}>` }
+}
+record Line(from: Point, to: Point)
+record Box<T>(value: T, tags: readonly string[])
+record Poly(name: string, pts: readonly Point[], origin: Point | null)
+
+interface Named { label(): string }
+record Tag(text: string) implements Named {
+  label(): string { return "#" + this.text }
+}
+record Custom(a: number) {
+  equals(o: Custom): boolean { return true }
+  toString(): string { return "custom" }
+}
+
+describe("equality", () => {
+  test("equals is by value, === by identity", () => {
+    const p = new Point(1, 2)
+    expect(p.equals(new Point(1, 2))).toBe(true)
+    expect(p.equals(new Point(1, 3))).toBe(false)
+    expect(p === new Point(1, 2)).toBe(false)
+    expect(p === p).toBe(true)
+  })
+
+  test("hashCode agrees with equals", () => {
+    expect(new Point(1, 2).hashCode()).toBe(new Point(1, 2).hashCode())
+    expect(new Point(1, 2).hashCode() === new Point(2, 1).hashCode()).toBe(false)
+    expect(new User(1, "a", null).hashCode()).toBe(new User(1, "a", null).hashCode())
+  })
+
+  test("nested records, arrays and nullable fields", () => {
+    const a = new Line(new Point(0, 0), new Point(1, 1))
+    expect(a.equals(new Line(new Point(0, 0), new Point(1, 1)))).toBe(true)
+    expect(a.equals(new Line(new Point(0, 0), new Point(1, 2)))).toBe(false)
+    expect(a.hashCode()).toBe(new Line(new Point(0, 0), new Point(1, 1)).hashCode())
+    const p1 = new Poly("p", [new Point(0, 0), new Point(1, 0)], null)
+    const p2 = new Poly("p", [new Point(0, 0), new Point(1, 0)], null)
+    expect(p1.equals(p2)).toBe(true)
+    expect(p1.hashCode()).toBe(p2.hashCode())
+    expect(p1.equals(new Poly("p", [new Point(0, 0)], null))).toBe(false)
+    expect(p1.equals(new Poly("p", p1.pts, new Point(0, 0)))).toBe(false)
+    expect(new Poly("p", [], new Point(1, 1)).equals(new Poly("p", [], new Point(1, 1)))).toBe(true)
+    expect(new User(1, "a", null).equals(new User(1, "a", "x"))).toBe(false)
+  })
+
+  test("generic record", () => {
+    expect(new Box<number>(1, ["a"]).equals(new Box<number>(1, ["a"]))).toBe(true)
+    expect(new Box<Point>(new Point(1, 1), []).equals(new Box<Point>(new Point(1, 1), []))).toBe(true)
+    expect(new Box<Point>(new Point(1, 1), []).equals(new Box<Point>(new Point(1, 2), []))).toBe(false)
+  })
+
+  test("a method written in the body replaces the generated one", () => {
+    expect(new Custom(1).equals(new Custom(2))).toBe(true)
+    expect(new Custom(1).toString()).toBe("custom")
+  })
+})
+
+describe("copy and construction", () => {
+  test("copy keeps what is not named, and can set null", () => {
+    const u = new User(1, "ana", "a@x")
+    expect(u.copy(name: "bia")).toEqual(new User(1, "bia", "a@x"))
+    expect(u.copy(email: null).email).toBeNull()
+    expect(u.copy().equals(u)).toBe(true)
+    expect(u.copy() === u).toBe(false)
+    expect(new Point(1, 2).copy(9).equals(new Point(9, 2))).toBe(true)
+  })
+
+  test("named arguments and members", () => {
+    const p = new Point(y: 2, x: 1)
+    expect(p.x).toBe(1)
+    expect(p.y).toBe(2)
+    expect(new User(1, "ana", null).label()).toBe("ana <->")
+  })
+
+  test("implements an interface", () => {
+    const n: Named = new Tag("a")
+    expect(n.label()).toBe("#a")
+  })
+
+  test("toString and console.log", () => {
+    expect(new Point(1, 2).toString()).toBe("Point { x: 1, y: 2 }")
+    expect(new User(1, "ana", null).toString()).toBe("User { id: 1, name: 'ana', email: null }")
+  })
+})
+
+describe("Map and Set", () => {
+  test("keys by value", () => {
+    const m = new Map<Point, string>()
+    m.set(new Point(1, 2), "a")
+    m.set(new Point(1, 2), "b")
+    m.set(new Point(3, 4), "c")
+    expect(m.size).toBe(2)
+    expect(m.get(new Point(1, 2))).toBe("b")
+    expect(m.has(new Point(3, 4))).toBe(true)
+    expect(m.delete(new Point(3, 4))).toBe(true)
+    expect(m.has(new Point(3, 4))).toBe(false)
+  })
+
+  test("Set of records, nested and generic", () => {
+    const s = new Set<Line>()
+    s.add(new Line(new Point(0, 0), new Point(1, 1)))
+    s.add(new Line(new Point(0, 0), new Point(1, 1)))
+    expect(s.size).toBe(1)
+    const b = new Set<Box<number>>([new Box<number>(1, []), new Box<number>(1, []), new Box<number>(2, [])])
+    expect(b.size).toBe(2)
+  })
+
+  test("nullable record keys, and other keys unchanged", () => {
+    const m = new Map<Point | null, number>()
+    m.set(null, 0)
+    m.set(new Point(1, 1), 1)
+    expect(m.get(null)).toBe(0)
+    expect(m.get(new Point(1, 1))).toBe(1)
+    const ids = new Map<number, string>([[1, "a"]])
+    expect(ids.get(1)).toBe("a")
+    const arrs = new Map<number[], number>()
+    arrs.set([1], 1)
+    expect(arrs.has([1])).toBe(false)
+  })
+})
+
+describe("match", () => {
+  test("class pattern on a record", () => {
+    const p = new Point(0, 7)
+    const r = match (p) { when Point { x: 0, y }: y; default: p.x }
+    expect(r).toBe(7)
+  })
+})
+
+describe("JSON and TDBC", () => {
+  test("JSON.parse builds a record", () => {
+    const u = JSON.parse<User>("{\"id\":1,\"name\":\"ana\",\"email\":null}")
+    expect(u.equals(new User(1, "ana", null))).toBe(true)
+    expect(u.label()).toBe("ana <->")
+    const l = JSON.parse<Line>("{\"from\":{\"x\":0,\"y\":0},\"to\":{\"x\":1,\"y\":2}}")
+    expect(l.equals(new Line(new Point(0, 0), new Point(1, 2)))).toBe(true)
+    const ps = JSON.parse<Point[]>("[{\"x\":1,\"y\":2}]")
+    expect(ps[0].equals(new Point(1, 2))).toBe(true)
+  })
+
+  test("query<Record>", async () => {
+    const db = await TDBC.connect("sqlite::memory:")
+    await db.exec("create table users (id integer primary key, name text not null, email text)")
+    await db.exec("insert into users (name, email) values ('ana', 'a@x'), ('bob', null)")
+    const us = await db.query<User>("select id, name, email from users order by id")
+    expect(us.length).toBe(2)
+    expect(us[0].equals(new User(1, "ana", "a@x"))).toBe(true)
+    expect(us[1].email).toBeNull()
+    await db.close()
+  })
+})
+
+describe("floats", () => {
+  test("NaN and -0 fields are equal to themselves", () => {
+    expect(new Point(NaN, 0).equals(new Point(NaN, -0))).toBe(true)
+    expect(new Point(NaN, 0).hashCode()).toBe(new Point(NaN, -0).hashCode())
+  })
+})

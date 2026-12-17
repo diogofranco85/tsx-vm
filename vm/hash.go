@@ -17,6 +17,8 @@ func init() {
 	register(map[string]NativeFunc{
 		"Hash.code": func(m *Machine, a []Value) (Value, error) { return Num(float64(hashCode(m, a[0]))), nil },
 		"Hash.same": func(_ *Machine, a []Value) (Value, error) { return Bool(sameValueZero(a[0], a[1])), nil },
+		// Record.text is the toString of a record: what console.log prints.
+		"Record.text": func(_ *Machine, a []Value) (Value, error) { return Str(Inspect(a[0])), nil },
 	}, true)
 }
 

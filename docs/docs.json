@@ -65,6 +65,7 @@
               "language/functions",
               "language/closures",
               "language/classes",
+              "language/records",
               "language/unions",
               "language/generics",
               "language/errors",

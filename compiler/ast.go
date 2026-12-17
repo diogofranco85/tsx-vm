@@ -1772,11 +1772,13 @@ type EnumMember struct {
 // ClassDecl is a top-level class. Ctor is nil when no constructor is
 // written; the checker then synthesizes one.
 type ClassDecl struct {
-	Pos        Pos
-	Name       string
-	NamePos    Pos
-	Abstract   bool
-	Final      bool
+	Pos      Pos
+	Name     string
+	NamePos  Pos
+	Abstract bool
+	Final    bool
+	// Record marks the class a `record` declaration stands for (stage 46).
+	Record     bool
 	Extends    *TypeNode
 	Implements []*TypeNode
 	Members    []*ClassMember

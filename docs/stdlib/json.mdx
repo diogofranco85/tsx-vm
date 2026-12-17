@@ -32,10 +32,12 @@ TypeError: $.lines[0].qty: expected number, found string
 
 `T` pode ser primitivo, literal, união, `T | null`, array, tupla, tipo de objeto ou
 interface. Campos a mais no JSON são ignorados; um campo obrigatório ausente é
-`$.campo: missing field`. Uma **classe** é recusada em tempo de compilação:
+`$.campo: missing field`. Um [`record`](/language/records) também serve como `T` (`JSON.parse<User>(...)`
+devolve um `User` de verdade, com `equals`, `copy` e os métodos do corpo; records aninhados valem).
+Uma **classe** comum é recusada em tempo de compilação:
 
 ```text
-c.tsv:2:22: JSON.parse<P>: a class cannot be built from JSON; parse into an interface or a type with the same fields and construct the class from it
+c.tsv:2:22: JSON.parse<P>: a class cannot be built from JSON; parse into an interface, a record or a type with the same fields and construct the class from it
 ```
 
 ## `JSON.parse(text)` sem tipo

@@ -1,6 +1,6 @@
-// Map and Set (stage 13), written in TSX-VM over two host primitives:
-// hashCode, a hash consistent with SameValueZero, and hashSame, SameValueZero
-// itself (NaN equals NaN, -0 equals 0, objects by identity). Entries keep
+// Map and Set (stage 13), written in TSX-VM over two host primitives (declared
+// in record.tsv): recHashCode, a hash consistent with SameValueZero, and
+// recHashSame, SameValueZero itself (NaN equals NaN, -0 equals 0, objects by identity). Entries keep
 // insertion order in parallel arrays; deleted entries leave a tombstone that
 // the next rehash drops.
 //
@@ -9,9 +9,6 @@
 // prints or sorts them breaks); iterator() is the lazy generator over them.
 // forEach and iterator() visit a snapshot, so an entry added during the loop
 // is not visited.
-
-native "Hash.code" function hashCode(x: $any): number
-native "Hash.same" function hashSame(a: $any, b: $any): boolean
 
 export final class Map<K, V> {
   private ks: K[] = []
@@ -39,10 +36,10 @@ export final class Map<K, V> {
   }
 
   private find(k: K): number {
-    const b = this.table[hashCode(k) % this.table.length]
+    const b = this.table[$keyHash<K>(k) % this.table.length]
     for (let i = 0; i < b.length; i++) {
       const idx = b[i]
-      if (hashSame(this.ks[idx], k)) { return idx }
+      if ($keyEq<K>(this.ks[idx], k)) { return idx }
     }
     return -1
   }
@@ -60,7 +57,7 @@ export final class Map<K, V> {
     for (let i = 0; i < cap; i++) { t.push([]) }
     const live: boolean[] = []
     for (let i = 0; i < ks.length; i++) {
-      t[hashCode(ks[i]) % cap].push(i)
+      t[$keyHash<K>(ks[i]) % cap].push(i)
       live.push(true)
     }
     this.ks = ks
@@ -91,16 +88,16 @@ export final class Map<K, V> {
     if (this.ks.length > this.table.length * 2) {
       this.rehash()
     } else {
-      this.table[hashCode(k) % this.table.length].push(this.ks.length - 1)
+      this.table[$keyHash<K>(k) % this.table.length].push(this.ks.length - 1)
     }
     return this
   }
 
   delete(k: K): boolean {
-    const b = this.table[hashCode(k) % this.table.length]
+    const b = this.table[$keyHash<K>(k) % this.table.length]
     for (let i = 0; i < b.length; i++) {
       const idx = b[i]
-      if (hashSame(this.ks[idx], k)) {
+      if ($keyEq<K>(this.ks[idx], k)) {
         b[i] = b[b.length - 1]
         b.pop()
         this.live[idx] = false

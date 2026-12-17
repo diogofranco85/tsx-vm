@@ -50,7 +50,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 35 | `tsv.autoImport` no manifesto: arquivos que ninguém importa entram no programa por globs `include`/`exclude`, com dica no erro de DI | concluída |
 | 36 | Transporte HTTP: HTTP/1.1, HTTP/2, HTTP/3, TLS com certificados e arquivos estáticos | concluída |
 | 37 | Roteador `http` sobre `serve`: métodos, grupos, middleware, ciclo de vida, cookies, `ctx.params` tipado e restrições por regex | concluída |
-| 38 | Decorators estilo Lombok/Spring | planejada |
+| 38 | Decorators estilo Lombok/Spring (`@Builder`, `@Slf4j`...); a parte de dados (`@Value`/`@Data`/`@EqualsAndHashCode`) é o [`record`](/language/records) da etapa 46 | planejada |
 | 39a | Verificador de bytecode na VM (tipos, pilha, saltos, índices), bytecode v11 | concluída |
 | 39b | [Bibliotecas compiladas](/language/creating-packages#distribuir-sem-o-codigo-fonte-biblioteca-compilada): `tsv build --lib`, `.tsvl`, declarações em `.d.tsv` com a documentação, link num único `.tsvc` | concluída |
 | 39c | [Assinatura ed25519 opcional](/language/creating-packages#assinar-uma-biblioteca) com `trustedKeys`/`requireSigned` no manifesto, `tsv keygen`, `tsv build --lib --sign` e distribuição de `.tsvl` por `tsv add`/`tsv.sum`/`tsv vendor` | concluída |
@@ -60,7 +60,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 43 | `using` e `await using` sobre `Disposable`/`AsyncDisposable` (métodos `dispose`/`asyncDispose`, açúcar sobre `defer`), `DisposableStack`, adoção na stdlib (TDBC, `net`, `http`, `Channel`) | concluída |
 | 44 | Concorrência estruturada completa: `taskGroup` com valor, `g.async<T>` → `Task<T>` (`await task.promise`), `withTimeout`, supervisão (`supervisedGroup`), `taskGroupHandle` com `await using` | concluída |
 | 45 | Channels estilo CSP: `ChannelReader`/`ChannelWriter`, `boundedChannel`/`unboundedChannel`/`rendezvousChannel`, `g.produce`, `receiveResult`, `Mutex`/`Semaphore`, pipelines (`g.fanOut`/`g.fanIn`) | concluída |
-| 46 | `record`: classes de dados imutáveis com `equals`, `hashCode`, `toString` e `copy(campo: v)`; `Map`/`Set` por valor | proposta |
+| 46 | [`record`](/language/records): classes de dados imutáveis com `equals`, `hashCode`, `toString` e `copy(campo: v)`; `Map`/`Set` por valor; `JSON.parse<R>` e `query<R>` | concluída |
 | 47 | `Seq<T>` e `AsyncSeq<T>` (estilo LINQ): sequências preguiçosas sobre qualquer iterável, em TSV (`tsv:seq`) | proposta |
 | 48 | TDBC 2: isolamento e `readOnly` em transações, batch, `RETURNING`/chaves geradas, tipo de coluna, categorias de erro (`kind`, `SQLSTATE`), `Result`, timeout e `AbortSignal` | proposta |
 | 49 | TDBC: cursores e `fetchSize` (`db.stream<T>` → `AsyncSeq<T>`) | proposta |

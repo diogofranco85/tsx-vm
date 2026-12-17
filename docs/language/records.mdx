@@ -1,0 +1,97 @@
+---
+title: "Records"
+description: "record: classes de dados imutáveis com equals, hashCode, toString e copy, e chaves de Map/Set por valor."
+---
+
+Um `record` declara uma classe de dados em uma linha. O compilador escreve a classe: campos
+`readonly`, construtor posicional, `equals`, `hashCode`, `toString` e `copy`. Não há mudança
+de bytecode: um record é uma classe `final` comum.
+
+```typescript
+record Point(x: number, y: number)
+record User(id: number, name: string, email: string | null) {
+  label(): string { return `${this.name} <${this.email ?? "-"}>` }
+}
+
+const p = new Point(1, 2)
+const q = p.copy(y: 5)                 // só o campo nomeado muda
+console.log(p.equals(new Point(1, 2))) // true
+console.log(p === new Point(1, 2))     // false: === é sempre identidade
+console.log(q)                         // Point { x: 1, y: 5 }
+```
+
+## Sintaxe
+
+```text
+[export] record Nome[<T, ...>](campo: Tipo, ...) [implements I, ...] [{ métodos }]
+```
+
+- Só no topo do módulo. `record` é **contextual**: só é palavra-chave quando vem seguido de um
+  nome e de `(` ou `<` na mesma linha. Um método, uma função ou uma variável chamada `record`
+  continua válido.
+- Cria-se **sempre com `new`**: `new Point(1, 2)`. `Point(1, 2)` é erro
+  (`record "Point" is created with 'new': write 'new Point(...)'`). O construtor aceita
+  [argumentos nomeados](/language/functions): `new Point(y: 2, x: 1)`.
+- O corpo só tem métodos (e `static`). Um campo no corpo, um `constructor` ou um método `copy`
+  são erros; os campos são os do cabeçalho.
+- Um campo não pode ser opcional (`x?: T`): escreva `T | null`. Nomes de campo `equals`,
+  `hashCode`, `toString`, `copy` e `constructor` são reservados.
+- Pode ser genérico (`record Box<T>(value: T)`) e pode `implements` interfaces e traits.
+- **Sem herança**: um record não estende uma classe e nenhuma classe o estende.
+
+## O que é gerado
+
+| Membro | Comportamento |
+|---|---|
+| campos | `readonly` (imutabilidade **rasa**); um campo array `T[]` vira `readonly T[]` |
+| `new R(a, b)` | construtor posicional, na ordem do cabeçalho |
+| `equals(o: R): boolean` | campo a campo. Campo record: `equals` recursivo. Campo array: elemento a elemento. Campo `T \| null` de record ou array: por valor. O resto: SameValueZero, a igualdade das chaves de `Map` (primitivos por valor, `NaN` igual a `NaN`; objetos, interfaces, tuplas e `Map` por identidade) |
+| `hashCode(): number` | combina o hash dos campos, com as mesmas regras; `a.equals(b)` implica `a.hashCode() === b.hashCode()` |
+| `toString(): string` | `Point { x: 1, y: 2 }`, o mesmo texto do `console.log` |
+| `copy(campo?: v, ...)` | devolve outro record; o campo omitido leva o valor atual, e `copy(email: null)` põe `null` de propósito |
+
+Se o corpo declara `equals`, `hashCode` ou `toString`, a versão escrita **substitui** a gerada
+(mantenha `equals` e `hashCode` coerentes).
+
+`===` continua sendo identidade; use `equals` para valor.
+
+## Map e Set por valor
+
+Uma chave `K` que é record faz `Map<K, V>` e `Set<K>` compararem pelos campos, com o `equals` e o
+`hashCode` do record, **resolvidos na compilação**: os outros tipos de chave não pagam nada.
+Vale para `K | null` e para records aninhados.
+
+```typescript
+const visitas = new Map<Point, number>()
+visitas.set(new Point(0, 0), 1)
+visitas.set(new Point(0, 0), 2)
+console.log(visitas.size, visitas.get(new Point(0, 0)))   // 1 2
+```
+
+Chaves que são arrays, tuplas, uniões de records ou interfaces continuam por identidade.
+
+## JSON e TDBC
+
+`JSON.parse<R>` e `db.query<R>` aceitam um record (uma classe comum é recusada): o valor volta
+com os métodos do record, e records aninhados e arrays de records valem. Um record não pode ser
+uma coluna de `query`.
+
+```typescript
+const u = JSON.parse<User>('{"id":1,"name":"ana","email":null}')
+console.log(u.label())   // ana <->
+const users = await db.query<User>("select id, name, email from users")
+```
+
+## `copy` e o receptor
+
+`p.copy(y: 5)` lê os campos omitidos de `p`. Se o receptor não é um nome nem uma cadeia de
+campos (`f().copy(y: 5)`), o compilador o guarda numa variável escondida e o avalia uma vez.
+
+## Limites
+
+- Só records (também `R | null`) e arrays são comparados por valor; um campo de tipo interface,
+  tupla, objeto anônimo ou classe comum é comparado por identidade.
+- Um array dentro de outro array (`number[][]`) é comparado elemento a elemento, em qualquer
+  profundidade; `readonly` só é acrescentado ao array de fora.
+- Uma biblioteca compilada (`tsv build --lib`) pode exportar um record não genérico; os
+  genéricos seguem a regra das classes genéricas.

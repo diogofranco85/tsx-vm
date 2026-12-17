@@ -1767,3 +1767,23 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | `receiveResult` | `IteratorResult<T, null>` as proposed; the null-end `receive()` is unchanged. |
 | Globals | `ChannelReader`, `ChannelWriter` and the three constructors are global with `Channel`. `Mutex`, `MutexGuard`, `Semaphore` are imports from `tsv:flow` only (common user names, same reason as `Task`). |
 | Limits | `fanOut`/`fanIn` have no `.seq()` (stage 47). Unbounded channels never apply backpressure. A Mutex is not reentrant. |
+
+## Stage 46: `record`
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 44" (the stage numbers moved by two). Spec: `spec/types.md` section 25.
+
+| Topic | Decision |
+|---|---|
+| `Map`/`Set` (owner, 2026-12-17) | A record key compares by value with the record's `equals`/`hashCode`, resolved when `Map<K, V>` is instantiated (`$keyEq<K>`, `$keyHash<K>` in `collections.tsv`); other key types compile to the same natives as before. Nested records hash recursively. `K | null` with a record works; arrays and tuples stay by identity. |
+| Construction (owner, 2026-12-17) | Only `new Point(1, 2)`. `Point(1, 2)` is `record "Point" is created with 'new': write 'new Point(...)'`. |
+| Stage 38 | `record` replaces the data part of the Lombok-style stage (`@Value`/`@Data`/`@EqualsAndHashCode`); stage 38 keeps `@Builder`, `@Slf4j` and the rest (`docs/roadmap.mdx`, `AGENTS.md`). |
+| Syntax | `record Name[<T>](field: Type, ...) [implements ...] [{ methods }]`, top level, `export` allowed; contextual keyword (`record Ident` followed by `(` or `<`). The body holds methods only; no constructor, no `copy`; no `?` or default on a field; `equals`, `hashCode`, `toString`, `copy`, `constructor` are not field names. |
+| Implementation | The parser writes the class as tokens (no new AST); `ClassDecl.Record` is the only trace. Everything else is the ordinary class machinery. |
+| `equals` | Record field: its `equals`; array field: element by element (any depth, elements by the same rules); `R \| null`/`T[] \| null`: null-safe; `string`/`boolean`/`bigint`: `===`; every other type: SameValueZero as `Map` keys (so `NaN` equals `NaN`; objects, interfaces, tuples and maps by identity). |
+| `hashCode` | Non-negative integer below 2^31, consistent with `equals`; the array hash folds the elements. A body method named `equals`/`hashCode`/`toString` replaces the generated one (the author keeps them coherent). |
+| `copy` | Every parameter defaults to the receiver's field, filled at the call site, so it works for nullable fields (`copy(email: null)`). This is the only default that is not a literal; the general rule (L4) is unchanged. A receiver that is not a name or a field chain is evaluated once into a hidden variable. |
+| Immutability | Shallow: `readonly` fields; a `T[]` field is typed `readonly T[]`. |
+| `toString` | The host's inspect text (`Record.text` native = `console.log`): `Point { x: 1, y: 2 }`, strings quoted. `console.log` never called a user `toString`, and still does not. |
+| JSON, TDBC | `JSON.parse<R>` and `query<R>` accept a record. The VM builds it by shape, field by field (not through the constructor, which only assigns). A record cannot be a column. Classes stay refused. |
+| Libraries | `.tsvl` carries a non-generic record as `declare record` (generated members are not written). |
+| Limits | `record` inside a function is a parse error; two records with the same fields are different types (classes are nominal). |

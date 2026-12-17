@@ -128,6 +128,7 @@ var nativeSigs = map[string]nativeSig{
 	"Gen.take":               {min: 1, max: 1, returns: true, params: "?", result: '?'},
 	"Hash.code":              {min: 1, max: 1, returns: true, params: "?", result: 'n'},
 	"Hash.same":              {min: 2, max: 2, returns: true, params: "??", result: 'b'},
+	"Record.text":            {min: 1, max: 1, returns: true, params: "?", result: 's'},
 	"Http.abort":             {min: 1, max: 1, returns: true, params: "n", result: '?'},
 	"Http.bodyClose":         {min: 1, max: 1, returns: false, params: "n", result: '\x00'},
 	"Http.bodyRead":          {min: 1, max: 1, returns: true, params: "n", result: '?'},

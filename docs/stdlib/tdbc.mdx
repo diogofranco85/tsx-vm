@@ -87,7 +87,7 @@ console.log(events[0].at.getTime(), events[0].at instanceof Date)
 | NULL | `null` |
 
 `query<T>` **valida cada linha contra `T`**, como `JSON.parse<T>`: por nome e tipo de coluna. `T` é
-uma interface de colunas (`number`, `bigint`, `string`, `boolean`, `Uint8Array`, `Date`, `null`, uniões e
+uma interface de colunas, ou um [`record`](/language/records) de colunas (`db.query<User>(...)` devolve `User` com `equals`/`copy`; um record não pode ter record como coluna) (`number`, `bigint`, `string`, `boolean`, `Uint8Array`, `Date`, `null`, uniões e
 campos opcionais). Um `boolean` aceita só os inteiros 0 e 1 e `bigint` só inteiros (um REAL, mesmo `1.0`, é recusado); uma coluna a mais é ignorada; os tipos `Uint8Array` e `Date` não aceitam subclasses (`Buffer`): leia `Uint8Array` e use `Buffer.from(row.data)`. Colunas com o mesmo nome no resultado são um erro: dê apelidos (`select a as x`).
 
 ```text

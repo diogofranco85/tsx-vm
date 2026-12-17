@@ -337,6 +337,9 @@ func (c *checker) orderClasses(f *File) ([]*classInfo, error) {
 			return nil, c.errAt(d.Extends.Pos, "a class can only extend a class; %q is not one", d.Extends.Name)
 		}
 		if base.decl.Final {
+			if base.decl.Record {
+				return nil, c.errAt(d.Extends.Pos, "cannot extend the record %q: a record is final", base.name)
+			}
 			return nil, c.errAt(d.Extends.Pos, "cannot extend the final class %q", base.name)
 		}
 		k.base = base
@@ -1384,6 +1387,9 @@ func (c *checker) objectMethodCall(call *Call, m *Member, t Type) (Type, error) 
 			return TypeInvalid, err
 		}
 		padOptional(call, mi.params)
+		if t, done, err := c.fillThis(call, m, mi.params); done {
+			return t, err
+		}
 	} else if fnType.IsRestFunc() {
 		if err := c.packRestN(call, len(params), fmt.Sprintf("%q", m.Name)); err != nil {
 			return TypeInvalid, err
@@ -1896,6 +1902,9 @@ func padOptional(call *Call, params []Param) {
 // defaultOf is the argument a call gets for an omitted parameter: its
 // default literal, or null for an optional one.
 func defaultOf(p Param, at Pos) Expr {
+	if isThisDefault(p) {
+		return &Ident{Pos: at, Name: thisDefault}
+	}
 	if p.Default != nil {
 		return p.Default
 	}

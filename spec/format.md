@@ -54,6 +54,7 @@ make the exit code 1 in both modes.
   parsed with the standard-library syntax (`native` declarations, rest
   parameters), both by the tests and by `tsv fmt`;
 - `extension<T> T[] { ... }` (generic extension, stage 42) prints the type parameters glued to `extension`, then the target;
+- `record Name<T>(a: A, b: B) implements I { ... }` (stage 46) needs no rule: the tokens space like a class header with a parameter list;
 - `using x = e` and `await using x = e` (stage 43) need no rule: the tokens space like `const`;
 - `Format(Format(x)) == Format(x)`;
 - the same fixtures compare against their golden output.

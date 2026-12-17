@@ -27,7 +27,10 @@ pear 6
 ## Semântica
 
 - **Igualdade das chaves**: SameValueZero para primitivos (`NaN` é igual a `NaN`, `-0` é
-  igual a `0`) e **identidade** para objetos.
+  igual a `0`) e **identidade** para objetos, **exceto** quando a chave é um
+  [`record`](/language/records): `Map<Point, V>` e `Set<Point>` comparam pelos campos
+  (`equals`/`hashCode` do record, resolvidos na compilação; os outros tipos de chave não
+  pagam nada). Um array continua por identidade, mesmo dentro de um `Map`.
 - **Ordem**: a de inserção. Remover e inserir de novo manda a chave para o fim; atualizar
   uma chave existente não muda a posição.
 - `get` devolve `V | null`, e o checker obriga a tratar o `null`.

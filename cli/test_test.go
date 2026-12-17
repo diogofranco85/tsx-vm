@@ -363,3 +363,11 @@ func TestRunnerAcceptsMaxMemoryAndRunAllFailsCleanlyUnderRun(t *testing.T) {
 		t.Errorf("runAll under run:\n%s", b)
 	}
 }
+
+func TestRecordsExample(t *testing.T) {
+	out, code := tsvTest(t, "..", "examples/records.test.tsv")
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	mustContain(t, out, "16 passed, 0 failed")
+}

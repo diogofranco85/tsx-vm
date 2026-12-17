@@ -215,8 +215,27 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 			out.E = append(out.E, e)
 		}
 		return out, nil
+	case isRecord(t):
+		// A record is built field by field: its constructor does nothing else.
+		if db && len(active) > 0 {
+			return nil, fmt.Errorf("a column cannot be a record")
+		}
+		if active[t] {
+			return nil, fmt.Errorf("recursive types are not supported")
+		}
+		active[t] = true
+		defer delete(active, t)
+		out := &schema{K: "o", T: shape(t)}
+		for _, f := range t.obj().class.fields {
+			s, err := schemaOfMode(f.typ, shape, active, db)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %v", f.name, err)
+			}
+			out.F = append(out.F, schemaField{N: f.name, S: s})
+		}
+		return out, nil
 	case t.IsClass():
-		return nil, fmt.Errorf("a class cannot be built from JSON; parse into an interface or a type with the same fields and construct the class from it")
+		return nil, fmt.Errorf("a class cannot be built from JSON; parse into an interface, a record or a type with the same fields and construct the class from it")
 	case t.IsObject():
 		if db && len(active) > 0 {
 			return nil, fmt.Errorf("a column cannot be an object")
@@ -261,8 +280,8 @@ func (c *checker) rowSchemaCall(call *Call) (Type, error) {
 		return TypeInvalid, err
 	}
 	at := c.userSite(call.TypeArgs[0].Pos)
-	if !t.IsObject() || t.IsClass() {
-		return TypeInvalid, c.errAt(at, "a row type must be an interface or an object type, found %s", t)
+	if !isRecord(t) && (!t.IsObject() || t.IsClass()) {
+		return TypeInvalid, c.errAt(at, "a row type must be an interface, an object type or a record, found %s", t)
 	}
 	if _, err := schemaOfMode(t, func(Type) int { return 0 }, map[Type]bool{}, true); err != nil {
 		return TypeInvalid, c.errAt(at, "row type %s: %v", t, err)
