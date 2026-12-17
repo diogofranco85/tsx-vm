@@ -146,7 +146,7 @@ func parseTestArgs(args []string) (*testOptions, error) {
 			rp = r
 		}
 	}
-	o.perms, o.manifest, o.build = rp.perms, "", rp.build()
+	o.perms, o.manifest, o.build = rp.perms, "", rp.buildDev()
 	if rp.manifest != nil {
 		o.manifest = rp.manifest.Path()
 	}

@@ -58,11 +58,24 @@ func (r *remoteSet) finish() error {
 	return r.saveManifest()
 }
 
+// Section is the manifest section a package command writes to.
+type Section string
+
+const (
+	SecDeps Section = "dependencies"
+	SecDev  Section = "devDependencies"
+	SecPeer Section = "peerDependencies"
+)
+
 // Add adds or updates the dependency mod in the manifest governing dir
 // (creating one in dir when there is none), downloads it and records its
 // checksum. An empty version means the latest semver tag. It returns the
 // module@version that was written.
-func Add(dir, mod, ver string) (string, error) {
+func Add(dir, mod, ver string) (string, error) { return AddTo(dir, mod, ver, SecDeps) }
+
+// AddTo is Add into a section. A devDependency is fetched like a dependency;
+// a peerDependency takes an npm range (default ^<latest>) and is not fetched.
+func AddTo(dir, mod, ver string, sec Section) (string, error) {
 	if err := validModule(mod); err != nil {
 		return "", err
 	}
@@ -75,14 +88,36 @@ func Add(dir, mod, ver string) (string, error) {
 		if ver, err = latestVersion(mod); err != nil {
 			return "", err
 		}
+		if sec == SecPeer {
+			ver = "^" + strings.TrimPrefix(ver, "v")
+		}
 	}
-	if !validVersion(ver) {
+	t := &r.root.TSV
+	var target *map[string]string
+	switch sec {
+	case SecPeer:
+		if _, err := ParseSemRange(ver); err != nil {
+			return "", err
+		}
+		target = &t.PeerDependencies
+	case SecDev:
+		if _, ok := t.Dependencies[mod]; ok {
+			return "", errorf("%s is already in dependencies; a package cannot be in both dependencies and devDependencies", mod)
+		}
+		target = &t.DevDependencies
+	default:
+		if _, ok := t.DevDependencies[mod]; ok {
+			return "", errorf("%s is already in devDependencies; a package cannot be in both dependencies and devDependencies", mod)
+		}
+		target = &t.Dependencies
+	}
+	if sec != SecPeer && !validVersion(ver) {
 		return "", errorf("version %q must be an exact semver tag (v1.2.3) or a commit hash; ranges and branches are not supported", ver)
 	}
-	if r.root.TSV.Dependencies == nil {
-		r.root.TSV.Dependencies = map[string]string{}
+	if *target == nil {
+		*target = map[string]string{}
 	}
-	r.root.TSV.Dependencies[mod] = ver
+	(*target)[mod] = ver
 	if err := r.finish(); err != nil {
 		return "", err
 	}
@@ -92,12 +127,14 @@ func Add(dir, mod, ver string) (string, error) {
 // Install downloads every module of the graph into the cache (or checks
 // vendor/ when it exists) and records what tsv.sum lacks, leaving the manifest
 // alone. With frozen it changes nothing: a missing or stale tsv.sum line is an
-// error. It returns the modules of the graph.
-func Install(dir string, frozen bool) ([]string, error) {
+// error. With production the project's devDependencies are skipped (tsv.sum
+// keeps their lines). It returns the modules of the graph.
+func Install(dir string, frozen, production bool) ([]string, error) {
 	r, err := openManifest(dir, false)
 	if err != nil {
 		return nil, err
 	}
+	r.omitDev = production
 	r.learn = !frozen
 	g, err := r.graph()
 	if err != nil {
@@ -115,7 +152,7 @@ func Install(dir string, frozen bool) ([]string, error) {
 		keep[n.mod+" "+n.ver] = true
 		out = append(out, n.String())
 	}
-	if frozen {
+	if frozen && !production {
 		for k := range r.sum {
 			if !keep[k] {
 				return nil, errorf("tsv.sum lists %s, which the project no longer requires; run `tsv install` to rewrite it", k)
@@ -123,12 +160,18 @@ func Install(dir string, frozen bool) ([]string, error) {
 		}
 		return out, nil
 	}
-	r.retain(g)
+	if frozen {
+		return out, nil
+	}
+	if !production {
+		r.retain(g)
+	}
 	return out, r.writeSum()
 }
 
-// Remove deletes the direct dependencies mods from the manifest and rewrites
-// tsv.sum.
+// Remove deletes the direct packages mods from every section of the manifest
+// that lists them (dependencies, devDependencies, peerDependencies) and
+// rewrites tsv.sum.
 func Remove(dir string, mods []string) error {
 	r, err := openManifest(dir, false)
 	if err != nil {
@@ -136,10 +179,17 @@ func Remove(dir string, mods []string) error {
 	}
 	r.vendor = "" // see Add
 	for _, m := range mods {
-		if _, ok := r.root.TSV.Dependencies[m]; !ok {
+		t := &r.root.TSV
+		_, d := t.Dependencies[m]
+		_, v := t.DevDependencies[m]
+		_, p := t.PeerDependencies[m]
+		if !d && !v && !p {
 			return errorf("%s is not a dependency in %s", m, manifestFile)
 		}
-		delete(r.root.TSV.Dependencies, m)
+		delete(t.Dependencies, m)
+		delete(t.DevDependencies, m)
+		delete(t.PeerDependencies, m)
+		delete(t.PeerDependenciesMeta, m)
 	}
 	return r.finish()
 }
@@ -153,16 +203,24 @@ func UpdateDeps(dir string, mods []string) ([]string, error) {
 		return nil, err
 	}
 	r.vendor = "" // see Add
-	deps := r.root.TSV.Dependencies
+	deps, devs := r.root.TSV.Dependencies, r.root.TSV.DevDependencies
 	if len(mods) == 0 {
 		for m := range deps {
+			mods = append(mods, m)
+		}
+		for m := range devs {
 			mods = append(mods, m)
 		}
 		sort.Strings(mods)
 	}
 	var out []string
 	for _, m := range mods {
+		cur := deps
 		old, ok := deps[m]
+		if !ok {
+			cur = devs
+			old, ok = devs[m]
+		}
 		if !ok {
 			return nil, errorf("%s is not a dependency in %s", m, manifestFile)
 		}
@@ -171,7 +229,7 @@ func UpdateDeps(dir string, mods []string) ([]string, error) {
 			return nil, err
 		}
 		if ver != old {
-			deps[m] = ver
+			cur[m] = ver
 			out = append(out, m+" "+old+" -> "+ver)
 		}
 	}
@@ -241,7 +299,7 @@ func Prune(dir string) (added, removed []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	deps := r.root.TSV.Dependencies
+	deps, devs := r.root.TSV.Dependencies, r.root.TSV.DevDependencies
 	used := map[string]bool{}
 	for _, spec := range specs {
 		if !remoteLike(spec) {
@@ -256,9 +314,11 @@ func Prune(dir string) (added, removed []string, err error) {
 			continue
 		}
 		mod := ""
-		for dep := range deps {
-			if (spec == dep || strings.HasPrefix(spec, dep+"/")) && len(dep) > len(mod) {
-				mod = dep
+		for _, set := range []map[string]string{deps, devs} {
+			for dep := range set {
+				if (spec == dep || strings.HasPrefix(spec, dep+"/")) && len(dep) > len(mod) {
+					mod = dep
+				}
 			}
 		}
 		if mod == "" {
@@ -279,10 +339,14 @@ func Prune(dir string) (added, removed []string, err error) {
 		}
 		used[mod] = true
 	}
-	for mod := range deps {
-		if !used[mod] {
-			removed = append(removed, mod+"@"+deps[mod])
-			delete(deps, mod)
+	// importedModules reads every .tsv file, tests included, so a devDependency
+	// used only by *.test.tsv stays.
+	for _, set := range []map[string]string{deps, devs} {
+		for mod := range set {
+			if !used[mod] {
+				removed = append(removed, mod+"@"+set[mod])
+				delete(set, mod)
+			}
 		}
 	}
 	sort.Strings(added)
@@ -291,12 +355,15 @@ func Prune(dir string) (added, removed []string, err error) {
 }
 
 // Vendor copies every module of the graph into <root>/vendor, replacing a
-// previous copy, and checks each copy against tsv.sum.
-func Vendor(dir string) ([]string, error) {
+// previous copy, and checks each copy against tsv.sum. A dependency's own
+// devDependencies are never in the graph; with production the project's are
+// left out too.
+func Vendor(dir string, production bool) ([]string, error) {
 	r, err := openManifest(dir, false)
 	if err != nil {
 		return nil, err
 	}
+	r.omitDev = production
 	r.learn = false
 	r.vendor = "" // copy from the cache, not from the copy being replaced
 	final := filepath.Join(r.root.Dir, "vendor")
@@ -379,7 +446,11 @@ func Why(dir, mod string) ([]string, error) {
 		if n.mod == mod && n.ver == g.selected[mod] {
 			var chain []string
 			for c := n; c != (node{}); c = prev[c] {
-				chain = append([]string{c.String()}, chain...)
+				label := c.String()
+				if prev[c] == (node{}) && g.dev[c] {
+					label += " (dev)"
+				}
+				chain = append([]string{label}, chain...)
 			}
 			return chain, nil
 		}
@@ -416,8 +487,34 @@ func Graph(dir string) ([]string, error) {
 			label = from.String()
 		}
 		for _, to := range g.edges[from] {
-			out = append(out, label+" "+to.String())
+			l := label + " " + to.String()
+			if from == (node{}) && g.dev[to] {
+				l += " (dev)"
+			}
+			out = append(out, l)
+		}
+		if m := r.rootOrMan(from); m != nil {
+			peers := make([]string, 0, len(m.TSV.PeerDependencies))
+			for p := range m.TSV.PeerDependencies {
+				peers = append(peers, p)
+			}
+			sort.Strings(peers)
+			for _, p := range peers {
+				opt := ""
+				if m.TSV.PeerDependenciesMeta[p].Optional {
+					opt = ", optional"
+				}
+				out = append(out, label+" "+p+" "+m.TSV.PeerDependencies[p]+" (peer"+opt+")")
+			}
 		}
 	}
 	return out, nil
+}
+
+// rootOrMan is the manifest of from (the project for the zero node).
+func (r *remoteSet) rootOrMan(from node) *Manifest {
+	if from == (node{}) {
+		return r.root
+	}
+	return r.mans[from]
 }

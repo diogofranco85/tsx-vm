@@ -928,6 +928,12 @@ manifest is the **package root**: `export internal` is visible to every file
 under it (without a manifest, to the same directory, as before). A remote
 module's root is its own tree.
 
+**devDependencies and peerDependencies.** `"tsv"` also takes `devDependencies` (same shape as
+`dependencies`), `peerDependencies` (module -> npm semver range) and `peerDependenciesMeta`
+(module -> `{ "optional": bool }`, the module must be a peer). Details and limits in
+`spec/decisions.md` "devDependencies and peerDependencies". A module in both `dependencies` and
+`devDependencies` is an error at its key; ranges are validated when the manifest loads.
+
 **`tsv.autoImport`** (stage 35). `{ "include": [globs], "exclude": [globs] }`,
 both lists of strings; unknown keys and wrong types are errors with
 `file:line:col`. Patterns are relative to the manifest directory, with `/`; an

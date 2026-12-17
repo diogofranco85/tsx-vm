@@ -304,7 +304,7 @@ func TestRunAliasesExample(t *testing.T) {
 
 func TestPackageCommandUsage(t *testing.T) {
 	for args, want := range map[string]string{
-		"add -x":       "usage: tsv add <module>[@<version>]",
+		"add -x":       "usage: tsv add [-D",
 		"why":          "usage: tsv why <module>",
 		"list x":       "usage: tsv list",
 		"prune extra":  "usage: tsv prune",

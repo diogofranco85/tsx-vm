@@ -39,7 +39,7 @@ func cmdRepl(args []string) error {
 		}
 		host.EnvDefaults = defaults
 	}
-	cfg := repl.Config{Dir: ".", Host: host, Build: rp.build(), Prompt: isTerminal(os.Stdin)}
+	cfg := repl.Config{Dir: ".", Host: host, Build: rp.buildDev(), Prompt: isTerminal(os.Stdin)}
 	if cfg.Prompt {
 		fmt.Println("tsv repl: .help for help, .exit to leave")
 	}

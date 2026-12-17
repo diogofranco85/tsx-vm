@@ -136,6 +136,38 @@ Repositório **privado**: o download usa o `git` do sistema, então as credencia
 credential helper) valem. O compilador só busca hosts permitidos por `--allow-import` ou pela chave
 `import` do manifesto ([Permissões](/tooling/permissions)).
 
+## devDependencies e peerDependencies
+
+```json
+{
+  "name": "meu-package-ui",
+  "tsv": {
+    "dependencies": { "github.com/u/outro": "v1.2.3" },
+    "devDependencies": { "github.com/u/mocks": "v0.4.0" },
+    "peerDependencies": { "github.com/u/react": ">=18 <20" },
+    "peerDependenciesMeta": { "github.com/u/react": { "optional": true } }
+  }
+}
+```
+
+**devDependencies** são pacotes só de desenvolvimento. Um import que chega a elas só compila sob
+`tsv test`, `tsv dev`, `tsv repl` e `tsv debug`; em `tsv build` (inclusive `--lib`) e `tsv run` é erro
+de compilação (`arquivo:linha:coluna`) dizendo que o pacote é uma devDependency. Quem consome o seu
+pacote nunca baixa as devDependencies dele (nem no grafo, nem no `tsv.sum`, nem no `vendor/`). O mesmo
+módulo não pode estar em `dependencies` e `devDependencies`. As devDependencies do projeto raiz entram
+no `tsv.sum` como linhas normais; `tsv install --production` e `tsv vendor --production` as pulam.
+
+**peerDependencies** declaram pacotes que o projeto **raiz** precisa instalar por conta própria (uma
+só cópia). A versão é uma faixa semver do npm: `>=18 <20` (espaço = E), `^1.2.3`, `~1.2`, `1.x`, `*`,
+`||`, `1.2 - 1.4`, exata `1.2.3`/`v1.2.3`. Pré-lançamentos só entram se um comparador da faixa tiver o
+mesmo `major.minor.patch` com pré-lançamento. O peer nunca é baixado para o pacote: o `dependencies`
+do raiz tem de conter o módulo, numa versão que satisfaça a faixa de **todos** os pacotes que o
+declaram; senão o `install`/`build` falha listando quem exige o quê. `peerDependenciesMeta.<módulo>.optional`
+deixa o peer faltar (se o raiz o tem, a faixa ainda vale). O import de um peer dentro do pacote resolve
+para a cópia do raiz. Os peers do próprio raiz são ignorados (servem aos consumidores), mas a sintaxe
+é validada. Como o peer precisa estar no raiz, faça `tsv add` do peer antes do pacote que o exige. Um
+pin de hash de commit não satisfaz faixa nenhuma.
+
 ## Distribuir sem o código-fonte: biblioteca compilada
 
 Uma biblioteca pode ser distribuída como **bytecode** num arquivo `.tsvl`, sem o `.tsv`. Isso **dificulta a

@@ -191,6 +191,7 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 	l.noSig = firstOpts(opts).SkipSignatures
 	l.remote.offline = firstOpts(opts).Offline
 	l.remote.imports = l.imports
+	l.remote.omitDev = !firstOpts(opts).AllowDev
 	m, err := l.parse(abs, filepath.Base(abs), source, l.local)
 	if err != nil {
 		return nil, err
@@ -510,10 +511,29 @@ func (l *loader) allowImport(from *Module, mod string) error {
 // package that imports it: the longest listed module that prefixes the path.
 func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any) error) (*Module, error) {
 	mod, rest := "", ""
-	if man := from.ctx.man; man != nil {
-		for dep := range man.TSV.Dependencies {
+	pick := func(deps map[string]string) {
+		for dep := range deps {
 			if (spec == dep || strings.HasPrefix(spec, dep+"/")) && len(dep) > len(mod) {
 				mod, rest = dep, strings.TrimPrefix(strings.TrimPrefix(spec, dep), "/")
+			}
+		}
+	}
+	peer := false
+	if man := from.ctx.man; man != nil {
+		pick(man.TSV.Dependencies)
+		if from.ctx.remote == nil {
+			if l.remote.omitDev {
+				if pick(man.TSV.DevDependencies); mod != "" {
+					if _, ok := man.TSV.Dependencies[mod]; !ok {
+						return nil, errAt("package %q is a devDependency of %s; it can only be imported under `tsv test`, `tsv dev`, `tsv repl` and `tsv debug`, not in a build or `tsv run`", mod, manifestFile)
+					}
+				}
+			} else {
+				pick(man.TSV.DevDependencies)
+			}
+		} else if mod == "" { // a peer is the root project's copy
+			if pick(man.TSV.PeerDependencies); mod != "" {
+				peer = true
 			}
 		}
 	}
@@ -530,6 +550,9 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 	}
 	dir, ver, err := l.remote.selectedTree(mod)
 	if err != nil {
+		if peer {
+			return nil, errAt("peer dependency %s of %s is not installed by the project; run `tsv add %s@<version>`", mod, from.ctx.remote, mod)
+		}
 		return nil, errAt("%v", err)
 	}
 	n := node{mod, ver}

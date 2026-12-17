@@ -157,7 +157,7 @@ func TestRemotePackageShippingALibrary(t *testing.T) {
 	if man, _ := os.ReadFile(filepath.Join(dir, "tsv.package.json")); !strings.Contains(string(man), "trustedKeys") || !strings.Contains(string(man), "requireSigned") {
 		t.Fatalf("manifest lost its keys: %s", man)
 	}
-	if _, err := Vendor(dir); err != nil {
+	if _, err := Vendor(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	vend := filepath.Join(dir, "vendor", "github.com", "u", "geo@v1.0.0")

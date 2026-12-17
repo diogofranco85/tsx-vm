@@ -64,7 +64,7 @@ func cmdDev(args []string) error {
 		if rp.manifest != nil {
 			man = rp.manifest.Path()
 		}
-		return rp.perms, man, rp.build(), nil
+		return rp.perms, man, rp.buildDev(), nil
 	}
 	if _, _, _, err := cfg.Resolve(); err != nil {
 		return err

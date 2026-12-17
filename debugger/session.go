@@ -42,7 +42,7 @@ func NewSession(cfg Config, out, errOut io.Writer) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	prog, err := compiler.BuildFile(abs)
+	prog, err := compiler.BuildFile(abs, compiler.BuildOptions{AllowDev: true})
 	if err != nil {
 		return nil, err
 	}

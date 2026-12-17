@@ -55,7 +55,8 @@ type document struct {
 // log, when not nil, receives one line per internal problem.
 func New(in io.Reader, out io.Writer, log io.Writer) *Server {
 	return &Server{in: bufio.NewReader(in), out: out, logw: log,
-		docs: map[string]*document{}, published: map[string]bool{}}
+		docs: map[string]*document{}, published: map[string]bool{},
+		Build: compiler.BuildOptions{AllowDev: true}}
 }
 
 func (s *Server) logf(format string, args ...any) {

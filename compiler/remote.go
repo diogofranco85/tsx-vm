@@ -23,6 +23,7 @@ type graph struct {
 	nodes    []node // in discovery order, the project excluded
 	edges    map[node][]node
 	selected map[string]string // module -> the version MVS chose
+	dev      map[node]bool     // the project's own devDependencies
 }
 
 type remoteSet struct {
@@ -38,6 +39,9 @@ type remoteSet struct {
 	sum     map[string]string // "module version" -> h1:...
 	loaded  bool
 	dirty   bool
+	// omitDev leaves the root's devDependencies out of the graph (builds and
+	// runs, `tsv install --production`).
+	omitDev bool
 	vendor  string // <root>/vendor when it exists; trees are read from there
 	trees   map[node]string
 	mans    map[node]*Manifest
@@ -243,7 +247,7 @@ func (r *remoteSet) graph() (*graph, error) {
 	if r.g != nil {
 		return r.g, nil
 	}
-	g := &graph{edges: map[node][]node{}, selected: map[string]string{}}
+	g := &graph{edges: map[node][]node{}, selected: map[string]string{}, dev: map[node]bool{}}
 	if r.root != nil {
 		if err := r.walk(g); err != nil {
 			return nil, err
@@ -253,7 +257,9 @@ func (r *remoteSet) graph() (*graph, error) {
 	return g, nil
 }
 
-func requirements(m *Manifest) []node {
+// requirements are the dependencies of m, plus its devDependencies when dev
+// (only the project's own are ever read; a dependency's are ignored).
+func requirements(m *Manifest, dev bool) []node {
 	if m == nil {
 		return nil
 	}
@@ -261,13 +267,21 @@ func requirements(m *Manifest) []node {
 	for mod, ver := range m.TSV.Dependencies {
 		out = append(out, node{mod, ver})
 	}
+	if dev {
+		for mod, ver := range m.TSV.DevDependencies {
+			out = append(out, node{mod, ver})
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].mod < out[j].mod })
 	return out
 }
 
 func (r *remoteSet) walk(g *graph) error {
 	seen := map[node]bool{}
-	queue := requirements(r.root)
+	queue := requirements(r.root, !r.omitDev)
+	for _, n := range queue {
+		g.dev[n] = r.root.TSV.DevDependencies[n.mod] == n.ver && r.root.TSV.Dependencies[n.mod] == ""
+	}
 	g.edges[node{}] = queue
 	versions := map[string][]string{}
 	for len(queue) > 0 {
@@ -287,7 +301,7 @@ func (r *remoteSet) walk(g *graph) error {
 		if err != nil {
 			return err
 		}
-		g.edges[n] = requirements(m)
+		g.edges[n] = requirements(m, false)
 		queue = append(queue, g.edges[n]...)
 	}
 	for mod, vs := range versions {
@@ -296,6 +310,63 @@ func (r *remoteSet) walk(g *graph) error {
 			return err
 		}
 		g.selected[mod] = v
+	}
+	return r.checkPeers(g)
+}
+
+// checkPeers requires the root's dependencies to satisfy every peer range
+// declared by a selected package of the graph (the root's own are for its
+// consumers and not checked here).
+func (r *remoteSet) checkPeers(g *graph) error {
+	type need struct {
+		by, rng string
+		opt     bool
+	}
+	needs := map[string][]need{}
+	for _, n := range g.nodes {
+		m := r.mans[n]
+		if m == nil || g.selected[n.mod] != n.ver {
+			continue
+		}
+		for peer, rng := range m.TSV.PeerDependencies {
+			needs[peer] = append(needs[peer], need{n.String(), rng, m.TSV.PeerDependenciesMeta[peer].Optional})
+		}
+	}
+	peers := make([]string, 0, len(needs))
+	for p := range needs {
+		peers = append(peers, p)
+	}
+	sort.Strings(peers)
+	for _, peer := range peers {
+		list := needs[peer]
+		sort.Slice(list, func(i, j int) bool { return list[i].by < list[j].by })
+		have, ok := r.root.TSV.Dependencies[peer]
+		if ok {
+			have = g.selected[peer]
+		}
+		allOptional := true
+		var lines []string
+		bad := false
+		for _, nd := range list {
+			allOptional = allOptional && nd.opt
+			rg, err := ParseSemRange(nd.rng)
+			if err != nil {
+				return err
+			}
+			opt := ""
+			if nd.opt {
+				opt = " (optional)"
+			}
+			lines = append(lines, "  "+nd.by+" requires "+peer+" "+strconv.Quote(nd.rng)+opt)
+			bad = bad || ok && !rg.Satisfies(have)
+		}
+		switch {
+		case !ok && allOptional:
+		case !ok:
+			return errorf("peer dependency %s is missing: the project must list it in dependencies of tsv.package.json (run `tsv add %s@<version>`)\n%s", peer, peer, strings.Join(lines, "\n"))
+		case bad:
+			return errorf("peer dependency %s: the project has %s, which does not satisfy every range:\n%s", peer, have, strings.Join(lines, "\n"))
+		}
 	}
 	return nil
 }
@@ -320,6 +391,9 @@ func (r *remoteSet) pick(mod string, vs []string) (string, error) {
 		return best, nil
 	}
 	if v, ok := r.root.TSV.Dependencies[mod]; ok {
+		return v, nil
+	}
+	if v, ok := r.root.TSV.DevDependencies[mod]; ok && !r.omitDev {
 		return v, nil
 	}
 	sort.Strings(vs)

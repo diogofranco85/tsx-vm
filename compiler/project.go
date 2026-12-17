@@ -39,7 +39,13 @@ type Manifest struct {
 	Version string `json:"version,omitempty"`
 	TSV     struct {
 		Dependencies map[string]string `json:"dependencies,omitempty"`
-		EnvFiles     []string          `json:"envFiles,omitempty"`
+		// DevDependencies are used only under test/dev/repl/debug; of a
+		// dependency they are ignored. PeerDependencies are npm-style ranges
+		// the root project must satisfy with its own dependencies.
+		DevDependencies      map[string]string   `json:"devDependencies,omitempty"`
+		PeerDependencies     map[string]string   `json:"peerDependencies,omitempty"`
+		PeerDependenciesMeta map[string]PeerMeta `json:"peerDependenciesMeta,omitempty"`
+		EnvFiles             []string            `json:"envFiles,omitempty"`
 		// Permissions is kept raw so `tsv add` and `prune` rewrite it intact;
 		// Perms is its parsed form (stage 26a).
 		Permissions json.RawMessage `json:"permissions,omitempty"`
@@ -55,6 +61,11 @@ type Manifest struct {
 	Auto  *AutoImport    `json:"-"`
 	File  string         `json:"-"` // as shown in diagnostics
 	Dir   string         `json:"-"` // the package root
+}
+
+// PeerMeta is one entry of peerDependenciesMeta.
+type PeerMeta struct {
+	Optional bool `json:"optional,omitempty"`
 }
 
 // Project is what the nearest tsv.config.json and tsv.package.json describe.
@@ -299,7 +310,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 			return nil, keyErr(file, src, "tsv", "\"tsv\" must be an object")
 		}
 	}
-	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "envFiles", "permissions", "autoImport", "trustedKeys", "requireSigned"}, "\"tsv\""); err != nil {
+	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "devDependencies", "peerDependencies", "peerDependenciesMeta", "envFiles", "permissions", "autoImport", "trustedKeys", "requireSigned"}, "\"tsv\""); err != nil {
 		return nil, err
 	}
 	m := &Manifest{File: file, Dir: filepath.Dir(path)}
@@ -312,6 +323,37 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 		}
 		if !validVersion(ver) {
 			return nil, keyErr(file, src, mod, "version %q of %s must be an exact semver tag (v1.2.3) or a commit hash", ver, mod)
+		}
+	}
+	for mod, ver := range m.TSV.DevDependencies {
+		if err := validModule(mod); err != nil {
+			return nil, keyErr(file, src, mod, "%s", err)
+		}
+		if !validVersion(ver) {
+			return nil, keyErr(file, src, mod, "version %q of %s must be an exact semver tag (v1.2.3) or a commit hash", ver, mod)
+		}
+		if _, both := m.TSV.Dependencies[mod]; both {
+			return nil, keyErr(file, src, mod, "%s is in both dependencies and devDependencies; keep it in one", mod)
+		}
+	}
+	for mod, rng := range m.TSV.PeerDependencies {
+		if err := validModule(mod); err != nil {
+			return nil, keyErr(file, src, mod, "peerDependencies: %s", err)
+		}
+		if _, err := ParseSemRange(rng); err != nil {
+			return nil, keyErr(file, src, mod, "peerDependencies: %s: %v", mod, err)
+		}
+	}
+	var rawMeta map[string]map[string]json.RawMessage
+	if raw, ok := sect["peerDependenciesMeta"]; ok {
+		json.Unmarshal(raw, &rawMeta) // the typed decode above already vetted the shape
+	}
+	for mod := range m.TSV.PeerDependenciesMeta {
+		if _, ok := m.TSV.PeerDependencies[mod]; !ok {
+			return nil, keyErr(file, src, mod, "peerDependenciesMeta names %s, which is not in peerDependencies", mod)
+		}
+		if err := rejectUnknownKeys(file, src, rawMeta[mod], []string{"optional"}, "peerDependenciesMeta."+mod); err != nil {
+			return nil, err
 		}
 	}
 	for _, k := range m.TSV.TrustedKeys {

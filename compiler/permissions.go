@@ -176,6 +176,9 @@ type BuildOptions struct {
 	// SkipSignatures turns the signature policy off: `tsv build --lib` links
 	// its own, not yet signed, output as a probe.
 	SkipSignatures bool
+	// AllowDev lets the program import the project's devDependencies; set by
+	// `tsv test`, `tsv dev`, `tsv repl`, `tsv debug` and the language server.
+	AllowDev bool
 }
 
 func firstOpts(opts []BuildOptions) BuildOptions {

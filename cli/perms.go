@@ -96,6 +96,14 @@ func (r *resolved) host(h *vm.Host) {
 
 func (r *resolved) build() compiler.BuildOptions { return compiler.BuildOptions{Import: &r.imp} }
 
+// buildDev is build for `tsv test`, `tsv dev` and `tsv repl`, which may import
+// the project's devDependencies.
+func (r *resolved) buildDev() compiler.BuildOptions {
+	o := r.build()
+	o.AllowDev = true
+	return o
+}
+
 // resolvePerms applies the precedence: manifest base, the profile (the one
 // asked for, or defProfile when it exists), then the flags per kind. dir is
 // where the manifest is looked for; "" skips the manifest (bytecode images).

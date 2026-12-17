@@ -175,11 +175,13 @@ desmonta, compila e roda o programa a partir do bytecode.
 
 ```bash
 tsv add <módulo>[@<versão>] ...   # aliases: install <módulo>, i <módulo>
-tsv install [--frozen]            # alias: i
+tsv add -D <módulo>[@<versão>]    # --save-dev, --dev: grava em devDependencies
+tsv add --peer <módulo>[@<faixa>] # --save-peer: grava em peerDependencies (sem faixa: ^<última>)
+tsv install [--frozen] [--production]   # alias: i; --omit=dev é igual a --production
 tsv remove <módulo> ...           # aliases: rm, uninstall, un
 tsv update [<módulo> ...]         # alias: up
 tsv prune
-tsv vendor
+tsv vendor [--production]
 tsv why <módulo>
 tsv list                          # alias: ls
 ```
@@ -187,6 +189,12 @@ tsv list                          # alias: ls
 `install` sem argumentos baixa o grafo do manifesto e grava o `tsv.sum`, sem mexer no manifesto;
 `--frozen` falha se o `tsv.sum` mudaria (para CI). `get`, `tidy` e `mod` foram renomeados e hoje só
 imprimem o nome novo (saída 2).
+
+`remove` tira o módulo de qualquer seção (`dependencies`, `devDependencies`, `peerDependencies`).
+`list` e `why` marcam `(dev)` e `(peer)`. `prune` considera todos os imports, inclusive os de
+`*.test.tsv`: uma devDependency usada só por testes fica. `install --production` e
+`vendor --production` ignoram as devDependencies do projeto. Veja
+[devDependencies e peerDependencies](/language/creating-packages#devdependencies-e-peerdependencies).
 
 Gerenciam os pacotes remotos do projeto que contém o diretório atual ([detalhes](/language/modules#pacotes-remotos)).
 Os comandos usam o `git` do sistema e, sem argumentos válidos, mostram uma linha `usage: ...`.

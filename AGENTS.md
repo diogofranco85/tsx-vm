@@ -52,6 +52,8 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion, signature help, docs `/** */` (spec/lsp.md)
 ./bin/tsv add <módulo>[@versão] ...   # pacote remoto no tsv.package.json e tsv.sum (aliases install, i; sem versão = última tag)
 ./bin/tsv install [--frozen]    # baixa o grafo e escreve o tsv.sum sem tocar o manifesto; --frozen falha se o tsv.sum mudaria
+./bin/tsv add -D <módulo>[@versão]   # devDependencies (--save-dev, --dev); só tsv test/dev/repl/debug as importam
+./bin/tsv add --peer <módulo>[@faixa]  # peerDependencies, faixa semver do npm (--save-peer); install/vendor aceitam --production
 ./bin/tsv remove|update|prune|vendor|why|list   # remove (rm), update (up), prune (sincroniza com os imports), vendor, why <módulo>, list (ls); get/tidy/mod foram renomeados (spec/decisions.md)
 ./bin/tsv repl [--allow-...]    # REPL numa VM persistente; .help, .type <expr>, .exit (spec/repl.md)
 ```

@@ -254,7 +254,7 @@ func TestVendor(t *testing.T) {
 	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	mods, err := Vendor(dir)
+	mods, err := Vendor(dir, false)
 	if err != nil || len(mods) != 1 {
 		t.Fatalf("vendor: %v %v", mods, err)
 	}
@@ -378,7 +378,7 @@ func TestRemoteOwnAliasesAndRootEscape(t *testing.T) {
 func TestPackageCommandsNeedAManifest(t *testing.T) {
 	dir := t.TempDir()
 	for name, fn := range map[string]func() error{
-		"vendor": func() error { _, err := Vendor(dir); return err },
+		"vendor": func() error { _, err := Vendor(dir, false); return err },
 		"tidy":   func() error { _, _, err := Prune(dir); return err },
 		"graph":  func() error { _, err := Graph(dir); return err },
 	} {
@@ -439,12 +439,12 @@ func TestReviewRegressions(t *testing.T) {
 	if _, err := Add(dir, "github.com/u/lib", "v1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Vendor(dir); err != nil {
+	if _, err := Vendor(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TSV_CACHE", t.TempDir())
 	setGitRewrite(t, "github.com/=/nonexistent/")
-	if _, err := Vendor(dir); err == nil {
+	if _, err := Vendor(dir, false); err == nil {
 		t.Fatal("vendor should fail offline")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "vendor", "github.com", "u", "lib@v1.0.0", "index.tsv")); err != nil {
@@ -580,26 +580,26 @@ func TestInstallFrozenRemoveUpdate(t *testing.T) {
 	manifest := func() string { b, _ := os.ReadFile(filepath.Join(dir, "tsv.package.json")); return string(b) }
 	before := manifest()
 	// --frozen with no tsv.sum line fails and writes nothing.
-	if _, err := Install(dir, true); err == nil || !strings.Contains(err.Error(), "not in tsv.sum") {
+	if _, err := Install(dir, true, false); err == nil || !strings.Contains(err.Error(), "not in tsv.sum") {
 		t.Fatalf("frozen: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "tsv.sum")); err == nil {
 		t.Fatal("frozen wrote tsv.sum")
 	}
 	// install records tsv.sum and leaves the manifest alone.
-	if got, err := Install(dir, false); err != nil || len(got) != 1 || manifest() != before {
+	if got, err := Install(dir, false, false); err != nil || len(got) != 1 || manifest() != before {
 		t.Fatalf("install: %v %v", got, err)
 	}
 	if err := build(t, dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(dir, true); err != nil {
+	if _, err := Install(dir, true, false); err != nil {
 		t.Fatalf("frozen after install: %v", err)
 	}
 	// A stale line makes --frozen fail.
 	sum, _ := os.ReadFile(filepath.Join(dir, "tsv.sum"))
 	os.WriteFile(filepath.Join(dir, "tsv.sum"), append(sum, []byte("github.com/u/old v1.0.0 h1:x\n")...), 0o644)
-	if _, err := Install(dir, true); err == nil || !strings.Contains(err.Error(), "no longer requires") {
+	if _, err := Install(dir, true, false); err == nil || !strings.Contains(err.Error(), "no longer requires") {
 		t.Fatalf("stale: %v", err)
 	}
 	// update moves to the latest tag; a second update has nothing to do.
