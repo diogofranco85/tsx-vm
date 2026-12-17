@@ -364,6 +364,10 @@ since Node has the module).
 - Stage 11b, `static` members of a generic class: refused. `Box.make` does
   not say which `Box`; TS allows it but the static side has no type
   parameters there either.
+  Revised in stage 47 (owner, 2026-12-17): static **methods** are allowed in a
+  generic class, as in TS; the class's type parameters are not in scope there
+  (compile error), and a static method declares its own (`Seq.from<T>`).
+  Static fields and static accessors stay refused.
 - Stage 11b, generic methods: instantiated per use, not virtual; cannot be
   abstract, static-overriding or in interfaces. A virtual table slot per
   instantiation is not knowable at class layout.
@@ -1760,7 +1764,7 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 
 | Topic | Decision |
 |---|---|
-| `Channel.bounded<T>(n)` | **Not possible as written**: a generic class cannot have `static` members (stage 11b). Taken without consultation: global functions `boundedChannel<T>(n)`, `unboundedChannel<T>()`, `rendezvousChannel<T>()`. Open question for the owner: allow `static` factories on generic classes (`Channel.bounded<T>`), which needs checker work. |
+| `Channel.bounded<T>(n)` | **Not possible as written**: a generic class cannot have `static` members (stage 11b). Taken without consultation: global functions `boundedChannel<T>(n)`, `unboundedChannel<T>()`, `rendezvousChannel<T>()`. Open question for the owner: allow `static` factories on generic classes (`Channel.bounded<T>`), which needs checker work. Resolved in stage 47: `Channel.bounded/unbounded/rendezvous<T>` exist; the global functions stay as aliases. |
 | Direction | `ChannelReader<T>`/`ChannelWriter<T>` are `final` wrapper classes over the channel (one allocation per `ch.reader`/`ch.writer`): `reader.close()` is a compile error. `Channel<T>` itself is not assignable to them; use `ch.reader`/`ch.writer`. |
 | `produce` | Method of `TaskGroup` (`g.produce`, also `fanOut`, `fanIn`), because fiber context exposes no current group and a hidden global would be unsound. `fn` takes only the writer. |
 | Errors | `Channel.closeWith(e)` (public: the group needs it); the reader rejects after draining the buffer. |
@@ -1787,6 +1791,25 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | JSON, TDBC | `JSON.parse<R>` and `query<R>` accept a record. The VM builds it by shape, field by field (not through the constructor, which only assigns). A record cannot be a column. Classes stay refused. |
 | Libraries | `.tsvl` carries a non-generic record as `declare record` (generated members are not written). |
 | Limits | `record` inside a function is a parse error; two records with the same fields are different types (classes are nominal). |
+
+## Stage 47: `Seq<T>` and `AsyncSeq<T>`
+
+Decided by the owner 2026-12-17 (the LINQ question was asked twice; the second answer wins).
+
+| Topic | Decision |
+|---|---|
+| Names | JS names are primary (`map`, `filter`, `flatMap`, `reduce`, `some`, `every`, `find`, `forEach`, `includes`, `join(sep)`). **LINQ aliases** are thin methods over them: `where`, `select`, `selectMany`, `aggregate`, `any`, `all`. LINQ-only concepts keep their names (`orderBy`, `groupBy`, `distinct`, `take`, `skip`, `zip`...). The relational join is `innerJoin`/`groupJoin`, because `join(sep)` is the JS one |
+| Static in generic classes | allowed for methods (owner); see the stage 11b note. Enables `Seq.from`, `Seq.of`, `Seq.range` and `Channel.bounded<T>` |
+| Entries | `new Seq<T>(iterable?)` (empty without argument), `Seq.from(iterable)`, `Seq.of(...)`, `Seq.fromArray`, `Seq.range`, `Seq.repeat`, `Seq.generate`; `.seq()` on arrays, `Map`, `Set`, `string` and `ch.reader`. Arrays are not `Iterable`, so `new Seq(array)` is an error: use `array.seq()` |
+| Shape | `Seq` is not `final`: `OrderedSeq` (`thenBy`) and `Grouping` extend it. Lazy and re-iterable; `break` stops the source |
+| Numeric terminals | `sum()`, `average()`, `min()`, `max()` are extensions on `Seq<N extends number>`; with a selector they are `sumBy`, `averageBy`, `minBy`, `maxBy`. `chunk`, `window`, `withIndex`, `join(sep)` are extensions too (a method returning `Seq<T[]>` recursed at class layout) |
+| Callbacks | element only, no index (`withIndex()` gives it) |
+| `flatMap` | takes an array-returning callback; the `Seq`-returning one is `flatMapSeq` |
+| Equality | `distinct`, `groupBy`, `includes` use `Map` equality, so records compare by value (stage 46) |
+| `AsyncSeq` | sync and async selectors are separate (`map`/`mapAsync`, `filter`/`filterAsync`); `mapConcurrent(n, fn)` keeps source order with at most `n` in flight. No `orderBy`/`groupBy` yet |
+| Limits | a full pass is about 3x slower than chained array methods (`bench/seq.tsv`); `Seq.of(...xs)` does not infer `T` (spread into a generic rest parameter, a pre-existing gap) |
+
+No bytecode change. Code: `stdlib/modules/seq.tsv`, `compiler/generics.go` (`checkStaticOfGeneric`, `genericStaticCall`), `spec/seq.md`, `docs/stdlib/seq.mdx`, `examples/seq.test.tsv`.
 
 ## Stage 48: TDBC 2
 
