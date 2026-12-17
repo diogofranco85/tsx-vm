@@ -22,6 +22,7 @@ function run(api, locale, options, input, extra) {
     case "dtf": return new Intl.DateTimeFormat(locale, options).format(input);
     case "dtfp": return new Intl.DateTimeFormat(locale, options).formatToParts(input).map((p) => p.type + ":" + p.value.replace(/\u202f/g, " "));
     case "dtfr": { const r = new Intl.DateTimeFormat(locale, options).resolvedOptions(); return r; }
+    case "li": { const l = new Intl.Locale(input); const tz = l.getTimeZones(); return [l.getCalendars().join(), l.getCollations().join(), l.getHourCycles().join(), l.getNumberingSystems().join(), tz === undefined ? "-" : String(tz.length) + ":" + tz.join(), l.getTextInfo().direction, l.getWeekInfo().firstDay + ":" + l.getWeekInfo().weekend.join()]; }
     case "col": return new Intl.Collator(locale, options).compare(input[0], input[1]);
     case "pr": return new Intl.PluralRules(locale, options).select(input);
     case "prc": return new Intl.PluralRules(locale, options).resolvedOptions().pluralCategories;
@@ -85,8 +86,22 @@ for (const L of LOCALES) {
     { timeZone: "America/New_York", hour: "numeric", timeZoneName: "short" }, { timeZone: "Europe/Paris", hour: "numeric", minute: "numeric", timeZoneName: "short" },
     { timeZone: "UTC", hour: "numeric", timeZoneName: "short" }, { timeZone: "+05:30", hour: "numeric", minute: "numeric", timeZoneName: "short" },
     { timeZone: "Asia/Kolkata", hour: "numeric", minute: "numeric", timeZoneName: "longOffset" },
+    // flexible day periods (12-hour clock), time zone names
+    ...["narrow", "short", "long"].flatMap((w) => [
+      { hour: "numeric", minute: "numeric", hour12: true, dayPeriod: w }, { hour: "numeric", hour12: true, dayPeriod: w },
+      { hour: "numeric", minute: "numeric", second: "numeric", hour12: true, dayPeriod: w }, { hour: "2-digit", minute: "2-digit", hour12: true, dayPeriod: w },
+      { dayPeriod: w }, { year: "numeric", dayPeriod: w }, { month: "long", day: "numeric", dayPeriod: w },
+      { hour: "numeric", minute: "numeric", dayPeriod: w }, { hour: "numeric", minute: "numeric", hour12: false, dayPeriod: w },
+      { weekday: "short", hour: "numeric", hour12: true, dayPeriod: w }, { hour: "numeric", minute: "numeric", hour12: true, dayPeriod: w, timeZoneName: "short" },
+    ]).map((o) => Object.assign({ timeZone: "UTC" }, o)),
+    ...["America/Sao_Paulo", "Europe/Paris", "America/New_York", "Asia/Tokyo", "Asia/Kolkata", "Australia/Sydney", "Europe/Dublin", "Africa/Cairo", "Asia/Calcutta", "America/Argentina/Buenos_Aires", "Europe/Moscow", "Asia/Shanghai", "Pacific/Auckland", "Europe/London", "America/Los_Angeles"]
+      .flatMap((z) => ["short", "long", "shortGeneric", "longGeneric", "shortOffset", "longOffset"].map((n) => ({ timeZone: z, hour: "numeric", minute: "numeric", timeZoneName: n, zn: true }))),
   ];
-  for (const o of dopts) for (const d of dates) add("dtf", L, o, d);
+  // zone names follow today's rules (generic names of a past DST era differ), so their dates are recent
+  for (const o of dopts) for (const d of o && o.zn ? [dates[0], dates[2], T(2025, 1, 15, 12)] : dates) { const o2 = Object.assign({}, o); delete o2.zn; add("dtf", L, o2, d); }
+  for (const d of [T(2026, 12, 16, 0, 0, 0), T(2026, 12, 16, 12, 0, 0), T(2026, 12, 16, 12, 0, 1), T(2026, 12, 16, 12, 30, 0), T(2026, 7, 16, 5, 59, 59), T(2026, 7, 16, 23, 59, 59)])
+    for (const w of ["narrow", "short", "long"])
+      for (const o of [{ hour: "numeric", hour12: true }, { hour: "numeric", minute: "numeric", hour12: true }, { hour: "numeric", minute: "numeric", second: "numeric", hour12: true }]) add("dtf", L, Object.assign({ dayPeriod: w }, o), d);
   for (const o of [undefined, { dateStyle: "full", timeStyle: "short", timeZone: "UTC" }, { weekday: "long", hour: "numeric", minute: "numeric", timeZone: "UTC" }]) add("dtfp", L, o, dates[0]);
   for (const o of [undefined, { dateStyle: "short" }, { hour: "numeric", hour12: false }, { month: "long", day: "numeric", hourCycle: "h12" }, { timeStyle: "short" }]) add("dtfr", L, o);
   // collation
@@ -107,6 +122,13 @@ for (const L of LOCALES) {
   for (const o of [undefined, { type: "disjunction" }, { type: "unit" }, { style: "short" }, { style: "narrow", type: "unit" }])
     for (const l of [[], ["a"], ["a", "b"], ["a", "b", "c"], ["a", "b", "c", "d"], ["hielo", "iglesia"], ["siete", "ocho"], ["uno", "otoño", "hola"]]) add("lf", L, o, l);
 }
+// collation of the languages beyond the eleven that have tailorings
+for (const L of ["sv", "pl", "da", "fi", "tr", "cs", "hu", "fr-CA", "ko", "el", "uk", "ar", "he", "th", "sk", "hr", "ro", "lt", "en-u-kn-true", "en-u-kf-upper", "zh-u-co-stroke", "zh-u-co-pinyin"])
+  for (const o of [undefined, { sensitivity: "base" }, { sensitivity: "accent" }, { numeric: true }, { caseFirst: "upper" }, { ignorePunctuation: true }])
+    for (const w of [["a", "b"], ["z", "ä"], ["ö", "z"], ["å", "z"], ["ñ", "o"], ["ch", "d"], ["cz", "d"], ["ll", "lz"], ["ø", "z"], ["æ", "ä"], ["ç", "d"], ["ı", "i"], ["I", "ı"], ["ş", "t"], ["ğ", "h"], ["a1", "a10"], ["a2", "a10"], ["é", "e"], ["Ä", "a"], ["中", "文"], ["한", "국"], ["α", "β"], ["я", "а"], ["ž", "z"], ["š", "t"], ["ł", "m"], ["ő", "p"], ["ă", "b"], ["ß", "ss"]])
+      add("col", L, o, w);
+for (const t of ["en", "en-US", "en-GB", "en-AU", "en-IN", "en-001", "pt", "pt-BR", "pt-PT", "pt-AO", "es", "es-ES", "es-MX", "es-419", "es-AR", "fr", "fr-CA", "fr-CH", "de", "de-AT", "de-CH", "it", "ja", "ja-JP", "zh", "zh-CN", "zh-Hant", "zh-TW", "zh-HK", "ru", "ru-UA", "ar", "ar-EG", "ar-SA", "ar-MA", "fa", "fa-AF", "he", "th-TH", "hi", "ko", "tr", "pl", "sv", "uk", "nl", "nl-BE", "id", "vi", "az-Arab", "sr-Latn", "und", "und-BR", "en-u-hc-h23", "en-u-ca-buddhist-nu-arab", "de-u-co-phonebk", "en-US-u-fw-mon", "pt-BR-u-hc-h12"])
+  add("li", "en", undefined, t);
 for (const L of ["en", "pt-BR", "ja", "ru", "de"]) {
   for (const [t, codes] of [["region", ["BR", "US", "JP", "DE", "xx", "419"]], ["script", ["Latn", "Cyrl", "Hans"]], ["currency", ["USD", "EUR", "BRL", "JPY"]], ["language", ["en", "pt", "ja", "zh", "ru", "de"]]])
     for (const c of codes) add("dn", L, { type: t }, c);

@@ -5,13 +5,13 @@ import (
 	"sync"
 	"unicode"
 
-	"golang.org/x/text/collate"
+	"github.com/diogofranco85/tsx-vm/vm/intl/ucol"
 	"golang.org/x/text/language"
 )
 
 type collator struct {
 	mu                      sync.Mutex
-	c, ignoreCase           *collate.Collator
+	c, ignoreCase           *ucol.Collator
 	upperFirst, ignorePunct bool
 	caseLevel               bool
 }
@@ -92,22 +92,22 @@ func collatorOf(spec string) *collator {
 			tag = t
 		}
 	}
-	var opts []collate.Option
+	var opts []ucol.Option
 	switch p.val("sensitivity") {
 	case "base":
-		opts = append(opts, collate.Loose)
+		opts = append(opts, ucol.Loose)
 	case "accent":
-		opts = append(opts, collate.IgnoreCase)
+		opts = append(opts, ucol.IgnoreCase)
 	case "case":
-		opts = append(opts, collate.Loose) // plus the case level, below
+		opts = append(opts, ucol.Loose) // plus the case level, below
 	}
 	if p.val("numeric") == "true" {
-		opts = append(opts, collate.Numeric)
+		opts = append(opts, ucol.Numeric)
 	}
-	c := &collator{c: collate.New(tag, opts...), ignorePunct: p.val("ignorePunctuation") == "true", caseLevel: p.val("sensitivity") == "case"}
+	c := &collator{c: ucol.New(tag, opts...), ignorePunct: p.val("ignorePunctuation") == "true", caseLevel: p.val("sensitivity") == "case"}
 	if p.val("caseFirst") == "upper" {
 		c.upperFirst = true
-		c.ignoreCase = collate.New(tag, append(opts, collate.IgnoreCase)...)
+		c.ignoreCase = ucol.New(tag, append(opts, ucol.IgnoreCase)...)
 	}
 	if len(colCache) >= 64 {
 		clear(colCache)
@@ -187,7 +187,7 @@ func caseRuns(s string) string {
 
 var collSupported = func() map[string]bool {
 	m := map[string]bool{}
-	for _, t := range collate.Supported() {
+	for _, t := range ucol.Supported() {
 		b, _ := t.Base()
 		m[b.String()] = true
 	}

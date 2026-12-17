@@ -8,7 +8,10 @@ ECMA-402 for TSX-VM. The decisions are in `spec/decisions.md` ("Intl"); this fil
 stdlib/modules/intl.tsv    the classes and option interfaces, the extension methods (TSX-VM)
 vm/intl.go                 natives "Intl.*": convert values, map errors, read LANG/TZ
 vm/intl/                   the engine: no VM types, plain Go, tested alone
-vm/intl/data.json.gz       CLDR data of the eleven locales (generated)
+vm/intl/data.json.gz       CLDR data of the eleven locales (generated), with the flexible day periods
+vm/intl/names.json.gz      time zone names per locale (`node gen/gen.js names`)
+vm/intl/info.json.gz       Intl.Locale get* data per region and language (`gen/info.js`)
+vm/intl/ucol/              the collator: x/text's CLDR 23 tables, compressed (`gen/collate.go`)
 vm/intl/gen/gen.js         the generator (full-ICU Node); gen/cases.js records the test cases
 ```
 
@@ -33,7 +36,7 @@ the region when it is one of the data's (en: US GB; pt: BR PT; es: ES; fr: FR; d
 ja: JP; zh: CN) and an explicit script when it matches (`zh-Hant` does not). Otherwise the
 default locale, then `en-US`. `-u-` keywords: `hc`, `kn`, `kf`, `co` are honoured and echoed in
 `resolvedOptions().locale`; `ca` and `nu` are ignored. `Collator` additionally accepts every
-language x/text has a collation for.
+language the collation tables have a tailoring for.
 
 ## Patterns
 
@@ -45,6 +48,21 @@ and time by month width. `ResolveDateTimeFormat` chooses one pattern; `format` i
 and unit patterns and the compact rows (divisor, pattern per plural category, the pattern of
 exactly one) of the data; `decimal.go` rounds on digit strings with the nine ECMA-402 rounding
 modes, so `1.005` and `1e21` format as ICU does.
+
+## Day periods, zone names, Locale info, collation
+
+- `dayPeriod` needs a 12-hour pattern: the data has the `Bh`, `Bhm`, `Bhms` (+ `z`, + weekday)
+  patterns and, per width, the runs of the day by minute plus the periods of one exact time (noon).
+  The time is cut to the fields the pattern shows before the lookup. Only 12-hour clocks use it.
+- `timeZoneName` reads `names.json.gz`: per locale, name sets (long, short, long generic, short
+  generic; standard and daylight) shared by zones; an empty name falls back to `GMT+h[:mm]`.
+  The daylight variant is chosen when the offset is above the zone's standard offset of 2026.
+- `Locale.get*` read `info.json.gz` through `LocaleInfo` (`info.go`): calendars and week info by the
+  likely region, collations by language (and script), hour cycle and numbering by region when the tag
+  has one, else by language; `-u-` keywords win; time zones need an explicit region.
+- Collation: `ucol` is `golang.org/x/text/collate` and `internal/colltab` (BSD) without the 4 MB of
+  Go source tables; `data.bin.gz` holds the same arrays (`go generate ./vm/intl/ucol`), so results
+  are those of x/text (CLDR 23, Unicode 6.2). `TestMatchesXText` compares both packages.
 
 ## Not here
 

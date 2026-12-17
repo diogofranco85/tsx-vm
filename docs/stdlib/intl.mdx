@@ -28,8 +28,8 @@ Os dados cobrem **en** (`en-US`, `en-GB`), **pt** (`pt-BR`, `pt-PT`), **es**, **
 (`LC_ALL`, `LC_MESSAGES`, `LANG`) se for um destes, senão em `en-US`, como o small-icu do
 Node: `new Intl.NumberFormat("en-IN").resolvedOptions().locale` é `"en"` e
 `new Intl.NumberFormat("tlh")` formata com o padrão da máquina (`en-US` sem `LANG`). Uma região conhecida é mantida
-(`de-DE`), as demais viram o idioma. `Collator` conhece também os idiomas que o `golang.org/x/text`
-tem (`sv`, `pl`...).
+(`de-DE`), as demais viram o idioma. `Collator` conhece também os idiomas que têm uma ordenação própria
+nas tabelas embutidas (`sv`, `pl`...).
 
 Um locale mal formado é `RangeError: Incorrect locale information provided`
 (`"en_US"`, `""`, `"not a locale"`).
@@ -55,16 +55,16 @@ pt-Latn-BR [ 'en-US' ]
 | API | Estado |
 |---|---|
 | `Intl.NumberFormat` (`format`, `formatToParts`, `resolvedOptions`) | pronta; `style` decimal, percent, currency e unit; `currencyDisplay`, `currencySign`, `notation` standard, scientific, engineering e compact, `signDisplay`, `useGrouping`, `roundingMode`, `trailingZeroDisplay`, dígitos mínimos e máximos (inteiros, fração, significativos); aceita `bigint` |
-| `Intl.DateTimeFormat` (`format`, `formatToParts`, `formatRange`, `resolvedOptions`) | pronta; `dateStyle`/`timeStyle`, `weekday`, `era`, `year`, `month`, `day`, `hour`, `minute`, `second`, `fractionalSecondDigits`, `hour12`, `hourCycle`, `timeZone`, `timeZoneName` |
+| `Intl.DateTimeFormat` (`format`, `formatToParts`, `formatRange`, `resolvedOptions`) | pronta; `dateStyle`/`timeStyle`, `weekday`, `era`, `year`, `month`, `day`, `hour`, `minute`, `second`, `fractionalSecondDigits`, `dayPeriod`, `hour12`, `hourCycle`, `timeZone`, `timeZoneName` (`short`, `long`, `shortGeneric`, `longGeneric`, `shortOffset`, `longOffset`) |
 | `Intl.Collator` (`compare`, `resolvedOptions`) | pronta; `sensitivity`, `numeric`, `caseFirst`, `ignorePunctuation`, `usage` |
 | `Intl.PluralRules` (`select`, `resolvedOptions`) | pronta; `cardinal` e `ordinal`, dígitos de fração |
 | `Intl.RelativeTimeFormat` (`format`, `formatToParts`) | pronta; `numeric: "auto"`, `style` |
 | `Intl.ListFormat` (`format`, `formatToParts`) | pronta; `conjunction`, `disjunction`, `unit` |
 | `Intl.DisplayNames` (`of`) | `language`, `region`, `script`, `currency`; `fallback`, `languageDisplay` |
-| `Intl.Locale` | `language`, `script`, `region`, `baseName`, palavras-chave (`calendar`, `collation`, `hourCycle`, `caseFirst`, `numeric`, `numberingSystem`), `maximize`, `minimize`, `toString` |
+| `Intl.Locale` | `language`, `script`, `region`, `baseName`, palavras-chave (`calendar`, `collation`, `hourCycle`, `caseFirst`, `numeric`, `numberingSystem`), `maximize`, `minimize`, `getCalendars()`, `getCollations()`, `getHourCycles()`, `getNumberingSystems()`, `getTimeZones()` (`null` sem região), `getTextInfo()`, `getWeekInfo()`, `toString` |
 | `Intl.Segmenter` (`segment`, `containing`) | `grapheme`, `word` e `sentence` |
 | `Intl.getCanonicalLocales`, `Intl.supportedValuesOf`, `supportedLocalesOf` | prontas (`supportedValuesOf("timeZone")` lista os fusos conhecidos) |
-| `toLocaleString` (`number`, `bigint`, `Date`), `toLocaleDateString`, `toLocaleTimeString` | prontas |
+| `toLocaleString` (`number`, `bigint`, `Date`, `T[]`), `toLocaleDateString`, `toLocaleTimeString` | prontas |
 | `String.localeCompare`, `toLocaleUpperCase`, `toLocaleLowerCase`, `normalize` | prontas (`tr`, `az` e `lt` têm regras próprias) |
 
 As interfaces de opções são tipos do namespace (`Intl.NumberFormatOptions`,
@@ -117,11 +117,18 @@ Wed, Dec 16, 3:30 PM
   `de` dá `16.12.2026`, `ja` dá `2026/12/16`, `en-US` dá `12/16/2026`.
 - `timeZone` aceita nomes IANA (qualquer caixa: `"america/new_york"` vira
   `"America/New_York"`), `UTC`, `Etc/UTC`, `GMT` (todos resolvem como `"UTC"`) e deslocamentos
-  como `"+05:30"`. O banco IANA é o do sistema (o Go o lê; compile com `-tags timetzdata` para
-  embutir uma cópia em máquinas sem zoneinfo). Não é uma permissão: o programa só escolhe o nome.
-- `timeZoneName: "short"` dá `UTC`, as siglas dos fusos dos EUA em inglês, as europeias
-  (`CET`) em `en-GB`, `pt-PT`, `es`, `it` (`MEZ` em `de`) e `GMT+5:30` nos demais casos.
-  Nomes longos e genéricos de outros fusos viram o deslocamento (`GMT+05:30`).
+  como `"+05:30"`. O banco IANA é o do sistema, com a cópia do Go embutida
+  (`time/tzdata`) para máquinas sem zoneinfo. Não é uma permissão: o programa só escolhe o nome.
+- `timeZoneName` usa os nomes do CLDR de cada fuso (gerados do Node): `long` dá `Brasilia Standard Time`
+  (`Horário Padrão de Brasília` em `pt-BR`), `short` as siglas que o locale tem (`EST` em `en`, `CET`
+  em `en-GB`, `MEZ` em `de`) e `GMT+5:30` quando não há; `shortGeneric` e `longGeneric` dão
+  `São Paulo Time` e `Brasilia Standard Time`; `shortOffset` e `longOffset` dão `GMT+5:30` e
+  `GMT+05:30`. As variantes de horário de verão valem quando o instante está em horário de verão.
+  Os nomes genéricos seguem as regras de hoje (o de uma época passada com horário de verão pode diferir).
+- `dayPeriod` (`narrow`, `short`, `long`) troca o AM/PM por "in the afternoon", "da tarde", "nachm.":
+  só vale num relógio de 12 horas (`hour12: true` em locales de 24 horas; no padrão do locale de
+  24 horas é ignorado, como no Node). `12 noon`/`meio-dia` só no horário exato (`12:00` com minutos,
+  qualquer minuto com só a hora). `dayPeriod` sozinho ou com data dá só o período.
 - O espaço antes de `AM`/`PM` é um espaço comum (o V8 troca o U+202F do ICU 72 por ele).
 - `formatRange` junta as duas datas com o separador do locale, sem fundir os campos iguais
   (`"12/16/2026 – 12/17/2026"`); duas datas que formatam igual dão uma só.
@@ -146,7 +153,8 @@ a, b ou c
 inglês (Estados Unidos)
 ```
 
-A ordenação usa as tabelas do `golang.org/x/text/collate`; `sensitivity: "case"` compara a
+A ordenação usa as tabelas do CLDR 23 do `golang.org/x/text/collate` guardadas comprimidas
+(`vm/intl/ucol/data.bin.gz`, 300 KB, em vez dos 1,2 MB do pacote), com o mesmo algoritmo; `sensitivity: "case"` compara a
 forma das maiúsculas depois da comparação base. `ListFormat` troca `y` por `e` e `o` por `u`
 em espanhol, como o ICU.
 
@@ -175,8 +183,12 @@ são regras simplificadas: cada ideograma Han ou Hiragana é um segmento (o ICU 
 - `locales` é `string` ou `string[]` (não há `Intl.Locale` nem `undefined` como argumento).
 - Não há calendários além do gregoriano, sistemas de numeração além do latino, `roundingIncrement`
   e `roundingPriority` (aceitos e ignorados), `formatRangeToParts`, `formatRange` de números,
-  `dayPeriod`, nomes longos de fusos, `Intl.DurationFormat`, `DisplayNames` de `calendar` e
-  `dateTimeField` nem `Array.prototype.toLocaleString`.
+  `Intl.DurationFormat` nem `DisplayNames` de `calendar` e `dateTimeField`.
+- `Array.prototype.toLocaleString` existe para `T[]` de `number`, `bigint`, `Date`, `string`, `boolean` e
+  de classes com `toLocaleString`; os elementos `null` dão `""` e são unidos por `","`. Um elemento
+  de outro tipo é erro de compilação.
+- `Intl.Locale.getTimeZones()` devolve `null` onde o JS devolve `undefined`; um idioma desconhecido
+  (`xx`) vira `und`.
 - Os dados são os do CLDR 48 (ICU 78); uma versão futura do Node pode formatar diferente.
 - O mecanismo e os dados ficam em `vm/intl/`; os dados são gerados por `vm/intl/gen/gen.js`
   (precisa do Node só para regenerar). Veja `spec/intl.md`.

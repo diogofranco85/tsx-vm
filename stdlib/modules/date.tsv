@@ -18,6 +18,8 @@ function timeClip(x: number): number {
   return Math.trunc(x)
 }
 
+export type DiffUnit = "ms" | "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years"
+
 export final class Date {
   private t: number = 0
 
@@ -47,6 +49,41 @@ export final class Date {
     this.t = timeClip(v)
     return this.t
   }
+
+  // Extensions that JS does not have. "now" is the VM clock (Date.now()).
+  // Fixed units truncate toward zero; "months" and "years" are calendar
+  // differences in local time (as getFullYear/getMonth), truncated toward
+  // zero, with no clamping of the day (Jan 31 to Feb 28 is 0 months).
+  diff(other?: Date | null, unit?: DiffUnit): number {
+    const o = other === null ? dateNow() : other.t
+    if (Number.isNaN(this.t) || Number.isNaN(o)) { return NaN }
+    const u = unit ?? "ms"
+    const ms = this.t - o
+    if (u === "ms") { return ms }
+    if (u === "seconds") { return Math.trunc(ms / 1000) }
+    if (u === "minutes") { return Math.trunc(ms / 60000) }
+    if (u === "hours") { return Math.trunc(ms / 3600000) }
+    if (u === "days") { return Math.trunc(ms / 86400000) }
+    if (u === "weeks") { return Math.trunc(ms / 604800000) }
+    let months = (datePart(this.t, 0, true) - datePart(o, 0, true)) * 12 + datePart(this.t, 1, true) - datePart(o, 1, true)
+    let c = 0
+    for (let k = 2; k < 7; k++) {
+      c = datePart(this.t, k, true) - datePart(o, k, true)
+      if (c !== 0) { break }
+    }
+    if (months > 0 && c < 0) { months-- }
+    if (months < 0 && c > 0) { months++ }
+    if (u === "months") { return months }
+    return Math.trunc(months / 12)
+  }
+
+  isAfter(other: Date): boolean { return this.t > other.t }
+
+  isBefore(other: Date): boolean { return this.t < other.t }
+
+  isFuture(): boolean { return this.t > dateNow() }
+
+  isPast(): boolean { return this.t < dateNow() }
 
   toISOString(): string { return dateIso(this.t) }
 

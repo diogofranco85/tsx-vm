@@ -413,6 +413,12 @@ func (d *dateFormat) build() string {
 	if d.req1("second") != "" {
 		timeKey += "s"
 	}
+	dp := d.req1("dayPeriod")
+	if dp != "" && hour != "" && twelve(d.hc) {
+		if _, ok := dt.Time["B"+timeKey]; ok { // the flexible day period replaces AM/PM
+			timeKey = "B" + timeKey
+		}
+	}
 	date := d.lookup(dt.Date, dateKey)
 	zkey := ""
 	if d.req1("timeZoneName") != "" && hour != "" {
@@ -462,6 +468,12 @@ func (d *dateFormat) build() string {
 		tm = resize(tm, "s", 2)
 	}
 	tm = fixHour(tm, d.hc)
+	switch {
+	case strings.HasPrefix(timeKey, "B"):
+		tm = resize(tm, "B", map[string]int{"short": 1, "long": 4, "narrow": 5}[dp])
+	case dp != "" && hour == "" && tm == "":
+		tm = strings.Repeat("B", map[string]int{"short": 1, "long": 4, "narrow": 5}[dp])
+	}
 	if hour != "" && d.hc == "h24" {
 		tm = mapLetters(tm, "H", "k")
 	}
@@ -763,6 +775,8 @@ func (d *dateFormat) format(ms float64) []Part {
 			if t.Hour() >= 12 {
 				val = dt.Pm
 			}
+		case 'B':
+			typ, val = "dayPeriod", d.dayPeriod(t, n)
 		case 'h', 'H', 'K', 'k':
 			typ = "hour"
 			h := t.Hour()
@@ -798,13 +812,8 @@ func (d *dateFormat) format(ms float64) []Part {
 	return out
 }
 
-// abbreviations Node prints for the US zones when the locale is English.
-var deAbbr = map[string]string{"CET": "MEZ", "CEST": "MESZ", "EET": "OEZ", "EEST": "OESZ", "WET": "WEZ", "WEST": "WESZ"}
-
-var euAbbr = map[string]bool{"CET": true, "CEST": true, "EET": true, "EEST": true, "WET": true, "WEST": true, "BST": true, "GMT": true}
-
-var usAbbr = map[string]bool{"EST": true, "EDT": true, "CST": true, "CDT": true, "MST": true, "MDT": true, "PST": true, "PDT": true, "AKST": true, "AKDT": true, "HST": true}
-
+// zoneName is the name of the zone at t in the style asked: the CLDR name when the locale has one,
+// else a GMT offset.
 func (d *dateFormat) zoneName(t time.Time, long bool) string {
 	g := d.loc.Date.Gmt
 	style := d.req1("timeZoneName")
@@ -817,19 +826,18 @@ func (d *dateFormat) zoneName(t time.Time, long bool) string {
 		}
 		return d.loc.Date.UTC[0]
 	}
-	abbr, off := t.Zone()
-	if style == "short" && d.res.Key == "en" && usAbbr[abbr] {
-		return abbr
-	}
-	if style == "short" && d.res.Key == "de" && deAbbr[abbr] != "" {
-		return deAbbr[abbr]
-	}
-	if style == "short" && (d.res.Key == "en-GB" || d.res.Key == "pt-PT" || d.res.Key == "es" || d.res.Key == "it") && euAbbr[abbr] {
-		return abbr
+	_, off := t.Zone()
+	if i := map[string]int{"long": 0, "short": 2, "longGeneric": 4, "shortGeneric": 6}[style]; style != "shortOffset" && style != "longOffset" {
+		if n := zoneName(d.res.Key, d.zone.name, i, off); n != "" {
+			return n
+		}
 	}
 	prefix := g["pos"][:strings.IndexAny(g["pos"], "+-")]
 	if off == 0 {
-		return prefix
+		if long || style == "longOffset" {
+			return prefix + "+00:00"
+		}
+		return prefix + "+0"
 	}
 	neg := off < 0
 	if neg {
@@ -848,4 +856,35 @@ func (d *dateFormat) zoneName(t time.Time, long bool) string {
 		return prefix + sign + strconv.Itoa(h)
 	}
 	return prefix + sign + strconv.Itoa(h) + ":" + pad(m, 2)
+}
+
+// dayPeriod is the flexible day period (pattern letter B, n letters wide) of the time of day t:
+// the time is cut to the fields the pattern shows, so that "noon" and "midnight" (the periods of
+// one exact time) apply to 12 o'clock and to 12:00 but not to 12:00:01 when seconds are shown.
+func (d *dateFormat) dayPeriod(t time.Time, n int) string {
+	w := map[int]string{1: "short", 4: "long", 5: "narrow"}[n]
+	dp, ok := d.loc.Date.DayPeriod[w]
+	if !ok {
+		return ""
+	}
+	min, sec := t.Hour()*60+t.Minute(), t.Second()
+	if d.req1("second") == "" {
+		sec = 0
+	}
+	if d.req1("minute") == "" && d.req1("second") == "" {
+		min = t.Hour() * 60
+	}
+	if sec == 0 {
+		if v, ok := dp.Fixed[strconv.Itoa(min)]; ok {
+			return v
+		}
+	}
+	name := ""
+	for _, r := range dp.Runs {
+		if r.T > min {
+			break
+		}
+		name = r.N
+	}
+	return name
 }

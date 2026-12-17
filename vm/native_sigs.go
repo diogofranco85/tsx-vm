@@ -164,6 +164,7 @@ var nativeSigs = map[string]nativeSig{
 	"Intl.listFormat":        {min: 3, max: 3, returns: true, params: "s?b", result: '?'},
 	"Intl.listResolve":       {min: 2, max: 2, returns: true, params: "??", result: 's'},
 	"Intl.localeBuild":       {min: 1, max: 1, returns: true, params: "?", result: 's'},
+	"Intl.localeInfo":        {min: 2, max: 2, returns: true, params: "ss", result: '?'},
 	"Intl.localeMaximize":    {min: 1, max: 1, returns: true, params: "s", result: 's'},
 	"Intl.localeMinimize":    {min: 1, max: 1, returns: true, params: "s", result: 's'},
 	"Intl.localeParts":       {min: 1, max: 1, returns: true, params: "s", result: '?'},

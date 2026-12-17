@@ -5,11 +5,12 @@
 //
 // Locale data (patterns, symbols, names) is generated from the CLDR data of a
 // full-ICU Node by gen/gen.js and embedded gzipped (data.json.gz); the code
-// here only interprets it. Collation, normalization, plural rules, language
-// tags and display names come from golang.org/x/text.
+// here only interprets it. Collation comes from ucol (x/text's tables, compressed);
+// normalization, plural rules and language tags from golang.org/x/text.
 package intl
 
 //go:generate sh -c "node gen/gen.js | gzip -9n > data.json.gz"
+//go:generate sh -c "node gen/gen.js names | gzip -9n > names.json.gz"
 
 import (
 	"bytes"
@@ -64,6 +65,17 @@ type CompactRow struct {
 	Pats map[string]string
 }
 
+// DayPeriods are the flexible day periods of a locale and width: Runs are
+// (start minute of the day, name) in order, Fixed the names that only an exact
+// time takes (noon, midnight), by minute of the day.
+type DayPeriods struct {
+	Runs []struct {
+		T int
+		N string
+	}
+	Fixed map[string]string
+}
+
 // Date is the calendar data of a locale (Gregorian).
 type Date struct {
 	Hc                   string
@@ -78,6 +90,7 @@ type Date struct {
 	DateStyle, TimeStyle map[string]string
 	GlueStyle, Glue      map[string]string
 	UTC                  []string
+	DayPeriod            map[string]DayPeriods // narrow|short|long
 	Range                string
 	Gmt                  map[string]string
 }

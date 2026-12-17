@@ -107,6 +107,13 @@ func init() {
 			}
 			return strArray(out), nil
 		},
+		"Intl.localeInfo": func(_ *Machine, a []Value) (Value, error) {
+			out, err := intl.LocaleInfo(asStr(a[0]), asStr(a[1]))
+			if err != nil {
+				return Null, intlErr(err)
+			}
+			return strArray(out), nil
+		},
 		"Intl.localeBuild": func(_ *Machine, a []Value) (Value, error) {
 			out, err := intl.LocaleBuild(strsOf(a[0]))
 			if err != nil {

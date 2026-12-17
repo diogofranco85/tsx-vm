@@ -29,6 +29,25 @@ console.log(when.toISOString(), when.getUTCDay(), new Date(when.getTime() + 8640
 
 Só strings ISO 8601 são lidas; anos de 0 a 99 não viram 1900 a 1999.
 
+## Extensões (não existem no JS)
+
+```typescript
+const nascimento = new Date("1990-06-20T12:00:00.000Z")
+const a = new Date("2024-03-15T12:00:00.000Z")
+const b = new Date("2024-03-10T06:30:00.000Z")
+console.log(new Date().diff(nascimento, "years")) // a idade; nascimento.diff(null, "years") é -idade (d - agora)
+console.log(a.diff(b, "days"), a.isAfter(b), a.isBefore(b), a.isFuture(), a.isPast())
+```
+
+- `d.diff(other?: Date | null, unit?: DiffUnit): number` é `d - other`; `other` omitido ou `null`
+  é agora. `unit`: `"ms"` (padrão), `"seconds"`, `"minutes"`, `"hours"`, `"days"`, `"weeks"`
+  (durações fixas) e `"months"`, `"years"` (diferença de calendário no fuso local, como `getFullYear`
+  e `getMonth`, sem ajustar o dia: 31 de janeiro a 28 de fevereiro é 0 mês). Sempre truncado
+  em direção a zero; uma data inválida dá `NaN`.
+- `isAfter(other)` e `isBefore(other)`: comparação estrita; iguais dão `false`.
+- `isFuture()` e `isPast()`: relativos a agora, que é o relógio injetável da VM
+  (determinístico nos testes); agora mesmo dá `false` nos dois.
+
 ## Formatação por locale
 
 `toLocaleString`, `toLocaleDateString` e `toLocaleTimeString` aceitam `(locales?, options?)` e são o

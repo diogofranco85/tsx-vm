@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/text/language"
 )
 
 // testCase is one call a full-ICU Node answered (gen/cases.js); got is its
@@ -120,6 +122,33 @@ func run(c testCase) (res string, err error) {
 			return "", err
 		}
 		return strings.Join(joinParts(parts, c.API == "dtfp"), "|"), nil
+	case "li":
+		var tag string
+		json.Unmarshal(c.Input, &tag)
+		var out []string
+		for _, k := range []string{"calendars", "collations", "hourCycles", "numberingSystems", "timeZones", "textInfo", "weekInfo"} {
+			v, err := LocaleInfo(tag, k)
+			if err != nil {
+				return "", err
+			}
+			switch k {
+			case "timeZones":
+				if v == nil {
+					out = append(out, "-")
+					continue
+				}
+				if !strings.Contains(tag, "-") || !hasRegion(tag) {
+					out = append(out, "-")
+					continue
+				}
+				out = append(out, strconv.Itoa(len(v))+":"+strings.Join(v, ","))
+			case "weekInfo":
+				out = append(out, v[0]+":"+strings.Join(v[1:], ","))
+			default:
+				out = append(out, strings.Join(v, ","))
+			}
+		}
+		return strings.Join(out, "|"), nil
 	case "col":
 		spec, err := ResolveCollator(locales, opts, defLoc)
 		if err != nil {
@@ -333,4 +362,13 @@ func resolvedDiff(c testCase) string {
 	}
 	sort.Strings(diffs)
 	return strings.Join(diffs, "; ")
+}
+
+func hasRegion(tag string) bool {
+	t, err := parseTag(tag)
+	if err != nil {
+		return false
+	}
+	_, c := t.Region()
+	return c == language.Exact
 }

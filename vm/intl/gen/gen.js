@@ -1,3 +1,4 @@
+// `node gen.js names` writes the time zone names instead (names.json.gz, see ../zonenames.go).
 // gen.js derives the locale data of tsv:intl from the CLDR data behind a
 // full-ICU Node (`node gen.js | gzip -9n > ../data.json.gz`, see ../intl.go).
 // It probes Intl and writes patterns, symbols and names for the supported
@@ -174,7 +175,7 @@ function toPattern(parts, req, ctx) {
       case "hour": out += (ctx.cycle || "h") .repeat(v.length === 2 && v[0] === "0" ? 2 : 1); break;
       case "minute": out += v.length === 2 ? "mm" : "m"; break;
       case "second": out += v.length === 2 ? "ss" : "s"; break;
-      case "dayPeriod": out += "a"; break;
+      case "dayPeriod": out += req.dayPeriod ? "B" : "a"; break;
       case "timeZoneName": out += ctx.zoneLong ? "zzzz" : "z"; break;
       default: throw new Error("part " + t);
     }
@@ -257,6 +258,38 @@ function genDate(L) {
         const oz = Object.assign({ timeZoneName: "short" }, o);
         d.time[key + "z"] = toPattern(dtf(oz).formatToParts(D1), oz, ctx);
       }
+    }
+  }
+  // flexible day periods (dayPeriod option): the patterns with B and, per width, the runs of the day
+  {
+    const ctx = Object.assign({ cycle: cycle12 }, ctxBase);
+    for (let mask = 1; mask < 8; mask += 2) {
+      const o = { hourCycle: "h12", hour: "numeric", dayPeriod: "long" };
+      let key = "Bh";
+      if (mask & 2) { o.minute = "numeric"; key += "m"; }
+      if (mask & 4) { o.second = "numeric"; key += "s"; }
+      const pat = toPattern(dtf(o).formatToParts(D1), o, ctx);
+      if (/\('?\p{L}+'?: /u.test(pat)) continue;
+      d.time[key] = pat;
+      const oz = Object.assign({ timeZoneName: "short" }, o);
+      d.time[key + "z"] = toPattern(dtf(oz).formatToParts(D1), oz, ctx);
+      const oe = Object.assign({ weekday: "short" }, o);
+      d.time["E" + key] = toPattern(dtf(oe).formatToParts(D1), oe, ctx);
+    }
+    d.dayPeriod = {};
+    for (const w of ["narrow", "short", "long"]) {
+      const f = (h, m, s) => dtf({ hourCycle: "h12", hour: "numeric", minute: "numeric", second: "numeric", dayPeriod: w })
+        .formatToParts(new Date(Date.UTC(2001, 1, 3, h, m, s))).find((p) => p.type === "dayPeriod").value;
+      const runs = [], fixed = {};
+      let prev = null;
+      for (let t = 0; t < 1440; t++) {
+        const h = Math.floor(t / 60), m = t % 60;
+        const n = f(h, m, 1);
+        if (n !== prev) { runs.push([t, n]); prev = n; }
+        const e = f(h, m, 0);
+        if (e !== n) fixed[t] = e;
+      }
+      d.dayPeriod[w] = { runs: runs.map(([t, n]) => ({ t, n })), fixed };
     }
   }
   // styles
@@ -358,12 +391,68 @@ function genDN(L) {
   return out;
 }
 
-const out = { v: 1, cdigits: {}, timeZones: Intl.supportedValuesOf("timeZone"), locales: {} };
-for (const c of CURRENCIES.concat(["JPY", "KRW", "VND", "CLP", "ISK", "UGX", "PYG", "BHD", "KWD", "OMR", "JOD", "TND"])) {
-  const f = new Intl.NumberFormat("en", { style: "currency", currency: c }).resolvedOptions().maximumFractionDigits;
-  if (f !== 2) out.cdigits[c] = f;
+// ---- time zone names: per zone, the long, short and generic names the locale has (no GMT offsets) ----
+const fs = require("fs");
+const zoneList = Intl.supportedValuesOf("timeZone").slice();
+try {
+  for (const l of fs.readFileSync("/usr/share/zoneinfo/tzdata.zi", "utf8").split("\n")) {
+    if (!l.startsWith("L ") && !l.startsWith("Z ")) continue;
+    const f = l.split(" ");
+    for (const a of l.startsWith("Z") ? [f[1]] : [f[1], f[2]]) {
+      try { new Intl.DateTimeFormat("en", { timeZone: a }); if (!zoneList.includes(a)) zoneList.push(a); } catch (e) { /* not known to ICU */ }
+    }
+  }
+} catch (e) { /* no tzdata.zi: canonical zones only */ }
+const offsetOf = (z, t) => {
+  const v = new Intl.DateTimeFormat("en", { timeZone: z, timeZoneName: "longOffset" }).formatToParts(t).find((p) => p.type === "timeZoneName").value;
+  const m = /([+-])(\d\d):(\d\d)/.exec(v);
+  return m ? (m[1] === "-" ? -1 : 1) * (m[2] * 3600 + m[3] * 60) : 0;
+};
+// per zone: the standard offset of 2026 and an instant of standard time and one of daylight time
+const zoneProbe = zoneList.map((z) => {
+  let std = Infinity;
+  for (let m = 0; m < 12; m++) std = Math.min(std, offsetOf(z, Date.UTC(2026, m, 15, 12)));
+  let tStd = null, tDst = null;
+  for (let y = 2026; y >= 2015; y--) for (let m = 0; m < 12; m++) {
+    const t = Date.UTC(y, m, 15, 12), o = offsetOf(z, t);
+    if (o === std && tStd === null) tStd = t;
+    if (o > std && tDst === null) tDst = t;
+  }
+  return { z, std, tStd: tStd ?? Date.UTC(2026, 0, 15, 12), tDst: tDst ?? tStd ?? Date.UTC(2026, 0, 15, 12) };
+});
+function genZN(L) {
+  const nm = (z, style, t) => {
+    const v = new Intl.DateTimeFormat(L, { timeZone: z, timeZoneName: style, hour: "numeric" }).formatToParts(t).find((p) => p.type === "timeZoneName").value;
+    return /^(GMT|UTC)[+\u2212-]/.test(v) ? "" : v;
+  };
+  const sets = [], seen = new Map(), idx = [];
+  for (const { z, tStd, tDst } of zoneProbe) {
+    const set = [];
+    for (const style of ["long", "short", "longGeneric", "shortGeneric"]) set.push(nm(z, style, tStd), nm(z, style, tDst));
+    const k = JSON.stringify(set);
+    if (!seen.has(k)) { seen.set(k, sets.length); sets.push(set); }
+    idx.push(seen.get(k));
+  }
+  return { sets, idx };
 }
-for (const L of LOCALES) {
-  out.locales[L] = { num: genNum(L), date: genDate(L), rel: genRel(L), list: genList(L), dn: genDN(L) };
+
+if (process.argv[2] === "names") {
+  const names = { v: 1, zones: zoneList, std: zoneProbe.map((p) => p.std), locales: {} };
+  for (const L of LOCALES) names.locales[L] = genZN(L);
+  fs.writeSync(1, JSON.stringify(names));
+} else {
+  main();
 }
-process.stdout.write(JSON.stringify(out));
+
+function main() {
+
+  const out = { v: 1, cdigits: {}, timeZones: Intl.supportedValuesOf("timeZone"), locales: {} };
+  for (const c of CURRENCIES.concat(["JPY", "KRW", "VND", "CLP", "ISK", "UGX", "PYG", "BHD", "KWD", "OMR", "JOD", "TND"])) {
+    const f = new Intl.NumberFormat("en", { style: "currency", currency: c }).resolvedOptions().maximumFractionDigits;
+    if (f !== 2) out.cdigits[c] = f;
+  }
+  for (const L of LOCALES) {
+    out.locales[L] = { num: genNum(L), date: genDate(L), rel: genRel(L), list: genList(L), dn: genDN(L) };
+  }
+  process.stdout.write(JSON.stringify(out));
+}

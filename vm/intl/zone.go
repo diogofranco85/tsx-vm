@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // the IANA database in the binary, for hosts without /usr/share/zoneinfo
 )
 
 type zone struct {
@@ -31,7 +32,7 @@ func titleZone(s string) string {
 	return string(b)
 }
 
-// The IANA database is the host's (a build with -tags timetzdata embeds Go's copy).
+// The IANA database is the host's, with Go's embedded copy (time/tzdata) as the fallback.
 
 // lookupZone resolves a time zone name: an IANA name (any case) or a UTC
 // offset such as "+05:30". The IANA database is public host data, read by

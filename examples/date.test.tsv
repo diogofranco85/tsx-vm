@@ -1,0 +1,51 @@
+import { test, describe, expect } from "tsv:test"
+
+// Date extensions (diff, isAfter, isBefore, isFuture, isPast). Dates sit at
+// mid-month, midday UTC so local-time calendar fields do not depend on TZ.
+
+describe("Date helpers", () => {
+  const a = new Date("2024-03-15T12:00:00.000Z")
+  const b = new Date("2024-03-10T06:30:00.000Z")
+
+  test("diff in fixed units truncates toward zero", () => {
+    expect(a.diff(b)).toBe(451800000)
+    expect(a.diff(b, "ms")).toBe(451800000)
+    expect(a.diff(b, "seconds")).toBe(451800)
+    expect(a.diff(b, "minutes")).toBe(7530)
+    expect(a.diff(b, "hours")).toBe(125)
+    expect(a.diff(b, "days")).toBe(5)
+    expect(a.diff(b, "weeks")).toBe(0)
+    expect(b.diff(a, "days")).toBe(-5)
+    expect(b.diff(a, "hours")).toBe(-125)
+  })
+
+  test("diff in calendar months and years", () => {
+    const birth = new Date("1990-06-20T12:00:00.000Z")
+    const ref = new Date("2024-06-19T12:00:00.000Z")
+    expect(ref.diff(birth, "years")).toBe(33)
+    expect(ref.diff(birth, "months")).toBe(407)
+    expect(birth.diff(ref, "years")).toBe(-33)
+    expect(new Date("2024-06-20T12:00:00.000Z").diff(birth, "years")).toBe(34)
+    expect(new Date("2024-08-15T12:00:00.000Z").diff(new Date("2024-05-15T12:00:00.000Z"), "months")).toBe(3)
+  })
+
+  test("diff against now and invalid dates", () => {
+    const old = new Date("2000-01-01T12:00:00.000Z")
+    expect(old.diff(null, "years") <= -24).toBe(true)
+    expect(old.diff() < 0).toBe(true)
+    expect(Number.isNaN(new Date("nope").diff(a))).toBe(true)
+    expect(Number.isNaN(a.diff(new Date("nope"), "years"))).toBe(true)
+  })
+
+  test("isAfter, isBefore, isFuture, isPast", () => {
+    expect(a.isAfter(b)).toBe(true)
+    expect(b.isAfter(a)).toBe(false)
+    expect(a.isAfter(new Date(a.getTime()))).toBe(false)
+    expect(b.isBefore(a)).toBe(true)
+    expect(a.isBefore(new Date(a.getTime()))).toBe(false)
+    expect(new Date(0).isPast()).toBe(true)
+    expect(new Date(0).isFuture()).toBe(false)
+    expect(new Date("9999-01-01T00:00:00.000Z").isFuture()).toBe(true)
+    expect(new Date("9999-01-01T00:00:00.000Z").isPast()).toBe(false)
+  })
+})

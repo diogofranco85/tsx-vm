@@ -16,8 +16,8 @@
 // ponytail: not supported (each is an error or ignored, see spec/intl.md):
 // calendars other than gregory, numbering systems other than latn,
 // roundingIncrement and roundingPriority, formatRangeToParts and number
-// formatRange, DateTimeFormat dayPeriod, long and generic time zone names
-// (GMT offsets are used), and compound units beyond a fixed list.
+// formatRange, a lone minute or second with dayPeriod, and compound units
+// beyond a fixed list.
 
 native "Intl.defaults" function intlDefaults(): string[]
 native "Intl.canonical" function intlCanonical(locales: string[]): string[]
@@ -25,6 +25,7 @@ native "Intl.supported" function intlSupported(locales: string[]): string[]
 native "Intl.options" function intlOptions(spec: string): string[]
 native "Intl.supportedValuesOf" function intlSupportedValuesOf(key: string): string[]
 native "Intl.localeParts" function intlLocaleParts(tag: string): string[]
+native "Intl.localeInfo" function intlLocaleInfo(tag: string, key: string): string[]
 native "Intl.localeBuild" function intlLocaleBuild(parts: string[]): string
 native "Intl.localeMaximize" function intlLocaleMaximize(tag: string): string
 native "Intl.localeMinimize" function intlLocaleMinimize(tag: string): string
@@ -244,6 +245,7 @@ export interface DateTimeFormatOptions {
   year?: "numeric" | "2-digit"
   month?: "numeric" | "2-digit" | "narrow" | "short" | "long"
   day?: "numeric" | "2-digit"
+  dayPeriod?: "narrow" | "short" | "long"
   hour?: "numeric" | "2-digit"
   minute?: "numeric" | "2-digit"
   second?: "numeric" | "2-digit"
@@ -266,6 +268,7 @@ export interface ResolvedDateTimeFormatOptions {
   year?: string
   month?: string
   day?: string
+  dayPeriod?: string
   hour?: string
   minute?: string
   second?: string
@@ -287,6 +290,7 @@ function dtfPairs(o: DateTimeFormatOptions | null): string[] {
   put(p, "year", o.year)
   put(p, "month", o.month)
   put(p, "day", o.day)
+  put(p, "dayPeriod", o.dayPeriod)
   put(p, "hour", o.hour)
   put(p, "minute", o.minute)
   put(p, "second", o.second)
@@ -336,6 +340,7 @@ export final class DateTimeFormat {
       year: optGet(p, "year"),
       month: optGet(p, "month"),
       day: optGet(p, "day"),
+      dayPeriod: optGet(p, "dayPeriod"),
       hour: optGet(p, "hour"),
       minute: optGet(p, "minute"),
       second: optGet(p, "second"),
@@ -634,6 +639,15 @@ export interface LocaleOptions {
   numberingSystem?: string
 }
 
+export interface LocaleTextInfo {
+  direction: "ltr" | "rtl"
+}
+
+export interface LocaleWeekInfo {
+  firstDay: number
+  weekend: number[]
+}
+
 export final class Locale {
   readonly baseName: string
   readonly language: string
@@ -684,6 +698,31 @@ export final class Locale {
   maximize(): Locale { return new Locale(intlLocaleMaximize(this.tag)) }
 
   minimize(): Locale { return new Locale(intlLocaleMinimize(this.tag)) }
+
+  getCalendars(): string[] { return intlLocaleInfo(this.tag, "calendars") }
+
+  getCollations(): string[] { return intlLocaleInfo(this.tag, "collations") }
+
+  getHourCycles(): string[] { return intlLocaleInfo(this.tag, "hourCycles") }
+
+  getNumberingSystems(): string[] { return intlLocaleInfo(this.tag, "numberingSystems") }
+
+  // null (JS undefined) when the tag has no region
+  getTimeZones(): string[] | null {
+    if (this.region === null) { return null }
+    return intlLocaleInfo(this.tag, "timeZones")
+  }
+
+  getTextInfo(): LocaleTextInfo {
+    return { direction: intlLocaleInfo(this.tag, "textInfo")[0] === "rtl" ? "rtl" : "ltr" }
+  }
+
+  getWeekInfo(): LocaleWeekInfo {
+    const w = intlLocaleInfo(this.tag, "weekInfo")
+    const days: number[] = []
+    for (let i = 1; i < w.length; i++) { days.push(Number(w[i])) }
+    return { firstDay: Number(w[0]), weekend: days }
+  }
 
   toString(): string { return this.tag }
 }
@@ -787,7 +826,13 @@ export extension Date {
   }
 }
 
+export extension boolean {
+  toLocaleString(locales?: string | string[], options?: ArrayLocaleStringOptions): string { return this.toString() }
+}
+
 export extension string {
+  toLocaleString(locales?: string | string[], options?: ArrayLocaleStringOptions): string { return this }
+
   localeCompare(that: string, locales?: string | string[], options?: CollatorOptions): number {
     return colCompare(colResolve(localeList(locales), colPairs(options)), this, that)
   }
@@ -800,5 +845,22 @@ export extension string {
   toLocaleLowerCase(locales?: string | string[]): string {
     const l = localeList(locales)
     return intlToLocaleCase(this, l.length > 0 ? l[0] : "", false)
+  }
+}
+
+// ---- Array.prototype.toLocaleString ----
+
+export interface ArrayLocaleStringOptions extends NumberFormatOptions, DateTimeFormatOptions {}
+
+function elemLocale<T>(x: T, locales: string | string[] | null, options: ArrayLocaleStringOptions | null): string {
+  if (x === null) { return "" }
+  return x.toLocaleString(locales, options)
+}
+
+export extension<T> T[] {
+  toLocaleString(locales?: string | string[], options?: ArrayLocaleStringOptions): string {
+    const out: string[] = []
+    for (const x of this) { out.push(elemLocale(x, locales, options)) }
+    return out.join(",")
   }
 }
