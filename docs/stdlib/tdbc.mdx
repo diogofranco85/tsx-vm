@@ -116,9 +116,29 @@ Há também `beginTransaction()`, `commit()` e `rollBack()`.
 
 ### Erros
 
-`TdbcError` estende `Error`, com `code` e `sql`. O `code` é o nome do código do SQLite
+`TdbcError` estende `Error`, com `code`, `sql`, `kind` e `sqlState`. O `code` é o nome do código do SQLite
 (`SQLITE_CONSTRAINT`, `SQLITE_BUSY`...) ou do TDBC: `TDBC_TYPE` (linha que não bate com o tipo),
-`TDBC_CLOSED`, `TDBC_NO_DRIVER`, `TDBC_PARAM`, `TDBC_ERROR`.
+`TDBC_CLOSED`, `TDBC_NO_DRIVER`, `TDBC_PARAM`, `TDBC_ERROR`, `TDBC_UNSUPPORTED`, `TDBC_TIMEOUT`, `TDBC_CANCELED`.
+
+`kind` diz o que aconteceu sem olhar o `code`: `"unique"`, `"foreignKey"`, `"notNull"`, `"check"`,
+`"deadlock"`, `"serialization"`, `"timeout"`, `"connection"`, `"syntax"`, `"permission"`, `"canceled"` ou
+`"other"`. `sqlState` é o SQLSTATE do banco; o SQLite não tem, e para as quatro violações de
+integridade devolve os padrão (`23505`, `23503`, `23502`, `23514`), senão `null`.
+
+```typescript
+try { await db.exec("insert into users (name) values (?)", ["ana"]) }
+catch (e) { if (e instanceof TdbcError && e.kind === "unique") { /* nome em uso */ } else { throw e } }
+```
+
+`db.tryQuery<T>`, `tryQueryOne<T>` e `tryRun` devolvem `Result<_, TdbcError>` em vez de lançar, para
+`?` e `match`:
+
+```typescript
+async function nomes(db: Connection): Promise<Result<string[], TdbcError>> {
+  const us = (await db.tryQuery<{ name: string }>("select name from users"))?
+  return Ok(us.map((u) => u.name))
+}
+```
 
 ## SQL injection
 
@@ -434,6 +454,16 @@ Regras do contrato:
 - Transações aninhadas chegam como `savepoint`, `release` e `rollbackTo` com o nome `tdbc_sp<n>`.
 - Um driver que usa a rede importa `"net"` e herda a permissão `--allow-net`; o TDBC não abre outro
   caminho para a máquina.
+
+### Recursos opcionais do driver
+
+Um driver que só implementa as interfaces continua valendo. Para usar o resto, estenda
+`DriverConnectionBase` e `DriverStatementBase` (elas implementam as interfaces, então os métodos delas
+levam `override`) e sobrescreva: `beginWith(options)` (isolamento e `readOnly`), `supportsDate()` (receber
+`Date` em vez do texto ISO), `supportsReturning()`, `supportsOptions()` com `runWith(values, names, options)`
+(`signal`, `timeoutMs`) e `supportsBatch()` com `runBatch(...)`. Sem eles o núcleo faz o batch num laço,
+usa texto ISO para `Date` e recusa o resto com `TDBC_UNSUPPORTED`. O SQLite grava `Date` como texto ISO 8601.
+Exemplo completo: `examples/tdbc/driver_ext.test.tsv`.
 
 ## Como o SQLite roda
 

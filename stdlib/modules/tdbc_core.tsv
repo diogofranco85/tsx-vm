@@ -19,6 +19,8 @@
 // transaction (as with PDO); give each concurrent unit of work its own
 // connection, or serialize them with transaction().
 
+import { AbortSignal } from "tsv:flow"
+
 native "Tdbc.now" function tdbcNow(): number
 native "Tdbc.isMap" function tdbcIsMap(v: $any): boolean
 native "Tdbc.map" function tdbcMap(schema: string, columns: string[], rows: Cell[][], reals: number[] | null): $any
@@ -36,15 +38,17 @@ export type DriverParam = string | number | bigint | boolean | null | Uint8Array
 // invalid Date is a TdbcError coded TDBC_TYPE.
 export type Param = DriverParam | Date
 
-// bindValue is the DriverParam of a Param; i is its index, name its ":name".
-function bindValue(p: Param, i: number, name: string | null): DriverParam {
+// bindParam is what a driver is given for a Param; i is its index, name its
+// ":name". A Date becomes its ISO text unless the driver binds Dates itself
+// (DriverConnectionExt.supportsDate). An invalid Date is TDBC_TYPE either way.
+function bindParam(p: Param, i: number, name: string | null, keepDate: boolean): Param {
   if (p instanceof Date) {
     if (Number.isNaN(p.getTime())) {
       throw new TdbcError("parameter " + String(i) + (name !== null ? " (" + name + ")" : "") + ": invalid Date", "TDBC_TYPE")
     }
-    return p.toISOString()
+    return keepDate ? p : p.toISOString()
   }
-  return cast<DriverParam>(p)
+  return p
 }
 
 // Params binds by position (an array) or by name (a Map keyed by ":name" or
@@ -75,6 +79,13 @@ export interface ConnectOptions {
   // what stops a hostile or runaway query (WITH RECURSIVE) from spinning for
   // ever. SQLite only.
   statementTimeout?: number
+  // connectTimeoutMs bounds opening the connection (a network driver); the
+  // SQLite driver opens a local file and ignores it. Must be a number >= 0.
+  connectTimeoutMs?: number
+  // queryTimeoutMs is the timeoutMs of every query, run and exec that does
+  // not pass its own (0 or absent: none). Drivers that cannot interrupt a
+  // statement (those that do not extend DriverStatementExt) ignore it.
+  queryTimeoutMs?: number
   // clock is the timer in milliseconds (default: the host clock); tests pass one.
   clock?: () => number
 }
@@ -140,8 +151,39 @@ export interface RawResult {
   // holding a whole number, which a boolean or bigint column refuses. Optional:
   // a driver with no float type leaves it out.
   reals?: number[]
+  // columnTypes names the type of each column, when the driver knows it
+  // (a database that tells int8 from float8 does; spec/tdbc.md section 12).
+  columnTypes?: ColumnType[]
   changes: number
   lastInsertId: number | bigint
+}
+
+// ColumnType is what the database says a column holds, in the core's terms.
+export type ColumnType = "int" | "float" | "numeric" | "text" | "bool" | "bytes" | "timestamp" | "json" | "uuid" | "unknown"
+
+// IsolationLevel and TransactionOptions are the options of transaction() and
+// beginTransaction(). A driver that cannot honor one refuses it with a
+// TdbcError coded TDBC_UNSUPPORTED (SQLite: anything but "serializable").
+export type IsolationLevel = "read committed" | "repeatable read" | "serializable"
+
+export interface TransactionOptions {
+  isolation?: IsolationLevel
+  readOnly?: boolean
+}
+
+// QueryOptions: signal aborts the statement (TdbcError, code TDBC_CANCELED,
+// kind "canceled"); timeoutMs interrupts it after that many milliseconds
+// (TDBC_TIMEOUT, kind "timeout"). Both need a driver that extends
+// DriverStatementExt; any other refuses an explicit option with TDBC_UNSUPPORTED.
+export interface QueryOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+// RunOptions adds returning: the columns of the written rows to get back in
+// RunResult.generated (SQL "RETURNING"), for a driver that supports it.
+export interface RunOptions extends QueryOptions {
+  returning?: string[]
 }
 
 export interface DriverStatement {
@@ -168,6 +210,72 @@ export interface DriverConnection {
   close(): Promise<void>
 }
 
+// The members below are what a driver adds to the interfaces without breaking
+// a driver written before them. A driver extends DriverConnectionBase and
+// DriverStatementBase (they implement the interfaces: each interface method is
+// `override`), overriding what it supports; the core finds them with
+// instanceof, and for a driver that does not, does the work itself or refuses
+// with TDBC_UNSUPPORTED.
+//
+// ponytail: the *Ext classes are only abstract so the core's calls stay
+// virtual (the checker calls a method directly when no subclass it has seen
+// overrides it, and the driver is compiled after the core); the defaults live
+// in the *Base classes. Do not give an Ext method a body.
+
+export abstract class DriverStatementExt implements DriverStatement {
+  abstract run(values: DriverParam[], names: string[] | null): Promise<RawResult>
+  abstract close(): Promise<void>
+  abstract supportsOptions(): boolean
+  abstract runWith(values: Param[], names: string[] | null, options: QueryOptions): Promise<RawResult>
+  abstract supportsBatch(): boolean
+  abstract runBatch(values: Param[][], names: (string[] | null)[], options: QueryOptions): Promise<number[]>
+}
+
+export abstract class DriverConnectionExt implements DriverConnection {
+  abstract prepare(text: string): Promise<DriverStatement>
+  abstract execScript(text: string): Promise<number>
+  abstract begin(): Promise<void>
+  abstract commit(): Promise<void>
+  abstract rollback(): Promise<void>
+  abstract savepoint(name: string): Promise<void>
+  abstract release(name: string): Promise<void>
+  abstract rollbackTo(name: string): Promise<void>
+  abstract close(): Promise<void>
+  abstract beginWith(options: TransactionOptions): Promise<void>
+  abstract supportsDate(): boolean
+  abstract supportsReturning(): boolean
+}
+
+// DriverStatementBase: when supportsOptions() is true the core calls runWith,
+// with the call's options (signal, timeoutMs), and the values as Param, Dates
+// untouched when the connection supportsDate; when false (the default) it
+// calls run, and refuses an explicit signal or timeoutMs with
+// TDBC_UNSUPPORTED. runBatch, when supportsBatch() is true, runs every
+// row in one trip (the core's default is a loop in a transaction) and returns
+// the rows each one changed.
+export abstract class DriverStatementBase extends DriverStatementExt {
+  override supportsOptions(): boolean { return false }
+  override async runWith(values: Param[], names: string[] | null, options: QueryOptions): Promise<RawResult> {
+    return await this.run(cast<DriverParam[]>(values), names)
+  }
+  override supportsBatch(): boolean { return false }
+  override async runBatch(values: Param[][], names: (string[] | null)[], options: QueryOptions): Promise<number[]> {
+    throw unsupported("this driver has no batch of its own")
+  }
+}
+
+// DriverConnectionBase: beginWith starts the transaction of begin() with
+// isolation and readOnly (called only when one is set); supportsDate says the
+// driver binds Date itself (a Postgres timestamptz), else it gets ISO text;
+// supportsReturning says SQL accepts RETURNING.
+export abstract class DriverConnectionBase extends DriverConnectionExt {
+  override async beginWith(options: TransactionOptions): Promise<void> {
+    throw unsupported("this driver does not take transaction options (isolation, readOnly)")
+  }
+  override supportsDate(): boolean { return false }
+  override supportsReturning(): boolean { return false }
+}
+
 export interface Driver {
   readonly name: string
   connect(dsn: string, options: ConnectOptions): Promise<DriverConnection>
@@ -178,14 +286,33 @@ export interface Driver {
 // its type, TDBC_CLOSED, TDBC_PARAM, TDBC_MULTIPLE_STATEMENTS (SQL with more
 // than one statement where one is expected), TDBC_NO_DRIVER and TDBC_ERROR for the
 // layer's own; `sql` is the statement that failed ("" when none).
+//
+// kind is what went wrong, to branch on without parsing `code` (a driver
+// sets it; the core derives it from `code` when it does not): "unique",
+// "foreignKey", "notNull", "check", "deadlock", "serialization", "timeout",
+// "connection", "syntax", "permission", "canceled" or "other". sqlState is
+// the SQLSTATE the database gave (Postgres), or null.
+export type DbErrorKind = "unique" | "foreignKey" | "notNull" | "check" | "deadlock" | "serialization" | "timeout" | "connection" | "syntax" | "permission" | "canceled" | "other"
+
+function kindOfCode(code: string): DbErrorKind {
+  if (code === "TDBC_TIMEOUT") { return "timeout" }
+  if (code === "TDBC_CANCELED") { return "canceled" }
+  if (code === "TDBC_CLOSED" || code === "TDBC_NO_DRIVER") { return "connection" }
+  return "other"
+}
+
 export class TdbcError extends Error {
   code: string
   sql: string
-  constructor(message?: string, code?: string, query?: string) {
+  kind: DbErrorKind
+  sqlState: string | null
+  constructor(message?: string, code?: string, query?: string, kind?: DbErrorKind, sqlState?: string) {
     super(message)
     this.name = "TdbcError"
     this.code = code ?? "TDBC_ERROR"
     this.sql = query ?? ""
+    this.kind = kind ?? kindOfCode(this.code)
+    this.sqlState = sqlState ?? null
   }
 }
 
@@ -218,9 +345,12 @@ export function sql(strings: string[], values: Param[]): SqlQuery {
   return new SqlQuery(strings.join("?"), values)
 }
 
+// RunResult: generated holds the rows a RETURNING clause gave back (see
+// RunOptions.returning); [] when the statement has none.
 export interface RunResult {
   changes: number
   lastInsertId: number | bigint
+  generated: Row[]
 }
 
 // Row is a result row read column by column. The typed readers throw a
@@ -228,13 +358,22 @@ export interface RunResult {
 export final class Row {
   private names: string[]
   private cells: Cell[]
+  private kinds: ColumnType[] | null
 
-  constructor(names: string[], cells: Cell[]) {
+  constructor(names: string[], cells: Cell[], kinds?: ColumnType[]) {
     this.names = names
     this.cells = cells
+    this.kinds = kinds ?? null
   }
 
   columns(): string[] { return this.names.slice() }
+
+  // types is the ColumnType of each column, "unknown" when the driver gave none.
+  types(): ColumnType[] {
+    const k = this.kinds
+    if (k !== null) { return k.slice() }
+    return this.names.map((n: string): ColumnType => "unknown")
+  }
 
   has(col: string): boolean { return this.names.includes(col) }
 
@@ -326,8 +465,59 @@ function kindOfCell(v: Cell): string {
 // toRows builds the Row objects of a result.
 function toRows(res: RawResult): Row[] {
   const out: Row[] = []
-  for (const cells of res.rows) { out.push(new Row(res.columns, cells)) }
+  const kinds = res.columnTypes ?? null
+  for (const cells of res.rows) { out.push(kinds === null ? new Row(res.columns, cells) : new Row(res.columns, cells, kinds)) }
   return out
+}
+
+// checkInts refuses an int column whose number lost its precision: a driver
+// that reads int8 as a double hands a value above 2^53 that is no longer the
+// stored one, and a bigint is the only exact reading (spec/tdbc.md section 12).
+function checkInts(res: RawResult): void {
+  const types = res.columnTypes ?? null
+  if (types === null) { return }
+  for (let j = 0; j < types.length; j++) {
+    if (types[j] !== "int") { continue }
+    for (let i = 0; i < res.rows.length; i++) {
+      const v = res.rows[i][j]
+      if (typeof v === "number" && Number.isInteger(v) && !Number.isSafeInteger(v)) {
+        throw new TdbcError("row " + String(i) + ", column " + JSON.stringify(res.columns[j]) + ": the integer " + String(v) + " does not fit a number exactly; the driver must return a bigint for an int column beyond 2^53", "TDBC_TYPE")
+      }
+    }
+  }
+}
+
+function stmtExt(s: DriverStatement): DriverStatementExt | null {
+  return s instanceof DriverStatementExt ? s : null
+}
+
+function connExt(c: DriverConnection): DriverConnectionExt | null {
+  return c instanceof DriverConnectionExt ? c : null
+}
+
+function unsupported(what: string): TdbcError {
+  return new TdbcError(what, "TDBC_UNSUPPORTED")
+}
+
+// returningSql appends RETURNING to a write: columns are plain identifiers
+// (or "*"), quoted, never SQL; the text must not already end in a comment.
+function returningSql(text: string, cols: string[]): string {
+  if (cols.length === 0) { throw new TdbcError("returning needs at least one column", "TDBC_PARAM") }
+  const parts: string[] = []
+  for (const c of cols) {
+    if (c === "*") { parts.push("*"); continue }
+    let ok = c.length > 0
+    for (let i = 0; i < c.length && ok; i++) {
+      const ch = c.substring(i, i + 1)
+      const letter = (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || ch === "_"
+      ok = letter || (i > 0 && ch >= "0" && ch <= "9")
+    }
+    if (!ok) { throw new TdbcError("returning: " + JSON.stringify(c) + " is not a column name (letters, digits and _; or *)", "TDBC_PARAM") }
+    parts.push("\"" + c + "\"")
+  }
+  let body = text.trimEnd()
+  while (body.endsWith(";")) { body = body.substring(0, body.length - 1).trimEnd() }
+  return body + "\nRETURNING " + parts.join(", ")
 }
 
 // toTyped checks every row against T and builds the T[].
@@ -381,19 +571,14 @@ export final class Statement {
 
   // execAs runs the statement and logs it as `kind` ("run", "query", or
   // "exec" for Connection.exec). Internal: use run, all, one and rows.
-  async execAs(kind: string, params: Params | null): Promise<RawResult> {
+  async execAs(kind: string, params: Params | null, options: QueryOptions | null): Promise<RawResult> {
     if (!this.open) { throw new TdbcError("the statement is closed", "TDBC_CLOSED", this.sql) }
     const given = params ?? this.bound
     const writes = kind !== "query"
     return await this.owner.timed<RawResult>(kind, this.sql, given, async (): Promise<RawResult> => {
       const bound = splitParams(given)
       try {
-        const values: DriverParam[] = []
-        for (let i = 0; i < bound.values.length; i++) {
-          const names = bound.names
-          values.push(bindValue(bound.values[i], i, names !== null ? names[i] : null))
-        }
-        const res = await this.inner.run(values, bound.names)
+        const res = await this.call(this.convert(bound), bound.names, options)
         this.owner.noteResult(res)
         return res
       } catch (e) {
@@ -402,16 +587,83 @@ export final class Statement {
     }, (r: RawResult): number => writes ? r.changes : r.rows.length)
   }
 
+  // convert is the values to bind: Dates as ISO text unless the driver takes them.
+  private convert(bound: Bound): Param[] {
+    const keep = this.owner.keepsDate()
+    const values: Param[] = []
+    for (let i = 0; i < bound.values.length; i++) {
+      const names = bound.names
+      values.push(bindParam(bound.values[i], i, names !== null ? names[i] : null, keep))
+    }
+    return values
+  }
+
+  // call runs the driver once. A driver without DriverStatementExt takes no
+  // options; an explicit signal or timeoutMs it cannot honor is refused, the
+  // connection's default queryTimeoutMs is not.
+  private async call(values: Param[], names: string[] | null, options: QueryOptions | null): Promise<RawResult> {
+    const signal = options === null ? null : options.signal
+    const own = options === null ? null : options.timeoutMs
+    const ext = stmtExt(this.inner)
+    if (ext !== null && ext.supportsOptions()) {
+      const eff: QueryOptions = { signal: signal, timeoutMs: own ?? this.owner.queryTimeout() }
+      const res = await ext.runWith(values, names, eff)
+      checkInts(res)
+      return res
+    }
+    if (signal !== null || own !== null) { throw unsupported("this driver does not take signal or timeoutMs") }
+    const raw = await this.inner.run(cast<DriverParam[]>(values), names)
+    checkInts(raw)
+    return raw
+  }
+
   // run executes the statement; for a write it reports the rows changed and
-  // the last insert id.
-  async run(params?: Params): Promise<RunResult> {
-    const res = await this.execAs("run", params ?? null)
-    return { changes: res.changes, lastInsertId: res.lastInsertId }
+  // the last insert id, and generated holds the rows of a RETURNING clause.
+  async run(params?: Params, options?: QueryOptions): Promise<RunResult> {
+    const res = await this.execAs("run", params ?? null, options ?? null)
+    return { changes: res.changes, lastInsertId: res.lastInsertId, generated: toRows(res) }
+  }
+
+  // runBatch runs the statement once per row of rows and gives back the rows
+  // each one changed. All or nothing: a loop inside a transaction (a savepoint
+  // when one is open), or one trip when the driver has runBatch.
+  async runBatch(rows: Params[], options?: QueryOptions): Promise<number[]> {
+    if (!this.open) { throw new TdbcError("the statement is closed", "TDBC_CLOSED", this.sql) }
+    if (rows.length === 0) { return [] }
+    const opts = options ?? null
+    return await this.owner.timed<number[]>("batch", this.sql, null, async (): Promise<number[]> => {
+      try {
+        const values: Param[][] = []
+        const names: (string[] | null)[] = []
+        for (const r of rows) {
+          const b = splitParams(r)
+          values.push(this.convert(b))
+          names.push(b.names)
+        }
+        const ext = stmtExt(this.inner)
+        if (ext !== null && ext.supportsBatch()) {
+          const signal = opts === null ? null : opts.signal
+          const own = opts === null ? null : opts.timeoutMs
+          return await ext.runBatch(values, names, { signal: signal, timeoutMs: own ?? this.owner.queryTimeout() })
+        }
+        return await this.owner.atomic<number[]>(async (): Promise<number[]> => {
+          const out: number[] = []
+          for (let i = 0; i < values.length; i++) {
+            const res = await this.call(values[i], names[i], opts)
+            this.owner.noteResult(res)
+            out.push(res.changes)
+          }
+          return out
+        })
+      } catch (e) {
+        throw withSql(e, this.sql)
+      }
+    }, (r: number[]): number => r.reduce((a: number, b: number): number => a + b, 0))
   }
 
   // all runs it and returns every row as a T, checked against T.
-  async all<T>(params?: Params): Promise<T[]> {
-    const res = await this.execAs("query", params ?? null)
+  async all<T>(params?: Params, options?: QueryOptions): Promise<T[]> {
+    const res = await this.execAs("query", params ?? null, options ?? null)
     try {
       return toTyped<T>(res)
     } catch (e) {
@@ -420,18 +672,18 @@ export final class Statement {
   }
 
   // one returns the first row as a T, or null when there is none.
-  async one<T>(params?: Params): Promise<T | null> {
-    const rows = await this.all<T>(params)
+  async one<T>(params?: Params, options?: QueryOptions): Promise<T | null> {
+    const rows = await this.all<T>(params, options)
     return rows.length > 0 ? rows[0] : null
   }
 
-  async rows(params?: Params): Promise<Row[]> {
-    return toRows(await this.execAs("query", params ?? null))
+  async rows(params?: Params, options?: QueryOptions): Promise<Row[]> {
+    return toRows(await this.execAs("query", params ?? null, options ?? null))
   }
 
   // iterate yields the rows one by one; see the ponytail note on streaming.
-  async *iterate<T>(params?: Params): AsyncGenerator<T> {
-    const rows = await this.all<T>(params)
+  async *iterate<T>(params?: Params, options?: QueryOptions): AsyncGenerator<T> {
+    const rows = await this.all<T>(params, options)
     for (const r of rows) { yield r }
   }
 
@@ -462,6 +714,12 @@ class ConnState {
   clock: () => number = (): number => tdbcNow()
   // loggerFailed: a throwing logger is reported once.
   loggerFailed: boolean = false
+  // dateNative: the driver binds Date itself (DriverConnectionExt.supportsDate).
+  dateNative: boolean = false
+  // queryTimeoutMs is ConnectOptions.queryTimeoutMs (null: none).
+  queryTimeoutMs: number | null = null
+  // txReadOnly: the open outermost transaction was started readOnly.
+  txReadOnly: boolean = false
 }
 
 export final class Connection {
@@ -477,7 +735,19 @@ export final class Connection {
     this.inner = inner
     this.st = shared ?? new ConnState()
     this.scoped = shared !== null
+    if (shared === null) {
+      const ext = connExt(inner)
+      this.st.dateNative = ext !== null && ext.supportsDate()
+    }
   }
+
+  // keepsDate says the driver binds Date itself. Internal: used by Statement.
+  keepsDate(): boolean { return this.st.dateNative }
+
+  // queryTimeout is the connection's default timeoutMs. Internal.
+  queryTimeout(): number | null { return this.st.queryTimeoutMs }
+
+  setQueryTimeout(ms: number | null): void { this.st.queryTimeoutMs = ms }
 
   noteResult(res: RawResult): void {
     if (res.changes > 0) { this.st.lastId = res.lastInsertId }
@@ -551,10 +821,10 @@ export final class Connection {
    * @param query SQL text or a `sql` template
    * @param params positional (`?`) or named values
    */
-  async exec(query: string | SqlQuery, params?: Params): Promise<number> {
+  async exec(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<number> {
     const st = await this.prepare(query)
     try {
-      return (await st.execAs("exec", params ?? null)).changes
+      return (await st.execAs("exec", params ?? null, options ?? null)).changes
     } finally {
       await st.close()
     }
@@ -598,12 +868,64 @@ export final class Connection {
    * run prepares, runs and closes a statement.
    * @returns the rows changed and the last insert id
    */
-  async run(query: string | SqlQuery, params?: Params): Promise<RunResult> {
-    const st = await this.prepare(query)
+  async run(query: string | SqlQuery, params?: Params, options?: RunOptions): Promise<RunResult> {
+    let q = query
+    const ret = options === null ? null : options.returning
+    if (ret !== null) {
+      this.live()
+      const ext = connExt(this.inner)
+      if (ext === null || !ext.supportsReturning()) {
+        throw unsupported("this driver does not support RETURNING (returning: [...])")
+      }
+      const text = returningSql(textOf(query), ret)
+      q = query instanceof SqlQuery ? new SqlQuery(text, query.params) : text
+    }
+    const st = await this.prepare(q)
     try {
-      return await st.run(params)
+      return await st.run(params, options)
     } finally {
       await st.close()
+    }
+  }
+
+  /**
+   * batch runs one write for every row of `rows` and returns the rows each
+   * one changed: all or nothing (a transaction, or a savepoint inside one).
+   * A driver with a batch protocol sends it in one trip.
+   * @example
+   * await db.batch("insert into users (name, age) values (?, ?)", [["ana", 30], ["bob", 25]])
+   */
+  async batch(query: string | SqlQuery, rows: Params[], options?: QueryOptions): Promise<number[]> {
+    const st = await this.prepare(query)
+    try {
+      return await st.runBatch(rows, options)
+    } finally {
+      await st.close()
+    }
+  }
+
+  // atomic runs fn all or nothing: a transaction, or a savepoint inside one.
+  // Internal: used by Statement.runBatch.
+  async atomic<R>(fn: () => Promise<R>): Promise<R> {
+    if (this.st.depth === 0) { return await this.transaction(async (tx: Connection): Promise<R> => await fn()) }
+    await this.beginTransaction()
+    try {
+      const out = await fn()
+      await this.commit()
+      return out
+    } catch (e) {
+      if (this.st.depth > 0 && this.st.open) { await this.rollBack() }
+      throw e
+    }
+  }
+
+  /** tryRun is run, with a TdbcError returned as `{ ok: false, error }` instead of thrown. */
+  async tryRun(query: string | SqlQuery, params?: Params, options?: RunOptions): Promise<Result<RunResult, TdbcError>> {
+    try {
+      return Ok(await this.run(query, params, options))
+    } catch (e) {
+      if (e instanceof TdbcError) { return Err(e) }
+      throw e
     }
   }
 
@@ -614,32 +936,52 @@ export final class Connection {
    * @example
    * const users = await db.query<User>("select * from users where age > ?", [18])
    */
-  async query<T>(query: string | SqlQuery, params?: Params): Promise<T[]> {
+  async query<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<T[]> {
     const st = await this.prepare(query)
     try {
-      return await st.all<T>(params)
+      return await st.all<T>(params, options)
     } finally {
       await st.close()
     }
   }
 
   /** Runs a query and returns its first row, or `null`. */
-  async queryOne<T>(query: string | SqlQuery, params?: Params): Promise<T | null> {
+  async queryOne<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<T | null> {
     const st = await this.prepare(query)
     try {
-      return await st.one<T>(params)
+      return await st.one<T>(params, options)
     } finally {
       await st.close()
     }
   }
 
   /** Runs a query and returns `Row` objects with typed getters (`str`, `num`, `date`...). */
-  async rows(query: string | SqlQuery, params?: Params): Promise<Row[]> {
+  async rows(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Row[]> {
     const st = await this.prepare(query)
     try {
-      return await st.rows(params)
+      return await st.rows(params, options)
     } finally {
       await st.close()
+    }
+  }
+
+  /** tryQuery is query, with a TdbcError returned as `{ ok: false, error }` instead of thrown (for `?` and `match`). */
+  async tryQuery<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T[], TdbcError>> {
+    try {
+      return Ok(await this.query<T>(query, params, options))
+    } catch (e) {
+      if (e instanceof TdbcError) { return Err(e) }
+      throw e
+    }
+  }
+
+  /** tryQueryOne is queryOne, with a TdbcError returned instead of thrown. */
+  async tryQueryOne<T>(query: string | SqlQuery, params?: Params, options?: QueryOptions): Promise<Result<T | null, TdbcError>> {
+    try {
+      return Ok(await this.queryOne<T>(query, params, options))
+    } catch (e) {
+      if (e instanceof TdbcError) { return Err(e) }
+      throw e
     }
   }
 
@@ -647,12 +989,28 @@ export final class Connection {
 
   inTransaction(): boolean { return this.st.depth > 0 }
 
-  /** Starts a transaction (a savepoint when one is open). */
-  async beginTransaction(): Promise<void> {
+  /**
+   * Starts a transaction (a savepoint when one is open). `options` (isolation,
+   * readOnly) apply to the outermost transaction only; a driver that cannot
+   * honor them throws TDBC_UNSUPPORTED.
+   */
+  async beginTransaction(options?: TransactionOptions): Promise<void> {
     this.live()
+    const iso = options === null ? null : options.isolation
+    const ro = (options === null ? null : options.readOnly) ?? false
+    const wants = iso !== null || ro
     if (this.st.depth === 0) {
-      await this.step("begin", "BEGIN", async (): Promise<void> => { await this.inner.begin() })
+      if (!wants) {
+        await this.step("begin", "BEGIN", async (): Promise<void> => { await this.inner.begin() })
+      } else {
+        const ext = connExt(this.inner)
+        if (ext === null) { throw unsupported("this driver does not take transaction options (isolation, readOnly)") }
+        const label = "BEGIN" + (iso !== null ? " ISOLATION LEVEL " + iso : "") + (ro ? " READ ONLY" : "")
+        await this.step("begin", label, async (): Promise<void> => { await ext.beginWith(options ?? {}) })
+      }
+      this.st.txReadOnly = ro
     } else {
+      if (wants) { throw unsupported("transaction options (isolation, readOnly) apply only to the outermost transaction, not to a savepoint") }
       const name = "tdbc_sp" + String(this.st.depth)
       await this.step("savepoint", "SAVEPOINT " + name, async (): Promise<void> => { await this.inner.savepoint(name) })
     }
@@ -704,26 +1062,26 @@ export final class Connection {
    *   return 1
    * })
    */
-  async transaction<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
-    if (this.scoped) { return await this.runTransaction(fn) }
+  async transaction<R>(fn: (tx: Connection) => Promise<R>, options?: TransactionOptions): Promise<R> {
+    if (this.scoped) { return await this.runTransaction(fn, options ?? null) }
     const before = this.st.txTail
     let release: () => void = noop
     this.st.txTail = new Promise<void>((resolve, reject) => { release = resolve })
     await before
     try {
-      return await this.runTransaction(fn)
+      return await this.runTransaction(fn, options ?? null)
     } finally {
       release()
     }
   }
 
   /** transactionOf is transaction, kept for compatibility. */
-  async transactionOf<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
-    return await this.transaction(fn)
+  async transactionOf<R>(fn: (tx: Connection) => Promise<R>, options?: TransactionOptions): Promise<R> {
+    return await this.transaction(fn, options)
   }
 
-  private async runTransaction<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
-    await this.beginTransaction()
+  private async runTransaction<R>(fn: (tx: Connection) => Promise<R>, options: TransactionOptions | null): Promise<R> {
+    if (options === null) { await this.beginTransaction() } else { await this.beginTransaction(options) }
     // Only now has this call something to undo: a failed BEGIN rolls nothing
     // back (it would end somebody else's transaction).
     try {
@@ -805,7 +1163,12 @@ export final class TDBC {
       throw new TdbcError("no driver for " + JSON.stringify(name) + "; registered: " + TDBC.drivers().join(", "), "TDBC_NO_DRIVER")
     }
     const opts: ConnectOptions = options ?? {}
+    const ct = opts.connectTimeoutMs
+    if (ct !== null && !(ct >= 0)) { throw new TdbcError("connectTimeoutMs must be a number of milliseconds >= 0, found " + String(ct), "TDBC_ERROR") }
+    const qt = opts.queryTimeoutMs
+    if (qt !== null && !(qt >= 0)) { throw new TdbcError("queryTimeoutMs must be a number of milliseconds >= 0, found " + String(qt), "TDBC_ERROR") }
     const conn = new Connection(name, await driver.connect(dsn, opts))
+    if (qt !== null && qt > 0) { conn.setQueryTimeout(qt) }
     const clock = opts.clock
     if (clock !== null) { conn.setClock(clock) }
     const logger = opts.logger

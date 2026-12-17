@@ -1787,3 +1787,19 @@ No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-p
 | JSON, TDBC | `JSON.parse<R>` and `query<R>` accept a record. The VM builds it by shape, field by field (not through the constructor, which only assigns). A record cannot be a column. Classes stay refused. |
 | Libraries | `.tsvl` carries a non-generic record as `declare record` (generated members are not written). |
 | Limits | `record` inside a function is a parse error; two records with the same fields are different types (classes are nominal). |
+
+## Stage 48: TDBC 2
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 46: TDBC 2". Spec: `spec/tdbc.md` sections 12 to 16.
+
+| Topic | Decision |
+|---|---|
+| Postgres (owner, 2026-12-17) | The Postgres driver (stage 32) does not exist yet: the full API and the driver interface are built now on SQLite. SQLite implements what it can and refuses the rest with `TDBC_UNSUPPORTED` (isolation other than serializable). Postgres will only implement the driver. |
+| Optional driver members | Interfaces cannot have optional methods, and the checker devirtualizes calls to methods no already-seen subclass overrides, so default bodies in a base class the core calls would never reach a driver. Taken without consultation: abstract roots (`DriverConnectionExt`, `DriverStatementExt`) for the core's calls and `*Base` classes with the defaults for drivers to extend. |
+| `readOnly` on SQLite | `PRAGMA query_only` plus a per-statement `sqlite3_stmt_readonly` check, so SQL cannot switch it off. |
+| Batch | The core loops inside a transaction/savepoint for every driver; `runBatch` is the hook for a one-trip driver. |
+| `returning` | The core appends `RETURNING` with validated, quoted identifiers; `generated` is also filled by SQL that has its own `RETURNING`. |
+| Cancellation | A signal abort is `TDBC_CANCELED` (kind `canceled`, added to the proposal's list), not the signal's own reason. `timeoutMs` never lifts `statementTimeout`. |
+| SQLSTATE | SQLite has none; the four integrity kinds report the standard class 23 values. |
+| `Date` | SQLite keeps ISO text; `supportsDate` exists for Postgres. |
+| Limits | `connectTimeoutMs` has no effect on SQLite. The `tsv test` virtual clock stands still during a running statement, so the mid-statement interrupt is tested in Go (`vm/db_test.go`). `batch` and `runBatch` are not queued behind `transaction()` (section 8). |

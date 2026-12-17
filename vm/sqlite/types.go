@@ -6,7 +6,10 @@
 // same API and Open fails with ErrUnavailable.
 package sqlite
 
-import "strconv"
+import (
+	"strconv"
+	"strings"
+)
 
 // Kind is the storage class of a cell.
 type Kind byte
@@ -34,13 +37,139 @@ type Result struct {
 	Rows    [][]Cell
 	Changes int64
 	LastID  int64
+	// ColTypes is the ColumnType of each column (spec/tdbc.md section 12).
+	ColTypes []string
 }
 
 // Error is a failure reported by SQLite: Code is the primary result code's
 // name (SQLITE_CONSTRAINT...) and Msg sqlite's own text.
-type Error struct{ Code, Msg string }
+type Error struct {
+	Code, Msg string
+	// Ext is the extended result code (2067 is SQLITE_CONSTRAINT_UNIQUE), 0 when unknown.
+	Ext int
+	// Kind overrides the kind KindName derives from Code and Ext ("syntax": a prepare failure).
+	Kind string
+}
 
 func (e *Error) Error() string { return e.Code + ": " + e.Msg }
+
+// syntaxKind marks a plain SQLITE_ERROR from compiling the SQL (a syntax error,
+// an unknown table or column) as kind "syntax".
+func syntaxKind(err error) error {
+	if e, ok := err.(*Error); ok && e.Code == "SQLITE_ERROR" && e.Kind == "" {
+		e.Kind = "syntax"
+	}
+	return err
+}
+
+// KindName is the DbErrorKind of the error (spec/tdbc.md section 4).
+func (e *Error) KindName() string {
+	if e.Kind != "" {
+		return e.Kind
+	}
+	switch e.Code {
+	case "SQLITE_CONSTRAINT":
+		switch e.Ext {
+		case 2067, 1555: // UNIQUE, PRIMARYKEY
+			return "unique"
+		case 787: // FOREIGNKEY
+			return "foreignKey"
+		case 1299: // NOTNULL
+			return "notNull"
+		case 275: // CHECK
+			return "check"
+		}
+	case "SQLITE_BUSY", "SQLITE_LOCKED", "TDBC_TIMEOUT":
+		return "timeout"
+	case "SQLITE_AUTH", "SQLITE_PERM", "SQLITE_READONLY":
+		return "permission"
+	case "SQLITE_CANTOPEN", "TDBC_CLOSED", "TDBC_NO_DRIVER":
+		return "connection"
+	}
+	return "other"
+}
+
+// SQLState is the SQLSTATE a kind stands for, which SQLite has none of: the
+// standard class 23 values of the four integrity kinds, "" for the rest.
+func (e *Error) SQLState() string {
+	switch e.KindName() {
+	case "unique":
+		return "23505"
+	case "foreignKey":
+		return "23503"
+	case "notNull":
+		return "23502"
+	case "check":
+		return "23514"
+	}
+	return ""
+}
+
+// ColumnType maps a declared type to a ColumnType by SQLite's own affinity
+// rules (https://sqlite.org/datatype3.html section 3.1), with a few names the
+// rules leave to NUMERIC: BOOL, DATE/TIME, JSON, UUID.
+func ColumnType(decl string) string {
+	d := strings.ToUpper(decl)
+	has := func(subs ...string) bool {
+		for _, s := range subs {
+			if strings.Contains(d, s) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case d == "":
+		return "unknown"
+	case has("BOOL"):
+		return "bool"
+	case has("INT"):
+		return "int"
+	case has("JSON"):
+		return "json"
+	case has("UUID"):
+		return "uuid"
+	case has("DATE", "TIME"):
+		return "timestamp"
+	case has("CHAR", "CLOB", "TEXT"):
+		return "text"
+	case has("BLOB"):
+		return "bytes"
+	case has("REAL", "FLOA", "DOUB"):
+		return "float"
+	case has("NUMERIC", "DECIMAL"):
+		return "numeric"
+	}
+	return "unknown"
+}
+
+// columnTypes names every column: by its declared type when it has one (a
+// plain column), else by the storage class of its first non-NULL value.
+func columnTypes(decl []string, rows [][]Cell) []string {
+	out := make([]string, len(decl))
+	for i, d := range decl {
+		out[i] = ColumnType(d)
+		if out[i] != "unknown" {
+			continue
+		}
+		for _, r := range rows {
+			switch r[i].Kind {
+			case Int:
+				out[i] = "int"
+			case Float:
+				out[i] = "float"
+			case Text:
+				out[i] = "text"
+			case Blob:
+				out[i] = "bytes"
+			}
+			if out[i] != "unknown" {
+				break
+			}
+		}
+	}
+	return out
+}
 
 // ErrUnavailable is what Open returns when the driver was left out of the build.
 var ErrUnavailable = &Error{Code: "TDBC_NO_DRIVER", Msg: "this tsv was built without the sqlite driver"}

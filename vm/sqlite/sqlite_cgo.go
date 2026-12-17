@@ -53,6 +53,9 @@ static const unsigned char* (*p_sqlite3_column_text)(sqlite3_stmt*, int);
 static const void* (*p_sqlite3_column_blob)(sqlite3_stmt*, int);
 static int (*p_sqlite3_column_bytes)(sqlite3_stmt*, int);
 static int (*p_sqlite3_errcode)(sqlite3*);
+static int (*p_sqlite3_extended_errcode)(sqlite3*);
+static const char* (*p_sqlite3_column_decltype)(sqlite3_stmt*, int);
+static int (*p_sqlite3_libversion_number)(void);
 static const char* (*p_sqlite3_errmsg)(sqlite3*);
 static long long (*p_sqlite3_last_insert_rowid)(sqlite3*);
 static int (*p_sqlite3_changes)(sqlite3*);
@@ -88,6 +91,9 @@ static const unsigned char* sqlite3_column_text(sqlite3_stmt* a0, int a1) { retu
 static const void* sqlite3_column_blob(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_blob(a0, a1); }
 static int sqlite3_column_bytes(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_bytes(a0, a1); }
 static int sqlite3_errcode(sqlite3* a0) { return p_sqlite3_errcode(a0); }
+static int sqlite3_extended_errcode(sqlite3* a0) { return p_sqlite3_extended_errcode(a0); }
+static const char* sqlite3_column_decltype(sqlite3_stmt* a0, int a1) { return p_sqlite3_column_decltype(a0, a1); }
+static int tsv_libversion(void) { return p_sqlite3_libversion_number(); }
 static const char* sqlite3_errmsg(sqlite3* a0) { return p_sqlite3_errmsg(a0); }
 static long long sqlite3_last_insert_rowid(sqlite3* a0) { return p_sqlite3_last_insert_rowid(a0); }
 static int sqlite3_changes(sqlite3* a0) { return p_sqlite3_changes(a0); }
@@ -136,6 +142,9 @@ static int tsv_load(void) {
 	TSV_SYM(sqlite3_column_blob);
 	TSV_SYM(sqlite3_column_bytes);
 	TSV_SYM(sqlite3_errcode);
+	TSV_SYM(sqlite3_extended_errcode);
+	TSV_SYM(sqlite3_column_decltype);
+	TSV_SYM(sqlite3_libversion_number);
 	TSV_SYM(sqlite3_errmsg);
 	TSV_SYM(sqlite3_last_insert_rowid);
 	TSV_SYM(sqlite3_changes);
@@ -241,6 +250,38 @@ type DB struct {
 	stmts   map[*Stmt]struct{}
 	timeout time.Duration // per-statement limit, 0 for none
 	gen     uint64        // which statement the timer may interrupt
+	roTx    bool          // inside a read-only transaction (SetReadOnlyTx): only read-only statements run
+}
+
+// VersionNumber is the system SQLite's version as MAJOR*1000000+MINOR*1000+PATCH
+// (3035000 is 3.35.0, the first with RETURNING); 0 when it did not load.
+func VersionNumber() int {
+	if load() != nil {
+		return 0
+	}
+	return int(C.tsv_libversion())
+}
+
+// SetReadOnlyTx turns the read-only transaction mode on or off: with it on,
+// PRAGMA query_only is ON and a statement that is not read-only
+// (sqlite3_stmt_readonly) is refused before it runs, so SQL that switches the
+// pragma off does not get a write through. Call it on the connection's
+// goroutine, right after BEGIN and after COMMIT or ROLLBACK.
+func (db *DB) SetReadOnlyTx(on bool) error {
+	db.roTx = false
+	v := "OFF"
+	if on {
+		v = "ON"
+	}
+	if _, err := db.Exec("PRAGMA query_only = " + v); err != nil {
+		return err
+	}
+	db.roTx = on
+	return nil
+}
+
+func roErr() error {
+	return &Error{Code: "SQLITE_READONLY", Ext: 8, Msg: "attempt to write in a read-only transaction"}
 }
 
 // SetTimeout bounds every statement run on db: past d it is interrupted and
@@ -251,8 +292,12 @@ func (db *DB) SetTimeout(d time.Duration) { db.timeout = d }
 // guard arms the statement timeout; the returned func disarms it and reports
 // whether the timer fired. A late timer cannot hit the next statement: it
 // only interrupts the generation it was armed for.
-func (db *DB) guard() func() bool {
-	if db.timeout <= 0 {
+func (db *DB) guard() func() bool { return db.guardFor(db.timeout) }
+
+// guardFor is guard with an explicit limit (the call's timeoutMs, already
+// reconciled with the connection's statementTimeout by the caller).
+func (db *DB) guardFor(limit time.Duration) func() bool {
+	if limit <= 0 {
 		return func() bool { return false }
 	}
 	db.mu.Lock()
@@ -260,7 +305,7 @@ func (db *DB) guard() func() bool {
 	gen := db.gen
 	db.mu.Unlock()
 	fired := false
-	t := time.AfterFunc(db.timeout, func() {
+	t := time.AfterFunc(limit, func() {
 		db.mu.Lock()
 		defer db.mu.Unlock()
 		if db.gen == gen && db.h != nil {
@@ -277,8 +322,14 @@ func (db *DB) guard() func() bool {
 	}
 }
 
-func (db *DB) timeoutErr() error {
-	return &Error{Code: "TDBC_TIMEOUT", Msg: "the statement ran longer than statementTimeout (" + db.timeout.String() + ") and was interrupted"}
+func (db *DB) timeoutErr() error { return db.timeoutErrFor(db.timeout) }
+
+func (db *DB) timeoutErrFor(limit time.Duration) error {
+	what := "statementTimeout"
+	if limit != db.timeout {
+		what = "timeoutMs"
+	}
+	return &Error{Code: "TDBC_TIMEOUT", Msg: "the statement ran longer than " + what + " (" + limit.String() + ") and was interrupted"}
 }
 
 // Stmt is a prepared statement of a DB.
@@ -288,7 +339,13 @@ type Stmt struct {
 }
 
 func (db *DB) fail(rc C.int) error {
-	return &Error{Code: codeName(int(rc)), Msg: C.GoString(C.sqlite3_errmsg(db.h))}
+	ext := int(rc)
+	if int(rc)&0xff != 101 && db.h != nil {
+		if e := int(C.sqlite3_extended_errcode(db.h)); e&0xff == int(rc)&0xff {
+			ext = e
+		}
+	}
+	return &Error{Code: codeName(int(rc)), Ext: ext, Msg: C.GoString(C.sqlite3_errmsg(db.h))}
 }
 
 // Open opens the database file (":memory:" for a private one in memory). It
@@ -376,7 +433,7 @@ func (db *DB) Prepare(sql string) (*Stmt, error) {
 	var h *C.sqlite3_stmt
 	var tail *C.char
 	if rc := C.sqlite3_prepare_v2(db.h, cs, -1, &h, &tail); rc != 0 {
-		return nil, db.fail(rc)
+		return nil, syntaxKind(db.fail(rc))
 	}
 	if h == nil {
 		return nil, misuse("the SQL text holds no statement")
@@ -421,9 +478,13 @@ func (db *DB) Exec(sql string) (int64, error) {
 		var h *C.sqlite3_stmt
 		var tail *C.char
 		if rc := C.sqlite3_prepare_v2(db.h, p, -1, &h, &tail); rc != 0 {
-			return 0, timedOut(db.fail(rc))
+			return 0, timedOut(syntaxKind(db.fail(rc)))
 		}
 		if h != nil {
+			if db.roTx && C.sqlite3_stmt_readonly(h) == 0 {
+				C.sqlite3_finalize(h)
+				return 0, roErr()
+			}
 			var rc C.int
 			for rc = C.sqlite3_step(h); rc == 100; rc = C.sqlite3_step(h) {
 			}
@@ -504,10 +565,24 @@ func (s *Stmt) index(name string) C.int {
 // the estimated size of the rows (RowBytes): the loop stops with a
 // TDBC_TOO_LARGE error before building more, so a huge result never exists.
 func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error) {
+	return s.RunLimit(params, names, maxBytes, 0)
+}
+
+// RunLimit is Run with a time limit of its own (the call's timeoutMs; 0 for
+// none). The connection's statementTimeout still applies: the shorter of the
+// two wins, so a call cannot lift the bound the connection was opened with.
+func (s *Stmt) RunLimit(params []Cell, names []string, maxBytes int, call time.Duration) (*Result, error) {
 	if s.h == nil {
 		return nil, misuse("the statement is closed")
 	}
 	db := s.db
+	limit := db.timeout
+	if call > 0 && (limit <= 0 || call < limit) {
+		limit = call
+	}
+	if db.roTx && C.sqlite3_stmt_readonly(s.h) == 0 {
+		return nil, roErr()
+	}
 	C.sqlite3_reset(s.h)
 	C.sqlite3_clear_bindings(s.h)
 	defer C.sqlite3_reset(s.h) // releases the locks of a statement that stopped early
@@ -533,10 +608,14 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 	res := &Result{}
 	before := C.sqlite3_total_changes(db.h)
 	ncol := int(C.sqlite3_column_count(s.h))
+	decl := make([]string, ncol)
 	for i := 0; i < ncol; i++ {
 		res.Columns = append(res.Columns, C.GoString(C.sqlite3_column_name(s.h, C.int(i))))
+		if d := C.sqlite3_column_decltype(s.h, C.int(i)); d != nil {
+			decl[i] = C.GoString(d)
+		}
 	}
-	disarm := db.guard()
+	disarm := db.guardFor(limit)
 	defer disarm()
 	size := 64
 	for {
@@ -547,7 +626,7 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 		if rc != 100 {
 			err := db.fail(rc)
 			if disarm() {
-				err = db.timeoutErr()
+				err = db.timeoutErrFor(limit)
 			}
 			return nil, err
 		}
@@ -570,6 +649,7 @@ func (s *Stmt) Run(params []Cell, names []string, maxBytes int) (*Result, error)
 		}
 		res.Rows = append(res.Rows, row)
 	}
+	res.ColTypes = columnTypes(decl, res.Rows)
 	// The delta, not sqlite3_changes(): that one keeps the count of the last
 	// write after a DDL statement or a pragma.
 	res.Changes = int64(C.sqlite3_total_changes(db.h) - before)

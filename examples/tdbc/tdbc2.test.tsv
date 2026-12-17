@@ -1,0 +1,398 @@
+import { test, describe, expect, beforeEach, afterEach } from "tsv:test"
+import { TDBC, Connection, Param, Params, Row, TdbcError, ColumnType } from "tsv:tdbc"
+import { AbortController } from "tsv:flow"
+
+// Stage 48: transaction options, batch, returning, column types, error kinds,
+// Result and timeouts, on SQLite (spec/tdbc.md sections 4, 8, 12 to 15).
+
+interface User { id: number; name: string; age: number | null }
+
+let db: Connection = await TDBC.connect("sqlite::memory:")
+
+async function fresh(): Promise<Connection> {
+  const c = await TDBC.connect("sqlite::memory:")
+  await c.exec("create table users (id integer primary key, name text not null unique, age integer check (age is null or age >= 0))")
+  return c
+}
+
+async function kindOf<T>(p: Promise<T>): Promise<string> {
+  try {
+    await p
+    return "no error"
+  } catch (e) {
+    if (e instanceof TdbcError) { return e.kind }
+    return "not a TdbcError"
+  }
+}
+
+const slow = "with recursive r(n) as (select 1 union all select n + 1 from r) select count(*) as c from r"
+
+describe("transaction options", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("serializable is SQLite's only level and is accepted", async () => {
+    const n = await db.transaction(async (tx) => {
+      await tx.exec("insert into users (name) values ('ana')")
+      return 7
+    }, { isolation: "serializable" })
+    expect(n).toBe(7)
+    expect((await db.query<User>("select * from users")).length).toBe(1)
+  })
+
+  test("the other levels are TDBC_UNSUPPORTED and open nothing", async () => {
+    let code = ""
+    try {
+      await db.transaction(async (tx) => { await tx.exec("insert into users (name) values ('x')") }, { isolation: "read committed" })
+    } catch (e) {
+      if (e instanceof TdbcError) { code = e.code }
+    }
+    expect(code).toBe("TDBC_UNSUPPORTED")
+    expect(db.inTransaction()).toBe(false)
+    expect((await db.query<User>("select * from users")).length).toBe(0)
+  })
+
+  test("readOnly reads, refuses writes and ends with the transaction", async () => {
+    await db.exec("insert into users (name) values ('ana')")
+    const seen = await db.transaction(async (tx) => {
+      return (await tx.query<User>("select * from users")).length
+    }, { readOnly: true })
+    expect(seen).toBe(1)
+    let msg = ""
+    try {
+      await db.transaction(async (tx) => { await tx.exec("insert into users (name) values ('bob')") }, { readOnly: true })
+    } catch (e) {
+      msg = (e as Error).message
+    }
+    expect(msg).toContain("read-only")
+    expect(db.inTransaction()).toBe(false)
+    // the connection writes again afterwards
+    await db.exec("insert into users (name) values ('bob')")
+    expect((await db.query<User>("select * from users")).length).toBe(2)
+  })
+
+  test("turning query_only off inside a readOnly transaction does not let a write through", async () => {
+    let kind = ""
+    try {
+      await db.transaction(async (tx) => {
+        await tx.rows("pragma query_only = off")
+        await tx.exec("insert into users (name) values ('sneaky')")
+      }, { readOnly: true })
+    } catch (e) {
+      if (e instanceof TdbcError) { kind = e.kind }
+    }
+    expect(kind).toBe("permission")
+    expect((await db.query<User>("select * from users")).length).toBe(0)
+  })
+
+  test("options on a nested transaction are refused", async () => {
+    let code = ""
+    await db.transaction(async (tx) => {
+      try {
+        await tx.transaction(async (inner) => { await inner.exec("select 1") }, { readOnly: true })
+      } catch (e) {
+        if (e instanceof TdbcError) { code = e.code }
+      }
+    })
+    expect(code).toBe("TDBC_UNSUPPORTED")
+  })
+
+  test("beginTransaction takes the options too", async () => {
+    await db.beginTransaction({ readOnly: true })
+    expect(await kindOf(db.exec("insert into users (name) values ('x')"))).toBe("permission")
+    await db.rollBack()
+    await db.exec("insert into users (name) values ('x')")
+  })
+})
+
+describe("batch", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("db.batch runs one write per row and gives the rows changed", async () => {
+    const rows: Params[] = [["ana", 30], ["bob", 25], ["cy", null]]
+    const out = await db.batch("insert into users (name, age) values (?, ?)", rows)
+    expect(out).toEqual([1, 1, 1])
+    expect((await db.query<User>("select * from users order by id")).length).toBe(3)
+    expect(db.lastInsertId()).toBe(3)
+  })
+
+  test("a statement keeps its batch and named parameters work", async () => {
+    const st = await db.prepare("insert into users (name, age) values (:n, :a)")
+    const a = new Map<string, Param>([[":n", "ana"], [":a", 1]])
+    const b = new Map<string, Param>([[":a", 2], [":n", "bob"]])
+    const rows: Params[] = [a, b]
+    expect(await st.runBatch(rows)).toEqual([1, 1])
+    await st.close()
+    const names = await db.query<{ name: string }>("select name from users order by id")
+    expect(names).toEqual([{ name: "ana" }, { name: "bob" }])
+  })
+
+  test("it is all or nothing", async () => {
+    const rows: Params[] = [["ana", 30], ["bob", -1], ["cy", 3]]
+    expect(await kindOf(db.batch("insert into users (name, age) values (?, ?)", rows))).toBe("check")
+    expect((await db.query<User>("select * from users")).length).toBe(0)
+    expect(db.inTransaction()).toBe(false)
+  })
+
+  test("inside a transaction it is a savepoint: a failure keeps the earlier work", async () => {
+    await db.transaction(async (tx) => {
+      await tx.exec("insert into users (name) values ('first')")
+      const rows: Params[] = [["a", 1], ["first", 2]]
+      expect(await kindOf(tx.batch("insert into users (name, age) values (?, ?)", rows))).toBe("unique")
+    })
+    const names = await db.query<{ name: string }>("select name from users")
+    expect(names).toEqual([{ name: "first" }])
+  })
+
+  test("no rows is no work", async () => {
+    expect(await db.batch("insert into users (name) values (?)", [])).toEqual([])
+  })
+})
+
+describe("returning", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("run with returning gives the generated rows", async () => {
+    const p: Param[] = ["ana", 30]
+    const r = await db.run("insert into users (name, age) values (?, ?)", p, { returning: ["id", "name"] })
+    expect(r.changes).toBe(1)
+    expect(r.generated.length).toBe(1)
+    expect(r.generated[0].num("id")).toBe(1)
+    expect(r.generated[0].str("name")).toBe("ana")
+    expect(r.generated[0].columns()).toEqual(["id", "name"])
+  })
+
+  test("an update returns every row it changed; a plain run has none", async () => {
+    await db.exec("insert into users (name, age) values ('a', 1), ('b', 2)")
+    const r = await db.run("update users set age = age + 10 returning id, age", null, { returning: ["id", "age"] }).catch(
+      (e: Error): null => null)
+    // the SQL already says RETURNING, so a second clause is a syntax error
+    expect(r).toBe(null)
+    const u = await db.run("update users set age = age + 10;", null, { returning: ["age"] })
+    expect(u.changes).toBe(2)
+    expect(u.generated.map((g: Row): number => g.num("age"))).toEqual([11, 12])
+    expect((await db.run("delete from users where id = 99")).generated).toEqual([])
+  })
+
+  test("the SQL's own RETURNING also fills generated", async () => {
+    const r = await db.run("insert into users (name) values ('z') returning id")
+    expect(r.generated[0].num("id")).toBe(1)
+  })
+
+  test("a column that is not an identifier is refused, not sent", async () => {
+    expect(await kindOf(db.run("insert into users (name) values ('x')", null, { returning: ["id; drop table users"] }))).toBe("other")
+    let code = ""
+    try {
+      await db.run("insert into users (name) values ('x')", null, { returning: ["id) --"] })
+    } catch (e) {
+      if (e instanceof TdbcError) { code = e.code }
+    }
+    expect(code).toBe("TDBC_PARAM")
+    expect((await db.query<User>("select * from users")).length).toBe(0)
+  })
+})
+
+describe("column types", () => {
+  test("a declared type names the column, an expression the value", async () => {
+    const c = await TDBC.connect("sqlite::memory:")
+    await c.exec("create table t (i integer, f real, s text, b blob, bo boolean, d datetime, j json, n numeric, x)")
+    await c.exec("insert into t values (1, 1.5, 'a', x'00', 1, '2020-01-01', '{}', 2, 3)")
+    const rows = await c.rows("select i, f, s, b, bo, d, j, n, x, 1 + 1 as e, 'q' as q from t")
+    const want: ColumnType[] = ["int", "float", "text", "bytes", "bool", "timestamp", "json", "numeric", "int", "int", "text"]
+    expect(rows[0].types()).toEqual(want)
+    const none = await c.rows("select i from t where 0")
+    expect(none.length).toBe(0)
+    await c.close()
+  })
+})
+
+describe("error kinds", () => {
+  beforeEach(async () => {
+    db = await fresh()
+    await db.exec("pragma foreign_keys = on")
+    await db.exec("create table posts (id integer primary key, user_id integer not null references users(id), title text not null)")
+  })
+  afterEach(async () => { await db.close() })
+
+  test("unique, foreignKey, notNull, check, syntax and permission", async () => {
+    await db.exec("insert into users (name) values ('ana')")
+    expect(await kindOf(db.exec("insert into users (name) values ('ana')"))).toBe("unique")
+    expect(await kindOf(db.exec("insert into users (id, name) values (1, 'zed')"))).toBe("unique")
+    expect(await kindOf(db.exec("insert into posts (user_id, title) values (99, 't')"))).toBe("foreignKey")
+    expect(await kindOf(db.exec("insert into posts (user_id) values (1)"))).toBe("notNull")
+    expect(await kindOf(db.exec("insert into users (name, age) values ('b', -5)"))).toBe("check")
+    expect(await kindOf(db.exec("selec 1"))).toBe("syntax")
+    expect(await kindOf(db.exec("select * from nowhere"))).toBe("syntax")
+    expect(await kindOf(db.exec("pragma writable_schema = on"))).toBe("permission")
+    expect(await kindOf(db.exec("select 1", [1]))).toBe("other")
+  })
+
+  test("code stays SQLite's, sqlState is the standard class 23 for integrity errors", async () => {
+    await db.exec("insert into users (name) values ('ana')")
+    let kind = ""
+    let code = ""
+    let state: string | null = "unset"
+    try {
+      await db.exec("insert into users (name) values ('ana')")
+    } catch (e) {
+      if (e instanceof TdbcError) { kind = e.kind; code = e.code; state = e.sqlState }
+    }
+    expect(code).toBe("SQLITE_CONSTRAINT")
+    expect(kind).toBe("unique")
+    expect(state).toBe("23505")
+    try {
+      await db.exec("selec 1")
+    } catch (e) {
+      if (e instanceof TdbcError) { state = e.sqlState }
+    }
+    expect(state).toBe(null)
+  })
+
+  test("the layer's own errors have a kind too", async () => {
+    await db.close()
+    expect(await kindOf(db.exec("select 1"))).toBe("connection")
+    expect(new TdbcError("x", "TDBC_TIMEOUT").kind).toBe("timeout")
+    expect(new TdbcError("x").kind).toBe("other")
+    expect(new TdbcError("x", "Y", "", "deadlock", "40P01").sqlState).toBe("40P01")
+    db = await fresh()
+  })
+
+  test("e.kind narrows in a branch", async () => {
+    await db.exec("insert into users (name) values ('ana')")
+    let said = ""
+    try {
+      await db.exec("insert into users (name) values ('ana')")
+    } catch (e) {
+      if (e instanceof TdbcError && e.kind === "unique") { said = "name taken" } else { said = "other" }
+    }
+    expect(said).toBe("name taken")
+  })
+})
+
+describe("Result", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("tryQuery, tryQueryOne and tryRun return a Result", async () => {
+    await db.exec("insert into users (name, age) values ('ana', 30)")
+    const ok = await db.tryQuery<User>("select * from users")
+    expect(ok.ok).toBe(true)
+    if (ok.ok) { expect(ok.value[0].name).toBe("ana") }
+    const bad = await db.tryQuery<User>("select * from nope")
+    expect(bad.ok).toBe(false)
+    if (!bad.ok) { expect(bad.error.kind).toBe("syntax") }
+    const one = await db.tryQueryOne<User>("select * from users where id = 99")
+    expect(one.ok).toBe(true)
+    if (one.ok) { expect(one.value).toBe(null) }
+    const dup = await db.tryRun("insert into users (name) values ('ana')")
+    if (!dup.ok) { expect(dup.error.kind).toBe("unique") } else { expect("run failed").toBe("") }
+    const good = await db.tryRun("insert into users (name) values ('bob')")
+    expect(good.ok).toBe(true)
+  })
+
+  test("they work with match and with ?", async () => {
+    const r = await db.tryQuery<{ n: number }>("select count(*) as n from users")
+    const n = match (r) { when { ok: true, value }: value[0].n; default: -1 }
+    expect(n).toBe(0)
+    async function names(): Promise<Result<string[], TdbcError>> {
+      const us = (await db.tryQuery<User>("select * from users"))?
+      return Ok(us.map((u: User): string => u.name))
+    }
+    expect((await names()).ok).toBe(true)
+  })
+
+  test("a type mismatch is a TdbcError too, so it comes back as a Result", async () => {
+    // the mismatch (TDBC_TYPE) is a TdbcError, so it is a Result, not a throw
+    const r = await db.tryQuery<{ id: string }>("select 1 as id")
+    expect(r.ok).toBe(false)
+  })
+})
+
+describe("timeouts and cancellation", () => {
+  beforeEach(async () => { db = await fresh() })
+  afterEach(async () => { await db.close() })
+
+  test("timeoutMs interrupts a runaway query and the connection keeps working", async () => {
+    let kind = ""
+    let code = ""
+    try {
+      await db.query<{ c: number }>(slow, null, { timeoutMs: 50 })
+    } catch (e) {
+      if (e instanceof TdbcError) { kind = e.kind; code = e.code }
+    }
+    expect(kind).toBe("timeout")
+    expect(code).toBe("TDBC_TIMEOUT")
+    expect((await db.query<{ one: number }>("select 1 as one"))[0].one).toBe(1)
+  })
+
+  test("queryTimeoutMs is the default of every call, and a call can pass its own", async () => {
+    const c = await TDBC.connect("sqlite::memory:", { queryTimeoutMs: 50 })
+    expect(await kindOf(c.query<{ c: number }>(slow))).toBe("timeout")
+    expect(await kindOf(c.exec("select 1"))).toBe("no error")
+    await c.close()
+  })
+
+  test("a signal aborts the statement it was given (running, or still queued)", async () => {
+    const ctl = new AbortController()
+    // The virtual clock of `tsv test` stands still while a statement runs, so
+    // the abort comes right after the call; the Go tests in vm/db_cancel_test.go
+    // cover an interrupt that lands in the middle of a running statement.
+    const p = db.query<{ c: number }>(slow, null, { signal: ctl.signal })
+    ctl.abort()
+    let code = ""
+    let kind = ""
+    try {
+      await p
+    } catch (e) {
+      if (e instanceof TdbcError) { code = e.code; kind = e.kind }
+    }
+    expect(code).toBe("TDBC_CANCELED")
+    expect(kind).toBe("canceled")
+    expect((await db.query<{ one: number }>("select 1 as one"))[0].one).toBe(1)
+  })
+
+  test("an already aborted signal never starts the statement", async () => {
+    const ctl = new AbortController()
+    ctl.abort()
+    expect(await kindOf(db.exec("insert into users (name) values ('x')", null, { signal: ctl.signal }))).toBe("canceled")
+    expect((await db.query<User>("select * from users")).length).toBe(0)
+  })
+
+  test("a cancel stops its own statement, not the next one on the connection", async () => {
+    const ctl = new AbortController()
+    const first = kindOf(db.query<{ c: number }>(slow, null, { signal: ctl.signal }))
+    const second = kindOf(db.query<{ c: number }>("select count(*) as c from (select 1 union all select 2)", null, { timeoutMs: 5000 }))
+    ctl.abort()
+    expect(await first).toBe("canceled")
+    expect(await second).toBe("no error")
+  })
+
+  test("timeoutMs cannot lift the connection's statementTimeout", async () => {
+    const c = await TDBC.connect("sqlite::memory:", { statementTimeout: 50 })
+    expect(await kindOf(c.query<{ c: number }>(slow, null, { timeoutMs: 60000 }))).toBe("timeout")
+    await c.close()
+  })
+
+  test("a bad option is an error", async () => {
+    expect(await kindOf(TDBC.connect("sqlite::memory:", { queryTimeoutMs: -1 }))).toBe("other")
+    expect(await kindOf(TDBC.connect("sqlite::memory:", { connectTimeoutMs: -1 }))).toBe("other")
+    const c = await TDBC.connect("sqlite::memory:", { connectTimeoutMs: 1000 })
+    await c.close()
+  })
+})
+
+describe("Date", () => {
+  test("SQLite stores a Date as its ISO text (it does not bind Dates itself)", async () => {
+    const c = await fresh()
+    const d = new Date("2024-01-02T03:04:05.000Z")
+    const p: Param[] = ["ana", 1]
+    await c.exec("create table ev (at text)")
+    const dp: Param[] = [d]
+    await c.exec("insert into ev values (?)", dp)
+    expect((await c.query<{ at: string }>("select at from ev"))[0].at).toBe("2024-01-02T03:04:05.000Z")
+    expect(p.length).toBe(2)
+    await c.close()
+  })
+})

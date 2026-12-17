@@ -30,6 +30,9 @@ type kindError struct {
 	// message as written, without the native's name in front of it.
 	code  string
 	plain bool
+	// dbKind and sqlState are the `kind` and `sqlState` of a TdbcError
+	// (spec/tdbc.md section 4); "" sqlState is null.
+	dbKind, sqlState string
 }
 
 func (e *kindError) Error() string { return e.msg }
@@ -59,6 +62,15 @@ func codeOf(err error) string {
 		return ke.code
 	}
 	return ""
+}
+
+// dbKindOf is the kind and SQLSTATE of a TdbcError raised by a native.
+func dbKindOf(err error) (string, string) {
+	var ke *kindError
+	if errors.As(err, &ke) {
+		return ke.dbKind, ke.sqlState
+	}
+	return "", ""
 }
 
 // isPlain reports an error whose message is shown as written.
@@ -229,10 +241,23 @@ func (m *Machine) materialize(t *Trap) *Object {
 	set("name", strings.TrimPrefix(s.Info.Name, "Buffer")) // Node: BufferRangeError.name is "RangeError"
 	set("code", t.Code)
 	set("sql", "") // TdbcError's statement, which the TSX-VM side fills in
+	if s.Info.Name == "TdbcError" {
+		set("kind", orStr(t.DbKind, "other"))
+		if t.DbState != "" {
+			set("sqlState", t.DbState)
+		}
+	}
 	set("stack", stackText(s.Info.Name+": "+t.Detail, t.Frames))
 	m.origins[o] = t
 	m.heap.register(Ref(o))
 	return o
+}
+
+func orStr(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
 }
 
 // findErrorClasses indexes the Error classes of the type table by name. The

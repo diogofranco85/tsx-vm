@@ -8,13 +8,13 @@
 // DSN: sqlite:PATH or sqlite::memory:, then optionally ?mode=ro (read only)
 // or ?mode=rw (the same as the default, which creates a missing file).
 
-import { Driver, DriverConnection, DriverStatement, ConnectOptions, RawResult, Cell, DriverParam, TdbcError } from "tsv:tdbc/core"
+import { Driver, DriverConnection, DriverStatement, DriverStatementBase, DriverConnectionBase, ConnectOptions, RawResult, ColumnType, Cell, DriverParam, Param, QueryOptions, TransactionOptions, TdbcError } from "tsv:tdbc/core"
 
 native "Db.open" function dbOpen(path: string, readOnly: boolean, maxResultSize: number, statementTimeout: number): Promise<number>
 native "Db.hold" function dbHold(id: number, owner: $any): void
 native "Db.exec" function dbExec(id: number, text: string): Promise<number>
 native "Db.prepare" function dbPrepare(id: number, text: string): Promise<number>
-native "Db.run" function dbRun(stmt: number, values: DriverParam[], names: string[] | null): Promise<number>
+native "Db.run" function dbRun(stmt: number, values: DriverParam[], names: string[] | null, timeoutMs: number, token: number): Promise<number>
 native "Db.stmtClose" function dbStmtClose(stmt: number): void
 native "Db.close" function dbClose(id: number): Promise<void>
 native "Db.resColumns" function dbResColumns(res: number): string[]
@@ -22,46 +22,137 @@ native "Db.resInfo" function dbResInfo(res: number): number[]
 native "Db.resLastId" function dbResLastId(res: number): number | bigint
 native "Db.resReals" function dbResReals(res: number): number[]
 native "Db.resRows" function dbResRows(res: number): Cell[][]
+native "Db.version" function dbVersion(): number
+native "Db.interrupt" function dbInterrupt(id: number, token: number): void
+native "Db.readOnlyTx" function dbReadOnlyTx(id: number, on: boolean): Promise<void>
+native "Db.resColTypes" function dbResColTypes(res: number): string[]
 native "Db.resFree" function dbResFree(res: number): void
 
-class SqliteStatement implements DriverStatement {
+// nextToken numbers the cancelable calls: Db.interrupt stops the statement a
+// token started, never another one that runs on the connection later.
+let nextToken: number = 1
+
+class SqliteStatement extends DriverStatementBase {
   private id: number
+  private conn: number
 
-  constructor(id: number) { this.id = id }
+  constructor(id: number, conn: number) {
+    super()
+    this.id = id
+    this.conn = conn
+  }
 
-  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
-    const res = await dbRun(this.id, values, names)
+  override async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
+    return await this.exec(values, names, 0, 0)
+  }
+
+  override supportsOptions(): boolean { return true }
+
+  override async runWith(values: Param[], names: string[] | null, options: QueryOptions): Promise<RawResult> {
+    const signal = options.signal
+    const ms = options.timeoutMs ?? 0
+    if (ms !== ms || ms < 0) { throw new TdbcError("timeoutMs must be a number of milliseconds >= 0, found " + String(ms), "TDBC_ERROR") }
+    const vals = cast<DriverParam[]>(values)
+    if (signal === null) { return await this.exec(vals, names, ms, 0) }
+    if (signal.aborted) { throw new TdbcError("the statement was canceled before it started", "TDBC_CANCELED") }
+    const token = nextToken
+    nextToken = nextToken + 1
+    const off = signal.onAbort((): void => { dbInterrupt(this.conn, token) })
+    try {
+      return await this.exec(vals, names, ms, token)
+    } finally {
+      signal.offAbort(off)
+    }
+  }
+
+  private async exec(values: DriverParam[], names: string[] | null, ms: number, token: number): Promise<RawResult> {
+    let res = 0
+    try {
+      res = await dbRun(this.id, values, names, ms, token)
+    } catch (e) {
+      // An interrupt from a signal is a cancellation, not SQLite's own error.
+      if (token !== 0 && e instanceof TdbcError && e.code === "SQLITE_INTERRUPT") {
+        throw new TdbcError("the statement was canceled", "TDBC_CANCELED")
+      }
+      throw e
+    }
     try {
       const info = dbResInfo(res)
-      return { columns: dbResColumns(res), rows: dbResRows(res), reals: dbResReals(res), changes: info[1], lastInsertId: dbResLastId(res) }
+      return { columns: dbResColumns(res), rows: dbResRows(res), reals: dbResReals(res), columnTypes: cast<ColumnType[]>(dbResColTypes(res)), changes: info[1], lastInsertId: dbResLastId(res) }
     } finally {
       dbResFree(res)
     }
   }
 
-  async close(): Promise<void> { dbStmtClose(this.id) }
+  override async close(): Promise<void> { dbStmtClose(this.id) }
 }
 
-class SqliteConnection implements DriverConnection {
+class SqliteConnection extends DriverConnectionBase {
   private id: number
+  private readOnlyTx: boolean = false
 
   constructor(id: number) {
+    super()
     this.id = id
     dbHold(id, this)
   }
 
-  async prepare(text: string): Promise<DriverStatement> {
-    return new SqliteStatement(await dbPrepare(this.id, text))
+  override async prepare(text: string): Promise<DriverStatement> {
+    return new SqliteStatement(await dbPrepare(this.id, text), this.id)
   }
 
-  async execScript(text: string): Promise<number> { return await dbExec(this.id, text) }
-  async begin(): Promise<void> { await dbExec(this.id, "BEGIN") }
-  async commit(): Promise<void> { await dbExec(this.id, "COMMIT") }
-  async rollback(): Promise<void> { await dbExec(this.id, "ROLLBACK") }
-  async savepoint(name: string): Promise<void> { await dbExec(this.id, "SAVEPOINT " + name) }
-  async release(name: string): Promise<void> { await dbExec(this.id, "RELEASE " + name) }
-  async rollbackTo(name: string): Promise<void> { await dbExec(this.id, "ROLLBACK TO " + name) }
-  async close(): Promise<void> { await dbClose(this.id) }
+  override async execScript(text: string): Promise<number> { return await dbExec(this.id, text) }
+  override async begin(): Promise<void> { await dbExec(this.id, "BEGIN") }
+
+  // beginWith: SQLite has one isolation, serializable (one writer at a time);
+  // the others are refused. readOnly is PRAGMA query_only plus a check that
+  // every statement is read-only, switched off again by commit and rollback.
+  override async beginWith(options: TransactionOptions): Promise<void> {
+    const iso = options.isolation
+    if (iso !== null && iso !== "serializable") {
+      throw new TdbcError("sqlite supports only the \"serializable\" isolation level, not " + JSON.stringify(iso), "TDBC_UNSUPPORTED")
+    }
+    await dbExec(this.id, "BEGIN")
+    if (options.readOnly ?? false) {
+      try {
+        await dbReadOnlyTx(this.id, true)
+      } catch (e) {
+        await dbExec(this.id, "ROLLBACK")
+        throw e
+      }
+      this.readOnlyTx = true
+    }
+  }
+
+  override supportsReturning(): boolean { return dbVersion() >= 3035000 }
+
+  override async commit(): Promise<void> {
+    try {
+      await dbExec(this.id, "COMMIT")
+    } finally {
+      await this.leaveReadOnly()
+    }
+  }
+
+  override async rollback(): Promise<void> {
+    try {
+      await dbExec(this.id, "ROLLBACK")
+    } finally {
+      await this.leaveReadOnly()
+    }
+  }
+
+  private async leaveReadOnly(): Promise<void> {
+    if (this.readOnlyTx) {
+      this.readOnlyTx = false
+      await dbReadOnlyTx(this.id, false)
+    }
+  }
+
+  override async savepoint(name: string): Promise<void> { await dbExec(this.id, "SAVEPOINT " + name) }
+  override async release(name: string): Promise<void> { await dbExec(this.id, "RELEASE " + name) }
+  override async rollbackTo(name: string): Promise<void> { await dbExec(this.id, "ROLLBACK TO " + name) }
+  override async close(): Promise<void> { await dbClose(this.id) }
 }
 
 export final class SqliteDriver implements Driver {
@@ -82,6 +173,10 @@ export final class SqliteDriver implements Driver {
       rest = rest.substring(0, q)
     }
     if (rest === "") { throw new TdbcError("sqlite: the DSN has no path; use sqlite:./app.db or sqlite::memory:", "TDBC_ERROR") }
+    const ct = options.connectTimeoutMs ?? 0
+    if (ct !== ct || ct < 0) {
+      throw new TdbcError("sqlite: connectTimeoutMs must be a number of milliseconds >= 0, found " + String(ct), "TDBC_ERROR")
+    }
     const maxResult = options.maxResultSize ?? 0
     if (maxResult !== maxResult || maxResult < 0) {
       throw new TdbcError("sqlite: maxResultSize must be a number of bytes (or Infinity), found " + String(maxResult), "TDBC_ERROR")

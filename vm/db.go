@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/diogofranco85/tsx-vm/vm/sqlite"
 )
@@ -35,6 +36,50 @@ type dbConn struct {
 	owner   Value
 	// maxResult bounds the bytes of one result (0: no bound).
 	maxResult int
+	// running is the cancel token of the statement the goroutine is running
+	// (0: none); canceled holds tokens whose job had not started when
+	// interrupt was called. Both under mu.
+	running  int
+	canceled map[int]struct{}
+}
+
+// begin marks the job with token as running; false when it was canceled
+// while it waited in the queue.
+func (c *dbConn) begin(token int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.canceled[token]; ok && token != 0 {
+		delete(c.canceled, token)
+		return false
+	}
+	c.running = token
+	return true
+}
+
+func (c *dbConn) end() {
+	c.mu.Lock()
+	c.running = 0
+	c.mu.Unlock()
+}
+
+// interrupt aborts the statement with token: sqlite3_interrupt when it is the
+// one running (never another statement's), else it will not start. Safe from
+// the scheduler's thread: it only takes mu, which the goroutine holds briefly.
+func (c *dbConn) interrupt(token int) {
+	if token == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running == token {
+		if c.db != nil {
+			c.db.Interrupt()
+		}
+		return
+	}
+	if len(c.canceled) < 1024 {
+		c.canceled[token] = struct{}{}
+	}
 }
 
 type dbStmt struct {
@@ -67,7 +112,7 @@ func (s *dbState) roots(visit func(Value)) {
 // scheduler's turn, so the program's end always finds it and joins it; opening
 // the file is the first job.
 func startConn() *dbConn {
-	c := &dbConn{wake: make(chan struct{}, 1), done: make(chan struct{})}
+	c := &dbConn{wake: make(chan struct{}, 1), done: make(chan struct{}), canceled: map[int]struct{}{}}
 	go c.loop()
 	return c
 }
@@ -173,14 +218,15 @@ func (m *Machine) stopDB() {
 func dbError(err error) error {
 	var se *sqlite.Error
 	if errors.As(err, &se) {
-		return &kindError{kind: "TdbcError", code: se.Code, plain: true, msg: se.Msg}
+		return &kindError{kind: "TdbcError", code: se.Code, plain: true, msg: se.Msg, dbKind: se.KindName(), sqlState: se.SQLState()}
 	}
-	return &kindError{kind: "TdbcError", code: "TDBC_ERROR", plain: true, msg: err.Error()}
+	return &kindError{kind: "TdbcError", code: "TDBC_ERROR", plain: true, msg: err.Error(), dbKind: "other"}
 }
 
 func dbFail(code, format string, a ...any) error {
 	e := plainError("TdbcError", format, a...).(*kindError)
 	e.code = code
+	e.dbKind = (&sqlite.Error{Code: code}).KindName()
 	return e
 }
 
@@ -454,9 +500,22 @@ func init() {
 			if err != nil {
 				return Null, err
 			}
+			call := time.Duration(0) // this call's timeoutMs
+			if ms := asNum(a[3]); ms >= 1 {
+				call = msDuration(ms)
+			}
+			token := int(asNum(a[4]))
 			p, done := m.beginAsyncWith(false)
+			c := s.conn
 			s.conn.submit(done.guard(func() {
-				res, err := s.st.Run(cells, names, budget)
+				var res *sqlite.Result
+				var err error
+				if c.begin(token) {
+					res, err = s.st.RunLimit(cells, names, budget, call)
+					c.end()
+				} else {
+					err = &sqlite.Error{Code: "SQLITE_INTERRUPT", Ext: 9, Msg: "interrupted before it started"}
+				}
 				done(func(m *Machine) (Value, error) {
 					if err != nil {
 						return Null, dbError(err)
@@ -467,6 +526,31 @@ func init() {
 					id := m.db.id()
 					m.db.results[id] = res
 					return Num(float64(id)), nil
+				})
+			}))
+			return Ref(p), nil
+		},
+		// readOnlyTx(id, on) switches the connection's read-only transaction
+		// mode (PRAGMA query_only plus a read-only check of every statement).
+		"Db.readOnlyTx": func(m *Machine, a []Value) (Value, error) {
+			c, err := m.dbConn(a[0])
+			if err != nil {
+				return Null, err
+			}
+			on := asBool(a[1])
+			p, done := m.beginAsyncWith(false)
+			c.submit(done.guard(func() {
+				var err error
+				if c.db == nil {
+					err = sqlite.ErrClosed
+				} else {
+					err = c.db.SetReadOnlyTx(on)
+				}
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, dbError(err)
+					}
+					return Null, nil
 				})
 			}))
 			return Ref(p), nil
@@ -495,6 +579,17 @@ func init() {
 		},
 	}, true)
 	register(map[string]NativeFunc{
+		// version() is the system SQLite's version number (3035000 for 3.35.0).
+		"Db.version": func(m *Machine, a []Value) (Value, error) {
+			return Num(float64(sqlite.VersionNumber())), nil
+		},
+		"Db.resColTypes": func(m *Machine, a []Value) (Value, error) {
+			r, err := m.dbResult(a[0])
+			if err != nil {
+				return Null, err
+			}
+			return m.strsValue(r.ColTypes), nil
+		},
 		"Db.resColumns": func(m *Machine, a []Value) (Value, error) {
 			r, err := m.dbResult(a[0])
 			if err != nil {
@@ -719,6 +814,14 @@ func (t *jsonSchema) validateRow(n *jsonNode, i int) string {
 
 func init() {
 	register(map[string]NativeFunc{
+		// interrupt(id, token) aborts the statement a run with that token
+		// started (or stops it from starting).
+		"Db.interrupt": func(m *Machine, a []Value) (Value, error) {
+			if c := m.db.conns[int(asNum(a[0]))]; c != nil {
+				c.interrupt(int(asNum(a[1])))
+			}
+			return Null, nil
+		},
 		// hold(id, owner) makes the Connection object a root until close.
 		"Db.hold": func(m *Machine, a []Value) (Value, error) {
 			c, err := m.dbConn(a[0])

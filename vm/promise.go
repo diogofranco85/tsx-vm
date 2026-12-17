@@ -131,6 +131,7 @@ func (m *Machine) errorValue(kind, detail string) Value {
 // code, and the trace of where the scheduler is now.
 func (m *Machine) errorFor(err error) Value {
 	t := &Trap{Kind: errorKind(err), Detail: err.Error(), Code: codeOf(err), Frames: m.trace()}
+	t.DbKind, t.DbState = dbKindOf(err)
 	if o := m.materialize(t); o != nil {
 		return Ref(o)
 	}

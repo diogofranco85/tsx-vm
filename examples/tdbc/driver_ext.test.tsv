@@ -1,0 +1,228 @@
+import { test, describe, expect } from "tsv:test"
+import { AbortController } from "tsv:flow"
+import { TDBC, Params, Driver, DriverConnection, DriverStatement, DriverConnectionBase, DriverStatementBase, ConnectOptions, RawResult, Cell, DriverParam, Param, QueryOptions, TransactionOptions, ColumnType, TdbcError } from "tsv:tdbc"
+
+// Stage 48: a driver that takes the new optional members (the "Base" classes)
+// and one that does not (examples/tdbc/fake.test.tsv has one that never heard
+// of them). The core uses the members when they are there and does the work
+// itself, or says TDBC_UNSUPPORTED, when they are not.
+
+class Log { events: string[] = [] }
+
+class RichStatement extends DriverStatementBase {
+  private sql: string
+  private log: Log
+  constructor(text: string, log: Log) { super(); this.sql = text; this.log = log }
+
+  override async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
+    this.log.events.push("run " + this.sql)
+    return { columns: [], rows: [], changes: 1, lastInsertId: 0 }
+  }
+
+  override supportsOptions(): boolean { return true }
+
+  override async runWith(values: Param[], names: string[] | null, options: QueryOptions): Promise<RawResult> {
+    const first = values.length > 0 ? values[0] : null
+    const kind = first instanceof Date ? "Date" : first === null ? "none" : "other"
+    this.log.events.push("runWith " + this.sql + " first=" + kind + " timeout=" + String(options.timeoutMs) + " signal=" + String(options.signal !== null))
+    if (this.sql.startsWith("select ints")) {
+      const big: Cell = 2 ** 60
+      return { columns: ["id"], rows: [[big]], columnTypes: ["int"], changes: 0, lastInsertId: 0 }
+    }
+    if (this.sql.startsWith("select exact")) {
+      return { columns: ["id", "t"], rows: [[5n, "x"]], columnTypes: ["int", "text"], changes: 0, lastInsertId: 0 }
+    }
+    if (this.sql.indexOf("RETURNING") >= 0) {
+      return { columns: ["id"], rows: [[42]], columnTypes: ["int"], changes: 1, lastInsertId: 42 }
+    }
+    return { columns: [], rows: [], changes: 1, lastInsertId: 0 }
+  }
+
+  override supportsBatch(): boolean { return true }
+
+  override async runBatch(values: Param[][], names: (string[] | null)[], options: QueryOptions): Promise<number[]> {
+    this.log.events.push("runBatch " + String(values.length))
+    return values.map((v: Param[]): number => 10)
+  }
+
+  override async close(): Promise<void> {}
+}
+
+class RichConnection extends DriverConnectionBase {
+  private log: Log
+  constructor(log: Log) { super(); this.log = log }
+  override async prepare(text: string): Promise<DriverStatement> { return new RichStatement(text, this.log) }
+  override async execScript(text: string): Promise<number> { return 0 }
+  override async begin(): Promise<void> { this.log.events.push("begin") }
+  override async beginWith(options: TransactionOptions): Promise<void> {
+    this.log.events.push("beginWith " + String(options.isolation) + " ro=" + String(options.readOnly))
+  }
+  override supportsDate(): boolean { return true }
+  override supportsReturning(): boolean { return true }
+  override async commit(): Promise<void> { this.log.events.push("commit") }
+  override async rollback(): Promise<void> { this.log.events.push("rollback") }
+  override async savepoint(name: string): Promise<void> { this.log.events.push("savepoint") }
+  override async release(name: string): Promise<void> { this.log.events.push("release") }
+  override async rollbackTo(name: string): Promise<void> { this.log.events.push("rollbackTo") }
+  override async close(): Promise<void> {}
+}
+
+// PlainStatement/PlainConnection know nothing of the Base classes.
+class PlainStatement implements DriverStatement {
+  private log: Log
+  private sql: string
+  constructor(text: string, log: Log) { this.sql = text; this.log = log }
+  async run(values: DriverParam[], names: string[] | null): Promise<RawResult> {
+    this.log.events.push("plain run " + this.sql + " " + JSON.stringify(values))
+    if (this.sql === "boom") { throw new TdbcError("deadlock found", "40P01", "", "deadlock", "40P01") }
+    return { columns: [], rows: [], changes: 1, lastInsertId: 0 }
+  }
+  async close(): Promise<void> {}
+}
+
+class PlainConnection implements DriverConnection {
+  private log: Log
+  constructor(log: Log) { this.log = log }
+  async prepare(text: string): Promise<DriverStatement> { return new PlainStatement(text, this.log) }
+  async execScript(text: string): Promise<number> { return 0 }
+  async begin(): Promise<void> { this.log.events.push("begin") }
+  async commit(): Promise<void> { this.log.events.push("commit") }
+  async rollback(): Promise<void> { this.log.events.push("rollback") }
+  async savepoint(name: string): Promise<void> { this.log.events.push("savepoint") }
+  async release(name: string): Promise<void> { this.log.events.push("release") }
+  async rollbackTo(name: string): Promise<void> { this.log.events.push("rollbackTo") }
+  async close(): Promise<void> {}
+}
+
+const log = new Log()
+
+class RichDriver implements Driver {
+  readonly name: string = "rich"
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> { return new RichConnection(log) }
+}
+
+class PlainDriver implements Driver {
+  readonly name: string = "plain"
+  async connect(dsn: string, options: ConnectOptions): Promise<DriverConnection> { return new PlainConnection(log) }
+}
+
+TDBC.registerDriver(new RichDriver())
+TDBC.registerDriver(new PlainDriver())
+
+describe("a driver with the optional members", () => {
+  test("transaction options reach beginWith", async () => {
+    log.events = []
+    const db = await TDBC.connect("rich:x")
+    await db.transaction(async (tx) => { await tx.exec("w") }, { isolation: "repeatable read", readOnly: true })
+    expect(log.events).toEqual(["beginWith repeatable read ro=true", "runWith w first=none timeout=null signal=false", "commit"])
+    log.events = []
+    await db.transaction(async (tx) => { await tx.exec("w") })
+    expect(log.events[0]).toBe("begin")
+  })
+
+  test("a Date is passed as a Date when the driver supportsDate", async () => {
+    log.events = []
+    const db = await TDBC.connect("rich:x")
+    const p: Param[] = [new Date("2024-01-02T03:04:05.000Z")]
+    await db.exec("w", p)
+    expect(log.events[0]).toContain("first=Date")
+  })
+
+  test("signal and timeoutMs reach runWith; queryTimeoutMs is the default", async () => {
+    log.events = []
+    const db = await TDBC.connect("rich:x", { queryTimeoutMs: 300 })
+    const ctl = new AbortController()
+    await db.exec("a", null, { timeoutMs: 100, signal: ctl.signal })
+    await db.exec("b")
+    expect(log.events).toEqual(["runWith a first=none timeout=100 signal=true", "runWith b first=none timeout=300 signal=false"])
+  })
+
+  test("returning appends RETURNING and fills generated", async () => {
+    log.events = []
+    const db = await TDBC.connect("rich:x")
+    const r = await db.run("insert into t default values;", null, { returning: ["id"] })
+    expect(r.generated.length).toBe(1)
+    expect(r.generated[0].num("id")).toBe(42)
+    expect(log.events[0]).toContain("insert into t default values\nRETURNING \"id\"")
+  })
+
+  test("the driver's runBatch is one trip", async () => {
+    log.events = []
+    const db = await TDBC.connect("rich:x")
+    const rows: Params[] = [[1], [2], [3]]
+    expect(await db.batch("w", rows)).toEqual([10, 10, 10])
+    expect(log.events).toEqual(["runBatch 3"])
+  })
+
+  test("columnTypes: an int column that arrives as a number beyond 2^53 is refused", async () => {
+    const db = await TDBC.connect("rich:x")
+    let code = ""
+    let msg = ""
+    try {
+      await db.query<{ id: number }>("select ints")
+    } catch (e) {
+      if (e instanceof TdbcError) { code = e.code; msg = e.message }
+    }
+    expect(code).toBe("TDBC_TYPE")
+    expect(msg).toContain("bigint")
+    const ok = await db.query<{ id: bigint; t: string }>("select exact")
+    expect(ok[0].id).toBe(5n)
+    const rows = await db.rows("select exact")
+    const want: ColumnType[] = ["int", "text"]
+    expect(rows[0].types()).toEqual(want)
+  })
+})
+
+describe("a driver without them", () => {
+  test("options and the optional features are TDBC_UNSUPPORTED", async () => {
+    const db = await TDBC.connect("plain:x")
+    const codes: string[] = []
+    const probes: (() => Promise<void>)[] = [
+      async (): Promise<void> => { await db.transaction(async (tx) => { await tx.exec("w") }, { readOnly: true }) },
+      async (): Promise<void> => { await db.exec("w", null, { timeoutMs: 5 }) },
+      async (): Promise<void> => { await db.exec("w", null, { signal: new AbortController().signal }) },
+      async (): Promise<void> => { await db.run("w", null, { returning: ["id"] }) }
+    ]
+    for (const p of probes) {
+      try { await p() } catch (e) { if (e instanceof TdbcError) { codes.push(e.code) } }
+    }
+    expect(codes).toEqual(["TDBC_UNSUPPORTED", "TDBC_UNSUPPORTED", "TDBC_UNSUPPORTED", "TDBC_UNSUPPORTED"])
+    expect(db.inTransaction()).toBe(false)
+  })
+
+  test("the default queryTimeoutMs is ignored, not an error", async () => {
+    const db = await TDBC.connect("plain:x", { queryTimeoutMs: 100 })
+    expect(await db.exec("w")).toBe(1)
+  })
+
+  test("a Date is its ISO text, and batch is a loop inside a transaction", async () => {
+    log.events = []
+    const db = await TDBC.connect("plain:x")
+    const rows: Params[] = [[new Date("2024-01-02T03:04:05.000Z")], ["b"]]
+    expect(await db.batch("w", rows)).toEqual([1, 1])
+    expect(log.events).toEqual(["begin", "plain run w [\"2024-01-02T03:04:05.000Z\"]", "plain run w [\"b\"]", "commit"])
+  })
+
+  test("a batch inside a transaction is a savepoint, and rolls back alone", async () => {
+    log.events = []
+    const db = await TDBC.connect("plain:x")
+    await db.transaction(async (tx) => {
+      const rows: Params[] = [[1]]
+      await tx.batch("boom", rows).catch((e: Error): number[] => [])
+    })
+    expect(log.events).toEqual(["begin", "savepoint", "plain run boom [1]", "rollbackTo", "release", "commit"])
+  })
+
+  test("the error kind and sqlState a driver sets are kept", async () => {
+    const db = await TDBC.connect("plain:x")
+    let kind = ""
+    let state: string | null = null
+    try {
+      await db.exec("boom")
+    } catch (e) {
+      if (e instanceof TdbcError) { kind = e.kind; state = e.sqlState }
+    }
+    expect(kind).toBe("deadlock")
+    expect(state).toBe("40P01")
+  })
+})

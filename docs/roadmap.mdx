@@ -62,7 +62,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 45 | Channels estilo CSP: `ChannelReader`/`ChannelWriter`, `boundedChannel`/`unboundedChannel`/`rendezvousChannel`, `g.produce`, `receiveResult`, `Mutex`/`Semaphore`, pipelines (`g.fanOut`/`g.fanIn`) | concluída |
 | 46 | [`record`](/language/records): classes de dados imutáveis com `equals`, `hashCode`, `toString` e `copy(campo: v)`; `Map`/`Set` por valor; `JSON.parse<R>` e `query<R>` | concluída |
 | 47 | [`Seq<T>` e `AsyncSeq<T>`](/stdlib/seq) (nomes do JS e apelidos do LINQ): sequências preguiçosas sobre qualquer iterável, em TSV (`tsv:seq`); `static` em classes genéricas e `Channel.bounded<T>(n)` | concluída |
-| 48 | TDBC 2: isolamento e `readOnly` em transações, batch, `RETURNING`/chaves geradas, tipo de coluna, categorias de erro (`kind`, `SQLSTATE`), `Result`, timeout e `AbortSignal` | proposta |
+| 48 | TDBC 2: isolamento e `readOnly` em transações, batch, `RETURNING`/chaves geradas, tipo de coluna, categorias de erro (`kind`, `SQLSTATE`), `Result`, timeout e `AbortSignal` | concluída |
 | 49 | TDBC: cursores e `fetchSize` (`db.stream<T>` → `AsyncSeq<T>`) | proposta |
 | 50 | TDBC: pool de conexões na stdlib (`TDBC.pool`) | proposta |
 | 51 | TDBC: metadados (`db.meta`: tabelas, colunas, índices, chaves) e base para migrations | proposta |

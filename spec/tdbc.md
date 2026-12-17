@@ -181,11 +181,9 @@ statement changed (`total_changes` delta), so DDL and pragmas report 0.
 
 ## 9. Known gaps (for network drivers)
 
-Left for later: streaming (cursors instead of whole result sets), cancellation and timeouts
-(an `AbortSignal` on `connect` and `run`), column type information in `RawResult` (a Postgres
-driver knows `int8` from `float8`; today the cell value decides, with `reals` as the one hint),
-the semantics of `lastInsertId` for databases without a rowid (Postgres uses `RETURNING`), and
-options for `begin` (isolation level, read only), and native timestamp binding (a Postgres driver may bind `timestamptz` instead of the ISO text; `Date` is converted in the core today, so drivers never see it).
+Left for later: streaming (cursors instead of whole result sets) and the semantics of
+`lastInsertId` for databases without a rowid (Postgres uses `RETURNING`, section 14). Transaction
+options, batch, column types, timeouts and `Date` are stage 48 (sections 12 to 16).
 
 ## 10. SQL injection
 
@@ -225,3 +223,86 @@ the values, so a value never becomes SQL. Concatenating input into the text is t
   `... ERROR CODE: message`, with `console.error`. `logger` wins over `debug`.
 - The logger is synchronous. A throwing logger never fails the operation; the failure is printed once.
 - No logger, no entry objects. `db.setLogger(logger | null, logParams?)` changes it later.
+
+## 12. Stage 48: column types and error kinds
+
+`RawResult.columnTypes?: ColumnType[]`, `"int" | "float" | "numeric" | "text" | "bool" | "bytes" |
+"timestamp" | "json" | "uuid" | "unknown"`, optional (a driver that does not know leaves it out;
+`Row.types()` then says `"unknown"`). SQLite gives the declared type of a plain column by its
+affinity rules (`INT` is `int`, `CHAR/CLOB/TEXT` is `text`, `REAL/FLOA/DOUB` is `float`, plus `BOOL`,
+`DATE/TIME`, `JSON`, `UUID`, `NUMERIC/DECIMAL`) and, for an expression or an untyped column, the storage
+class of the first non-NULL value. `query<T>` and `st.all<T>` refuse (`TDBC_TYPE`) an `int` column that
+arrives as a `number` beyond 2^53: the driver must return a `bigint` there (SQLite does already).
+
+`TdbcError` gains `kind: DbErrorKind` (`"unique" | "foreignKey" | "notNull" | "check" | "deadlock" |
+"serialization" | "timeout" | "connection" | "syntax" | "permission" | "canceled" | "other"`) and
+`sqlState: string | null`; `code` is unchanged. A driver passes them to the constructor
+(`new TdbcError(msg, code, sql, kind, sqlState)`); without `kind` the core derives it from `code`
+(`TDBC_TIMEOUT`, `TDBC_CANCELED`, `TDBC_CLOSED`, else `"other"`). SQLite, from the extended result
+code: `UNIQUE` and `PRIMARYKEY` are `unique`, `FOREIGNKEY`, `NOTNULL`, `CHECK`; `SQLITE_BUSY`,
+`SQLITE_LOCKED` and `TDBC_TIMEOUT` are `timeout`; `SQLITE_AUTH`, `SQLITE_PERM`, `SQLITE_READONLY`
+are `permission`; `SQLITE_CANTOPEN`, closed connections are `connection`; an `SQLITE_ERROR` while
+compiling the SQL is `syntax`. SQLite has no SQLSTATE: the four integrity kinds report the
+standard ones (`23505`, `23503`, `23502`, `23514`), the rest `null`. Natives set both fields
+(`kindError.dbKind`, `Trap.DbKind`).
+
+## 13. Stage 48: transaction options
+
+`db.transaction(fn, { isolation?, readOnly? })` and `beginTransaction(options?)`; `isolation` is
+`"read committed" | "repeatable read" | "serializable"`. Options apply to the outermost transaction;
+on a savepoint they are `TDBC_UNSUPPORTED`. The core calls `DriverConnectionBase.beginWith(options)`
+when an option is set (the driver's `begin()` otherwise); a driver without it refuses with
+`TDBC_UNSUPPORTED` and nothing is opened.
+
+SQLite: only `serializable` (its one isolation) is accepted, the others are `TDBC_UNSUPPORTED`.
+`readOnly` is `BEGIN` plus `PRAGMA query_only = ON` plus a check, in the binding, that every
+statement is read-only (`sqlite3_stmt_readonly`), so SQL that turns the pragma off still cannot
+write; the error is `SQLITE_READONLY` (kind `permission`). `COMMIT`/`ROLLBACK` switch it off. As
+section 8 says, plain queries of other fibers run inside the transaction, so they are read-only too.
+
+## 14. Stage 48: batch and RETURNING
+
+`st.runBatch(rows: Params[], options?)` and `db.batch(sql, rows, options?)` resolve to the rows each
+row changed, all or nothing: a transaction (a savepoint inside one) around a loop in the core, or
+one trip when the driver's statement has `supportsBatch()` and `runBatch`. Not queued like
+`transaction()` (section 8). No rows: `[]`.
+
+`db.run(sql, params, { returning: ["id", "name"] })` appends `RETURNING "id", "name"` (names are
+identifiers or `*`, quoted; anything else is `TDBC_PARAM`) after trailing `;` and blanks, and
+`RunResult.generated: Row[]` holds the rows. A statement that already says `RETURNING` fills
+`generated` too (`[]` otherwise). It needs `DriverConnectionBase.supportsReturning()`; SQLite says
+yes from 3.35 (`Db.version`), else `TDBC_UNSUPPORTED`.
+
+## 15. Stage 48: Result, timeouts and cancellation
+
+`tryQuery<T>`, `tryQueryOne<T>` and `tryRun` return `Result<..., TdbcError>` (globals `Ok`/`Err`,
+usable with `?` and `match`); only a `TdbcError` is caught (an `AbortError` from your own code is
+thrown).
+
+`query`, `queryOne`, `rows`, `exec`, `run`, `batch` and the statement methods take a last argument
+`{ signal?: AbortSignal, timeoutMs?: number }`. `ConnectOptions.queryTimeoutMs` is the default
+`timeoutMs`; `connectTimeoutMs` is validated and is for network drivers (SQLite opens a file).
+SQLite: each call has a token; the connection goroutine records which token runs, and `Db.interrupt`
+calls `sqlite3_interrupt` only when it is the running one (a statement queued behind it, or one that
+starts later, is never hit); a token canceled while queued does not start. A `signal` abort throws
+`TdbcError` `TDBC_CANCELED` (kind `canceled`); an expired `timeoutMs`, `TDBC_TIMEOUT` (kind
+`timeout`). `timeoutMs` cannot lift `statementTimeout`: the shorter wins. An already aborted signal
+throws before the statement is prepared to run. Maximum result size, heap limits and the
+program-end interrupt are unchanged. A driver that does not override `supportsOptions()` refuses an
+explicit `signal`/`timeoutMs` with `TDBC_UNSUPPORTED` and ignores the default `queryTimeoutMs`.
+
+## 16. Stage 48: the optional driver interface and `Date`
+
+Optional members cannot be declared on an interface, and the checker devirtualizes a method no
+known subclass overrides (the driver is compiled after the core). So a driver extends
+`DriverConnectionBase` and `DriverStatementBase` (they implement `DriverConnection` and
+`DriverStatement`; interface methods are `override`) and overrides what it supports:
+`beginWith`, `supportsDate`, `supportsReturning`; `supportsOptions`/`runWith`,
+`supportsBatch`/`runBatch`. The core reaches them through the abstract roots
+`DriverConnectionExt`/`DriverStatementExt` with `instanceof`. A driver that implements only the
+interfaces (`examples/tdbc/fake.test.tsv`) works unchanged. `examples/tdbc/driver_ext.test.tsv`
+has both kinds.
+
+`Date`: when `supportsDate()` is true (and `supportsOptions()`), `runWith` receives `Date`
+values as they are; otherwise the core binds the ISO text as before. SQLite does not: it keeps the
+ISO 8601 text (`toISOString`), which reads back as `Date`.

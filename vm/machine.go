@@ -21,8 +21,10 @@ type Trap struct {
 	Kind   string
 	Detail string
 	// Code is the `code` field of an FsError or NetError ("ENOENT").
-	Code   string
-	Frames []TraceEntry
+	Code string
+	// DbKind and DbState fill a TdbcError's kind and sqlState.
+	DbKind, DbState string
+	Frames          []TraceEntry
 }
 
 // TraceEntry is one line of a stack trace. Async marks a function that is
@@ -1420,6 +1422,7 @@ func (m *Machine) callNative(idx, argc int) error {
 			t.Detail = m.prog.Natives[idx].Name + ": " + t.Detail
 		}
 		t.Code = codeOf(err)
+		t.DbKind, t.DbState = dbKindOf(err)
 		return t
 	}
 	if before >= 0 {

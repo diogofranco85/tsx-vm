@@ -300,3 +300,74 @@ func mustPrepare(t *testing.T, db *DB, sql string) *Stmt {
 	}
 	return st
 }
+
+func TestErrorKinds(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("pragma foreign_keys = on")
+	db.Exec("create table p (id integer primary key, n text not null unique, c integer check (c > 0))")
+	db.Exec("create table q (p integer references p(id))")
+	db.Exec("insert into p (n, c) values ('a', 1)")
+	cases := map[string]string{
+		"insert into p (n, c) values ('a', 1)":  "unique",
+		"insert into p (id, n) values (1, 'z')": "unique",
+		"insert into q values (9)":              "foreignKey",
+		"insert into p (c) values (1)":          "notNull",
+		"insert into p (n, c) values ('b', 0)":  "check",
+		"selec 1":                               "syntax",
+		"select * from nope":                    "syntax",
+		"pragma writable_schema = on":           "permission",
+	}
+	for sql, want := range cases {
+		_, err := db.Exec(sql)
+		var se *Error
+		if !errors.As(err, &se) || se.KindName() != want {
+			t.Errorf("%s: %v, want kind %s", sql, err, want)
+		}
+	}
+	if (&Error{Code: "TDBC_TIMEOUT"}).KindName() != "timeout" || (&Error{Code: "SQLITE_BUSY"}).KindName() != "timeout" {
+		t.Error("timeout kinds")
+	}
+	if (&Error{Code: "SQLITE_CONSTRAINT", Ext: 2067}).SQLState() != "23505" {
+		t.Error("sqlstate")
+	}
+}
+
+func TestReadOnlyTxAndRunLimit(t *testing.T) {
+	db := mustOpen(t)
+	db.Exec("create table t (a)")
+	if err := db.SetReadOnlyTx(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("insert into t values (1)"); err == nil {
+		t.Fatal("a write must fail in a read-only transaction")
+	}
+	st, _ := db.Prepare("insert into t values (1)")
+	if _, err := st.Run(nil, nil, 0); err == nil {
+		t.Fatal("a prepared write must fail")
+	}
+	db.Exec("pragma query_only = off")
+	if _, err := st.Run(nil, nil, 0); err == nil {
+		t.Fatal("the check must not depend on the pragma")
+	}
+	db.SetReadOnlyTx(false)
+	if _, err := st.Run(nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	slow, _ := db.Prepare("with recursive r(n) as (select 1 union all select n+1 from r) select count(*) from r")
+	_, err := slow.RunLimit(nil, nil, 0, 50*time.Millisecond)
+	var se *Error
+	if !errors.As(err, &se) || se.Code != "TDBC_TIMEOUT" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestColumnTypes(t *testing.T) {
+	for decl, want := range map[string]string{"INTEGER": "int", "BIGINT": "int", "VARCHAR(5)": "text", "DOUBLE": "float", "BOOLEAN": "bool", "DATETIME": "timestamp", "": "unknown", "BLOB": "bytes", "DECIMAL(5,2)": "numeric"} {
+		if got := ColumnType(decl); got != want {
+			t.Errorf("%q: %s, want %s", decl, got, want)
+		}
+	}
+	if VersionNumber() < 3000000 {
+		t.Error("version")
+	}
+}
