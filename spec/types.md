@@ -1290,6 +1290,33 @@ would allow writes through a readonly view; use a function taking `readonly T[]`
 of the receiver's type or of one of its base classes. Two imported extensions
 providing the same method for the same type are an error naming both modules.
 
+`extension<T> T[] { ... }` and `extension<T> Iterable<T> { ... }` (stage 42)
+declare a **generic extension**: `extensionDecl = "extension" [ typeParamList ]
+type "{" { methodDef } "}"`. Each method is rewritten to the generic function
+`function ext$T[]$m<T>(this$: T[], ...)` and monomorphized like any generic
+function; a call `xs.m(...)` finds the extension whose target matches the
+receiver (`T` is bound from it) and infers the rest from the arguments. A
+concrete extension (`extension number[]`) wins over a generic one. Limits: the
+methods themselves cannot be generic, `Iterable<T>` is structural (a class or
+object with an `iterator()` method; arrays are not `Iterable`, use `T[]`), and
+a generic extension of two modules for the same target spelled differently
+(`T[]` vs `U[]`) are two extensions.
+
+### Inference from async arrows and from the context (stage 42)
+
+- `f<R>(fn: (...) => Promise<R>)` infers `R` from an `async` arrow, as it does
+  from a sync one. An arrow with no value is `Promise<void>` and binds
+  `R = void`, which inference (not a written `<void>`) may do. Inside the
+  standard library such an `R` can `return await f()` of a void value; user
+  code cannot (`function "f<void>" returns void and cannot return a value`).
+  `Connection.transaction<R>` and `taskGroup<R>` use it and return `Promise<R>`.
+- A call to a generic function whose type parameter no argument mentions
+  (`after(5)`, `none()`) takes it from the type its context expects: an
+  annotated variable or a parameter, or, inside an array literal, the other
+  elements (`select([ch.recv(), after(5)])`) or the expected element type
+  (`select<number>([ch.recv(), after(5)])`). When nothing gives it, the error
+  stays `cannot infer type argument "T" of "after"`.
+
 *Departure:* TS has no extension methods (prototype patching is what the
 language avoids). Static dispatch keeps typing sound.
 

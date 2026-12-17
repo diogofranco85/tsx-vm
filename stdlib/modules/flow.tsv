@@ -607,15 +607,18 @@ function idle(): void {}
 // spawned in it ended. When one fails (body included) the others are
 // cancelled, and the first error is rethrown after all of them ended, so no
 // child outlives the call. The children inherit the fiber context (DI scopes).
-// An aborted outer signal cancels the group the same way.
-export async function taskGroup(body: (g: TaskGroup) => Promise<void>, signal?: AbortSignal): Promise<void> {
+// An aborted outer signal cancels the group the same way. It gives back the
+// value body returned (R is inferred from the async arrow; void for none).
+export async function taskGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?: AbortSignal): Promise<R> {
   const ctl = new AbortController()
   const g = new TaskGroup(ctl)
   let id = 0
   const outer: AbortSignal | null = signal
   if (outer !== null) { id = outer.onAbort(() => { g.fail(outer.cause()) }) }
+  // Awaited twice so that R may be void: no local holds the value.
+  const result = body(g)
   try {
-    await body(g)
+    await result
   } catch (e) {
     g.fail(e)
   }
@@ -623,4 +626,5 @@ export async function taskGroup(body: (g: TaskGroup) => Promise<void>, signal?: 
   if (outer !== null) { outer.offAbort(id) }
   const e = g.error()
   if (e !== null) { throw e }
+  return await result
 }

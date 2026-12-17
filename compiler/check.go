@@ -232,6 +232,14 @@ type fnState struct {
 }
 
 type checker struct {
+	// hintCall is the generic call whose result the context types as
+	// hintType: the type arguments the arguments leave open come from it.
+	hintCall *Call
+	hintType Type
+	// inferRes/inferWant carry that hint from genericCall into inferArgs.
+	inferRes  *TypeNode
+	inferWant Type
+
 	file string
 	info *Info
 	generics
@@ -1306,7 +1314,7 @@ func (c *checker) returnStmt(r *Return) error {
 	}
 	got = c.flattened(got, want)
 	// The library's own `return await f()` may return a void value.
-	if want == TypeVoid && !(fn.Synthetic && got == TypeVoid) {
+	if want == TypeVoid && !((fn.Synthetic || fn.VoidReturn) && got == TypeVoid) {
 		return c.errAt(r.Value.Position(), "%s returns void and cannot return a value", fnLabel(fn))
 	}
 	if want == TypeVoid {
@@ -1427,6 +1435,11 @@ func (c *checker) value(e Expr, op string) (Type, error) {
 // context, so `let xs: number[] = []` works and `[1]` fits `(number | null)[]`.
 // Pass TypeInvalid for no expectation.
 func (c *checker) expect(e Expr, want Type) (Type, error) {
+	if call, ok := e.(*Call); ok && want != TypeInvalid && len(call.TypeArgs) == 0 {
+		prevCall, prevType := c.hintCall, c.hintType
+		c.hintCall, c.hintType = call, want
+		defer func() { c.hintCall, c.hintType = prevCall, prevType }()
+	}
 	if lt, ok := literalNode(e); ok && want != TypeInvalid {
 		if t, err := c.expr(e); err != nil {
 			return t, err
@@ -1738,7 +1751,33 @@ func (c *checker) arrayLit(x *ArrayLit) (Type, error) {
 		return c.spreadLit(x, TypeInvalid)
 	}
 	var j elemJoin
+	var late []Expr
 	for _, el := range x.Elems {
+		if c.needsContext(el) {
+			late = append(late, el)
+			continue
+		}
+		t, err := c.expr(el)
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if err := c.joinElem(&j, t, el.Position()); err != nil {
+			return TypeInvalid, err
+		}
+	}
+	// `[ch.recv(), after(5)]`: a generic call whose type argument only its
+	// result mentions takes it from the other elements.
+	if len(late) > 0 && len(late) < len(x.Elems) {
+		if base, err := c.joinResult(&j, x.Pos); err == nil && base.IsArray() {
+			for _, el := range late {
+				if _, err := c.expect(el, base.Elem()); err != nil {
+					return TypeInvalid, err
+				}
+			}
+			return base, nil
+		}
+	}
+	for _, el := range late {
 		t, err := c.expr(el)
 		if err != nil {
 			return TypeInvalid, err
@@ -1748,6 +1787,38 @@ func (c *checker) arrayLit(x *ArrayLit) (Type, error) {
 		}
 	}
 	return c.joinResult(&j, x.Pos)
+}
+
+// needsContext reports a call `f(args)` to a generic function with a type
+// parameter that no parameter mentions, so only a context can give it.
+func (c *checker) needsContext(e Expr) bool {
+	call, ok := e.(*Call)
+	if !ok || len(call.TypeArgs) > 0 {
+		return false
+	}
+	id, ok := call.Callee.(*Ident)
+	if !ok {
+		return false
+	}
+	if _, isVar := c.scope.lookup(id.Name); isVar {
+		return false
+	}
+	g, ok := c.gfuncs[id.Name]
+	if !ok {
+		return false
+	}
+	for _, tp := range g.decl.TypeParams {
+		open := true
+		for _, pn := range paramNodes(g.decl.Params) {
+			if (&inferer{params: []TypeParam{tp}}).unresolved(pn) != "" {
+				open = false
+			}
+		}
+		if open && tp.Default == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // elemJoin accumulates the element type of an array literal.

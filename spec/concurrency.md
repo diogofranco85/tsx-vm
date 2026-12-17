@@ -323,7 +323,8 @@ result narrows with the same `kind` discriminant as every other union.
 
 ## 15. Structured concurrency
 
-`await taskGroup(async (g) => { g.spawn((signal) => child(signal)) })` returns
+`await taskGroup(async (g) => { g.spawn((signal) => child(signal)) })` (it is
+`taskGroup<R>`: `R` is inferred from the body and the call gives back its value, stage 42) returns
 only once the body and **every child** ended: a child cannot outlive the call.
 When any child (or the body) throws, the group's signal aborts, so siblings that
 watch it stop, the group waits for all of them, and then rethrows the **first

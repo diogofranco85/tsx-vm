@@ -56,7 +56,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 39c | [Assinatura ed25519 opcional](/language/creating-packages#assinar-uma-biblioteca) com `trustedKeys`/`requireSigned` no manifesto, `tsv keygen`, `tsv build --lib --sign` e distribuição de `.tsvl` por `tsv add`/`tsv.sum`/`tsv vendor` | concluída |
 | 40 | Compatibilidade com módulos do Node: [`querystring`](/stdlib/querystring), paridade do `Buffer` e códigos de erro, [`os`](/stdlib/os) com `--allow-sys`, [`child_process`](/stdlib/child_process) com `--allow-run`, [`cluster`](/stdlib/cluster), [`util.promisify`](/stdlib/util), [`Intl`](/stdlib/intl) (ECMA-402) com os `toLocale*` | em andamento (`promisify` e `Intl` prontos) |
 | 41 | Sintaxe do TS: spread em objetos, desestruturação, rest em arrows, tipos de função e construtores | concluída |
-| 42 | Inferência que falta: argumento de tipo a partir de arrow `async` e do contexto de array (`after(ms)` em `select`), extensões genéricas (`extension<T> T[]`) | proposta |
+| 42 | Inferência que falta: argumento de tipo a partir de arrow `async` e do contexto de array (`after(ms)` em `select`), extensões genéricas (`extension<T> T[]`) | concluída |
 | 43 | `using` e `await using` sobre `Disposable`/`AsyncDisposable` (métodos `dispose`/`asyncDispose`, açúcar sobre `defer`), `DisposableStack`, adoção na stdlib (TDBC, `net`, `fs`) | proposta |
 | 44 | Concorrência estruturada completa: `taskGroup` com valor, `g.async<T>` → `Task<T>`, `withTimeout`, supervisão (`supervisedGroup`), `using` de tarefas | proposta |
 | 45 | Channels estilo CSP: `ChannelReader`/`ChannelWriter`, `Channel.bounded/unbounded/rendezvous`, `produce`, `Mutex`/`Semaphore`, pipelines (`fanOut`/`fanIn`) | proposta |

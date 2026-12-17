@@ -34,6 +34,9 @@ func (p *parser) atExtension() bool {
 		return false
 	}
 	n := p.ahead(1)
+	if n.Kind == PuncLt {
+		return true // extension<T> Type { ... }
+	}
 	if n.Kind != TokIdent && !typeKeywords[n.Kind] {
 		return false
 	}
@@ -139,11 +142,22 @@ func (p *parser) implDecl() (*ImplDecl, error) {
 // `this` in its body is that first parameter.
 func (p *parser) extensionDecl() (*ExtDecl, error) {
 	kw := p.advance()
+	var tps []TypeParam
+	tpStart := p.i
+	if p.at(PuncLt) {
+		var err error
+		if tps, err = p.typeParams(); err != nil {
+			return nil, err
+		}
+	}
+	tpToks := p.toks[tpStart:p.i]
+	targetStart := p.i
 	target, err := p.typeAnnotation()
 	if err != nil {
 		return nil, err
 	}
-	d := &ExtDecl{Pos: posOf(kw), Target: target}
+	targetToks := p.toks[targetStart:p.i]
+	d := &ExtDecl{Pos: posOf(kw), Target: target, TypeParams: tps}
 	open, err := p.expect(PuncLBrace)
 	if err != nil {
 		return nil, err
@@ -179,6 +193,7 @@ func (p *parser) extensionDecl() (*ExtDecl, error) {
 		if _, err := p.expect(PuncLParen); err != nil {
 			return nil, err
 		}
+		bodyStart := p.i
 		params, err := p.params(true)
 		if err != nil {
 			return nil, err
@@ -192,6 +207,19 @@ func (p *parser) extensionDecl() (*ExtDecl, error) {
 		}
 		if !p.at(PuncLBrace) {
 			return nil, p.errorAt(p.peek(), "expected '{' to open the method body, found %s", describe(p.peek()))
+		}
+		if len(tps) > 0 {
+			// Rewritten as `function name<T>(this$: Target, params...)`, which
+			// is monomorphized like any generic function.
+			if _, err := p.block(); err != nil {
+				return nil, err
+			}
+			fn, err := p.genericExtMethod(d, name, async, tpToks, targetToks, bodyStart)
+			if err != nil {
+				return nil, err
+			}
+			d.Funcs = append(d.Funcs, fn)
+			continue
 		}
 		fn := &FuncDecl{Pos: posOf(name), Name: extName(target, name.Str), NamePos: posOf(name), Result: result, Async: async,
 			Params: append([]Param{{Pos: posOf(name), Name: extThis, Type: target}}, params...)}
@@ -210,4 +238,33 @@ const extThis = "this$"
 // extName is the name of the function an extension method lowers to.
 func extName(target *TypeNode, method string) string {
 	return "ext$" + target.String() + "$" + method
+}
+
+// genericExtMethod builds the function of a method of `extension<T> Target`
+// from the tokens p just read (they start at bodyStart, after the `(`), by
+// writing `function name<T>(this$: Target, ...rest` and parsing that.
+func (p *parser) genericExtMethod(d *ExtDecl, name Token, async bool, tpToks, targetToks []Token, bodyStart int) (*FuncDecl, error) {
+	at := func(kind TokenKind, text string) Token {
+		return Token{Kind: kind, Text: text, Str: text, Line: name.Line, Col: name.Col, File: name.File}
+	}
+	var toks []Token
+	if async {
+		toks = append(toks, at(KwAsync, "async"))
+	}
+	fname := extName(d.Target, name.Str)
+	toks = append(toks, at(KwFunction, "function"), at(TokIdent, fname))
+	toks = append(toks, tpToks...)
+	toks = append(toks, at(PuncLParen, "("), at(TokIdent, extThis), at(PuncColon, ":"))
+	toks = append(toks, targetToks...)
+	rest := p.toks[bodyStart:p.i]
+	if len(rest) > 0 && rest[0].Kind != PuncRParen {
+		toks = append(toks, at(PuncComma, ","))
+	}
+	toks = append(toks, rest...)
+	last := toks[len(toks)-1]
+	for i := 0; i < 3; i++ {
+		toks = append(toks, Token{Kind: TokEOF, Line: last.Line, Col: last.Col, File: last.File})
+	}
+	sub := &parser{file: p.file, toks: toks, std: p.std, decl: p.decl}
+	return sub.funcDecl()
 }

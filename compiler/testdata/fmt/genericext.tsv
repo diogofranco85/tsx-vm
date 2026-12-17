@@ -1,0 +1,4 @@
+extension<T> T[] {
+  second(): T | null { return this.length > 1 ? this[1] : null }
+}
+extension<T extends string> Iterable<T> { count(): number { return 1 } }

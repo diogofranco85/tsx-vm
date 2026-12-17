@@ -1707,3 +1707,16 @@ Replaces the stage 12 rows that said `catch` must return `T` (to keep a `Promise
 | `Promise.reject<T>(e)` | Honours the type argument: `Promise<T>`; `void` is an error. Without it, `Promise<never>` (as TS). |
 | `then(f, g)` | Not supported (one callback, stage 12 row stands); use `catch`. |
 | `finally` | Unchanged, `Promise<T>`. |
+
+## Stage 42: inference that was missing (taken without consultation)
+
+No bytecode change. Proposal: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md`, "Stage 40".
+
+| Topic | Decision |
+|---|---|
+| Async arrow | `f<R>(fn: (...) => Promise<R>)` infers `R` from an `async` arrow, as it already did from a sync one. An arrow with no value is `Promise<void>` and binds `R = void`; before, `void` never bound, so `taskGroup`/`transaction` had to take `Promise<void>`. |
+| `void` as inferred type argument | Only inference may bind `R = void` (a written `<void>` is still the error "'void' cannot be a type argument"). So a generic function written in user code with `return await fn()` cannot be instantiated with `R = void` (`returns void and cannot return a value`), as before for `R` unbound: the standard library alone may return a void value from such a function (`FuncDecl.VoidReturn`, set for std generic functions and methods). It writes `const p = fn(); await p; ...; return await p` so no local holds the value. |
+| `transaction` | `transaction<R>(fn): Promise<R>` returns the callback's value; `transactionOf<R>` stays as an alias. `runTransaction` no longer takes an explicit `<R>`. |
+| `taskGroup` | Made `taskGroup<R>(body, signal?): Promise<R>` (it was trivial with the same trick). Stage 44 (`withTimeout`, `g.async`, supervision) builds on it. |
+| Array context | A call to a generic function with a type parameter that no parameter mentions (`after(5)`) takes it from the expected type of its result (`unifyExpected`, only parameters nothing else bound). In an array literal such calls are checked last: the expected element type if there is one, otherwise the join of the other elements (`select([ch.recv(), after(5)])`). All such calls and no other element still error `cannot infer type argument`. |
+| Generic extensions | `extension<T> Target { methods }`: the parser rewrites each method to `function ext$Target$m<T>(this$: Target, ...)` (tokens re-parsed, so it is monomorphized like a generic function); `genericExtFor` finds the extension whose target matches the receiver. A concrete extension wins. Methods cannot have their own type parameters; `Iterable<T>` matches structurally (a class or object with `iterator()`); arrays are not assignable to `Iterable<T>` in this language, so use `T[]`. Generic traits and defaults in generic classes stay out. |

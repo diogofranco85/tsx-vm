@@ -1,0 +1,61 @@
+// Stage 42: inference from async arrows, from the array a call sits in, and
+// generic extensions.
+import { test, expect } from "tsv:test"
+import { Channel, after, select, taskGroup, sleep } from "tsv:flow"
+import { Iterable, Iterator, iterate } from "tsv:iter"
+
+async function run<R>(fn: (n: number) => Promise<R>): Promise<R> { return await fn(1) }
+async function runVoid<R>(fn: (n: number) => Promise<R>): Promise<void> { await fn(1) }
+
+extension<T> T[] {
+  second(): T | null { return this.length > 1 ? this[1] : null }
+  firstOr(d: T): T { return this.length > 0 ? this[0] : d }
+}
+
+extension<T> Iterable<T> {
+  count(): number {
+    let n = 0
+    for (const x of this) { n = n + 1 }
+    return n
+  }
+}
+
+class Bag {
+  items: string[] = ["a", "b", "c"]
+  iterator(): Iterator<string, null, null> { return iterate(this.items) }
+}
+
+test("R comes from the async arrow", async () => {
+  const n: number = await run(async (x) => x + 1)
+  const s: string = await run(async (x) => `v${x}`)
+  expect(n).toBe(2)
+  expect(s).toBe("v1")
+  await runVoid(async (x) => { expect(x).toBe(1) })
+})
+
+test("a generic call in an array takes T from the context", async () => {
+  const ch = new Channel<number>(1)
+  await ch.send(3)
+  const a = await select<number>([ch.recv(), after(5)])
+  expect(a.kind).toBe("recv")
+  const b = await select([ch.recv(), after(5)])
+  expect(b.kind).toBe("timeout")
+})
+
+test("generic extensions", () => {
+  expect([1, 2, 3].second()).toBe(2)
+  expect(["x"].second()).toBe(null)
+  expect(["x", "y"].firstOr("z")).toBe("x")
+  const none: number[] = []
+  expect(none.firstOr(9)).toBe(9)
+  expect(new Bag().count()).toBe(3)
+})
+
+test("taskGroup gives back the value of its body", async () => {
+  const n: number = await taskGroup(async (g) => {
+    g.spawn(async (signal) => { await sleep(1) })
+    return 5
+  })
+  expect(n).toBe(5)
+  await taskGroup(async (g) => { g.spawn(async (signal) => { await sleep(1) }) })
+})

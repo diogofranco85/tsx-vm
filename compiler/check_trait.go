@@ -95,16 +95,66 @@ func parseDefault(d *TraitDefault) (*ClassMember, error) {
 // receiver of type t, looking through the base classes of a class.
 func (c *checker) extFor(t Type, name string) (string, bool) {
 	t = widen(t.NonNull())
+	recv := t
 	for {
 		key := "ext$" + t.String() + "$" + name
 		if _, ok := c.funcs[key]; ok {
 			return key, true
 		}
 		if !t.IsClass() || t.obj().class.base == nil {
-			return "", false
+			break
 		}
 		t = t.obj().class.base.typ
 	}
+	return c.genericExtFor(recv, name)
+}
+
+// iteratedElem is T for a value whose `iterator()` returns an Iterator<T, ...>
+// or a Generator<T, ...>.
+func (c *checker) iteratedElem(t Type) (Type, bool) {
+	t = t.NonNull()
+	if !t.hasMembers() {
+		return TypeInvalid, false
+	}
+	ft := TypeInvalid
+	if m, ok := t.obj().member("iterator"); ok {
+		ft = m.Type
+	} else if t.IsClass() && t.obj().class.method("iterator") != nil {
+		ft = t.obj().class.method("iterator").typ
+	}
+	if !ft.IsFunc() {
+		return TypeInvalid, false
+	}
+	rec, ok := c.instOf[ft.Result()]
+	if !ok || len(rec.args) == 0 || (rec.generic != "Iterator" && rec.generic != "Generator") {
+		return TypeInvalid, false
+	}
+	return rec.args[0], true
+}
+
+// genericExtFor finds an `extension<T> Target` method called name whose
+// target matches t, binding the extension's type parameters from it.
+func (c *checker) genericExtFor(t Type, name string) (string, bool) {
+	var keys []string
+	for key := range c.gfuncs {
+		if strings.HasPrefix(key, "ext$") && strings.HasSuffix(key, "$"+name) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		d := c.gfuncs[key].decl
+		in := &inferer{c: c, params: d.TypeParams, bound: map[string]Type{}}
+		node := d.Params[0].Type
+		in.unify(node, t)
+		if in.unresolved(node) != "" {
+			continue
+		}
+		if want, err := in.resolve(node); err == nil && assignable(t, want) {
+			return key, true
+		}
+	}
+	return "", false
 }
 
 // hasMethod reports whether type t has a real method or property called

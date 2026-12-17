@@ -685,42 +685,38 @@ export final class Connection {
 
   /**
    * transaction runs fn and commits, or rolls back when it throws and throws
-   * again. Inside another transaction it is a savepoint.
-   * @param fn receives the connection of the transaction
-   * @example
-   * await db.transaction(async (tx) => {
-   *   await tx.exec("insert into t values (?)", [1])
-   * })
-   */
-  async transaction(fn: (tx: Connection) => Promise<void>): Promise<void> {
-    await this.transactionOf<null>(async (tx: Connection): Promise<null> => {
-      await fn(tx)
-      return null
-    })
-  }
-
-  /**
-   * transactionOf is transaction for a callback that returns a value. The
-   * checker does not infer R from an async arrow, so it is written out:
-   * `db.transactionOf<number>(async (tx) => { ...; return 1 })`.
+   * again, and gives back what fn returns (R is inferred from the async
+   * arrow; `void` when it returns nothing). Inside another transaction it is
+   * a savepoint.
    *
    * A call made while another transaction() of this connection is running
    * waits for it to finish, so two concurrent calls run one after the other.
    * The exception is a call made from inside the running transaction's own
    * callback (through the `tx` it was given), which cannot wait for itself: it
    * is a savepoint. Plain queries from other fibers are not held back.
+   * @param fn receives the connection of the transaction
+   * @example
+   * const n = await db.transaction(async (tx) => {
+   *   await tx.exec("insert into t values (?)", [1])
+   *   return 1
+   * })
    */
-  async transactionOf<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
-    if (this.scoped) { return await this.runTransaction<R>(fn) }
+  async transaction<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
+    if (this.scoped) { return await this.runTransaction(fn) }
     const before = this.st.txTail
     let release: () => void = noop
     this.st.txTail = new Promise<void>((resolve, reject) => { release = resolve })
     await before
     try {
-      return await this.runTransaction<R>(fn)
+      return await this.runTransaction(fn)
     } finally {
       release()
     }
+  }
+
+  /** transactionOf is transaction, kept for compatibility. */
+  async transactionOf<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
+    return await this.transaction(fn)
   }
 
   private async runTransaction<R>(fn: (tx: Connection) => Promise<R>): Promise<R> {
@@ -728,9 +724,11 @@ export final class Connection {
     // Only now has this call something to undo: a failed BEGIN rolls nothing
     // back (it would end somebody else's transaction).
     try {
-      const out = await fn(new Connection(this.driver, this.inner, this.st))
+      // Awaited twice so that R may be void: no local holds the value.
+      const p = fn(new Connection(this.driver, this.inner, this.st))
+      await p
       await this.commit()
-      return out
+      return await p
     } catch (e) {
       if (this.st.depth > 0 && this.st.open) { await this.rollBack() }
       throw e

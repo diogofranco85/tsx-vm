@@ -1649,6 +1649,7 @@ type FuncDecl struct {
 	GenBody, GenAsync bool
 	GenT, GenN        Type
 	Synthetic         bool
+	VoidReturn        bool // an instantiated std method: `return` of a void value is allowed (R = void)
 	// Native is the key of a host function declared with `native "key"
 	// function f(...)`, which has no body (standard library only).
 	Native string
@@ -1718,9 +1719,10 @@ type ImplDecl struct {
 // ExtDecl is `extension T { methods }`. Its methods are the top-level
 // functions Funcs names, taking the receiver as their first parameter.
 type ExtDecl struct {
-	Pos    Pos
-	Target *TypeNode
-	Funcs  []*FuncDecl
+	Pos        Pos
+	TypeParams []TypeParam // `extension<T> T[] { ... }`
+	Target     *TypeNode
+	Funcs      []*FuncDecl
 }
 
 func (d *InterfaceDecl) Position() Pos { return d.Pos }

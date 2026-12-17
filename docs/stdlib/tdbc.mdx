@@ -100,8 +100,8 @@ Duas chamadas de `transaction()` na mesma conexão são enfileiradas: a segunda 
 terminar (uma chamada feita pelo `tx` do callback em andamento é um savepoint). Consultas comuns de
 outros fibers não esperam e rodam dentro da transação aberta, como no PDO.
 
-`transaction(fn)` devolve `void`; use `transactionOf<R>(fn)` quando o callback devolve um valor (o
-checker não infere `R` de uma arrow assíncrona). Dentro de outra transação, vira um **savepoint**.
+`transaction(fn)` devolve `Promise<R>`, o valor do callback (`R` é inferido da arrow assíncrona;
+`void` se ela não devolve nada); `transactionOf<R>(fn)` continua existindo como alias. Dentro de outra transação, vira um **savepoint**.
 Há também `beginTransaction()`, `commit()` e `rollBack()`.
 
 ### Erros

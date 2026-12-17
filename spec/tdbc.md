@@ -25,7 +25,7 @@ Modules: `tdbc` (what a program imports: the core plus the SQLite driver, regist
 | `db.query<T>(sql, params?)` | `Promise<T[]>`, every row checked against `T` |
 | `db.queryOne<T>(sql, params?)` | `Promise<T \| null>`, the first row |
 | `db.rows(sql, params?)` | `Promise<Row[]>`, untyped |
-| `db.transaction(fn)` / `db.transactionOf<R>(fn)` | commit on return, rollback and rethrow on throw; nested = savepoint. `fn` takes the `Connection` |
+| `db.transaction<R>(fn)` (`transactionOf<R>` is an alias) | returns the callback's value; commit on return, rollback and rethrow on throw; nested = savepoint. `fn` takes the `Connection` |
 | `db.beginTransaction()`, `commit()`, `rollBack()`, `inTransaction()` | explicit control; nesting uses savepoints `tdbc_sp<depth>` |
 | `db.lastInsertId()` | the id of the last write on this connection |
 | `db.close()` | finalizes the statements, closes the database |
@@ -37,9 +37,10 @@ A `Date` binds as its ISO 8601 text (`toISOString()`); the core converts it befo
 only sees `DriverParam`. An invalid Date (NaN time) is a `TDBC_TYPE` error naming the parameter index.
 `Param` also covers named params and the `sql` tag; the query logger shows the ISO string.
 
-Two limits of the checker shape the API: it does not infer a type argument from an async arrow, so
-`transaction` returns `void` and `transactionOf<R>` takes `R` explicitly; and an array literal of
-mixed values needs a context, which `Params` gives (`["ana", 30]` works as the argument).
+`transaction<R>(fn)` infers `R` from the async arrow (stage 42) and returns `Promise<R>`, the value
+of the callback (`Promise<void>` for an arrow that returns nothing); `transactionOf<R>` is kept as
+an alias. An array literal of mixed values needs a context, which `Params` gives (`["ana", 30]`
+works as the argument).
 
 ## 2. Driver interface
 

@@ -53,5 +53,6 @@ make the exit code 1 in both modes.
   fixtures under `compiler/testdata/fmt`; files under a `stdlib/` directory are
   parsed with the standard-library syntax (`native` declarations, rest
   parameters), both by the tests and by `tsv fmt`;
+- `extension<T> T[] { ... }` (generic extension, stage 42) prints the type parameters glued to `extension`, then the target;
 - `Format(Format(x)) == Format(x)`;
 - the same fixtures compare against their golden output.

@@ -321,6 +321,16 @@ describe("transactions", () => {
     expect(db.inTransaction()).toBe(false)
   })
 
+  test("transaction infers R from the async arrow", async () => {
+    const out = await db.transaction(async (tx) => {
+      await tx.exec("insert into users (name) values ('a')")
+      return "ok"
+    })
+    const s: string = out
+    expect(s).toBe("ok")
+    expect(await count()).toBe(1)
+  })
+
   test("rollback when the callback throws, and the error is rethrown", async () => {
     let msg = ""
     try {

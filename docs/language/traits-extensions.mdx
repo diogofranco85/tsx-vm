@@ -59,6 +59,19 @@ extensões importadas com o mesmo método no mesmo tipo são erro:
 `extension method "grita" of string is provided by both a.tsv and b.tsv; import only one of them`.
 Veja `examples/extensions/`.
 
+Uma extensão pode ser **genérica**: `extension<T> T[] { ... }` ou `extension<T> Iterable<T> { ... }`.
+Cada método vira uma função genérica monomorfizada, e `T` vem do receptor.
+
+```typescript
+extension<T> T[] {
+  firstOr(d: T): T { return this.length > 0 ? this[0] : d }
+}
+console.log(["x", "y"].firstOr("z"), [1].firstOr(0))
+```
+
+Limites: os métodos em si não podem ser genéricos; `Iterable<T>` é estrutural (qualquer valor com
+`iterator()`), mas arrays não são `Iterable`: para eles use `T[]`. Veja `examples/inference.test.tsv`.
+
 ## Sobrecarga de operadores
 
 ```typescript

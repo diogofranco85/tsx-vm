@@ -603,6 +603,7 @@ func (c *checker) instFunc(g *gfunc, args []Type, at Pos, display string) (int, 
 		return 0, Signature{}, err
 	}
 	fn.Name, fn.TypeParams, fn.Toks, fn.Synthetic = name, nil, nil, g.std
+	fn.VoidReturn = g.std || isStdFile(fileName(d.Pos.File))
 	restore := c.withEnv(env, in)
 	back := c.use(home)
 	sig, err := c.signature(fn)
@@ -669,6 +670,7 @@ func (c *checker) instMethod(owner *classInfo, m *ClassMember, args []Type, at P
 	fn := member.Fn
 	fn.Name, fn.TypeParams = name, nil
 	fn.Lib = isStdFile(fileName(owner.decl.Pos.File))
+	fn.VoidReturn = fn.Lib // a std method may `return await f()` of a void value when R is void
 	merged := map[string]Type{}
 	for k, v := range owner.tenv {
 		merged[k] = v
@@ -877,7 +879,14 @@ func (in *inferer) unify(n *TypeNode, t Type) {
 		}
 	case n.Name == "Promise" && len(n.Args) == 1:
 		if t.NonNull().IsPromise() {
-			in.unify(n.Args[0], t.NonNull().Elem())
+			if e := t.NonNull().Elem(); e == TypeVoid && in.isParam(n.Args[0].Name) && len(n.Args[0].Args) == 0 {
+				// An async arrow without a value is Promise<void>: R is void.
+				if _, done := in.bound[n.Args[0].Name]; !done {
+					in.bound[n.Args[0].Name] = TypeVoid
+				}
+			} else {
+				in.unify(n.Args[0], e)
+			}
 		}
 	case len(n.Args) > 0:
 		if rec, ok := in.c.instanceNamed(t.NonNull(), n.Name); ok {
@@ -886,10 +895,26 @@ func (in *inferer) unify(n *TypeNode, t Type) {
 					in.unify(an, rec.args[i])
 				}
 			}
+		} else if el, ok := in.c.iteratedElem(t); ok && n.Name == "Iterable" && len(n.Args) == 1 {
+			in.unify(n.Args[0], el) // Iterable is structural
 		}
 	case in.isParam(n.Name):
 		in.bind(n.Name, t)
 	}
+}
+
+// unifyExpected learns from the type a call's result is expected to have,
+// binding only the parameters nothing else bound.
+func (in *inferer) unifyExpected(n *TypeNode, want Type) {
+	saved := in.bound
+	in.bound = map[string]Type{}
+	in.unify(n, want)
+	for k, v := range in.bound {
+		if _, done := saved[k]; !done {
+			saved[k] = v
+		}
+	}
+	in.bound = saved
 }
 
 // instanceNamed finds the instance of the generic called name that t is, or
@@ -971,6 +996,8 @@ func contextSensitive(e Expr) bool {
 // otherwise they are checked here, once, and their types returned.
 func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*TypeNode, args []Expr,
 	explicit []Type, what string, at Pos) (targs, types []Type, err error) {
+	res, want := c.inferRes, c.inferWant
+	c.inferRes, c.inferWant = nil, TypeInvalid
 	n := len(params)
 	if len(explicit) > n {
 		return nil, nil, c.errAt(at, "%q expects at most %d type argument(s), found %d", what, n, len(explicit))
@@ -1046,6 +1073,10 @@ func (c *checker) inferArgs(params []TypeParam, base map[string]Type, nodes []*T
 		c.info.Types[a] = t
 		types[i] = t
 		in.unify(nodes[i], t)
+	}
+	if res != nil {
+		// What the arguments left open comes from the type the context expects.
+		in.unifyExpected(res, want)
 	}
 	targs = make([]Type, n)
 	for i, p := range params {
@@ -1129,6 +1160,9 @@ func (c *checker) genericCall(call *Call, g *gfunc) (Type, error) {
 	explicit, err := c.resolveArgs(call.TypeArgs)
 	if err != nil {
 		return TypeInvalid, err
+	}
+	if c.hintCall == call {
+		c.inferRes, c.inferWant = d.Result, c.hintType
 	}
 	targs, types, err := c.inferArgs(d.TypeParams, nil, paramNodes(d.Params), call.Args, explicit, d.Name, call.Pos)
 	if err != nil {
