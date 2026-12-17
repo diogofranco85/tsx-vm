@@ -532,7 +532,7 @@ func (l *loader) viaRemote(from *Module, spec string, errAt func(string, ...any)
 				pick(man.TSV.DevDependencies)
 			}
 		} else if mod == "" { // a peer is the root project's copy
-			if pick(man.TSV.PeerDependencies); mod != "" {
+			if pick(man.Peers()); mod != "" {
 				peer = true
 			}
 		}

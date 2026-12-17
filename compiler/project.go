@@ -63,6 +63,22 @@ type Manifest struct {
 	Dir   string         `json:"-"` // the package root
 }
 
+// Peers is peerDependencies plus, as npm does, every optional
+// peerDependenciesMeta entry missing there, with the range "*".
+func (m *Manifest) Peers() map[string]string {
+	t := &m.TSV
+	out := make(map[string]string, len(t.PeerDependencies))
+	for mod, rng := range t.PeerDependencies {
+		out[mod] = rng
+	}
+	for mod, meta := range t.PeerDependenciesMeta {
+		if _, ok := out[mod]; !ok && meta.Optional {
+			out[mod] = "*"
+		}
+	}
+	return out
+}
+
 // PeerMeta is one entry of peerDependenciesMeta.
 type PeerMeta struct {
 	Optional bool `json:"optional,omitempty"`
@@ -349,8 +365,8 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 		json.Unmarshal(raw, &rawMeta) // the typed decode above already vetted the shape
 	}
 	for mod := range m.TSV.PeerDependenciesMeta {
-		if _, ok := m.TSV.PeerDependencies[mod]; !ok {
-			return nil, keyErr(file, src, mod, "peerDependenciesMeta names %s, which is not in peerDependencies", mod)
+		if err := validModule(mod); err != nil {
+			return nil, keyErr(file, src, mod, "peerDependenciesMeta: %s", err)
 		}
 		if err := rejectUnknownKeys(file, src, rawMeta[mod], []string{"optional"}, "peerDependenciesMeta."+mod); err != nil {
 			return nil, err

@@ -163,7 +163,7 @@ só cópia). A versão é uma faixa semver do npm: `>=18 <20` (espaço = E), `^1
 mesmo `major.minor.patch` com pré-lançamento. O peer nunca é baixado para o pacote: o `dependencies`
 do raiz tem de conter o módulo, numa versão que satisfaça a faixa de **todos** os pacotes que o
 declaram; senão o `install`/`build` falha listando quem exige o quê. `peerDependenciesMeta.<módulo>.optional`
-deixa o peer faltar (se o raiz o tem, a faixa ainda vale). O import de um peer dentro do pacote resolve
+deixa o peer faltar (se o raiz o tem, a faixa ainda vale). Como no npm, um módulo só no `peerDependenciesMeta` com `optional: true` é um peer opcional com faixa `*`. O import de um peer dentro do pacote resolve
 para a cópia do raiz. Os peers do próprio raiz são ignorados (servem aos consumidores), mas a sintaxe
 é validada. Como o peer precisa estar no raiz, faça `tsv add` do peer antes do pacote que o exige. Um
 pin de hash de commit não satisfaz faixa nenhuma.

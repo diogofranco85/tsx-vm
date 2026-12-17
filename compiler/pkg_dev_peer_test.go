@@ -16,7 +16,7 @@ func TestManifestDevPeerValidation(t *testing.T) {
 		{"bad range", `{ "tsv": {
   "peerDependencies": { "github.com/u/a": ">=x.y" } } }`, `tsv.package.json:2:25: peerDependencies: github.com/u/a: invalid version range ">=x.y"`},
 		{"bad peer module", `{ "tsv": { "peerDependencies": { "react": "*" } } }`, "peerDependencies: \"react\" is not a module path"},
-		{"meta unlisted", `{ "tsv": { "peerDependenciesMeta": { "github.com/u/a": { "optional": true } } } }`, "which is not in peerDependencies"},
+		{"meta bad module", `{ "tsv": { "peerDependenciesMeta": { "styled-components": { "optional": true } } } }`, "peerDependenciesMeta: \"styled-components\" is not a module path"},
 		{"meta key", `{ "tsv": { "peerDependencies": { "github.com/u/a": "*" },
   "peerDependenciesMeta": { "github.com/u/a": { "optionel": true } } } }`, `unknown peerDependenciesMeta.github.com/u/a key "optionel"; did you mean "optional"?`},
 		{"meta type", `{ "tsv": { "peerDependencies": { "github.com/u/a": "*" }, "peerDependenciesMeta": { "github.com/u/a": { "optional": "yes" } } } }`, "invalid value"},
@@ -30,7 +30,7 @@ func TestManifestDevPeerValidation(t *testing.T) {
 	ok := `{ "name": "meu-package-ui", "tsv": { "dependencies": { "github.com/u/outro": "v1.2.3" },
   "devDependencies": { "github.com/u/dev": "v1.0.0" },
   "peerDependencies": { "github.com/u/react": ">=18 <20 || ^21", "github.com/u/outro": "*" },
-  "peerDependenciesMeta": { "github.com/u/react": { "optional": true } } } }`
+  "peerDependenciesMeta": { "github.com/u/react": { "optional": true }, "github.com/u/styled": { "optional": true } } } }`
 	if err := link(t, map[string]string{"tsv.package.json": ok, "m.tsv": ""}, "m.tsv"); err != nil {
 		t.Errorf("valid manifest: %v", err)
 	}
@@ -230,5 +230,29 @@ func TestAddPeerSection(t *testing.T) {
 	}
 	if err := Remove(dir, []string{"github.com/u/react"}); err != nil {
 		t.Error(err)
+	}
+}
+
+// An optional peerDependenciesMeta entry missing from peerDependencies is an
+// optional peer with the range "*", as in npm.
+func TestMetaOnlyOptionalPeer(t *testing.T) {
+	hub := remoteEnv(t)
+	publish(t, hub, "u/styled", "v1.0.0", map[string]string{"index.tsv": "export const s = 1\n"})
+	publish(t, hub, "u/ui", "v1.0.0", map[string]string{"index.tsv": "import { s } from \"github.com/u/styled\"\nexport const r = s\n",
+		"tsv.package.json": `{ "tsv": { "peerDependenciesMeta": { "github.com/u/styled": { "optional": true } } } }`})
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"m.tsv": "import { r } from \"github.com/u/ui\"\nconsole.log(r)\n"})
+	manifestFull(t, dir, "")
+	if _, err := AddTo(dir, "github.com/u/ui", "v1.0.0", SecDeps); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(t, dir); err == nil || !strings.Contains(err.Error(), "peer dependency github.com/u/styled of github.com/u/ui@v1.0.0 is not installed") {
+		t.Errorf("missing meta-only peer: %v", err)
+	}
+	if _, err := AddTo(dir, "github.com/u/styled", "v1.0.0", SecDeps); err != nil {
+		t.Fatal(err)
+	}
+	if err := build(t, dir); err != nil {
+		t.Errorf("installed meta-only peer: %v", err)
 	}
 }

@@ -930,7 +930,7 @@ module's root is its own tree.
 
 **devDependencies and peerDependencies.** `"tsv"` also takes `devDependencies` (same shape as
 `dependencies`), `peerDependencies` (module -> npm semver range) and `peerDependenciesMeta`
-(module -> `{ "optional": bool }`, the module must be a peer). Details and limits in
+(module -> `{ "optional": bool }`; an optional entry missing from `peerDependencies` is an optional peer with range `*`, as in npm). Details and limits in
 `spec/decisions.md` "devDependencies and peerDependencies". A module in both `dependencies` and
 `devDependencies` is an error at its key; ranges are validated when the manifest loads.
 

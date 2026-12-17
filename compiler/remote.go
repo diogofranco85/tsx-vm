@@ -328,7 +328,7 @@ func (r *remoteSet) checkPeers(g *graph) error {
 		if m == nil || g.selected[n.mod] != n.ver {
 			continue
 		}
-		for peer, rng := range m.TSV.PeerDependencies {
+		for peer, rng := range m.Peers() {
 			needs[peer] = append(needs[peer], need{n.String(), rng, m.TSV.PeerDependenciesMeta[peer].Optional})
 		}
 	}
