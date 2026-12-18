@@ -46,6 +46,9 @@ usage:
                                    locals table, --debug (the default) keeps them; --out-dir
                                    (or "outDir" in tsv.package.json) picks the folder
   tsv build --lib [--sign <keyfile>] <file.tsv> [-o out.tsvl | --out-dir dir]
+  tsv publish [--sign <key>] [--dry-run] [--tag <name>] [--registry-token-env <NAME>]
+                                   build the library and push it to the registry named by
+                                   "repository" in tsv.package.json (ghcr.io); versions are immutable
   tsv keygen <name>                write <name>.key (private, 0600) and print the public key
   tsv debug [flags] <file.tsv>     debug a program: a DAP server on stdio (VS Code), or with
       --port <n>                    listen on a TCP port instead
@@ -147,6 +150,8 @@ func run(args []string) error {
 		return cmdRepl(args[1:])
 	case "keygen":
 		return cmdKeygen(args[1:])
+	case "publish":
+		return cmdPublish(args[1:])
 	case "add":
 		return cmdAdd(args[1:])
 	case "install", "i":

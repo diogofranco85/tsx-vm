@@ -179,10 +179,21 @@ O script na raiz encontra um Go instalado (no `PATH` ou nos locais de instalaç�
 oferece atalhos: `./tsv.sh test`, `./tsv.sh examples` e `./tsv.sh demo <arquivo>`, que
 desmonta, compila e roda o programa a partir do bytecode.
 
+## `tsv publish`
+
+```bash
+tsv publish [--sign <chave>] [--dry-run] [--tag <nome>] [--registry-token-env <VAR>]
+```
+
+Compila a biblioteca do projeto (`index.tsv` ou `"main"`), assina se pedido e publica no registro OCI de
+`repository` do `tsv.package.json` (hoje `ghcr.io`), com a tag igual à `version`. O token vem de
+`GITHUB_TOKEN`, `TSV_REGISTRY_TOKEN` ou da variável de `--registry-token-env`. `--dry-run` não toca a rede.
+Uma versão já publicada é erro. Detalhes em [Publicar no GitHub Packages](/language/creating-packages#publicar-no-github-packages-ghcrio).
+
 ## `tsv add`, `install`, `remove`, `update`, `prune`, `vendor`, `why` e `list`
 
 ```bash
-tsv add <módulo>[@<versão>] ...   # aliases: install <módulo>, i <módulo>
+tsv add <módulo>[@<versão>] ...   # aliases: install <módulo>, i <módulo>; também ghcr.io/dono/pacote@0.1.0
 tsv add -D <módulo>[@<versão>]    # --save-dev, --dev: grava em devDependencies
 tsv add --peer <módulo>[@<faixa>] # --save-peer: grava em peerDependencies (sem faixa: ^<última>)
 tsv install [--frozen] [--production]   # alias: i; --omit=dev é igual a --production

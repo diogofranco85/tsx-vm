@@ -45,6 +45,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
 ./bin/tsv build --lib <entrada.tsv> [-o x.tsvl]  # biblioteca compilada: x.tsvl + x.d.tsv; `import ... from "./x.tsvl"` liga o bytecode no programa
 ./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando
+./bin/tsv publish [--sign <chave>] [--dry-run] [--tag latest]  # publica a biblioteca no registro OCI de "repository" (ghcr.io); token em GITHUB_TOKEN/TSV_REGISTRY_TOKEN; `tsv add ghcr.io/dono/pacote@0.1.0` baixa (spec/decisions.md)
 ./bin/tsv disasm <arquivo.tsvc|arquivo.tsvl> # mostra o bytecode legível
 ./bin/tsv dev [flags] arquivo.tsv   # roda e recarrega a cada mudança (spec/hotreload.md)
 ./bin/tsv fix [--check] [--bare] [caminho...]  # troca imports node: por tsv: (spec/fix.md)

@@ -263,6 +263,47 @@ o `tsv.sum` cobre todos os arquivos dela (inclusive o `.tsvl`) e registra o id d
 `import "github.com/u/geo"` resolve `index.tsvl` quando não há `index.tsv`. Uma biblioteca compilada ainda não
 importa outra `.tsvl` nem pacotes remotos.
 
+## Publicar no GitHub Packages (ghcr.io)
+
+Além do git, uma biblioteca compilada pode ser publicada num registro OCI, o GitHub Packages (`ghcr.io`).
+O manifesto precisa de nome `dono/pacote` (minúsculo), versão semver sem `v` e o `repository`:
+
+```json
+{
+  "name": "meuuser/meu-pacote",
+  "version": "0.1.0",
+  "author": { "name": "Fulano", "email": "fulano@example.com" },
+  "repository": "ghcr.io/meuuser/meu-pacote"
+}
+```
+
+`author` aceita também `"Fulano <fulano@example.com>"` e o e-mail é opcional. Para o `ghcr.io`, o
+`repository` tem de ser `ghcr.io/<name>`. A entrada é `index.tsv` (ou a chave `"main"`).
+
+```bash
+export GITHUB_TOKEN=...             # token com write:packages (ou TSV_REGISTRY_TOKEN)
+tsv publish --dry-run               # compila e mostra o manifesto e os digests; não usa a rede
+tsv publish --sign minha.key        # publica 0.1.0 (assinatura opcional, veja acima)
+tsv publish --tag latest            # também marca latest
+```
+
+O token só vem do ambiente (`--registry-token-env NOME` escolhe outra variável) e nunca é impresso. Uma
+versão publicada é imutável: publicar de novo a mesma `version` é erro; suba a versão. O primeiro
+publish cria o pacote como privado: em *Package settings* no GitHub, ligue-o ao repositório e torne-o público
+para que outros baixem sem token. Quem usa:
+
+```bash
+tsv add ghcr.io/meuuser/meu-pacote@0.1.0   # sem @versão, a maior tag semver
+```
+
+```ts
+import { soma } from "ghcr.io/meuuser/meu-pacote"
+```
+
+Vale tudo que vale para `tsv add` (`tsv.sum`, `tsv vendor`, `peerDependencies`, `trustedKeys`/`requireSigned`
+e a permissão `import`, aqui para o host `ghcr.io`). Pacotes privados baixam com `GITHUB_TOKEN` no ambiente.
+No manifesto do consumidor a versão aparece como `v0.1.0`. Só o `ghcr.io` é aceito para baixar por enquanto.
+
 ## Checklist
 
 - [ ] repositório em `host/dono/repo`, com `tsv.package.json` e `index.tsv` na raiz

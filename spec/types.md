@@ -932,6 +932,12 @@ program. A directory import loads `index.tsv`, or `index.tsvl` when there is non
 `.d.tsv` itself is an error ("import the .tsvl"). A generic export is monomorphized from its IR
 text; what a library may export is listed in `spec/decisions.md`, "Stage 39b".
 
+**Registry packages** (`ghcr.io/owner/package`). `tsv publish` pushes a compiled library as an OCI
+artifact and a module path on `ghcr.io` is downloaded from the registry instead of git into the same cache
+(`<module>@vX.Y.Z`, tag `X.Y.Z`): `index.tsvl`, `index.d.tsv`, a `tsv.package.json` made from the config blob and
+the manifest as sent (so the `tsv.sum` `h1:` hash pins it). Manifest keys `author`, `repository`, `main`;
+rules and limits in `spec/decisions.md`, "tsv publish to OCI registries".
+
 **tsv.config.json** (JSONC: `//`, `/* */` and trailing commas allowed) is the
 first one found walking up from the entry file's directory. Keys:
 `compilerOptions.baseUrl` and `compilerOptions.paths`; any other key is an

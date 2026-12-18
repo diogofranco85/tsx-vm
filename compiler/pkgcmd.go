@@ -84,6 +84,9 @@ func AddTo(dir, mod, ver string, sec Section) (string, error) {
 		return "", err
 	}
 	r.vendor = "" // a new dependency comes from the cache; `tsv vendor` copies it afterwards
+	if ociHost(mod) && sec != SecPeer && plainVerRe.MatchString(ver) {
+		ver = "v" + ver // the registry tag has no v (0.1.0); the manifest keeps vX.Y.Z
+	}
 	if ver == "" {
 		if ver, err = latestVersion(mod); err != nil {
 			return "", err

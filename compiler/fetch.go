@@ -29,7 +29,7 @@ var (
 )
 
 // knownHosts need no configuration: their modules are host/owner/repo.
-var knownHosts = []string{"github.com", "gitlab.com", "codeberg.org"}
+var knownHosts = []string{"github.com", "gitlab.com", "codeberg.org", "ghcr.io"}
 
 func validVersion(v string) bool { return semverRe.MatchString(v) || hashRe.MatchString(v) }
 
@@ -183,6 +183,9 @@ func git(dir string, args ...string) (string, error) {
 // download clones mod at ver into dest: a plain tree, with no .git and no
 // symbolic links, read-only.
 func download(mod, ver, dest string) error {
+	if ociHost(mod) {
+		return ociDownload(mod, ver, dest)
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
@@ -300,6 +303,9 @@ func dirHash(mod, ver, dir string) (string, error) {
 
 // latestVersion is the highest semver tag of the module's repository.
 func latestVersion(mod string) (string, error) {
+	if ociHost(mod) {
+		return ociLatest(mod)
+	}
 	out, err := git("", "ls-remote", "--tags", "--refs", "--", gitURL(mod))
 	if err != nil {
 		return "", errorf("cannot list the versions of %s: %v", mod, err)
