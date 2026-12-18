@@ -73,8 +73,39 @@ Source files use the .tsv extension; bytecode uses .tsvc.`
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var ce *compiler.Error
+		if errors.As(err, &ce) {
+			fmt.Fprint(os.Stderr, codeFrame(ce))
+		}
 		os.Exit(1)
 	}
+}
+
+// codeFrame shows the source lines around a compile error with a caret under
+// its column, or "" when the file cannot be read.
+func codeFrame(e *compiler.Error) string {
+	src, err := os.ReadFile(e.File)
+	if err != nil || e.Line < 1 {
+		return ""
+	}
+	lines := strings.Split(string(src), "\n")
+	if e.Line > len(lines) {
+		return ""
+	}
+	var b strings.Builder
+	w := len(strconv.Itoa(e.Line))
+	for n := max(1, e.Line-2); n <= e.Line; n++ {
+		fmt.Fprintf(&b, "  %*d | %s\n", w, n, strings.TrimRight(lines[n-1], "\r"))
+	}
+	line := lines[e.Line-1]
+	pad := []rune(line[:min(max(e.Col-1, 0), len(line))]) // Col counts bytes
+	for i, r := range pad {
+		if r != '\t' {
+			pad[i] = ' '
+		}
+	}
+	fmt.Fprintf(&b, "  %*s | %s^\n", w, "", string(pad))
+	return b.String()
 }
 
 func run(args []string) error {

@@ -850,7 +850,9 @@ func (c *checker) buildCtor(k *classInfo) error {
 		}
 	}
 	stmts := ctor.Body.Stmts
-	if k.base != nil {
+	if ctor.Extern {
+		// A constructor of a .d.tsv: its body, super call included, is the library's bytecode.
+	} else if k.base != nil {
 		if len(stmts) == 0 || !isSuperCall(stmts[0]) {
 			return c.errAt(ctor.NamePos, "the constructor of %q must call super(...) as its first statement", k.name)
 		}

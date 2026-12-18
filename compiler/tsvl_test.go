@@ -332,3 +332,17 @@ func TestHotReloadRefusesLibraries(t *testing.T) {
 		t.Errorf("a seeded rebuild: %v", err)
 	}
 }
+
+func TestLibraryMergesStdlibImportsOfSeveralFiles(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"lib.tsv": "import { TdbcError } from \"tsv:tdbc/core\"\nimport { A } from \"./a.tsv\"\nexport { A }\nexport function f(): TdbcError { return new TdbcError(\"x\") }\n",
+		"a.tsv":   "import { TdbcError, DbErrorKind } from \"tsv:tdbc/core\"\nexport class A extends TdbcError {\n  k: DbErrorKind = \"other\"\n  constructor() { super(\"a\") }\n}\n",
+	})
+	r := buildLib(t, dir, "lib.tsv")
+	if err := CheckLibrary(filepath.Join(dir, "lib"+LibSuffix)); err != nil {
+		t.Fatalf("the library does not link against its own declarations: %v", err)
+	}
+	if !strings.Contains(r.Decl, "import { TdbcError, DbErrorKind } from \"tsv:tdbc/core\"\n") || strings.Count(r.Decl, "TdbcError,") != 1 {
+		t.Fatalf("stdlib imports not merged:\n%s", r.Decl)
+	}
+}

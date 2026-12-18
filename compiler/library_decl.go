@@ -307,7 +307,11 @@ func (g *declGen) find(from *libSource, name string) *libItem {
 
 // imports_ collects the standard-library imports of every file, and refuses
 // any other import that is not one of the library's own files.
+// Named imports are merged per module, so two files importing the same name
+// declare it once.
 func (g *declGen) imports_() error {
+	var paths []string
+	named := map[string][]ImportSpec{}
 	for _, s := range g.srcs {
 		for _, it := range s.m.File.items {
 			imp, ok := it.decl.(*ImportDecl)
@@ -315,6 +319,13 @@ func (g *declGen) imports_() error {
 				continue
 			}
 			path := imp.Ref.Path
+			if _, std, _ := stdSpec(path); std && imp.Default == "" && imp.Namespace == "" && len(imp.Names) > 0 {
+				if _, ok := named[path]; !ok {
+					paths = append(paths, path)
+				}
+				named[path] = mergeImportSpecs(named[path], imp)
+				continue
+			}
 			if _, std, _ := stdSpec(path); std {
 				text := strings.TrimSpace(s.slice(s.tokOff(it.start), s.itemEnd(it)))
 				if !g.seen[text] {
@@ -336,7 +347,38 @@ func (g *declGen) imports_() error {
 			}
 		}
 	}
+	for _, path := range paths {
+		var parts []string
+		for _, n := range named[path] {
+			p := n.Name
+			if n.Alias != n.Name {
+				p += " as " + n.Alias
+			}
+			if n.TypeOnly {
+				p = "type " + p
+			}
+			parts = append(parts, p)
+		}
+		g.imports = append(g.imports, fmt.Sprintf("import { %s } from %q", strings.Join(parts, ", "), path))
+	}
 	return nil
+}
+
+// mergeImportSpecs adds the names of imp to specs, once per local name; a
+// name stays type-only only if every import of it is.
+func mergeImportSpecs(specs []ImportSpec, imp *ImportDecl) []ImportSpec {
+next:
+	for _, n := range imp.Names {
+		n.TypeOnly = n.TypeOnly || imp.TypeOnly
+		for i := range specs {
+			if specs[i].Alias == n.Alias {
+				specs[i].TypeOnly = specs[i].TypeOnly && n.TypeOnly
+				continue next
+			}
+		}
+		specs = append(specs, n)
+	}
+	return specs
 }
 
 // refs queues the declarations the identifiers of tokens [a, b) name:
