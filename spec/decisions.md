@@ -241,6 +241,18 @@ language would be slow or impossible; the protocol logic stays in TSX-VM.
 | TLS in `net` | `connect({ host, port, tls: true, servername?, ca?, rejectUnauthorized? })` and `socket.startTls(options)`, which upgrades an open socket in place (Postgres and SMTP negotiate TLS after a plain request). Certificates are verified by default against the system roots. Still gated by `--allow-net` |
 | Framed reads | a native buffered reader on `Socket` (`readExactly(n)` and a length-prefixed message reader), so a driver does not reassemble chunks byte by byte in the language |
 
+### Stage 31 completed (2026-12-18)
+
+Taken without consultation where the entry above left it open; no bytecode change.
+
+| Topic | Decision |
+|---|---|
+| `pbkdf2` | `pbkdf2Sync(password, salt, iterations, keylen, digest): Buffer` and Node's callback form `pbkdf2(..., callback)`; the Promise form is `promisify(pbkdf2)` (`pbkdf2$promisified`), as in Node, not the `Promise<Buffer>` the table above sketched. password/salt are `string \| Uint8Array`. Digests: sha1, sha224, sha256, sha384, sha512, md5 (blake refused). Errors with Node's `code`: `ERR_OUT_OF_RANGE` (`BufferRangeError`), `ERR_CRYPTO_INVALID_DIGEST` (`BufferTypeError`). Bounds (Node: 2^31-1): iterations 1..2^25, keylen 0..1 MiB, iterations x ceil(keylen/digest size) <= 1e8. The async form runs on a goroutine under the Argon2 semaphore, on private copies. No `crypto.subtle`, so no `deriveBits`. |
+| TLS client | `connect({ host, port, tls: true \| { ca, servername, rejectUnauthorized, alpn } })` is a plain connect (`CheckNet`) followed by `socket.startTls()`; the handshake runs on a goroutine (30 s limit) and swaps the socket's conn on the VM's turn. TLS 1.2+, system roots unless `ca`; `ca: { path }` goes through `CheckPath`. Name checked: `servername`, else the host; an IP is checked against IP SANs, no SNI. `rejectUnauthorized: false` is allowed, documented as insecure. Failures are `NetError` with Node's codes (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `DEPTH_ZERO_SELF_SIGNED_CERT`, `CERT_HAS_EXPIRED`, `ERR_TLS_CERT_ALTNAME_INVALID`, `ETIMEDOUT`, `ERR_SSL_HANDSHAKE_FAILURE`). `encrypted`, `alpnProtocol`, `tlsVersion`, `getPeerCertificate()` (CN, issuer CN, valid_to, fingerprint256). Limit: nothing may read or write during `startTls`. |
+| TLS server | `listen({ tls: { cert, key } })` wraps the listener with `tls.NewListener` (TLS 1.2+, handshake on the first read); no ALPN, no client certificates. |
+| `MessageReader` | In `tsv:net`, written in TSX-VM over a `ByteSource` (`read(): Promise<Uint8Array \| null>`; a Socket fits). Frame = `lengthOffset + length` (`lengthIncludesSelf`) or `header + length`; big-endian by default, `littleEndian` option; `maxMessage` default 64 MiB, checked as soon as the header is known (`EMSGSIZE`); a length under the header is `EBADMSG`; a stream cut inside a frame is `ECONNRESET`. Chunk list, one copy only for a frame spanning chunks. The `readExactly(n)` of the table was not built. |
+| Finding for stage 32 | The language has no bitwise operators, and SCRAM needs a byte XOR for the client proof (`examples/scram.test.tsv` does it with arithmetic). A native `Buffer` xor or bitwise operators would make the driver simpler. |
+
 ## Stage 32: Postgres driver for TDBC in TSX-VM
 
 Implements the TDBC `Driver` interface in TSX-VM over `net` using stage 31:

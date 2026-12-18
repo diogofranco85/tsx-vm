@@ -1,0 +1,83 @@
+import { test, describe, expect } from "tsv:test"
+import { pbkdf2Sync, pbkdf2, createHmac, createHash } from "tsv:crypto"
+import { promisify } from "tsv:util"
+
+// RFC 6070 (sha1) and RFC 7914 / known sha256 vectors, then the SCRAM-SHA-256
+// exchange of RFC 7677 section 3: what a Postgres driver written in TSV needs.
+
+function hex(b: Buffer): string { return b.toString("hex") }
+
+describe("pbkdf2", () => {
+  test("RFC 6070 (sha1)", () => {
+    expect(hex(pbkdf2Sync("password", "salt", 1, 20, "sha1"))).toBe("0c60c80f961f0e71f3a9b524af6012062fe037a6")
+    expect(hex(pbkdf2Sync("password", "salt", 2, 20, "sha1"))).toBe("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957")
+    expect(hex(pbkdf2Sync("password", "salt", 4096, 20, "sha1"))).toBe("4b007901b765489abead49d926f721d065a429c1")
+    expect(hex(pbkdf2Sync("passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25, "sha1")))
+      .toBe("3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038")
+    expect(hex(pbkdf2Sync("pass\0word", "sa\0lt", 4096, 16, "sha1"))).toBe("56fa6aa75548099dcc37d7f03425e0c3")
+  })
+  test("sha256 and sha512 vectors", () => {
+    expect(hex(pbkdf2Sync("password", "salt", 1, 32, "sha256"))).toBe("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+    expect(hex(pbkdf2Sync("password", "salt", 4096, 32, "sha256"))).toBe("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")
+    expect(hex(pbkdf2Sync("password", "salt", 1, 64, "sha512")).slice(0, 32)).toBe("867f70cf1ade02cff3752599a3a53dc4")
+    expect(pbkdf2Sync(Buffer.from("password"), Buffer.from("salt"), 1, 0, "sha256").length).toBe(0)
+  })
+  test("callback and promisify", async () => {
+    const viaCb = await new Promise<string>((resolve) => {
+      pbkdf2("password", "salt", 1, 20, "sha1", (e, k) => { resolve(e === null ? hex(k) : "error") })
+    })
+    expect(viaCb).toBe("0c60c80f961f0e71f3a9b524af6012062fe037a6")
+    expect(hex(await promisify(pbkdf2)("password", "salt", 2, 20, "sha1"))).toBe("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957")
+  })
+  test("Node's errors and codes", () => {
+    function code(fn: () => void): string {
+      try { fn() } catch (e) {
+        if (e instanceof BufferRangeError) { return "range " + e.code }
+        if (e instanceof BufferTypeError) { return "type " + e.code }
+        return "other " + e.name
+      }
+      return "no error"
+    }
+    expect(code(() => { pbkdf2Sync("a", "b", 0, 1, "sha1") })).toBe("range ERR_OUT_OF_RANGE")
+    expect(code(() => { pbkdf2Sync("a", "b", 1.5, 1, "sha1") })).toBe("range ERR_OUT_OF_RANGE")
+    expect(code(() => { pbkdf2Sync("a", "b", 1, -1, "sha1") })).toBe("range ERR_OUT_OF_RANGE")
+    expect(code(() => { pbkdf2Sync("a", "b", 1, 1048577, "sha1") })).toBe("range ERR_OUT_OF_RANGE")
+    expect(code(() => { pbkdf2Sync("a", "b", 33554432, 1048576, "sha1") })).toBe("range ERR_OUT_OF_RANGE")
+    expect(code(() => { pbkdf2Sync("a", "b", 1, 1, "nope") })).toBe("type ERR_CRYPTO_INVALID_DIGEST")
+    expect(code(() => { pbkdf2("a", "b", 0, 1, "sha1", (e, k) => {}) })).toBe("range ERR_OUT_OF_RANGE")
+  })
+})
+
+// The language has no bitwise operators: xor of two bytes, bit by bit.
+function xorByte(a: number, b: number): number {
+  let out = 0
+  let bit = 1
+  for (let i = 0; i < 8; i++) {
+    if (Math.floor(a / bit) % 2 !== Math.floor(b / bit) % 2) { out += bit }
+    bit *= 2
+  }
+  return out
+}
+
+function xor(a: Buffer, b: Buffer): Buffer {
+  const out = Buffer.alloc(a.length)
+  for (let i = 0; i < a.length; i++) { out[i] = xorByte(a[i], b[i]) }
+  return out
+}
+
+describe("SCRAM-SHA-256 (RFC 7677)", () => {
+  test("client proof and server signature", () => {
+    const clientFirstBare = "n=user,r=rOprNGfwEbeRWgbNEkqO"
+    const serverFirst = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+    const clientFinalNoProof = "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+    const salt = Buffer.from("W22ZaJ0SNY7soEsUEjb6gQ==", "base64")
+    const salted = pbkdf2Sync("pencil", salt, 4096, 32, "sha256")
+    const clientKey = createHmac("sha256", salted).update("Client Key").digest()
+    const storedKey = createHash("sha256").update(clientKey).digest()
+    const authMessage = clientFirstBare + "," + serverFirst + "," + clientFinalNoProof
+    const clientSignature = createHmac("sha256", storedKey).update(authMessage).digest()
+    expect(xor(clientKey, clientSignature).toString("base64")).toBe("dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")
+    const serverKey = createHmac("sha256", salted).update("Server Key").digest()
+    expect(createHmac("sha256", serverKey).update(authMessage).digest("base64")).toBe("6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=")
+  })
+})

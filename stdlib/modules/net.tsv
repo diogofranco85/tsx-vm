@@ -5,7 +5,11 @@
 // every byte. A socket is a number on the host side; the Socket object holds
 // it and is a GC root until it is closed.
 //
-// ponytail: no TLS, no UDP, no half-close (`end()`), no socket timeouts
+// TLS (stage 31): connect({ tls }) and socket.startTls() use Go's crypto/tls
+// (TLS 1.2+, system roots unless tls.ca); listen({ tls: { cert, key } })
+// encrypts what it accepts. MessageReader reads length-prefixed frames.
+//
+// ponytail: no UDP, no half-close (`end()`), no socket timeouts
 // (use read(signal) with AbortSignal.timeout) and no backpressure beyond
 // `write` resolving once the kernel took the bytes. An aborted read may drop
 // the bytes that arrived in the same instant.
@@ -16,21 +20,73 @@ import { AbortSignal, abortable } from "tsv:flow"
 native "Net.read" function netRead(id: number): Promise<$any>
 native "Net.interrupt" function netInterrupt(id: number): void
 native "Net.write" function netWrite(id: number, data: Uint8Array): Promise<void>
-native "Net.listen" function netListen(host: string, port: number): string[]
+native "Net.listen" function netListen(host: string, port: number, certPem: string, certPath: string, keyPem: string, keyPath: string): string[]
 native "Net.accept" function netAccept(id: number): Promise<string[]>
 native "Net.close" function netClose(id: number): void
 native "Net.closeListener" function netCloseListener(id: number): void
+native "Net.startTls" function netStartTls(id: number, servername: string, caPem: string, caPath: string, insecure: boolean, alpn: string[]): Promise<string[]>
+native "Net.tlsInfo" function netTlsInfo(id: number): string[]
 native "Net.hold" function netHold(id: number, owner: $any): void
+
+// A certificate or key: PEM contents, or { path } read through --allow-read.
+export type PemSource = string | Uint8Array | { path: string }
+
+export interface TlsOptions {
+  /** Trusted roots (PEM) instead of the system's. */
+  ca?: PemSource
+  /** Name for SNI and for checking the certificate; default: the host. An IP is checked against the certificate's IP names and sends no SNI. */
+  servername?: string
+  /** Default true. false accepts ANY certificate: the connection is encrypted but not authenticated, so it is INSECURE; use it only for tests. */
+  rejectUnauthorized?: boolean
+  /** ALPN protocols to offer, in order. */
+  alpn?: string[]
+}
 
 export interface ConnectOptions {
   host: string
   port: number
+  /** true: TLS with the defaults; or the options. */
+  tls?: boolean | TlsOptions
+}
+
+export interface ServerTls {
+  cert: PemSource
+  key: PemSource
 }
 
 export interface ListenOptions {
   port?: number
   hostname?: string
+  /** Encrypts every accepted socket (TLS 1.2+); the handshake runs on its first read. */
+  tls?: ServerTls
 }
+
+export interface PeerCertificate {
+  subject: { CN: string }
+  issuer: { CN: string }
+  valid_to: string
+  fingerprint256: string
+}
+
+function pemText(what: string, src: PemSource | null): string {
+  if (src === null) { return "" }
+  if (typeof src === "string") {
+    if (!src.includes("-----BEGIN")) {
+      throw new TypeError(what + " is a string that is not PEM (-----BEGIN ...); to read a file give { path: \"...\" }")
+    }
+    return src
+  }
+  if (src instanceof Uint8Array) { return new TextDecoder().decode(src) }
+  return ""
+}
+
+function pemPath(src: PemSource | null): string {
+  if (src === null) { return "" }
+  if (typeof src === "string") { return "" }
+  if (src instanceof Uint8Array) { return "" }
+  return src.path
+}
+
 
 export final class Socket {
   readonly remoteAddress: string
@@ -78,6 +134,44 @@ export final class Socket {
       if (c === null) { return }
       yield c
     }
+  }
+
+  /** Whether the socket is encrypted (TLS). */
+  get encrypted(): boolean { return netTlsInfo(this.id).length > 0 }
+
+  /** The ALPN protocol both sides chose, or null. */
+  get alpnProtocol(): string | null {
+    const i = netTlsInfo(this.id)
+    return i.length === 0 || i[0] === "" ? null : i[0]
+  }
+
+  /** "TLS 1.3" and the like, or null when not encrypted. */
+  get tlsVersion(): string | null {
+    const i = netTlsInfo(this.id)
+    return i.length === 0 || i[1] === "" ? null : i[1]
+  }
+
+  /** Minimal view of the peer's certificate (null when not encrypted or none was sent). */
+  getPeerCertificate(): PeerCertificate | null {
+    const i = netTlsInfo(this.id)
+    if (i.length === 0 || i[5] === "") { return null }
+    return { subject: { CN: i[2] }, issuer: { CN: i[3] }, valid_to: i[4], fingerprint256: i[5] }
+  }
+
+  /**
+   * Upgrades this plain socket to TLS in place (the client side, as for
+   * Postgres after its SSLRequest). Nothing may be reading or writing during the
+   * handshake. On failure rejects with a NetError (code UNABLE_TO_VERIFY_LEAF_SIGNATURE,
+   * DEPTH_ZERO_SELF_SIGNED_CERT, CERT_HAS_EXPIRED, ERR_TLS_CERT_ALTNAME_INVALID,
+   * ERR_SSL_HANDSHAKE_FAILURE...) and the socket is unusable.
+   * @param host the name to check when `servername` is not given
+   */
+  async startTls(options?: TlsOptions, host?: string): Promise<void> {
+    if (!this.open) { throw new NetError("ERR_SOCKET_CLOSED: socket closed, startTls") }
+    const o = options ?? {}
+    // An IP is checked against the certificate's IP names and sent no SNI (Go does both).
+    const name = o.servername ?? host ?? this.remoteAddress
+    await netStartTls(this.id, name, pemText("tls.ca", o.ca ?? null), pemPath(o.ca ?? null), (o.rejectUnauthorized ?? true) === false, o.alpn ?? [])
   }
 
   // write resolves once the bytes were handed to the system.
@@ -129,7 +223,22 @@ export final class Listener {
 }
 
 export async function connect(options: ConnectOptions): Promise<Socket> {
-  return new Socket(await netConnect(options.host, options.port))
+  const socket = new Socket(await netConnect(options.host, options.port))
+  const t = options.tls
+  if (t === null) { return socket }
+  let tlsOptions: TlsOptions | null = null
+  if (typeof t === "boolean") {
+    if (!t) { return socket }
+  } else {
+    tlsOptions = t
+  }
+  try {
+    await socket.startTls(tlsOptions, options.host)
+  } catch (e) {
+    socket.close()
+    throw e
+  }
+  return socket
 }
 
 // listen binds at once (a denied or busy address throws here) and returns the
@@ -137,9 +246,187 @@ export async function connect(options: ConnectOptions): Promise<Socket> {
 export function listen(options?: ListenOptions): Listener {
   let port = 0
   let hostname = "127.0.0.1"
+  let cert: PemSource | null = null
+  let key: PemSource | null = null
   if (options !== null) {
     port = options.port ?? 0
     hostname = options.hostname ?? "127.0.0.1"
+    const t = options.tls
+    if (t !== null) {
+      cert = t.cert
+      key = t.key
+    }
   }
-  return new Listener(netListen(hostname, port))
+  return new Listener(netListen(hostname, port, pemText("listen tls.cert", cert), pemPath(cert), pemText("listen tls.key", key), pemPath(key)))
+}
+
+/** Anything with a `read()` of chunks that ends with null: a Socket, or a test double. */
+export interface ByteSource {
+  read(): Promise<Uint8Array | null>
+}
+
+export interface MessageReaderOptions {
+  /** Bytes of the fixed header, length field included (default: lengthOffset + lengthSize). */
+  header?: number
+  /** Where the length field starts in the header (default 0). */
+  lengthOffset?: number
+  /** Bytes of the length field, 1 to 4 (default 4). */
+  lengthSize?: number
+  /** true: the frame is `lengthOffset + length` bytes, so the length counts its own field and the body but not the bytes before it (Postgres: a type byte, then an Int32 that counts itself). false (default): the frame is `header + length`, the length counts only what follows the header (MySQL). */
+  lengthIncludesSelf?: boolean
+  /** Little-endian length (MySQL's 3 bytes); default big-endian (Postgres, TLS). */
+  littleEndian?: boolean
+  /** Largest frame, header included, in bytes (default 64 MiB). A larger one is a NetError EMSGSIZE and nothing more is read. */
+  maxMessage?: number
+}
+
+/**
+ * Cuts a byte stream into length-prefixed frames, as Postgres and MySQL send
+ * them. `read()` resolves to one whole frame (header included) as a Buffer, or
+ * null at a clean end of stream. Partial chunks and several frames in one chunk
+ * are handled; the chunks are kept in a list and only a frame that spans chunks
+ * is copied (once), so reading is linear in the bytes received.
+ *
+ * Frame size: with `lengthIncludesSelf` it is `lengthOffset + length`, else
+ * `header + length`. A size below the header, or above `maxMessage`, rejects with a
+ * NetError (EBADMSG, EMSGSIZE) before the body is buffered; a stream that ends
+ * inside a frame rejects with ECONNRESET. One reader, one consumer: a second
+ * `read()` while one is pending throws. A frame in one chunk is a view of it, so
+ * it keeps that chunk (up to 64 KiB from a Socket) alive.
+ * @example
+ * const r = new MessageReader(socket, { header: 5, lengthOffset: 1, lengthIncludesSelf: true })
+ * for await (const m of r) { console.log(String.fromCharCode(m[0])) }
+ */
+export final class MessageReader {
+  private readonly header: number
+  private readonly lenAt: number
+  private readonly lenSize: number
+  private readonly includesSelf: boolean
+  private readonly little: boolean
+  private readonly max: number
+  private chunks: Uint8Array[] = []
+  private head: number = 0
+  private off: number = 0
+  private have: number = 0
+  private need: number = -1
+  private ended: boolean = false
+  private busy: boolean = false
+
+  constructor(private readonly source: ByteSource, options?: MessageReaderOptions) {
+    const o = options ?? {}
+    this.lenAt = o.lengthOffset ?? 0
+    this.lenSize = o.lengthSize ?? 4
+    this.header = o.header ?? this.lenAt + this.lenSize
+    this.includesSelf = o.lengthIncludesSelf ?? false
+    this.little = o.littleEndian ?? false
+    this.max = o.maxMessage ?? 67108864
+    if (!Number.isInteger(this.lenSize) || this.lenSize < 1 || this.lenSize > 4) { throw new RangeError("MessageReader: lengthSize must be 1 to 4") }
+    if (!Number.isInteger(this.lenAt) || this.lenAt < 0) { throw new RangeError("MessageReader: lengthOffset must be an integer >= 0") }
+    if (!Number.isInteger(this.header) || this.header < this.lenAt + this.lenSize) { throw new RangeError("MessageReader: header must cover the length field") }
+    if (!Number.isInteger(this.max) || this.max < this.header) { throw new RangeError("MessageReader: maxMessage must be an integer >= header") }
+  }
+
+  /** Bytes received and not yet returned (nonzero means nothing may be sent or upgraded around the reader). */
+  get buffered(): number { return this.have }
+
+  // byteAt is the i-th buffered byte; only the few bytes of a header use it.
+  private byteAt(i: number): number {
+    let k = this.head
+    let pos = i + this.off
+    while (pos >= this.chunks[k].length) {
+      pos -= this.chunks[k].length
+      k++
+    }
+    return this.chunks[k][pos]
+  }
+
+  private frameSize(): number {
+    let len = 0
+    for (let i = 0; i < this.lenSize; i++) {
+      const b = this.byteAt(this.lenAt + (this.little ? this.lenSize - 1 - i : i))
+      len = len * 256 + b
+    }
+    const total = (this.includesSelf ? this.lenAt : this.header) + len
+    if (total < this.header) {
+      const e = new NetError("EBADMSG: frame length " + String(len) + " is shorter than its header, read")
+      e.code = "EBADMSG"
+      throw e
+    }
+    if (total > this.max) {
+      const e = new NetError("EMSGSIZE: frame of " + String(total) + " bytes exceeds maxMessage (" + String(this.max) + "), read")
+      e.code = "EMSGSIZE"
+      throw e
+    }
+    return total
+  }
+
+  private take(n: number): Buffer {
+    this.have -= n
+    this.need = -1
+    const first = this.chunks[this.head]
+    let out: Buffer = Buffer.alloc(0)
+    if (first.length - this.off >= n) {
+      out = first instanceof Buffer ? first.subarray(this.off, this.off + n) : Buffer.concat([first.subarray(this.off, this.off + n)], n)
+      this.off += n
+      if (this.off === first.length) { this.head++; this.off = 0 }
+    } else {
+      const parts: Uint8Array[] = []
+      let left = n
+      while (left > 0) {
+        const c = this.chunks[this.head]
+        const k = Math.min(left, c.length - this.off)
+        parts.push(c.subarray(this.off, this.off + k))
+        left -= k
+        this.off += k
+        if (this.off === c.length) { this.head++; this.off = 0 }
+      }
+      out = Buffer.concat(parts, n)
+    }
+    if (this.head === this.chunks.length) {
+      this.chunks = []
+      this.head = 0
+    } else if (this.head > 32 && this.head * 2 > this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head)
+      this.head = 0
+    }
+    return out
+  }
+
+  /** The next frame, or null once the stream ended between frames. */
+  async read(): Promise<Buffer | null> {
+    if (this.busy) { throw new Error("MessageReader: read() while another read() is pending") }
+    this.busy = true
+    try {
+      while (true) {
+        if (this.have >= this.header) {
+          if (this.need < 0) { this.need = this.frameSize() }
+          if (this.have >= this.need) { return this.take(this.need) }
+        }
+        if (this.ended) {
+          if (this.have === 0) { return null }
+          const e = new NetError("ECONNRESET: the stream ended inside a message (" + String(this.have) + " bytes), read")
+          e.code = "ECONNRESET"
+          throw e
+        }
+        const c = await this.source.read()
+        if (c === null) {
+          this.ended = true
+        } else if (c.length > 0) {
+          this.chunks.push(c)
+          this.have += c.length
+        }
+      }
+    } finally {
+      this.busy = false
+    }
+    return null
+  }
+
+  async *asyncIterator(): AsyncIterableIterator<Buffer> {
+    while (true) {
+      const m = await this.read()
+      if (m === null) { return }
+      yield m
+    }
+  }
 }

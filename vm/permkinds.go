@@ -28,8 +28,12 @@ func NativePermissions(name string) []string {
 		return []string{"net", "read"} // read: certificate and CA files ({ path })
 	case "Child.spawn", "Child.runSync":
 		return []string{"run"}
-	case "Net.connect", "Net.listen":
+	case "Net.connect":
 		return []string{"net"}
+	case "Net.startTls":
+		return []string{"read"} // CA file ({ path }); the host was checked by connect
+	case "Net.listen":
+		return []string{"net", "read"} // read: certificate, key and CA files ({ path })
 	}
 	if fn, ok := strings.CutPrefix(name, "Os."); ok && !osFree[fn] {
 		return []string{"sys"}

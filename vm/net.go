@@ -2,6 +2,10 @@ package vm
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -256,6 +260,67 @@ func init() {
 			m.net.tokens[id], m.net.ctxs[id] = cancel, ctx
 			return Num(float64(id)), nil
 		},
+		// startTls(id, servername, caPem, caPath, insecure, alpn) upgrades the
+		// socket in place and resolves to [alpn, version, cn, issuer, validTo,
+		// fingerprint256]. The CA file is read here, through the gate.
+		"Net.startTls": func(m *Machine, a []Value) (Value, error) {
+			id := int(asNum(a[0]))
+			s := m.net.conns[id]
+			if s == nil {
+				return Null, netErr(net.ErrClosed, "startTls")
+			}
+			if _, isTLS := s.conn.(*tls.Conn); isTLS {
+				return Null, &kindError{kind: "NetError", code: "ERR_TLS_ALREADY_CONNECTED", plain: true, msg: "ERR_TLS_ALREADY_CONNECTED: the socket is already encrypted, startTls"}
+			}
+			insecure := asBool(a[4])
+			cfg := &tls.Config{ServerName: asStr(a[1]), InsecureSkipVerify: insecure, NextProtos: stringsOf(a[5])}
+			if ca, cp := asStr(a[2]), asStr(a[3]); ca != "" || cp != "" {
+				pem, err := m.host.readPEM("tls.ca", ca, cp)
+				if err != nil {
+					return Null, err
+				}
+				pool := x509.NewCertPool()
+				if !pool.AppendCertsFromPEM(pem) {
+					return Null, plainError(KindError, "tls.ca holds no PEM certificate")
+				}
+				cfg.RootCAs = pool
+			}
+			p, done := m.beginAsyncWith(false)
+			raw := s.conn
+			ctx := m.net.ctx
+			done.run(func() {
+				tc := tls.Client(raw, cfg)
+				hctx, cancel := context.WithTimeout(ctx, tlsHandshakeTimeout)
+				err := tc.HandshakeContext(hctx)
+				cancel()
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, tlsErr(err)
+					}
+					if cur := m.net.conns[id]; cur == s {
+						s.conn = tc
+					} else {
+						tc.Close()
+						return Null, netErr(net.ErrClosed, "startTls")
+					}
+					return m.strsValue(tlsInfo(tc.ConnectionState())), nil
+				})
+			})
+			return Ref(p), nil
+		},
+		// tlsInfo(id) is tlsInfo's list for an encrypted socket whose handshake
+		// is done, else [].
+		"Net.tlsInfo": func(m *Machine, a []Value) (Value, error) {
+			if s := m.net.conns[int(asNum(a[0]))]; s != nil {
+				if tc, ok := s.conn.(*tls.Conn); ok {
+					if cs := tc.ConnectionState(); cs.HandshakeComplete {
+						return m.strsValue(tlsInfo(cs)), nil
+					}
+					return m.strsValue([]string{"", "", "", "", "", ""}), nil // server side, handshake pending
+				}
+			}
+			return m.strsValue([]string{}), nil
+		},
 		"Net.read": func(m *Machine, a []Value) (Value, error) {
 			id := int(asNum(a[0]))
 			s := m.net.conns[id]
@@ -309,6 +374,14 @@ func init() {
 		// listen(host, port) is [id, port, hostname].
 		"Net.listen": func(m *Machine, a []Value) (Value, error) {
 			host := asStr(a[0])
+			var cfg *tls.Config
+			if asStr(a[2]) != "" || asStr(a[3]) != "" {
+				pair, err := m.host.loadPair(asStr(a[2]), asStr(a[3]), asStr(a[4]), asStr(a[5]))
+				if err != nil {
+					return Null, err
+				}
+				cfg = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+			}
 			port, err := portArg(a[1])
 			if err != nil {
 				return Null, err
@@ -321,7 +394,12 @@ func init() {
 				return Null, netErr(err, "listen "+net.JoinHostPort(host, strconv.Itoa(port)))
 			}
 			m.clusterListening(ln.Addr())
-			return m.strsValue(m.net.addListener(ln)), nil
+			info := m.net.addListener(ln)
+			if cfg != nil {
+				// The handshake runs on the first read of each accepted conn.
+				m.net.lns[atoiID(info[0])].ln = tls.NewListener(ln, cfg)
+			}
+			return m.strsValue(info), nil
 		},
 		// accept(id) resolves to [id, remoteAddress, remotePort], or [] once
 		// the listener is closed.
@@ -440,4 +518,50 @@ func (n *netState) addListener(ln net.Listener) []string {
 	}
 	n.listening++
 	return []string{strconv.Itoa(id), port, strings.Trim(host, "[]")}
+}
+
+const tlsHandshakeTimeout = 30 * time.Second
+
+func atoiID(s string) int { n, _ := strconv.Atoi(s); return n }
+
+// tlsErr maps a handshake error to a NetError with the code Node gives:
+// UNABLE_TO_VERIFY_LEAF_SIGNATURE, DEPTH_ZERO_SELF_SIGNED_CERT,
+// CERT_HAS_EXPIRED, ERR_TLS_CERT_ALTNAME_INVALID, or ERR_SSL_HANDSHAKE_FAILURE.
+func tlsErr(err error) error {
+	code := "ERR_SSL_HANDSHAKE_FAILURE"
+	var ua x509.UnknownAuthorityError
+	var hn x509.HostnameError
+	var ci x509.CertificateInvalidError
+	switch {
+	case errors.As(err, &ua):
+		code = "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+		if c := ua.Cert; c != nil && string(c.RawIssuer) == string(c.RawSubject) {
+			code = "DEPTH_ZERO_SELF_SIGNED_CERT"
+		}
+	case errors.As(err, &hn):
+		code = "ERR_TLS_CERT_ALTNAME_INVALID"
+	case errors.As(err, &ci) && ci.Reason == x509.Expired:
+		code = "CERT_HAS_EXPIRED"
+	case errors.Is(err, context.DeadlineExceeded):
+		code = "ETIMEDOUT"
+	case errors.Is(err, io.EOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, net.ErrClosed):
+		return netErr(err, "startTls")
+	}
+	return &kindError{kind: "NetError", code: code, plain: true, msg: fmt.Sprintf("%s: %v, startTls", code, err)}
+}
+
+// tlsInfo is [alpn, version, subject CN, issuer CN, validTo, fingerprint256]
+// of the peer's certificate (empty strings when it sent none).
+func tlsInfo(cs tls.ConnectionState) []string {
+	out := []string{cs.NegotiatedProtocol, tls.VersionName(cs.Version), "", "", "", ""}
+	if len(cs.PeerCertificates) > 0 {
+		c := cs.PeerCertificates[0]
+		sum := sha256.Sum256(c.Raw)
+		var fp []string
+		for _, b := range sum {
+			fp = append(fp, strings.ToUpper(hex.EncodeToString([]byte{b})))
+		}
+		out[2], out[3], out[4], out[5] = c.Subject.CommonName, c.Issuer.CommonName, c.NotAfter.UTC().Format(time.RFC1123), strings.Join(fp, ":")
+	}
+	return out
 }

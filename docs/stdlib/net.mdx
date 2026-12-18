@@ -151,6 +151,70 @@ import: all (no restriction)
 
 Veja [Permissões](/tooling/permissions) para os outros tipos e a ordem de precedência.
 
+## TLS
+
+```typescript
+const s = await connect({ host: "db.exemplo.com", port: 5432, tls: { ca: { path: "ca.pem" }, alpn: ["pg"] } })
+console.log(s.encrypted, s.tlsVersion, s.alpnProtocol, s.getPeerCertificate())
+```
+
+`tls: true` usa as raízes do sistema (TLS 1.2 ou mais novo, Go `crypto/tls`). Opções (`TlsOptions`):
+
+| Opção | Efeito |
+|---|---|
+| `ca` | raízes confiáveis em PEM (texto ou `{ path }`, que exige `--allow-read`), no lugar das do sistema |
+| `servername` | nome para SNI e para conferir o certificado; o padrão é o `host`. Um IP não envia SNI e é conferido contra os IPs do certificado |
+| `rejectUnauthorized` | padrão `true`. `false` aceita **qualquer** certificado: a conexão é cifrada, mas **não autenticada**, então **insegura**; só para testes |
+| `alpn` | protocolos oferecidos; `socket.alpnProtocol` diz o escolhido |
+
+**`socket.startTls(options?)`** sobe um socket já aberto para TLS no lugar (o cliente do Postgres manda o
+`SSLRequest` em claro, lê o `S` e então faz o handshake). Nada deve ler nem escrever no socket durante o handshake,
+e os bytes recebidos antes do upgrade têm de ter sido consumidos (um `MessageReader` com `buffered > 0` é erro de
+protocolo). Uma segunda chamada rejeita com `ERR_TLS_ALREADY_CONNECTED`. Sem `servername`, o nome conferido é o
+endereço remoto; para um nome de host, passe `servername`.
+
+`socket.encrypted`, `socket.tlsVersion` (`"TLS 1.3"`) e `socket.getPeerCertificate()` (`{ subject: { CN }, issuer: { CN },
+valid_to, fingerprint256 }`, ou `null`) descrevem a sessão. Falhas rejeitam com `NetError` e estes `code`s:
+`UNABLE_TO_VERIFY_LEAF_SIGNATURE`, `DEPTH_ZERO_SELF_SIGNED_CERT`, `CERT_HAS_EXPIRED`,
+`ERR_TLS_CERT_ALTNAME_INVALID`, `ETIMEDOUT` (handshake de 30 s) e `ERR_SSL_HANDSHAKE_FAILURE`. Se `connect` falha no
+handshake, o socket é fechado.
+
+**Servidor:** `listen({ tls: { cert, key } })` (PEM ou `{ path }`, `--allow-read`) cifra cada socket aceito (TLS 1.2+);
+o handshake roda na primeira leitura, então o `encrypted` do lado servidor vale `true` desde o accept. Sem ALPN nem
+certificado de cliente no servidor.
+
+**Permissões.** `connect` confere o host com `--allow-net` como antes; `ca: { path }` e o certificado e a chave do
+servidor passam por `--allow-read`.
+
+## MessageReader: mensagens com prefixo de tamanho
+
+```typescript
+import { MessageReader } from "tsv:net"
+
+// Postgres: um byte de tipo, depois um Int32 que conta a si mesmo e o corpo
+const r = new MessageReader(socket, { header: 5, lengthOffset: 1, lengthSize: 4, lengthIncludesSelf: true })
+for await (const m of r) { console.log(String.fromCharCode(m[0]), m.length) }
+// MySQL: 3 bytes little-endian, 1 de sequência, o tamanho não conta o cabeçalho
+const my = new MessageReader(socket, { header: 4, lengthSize: 3, littleEndian: true })
+```
+
+`read()` resolve para um quadro inteiro (cabeçalho incluído) como `Buffer`, ou `null` no fim limpo; também há
+`for await`. Aceita qualquer `ByteSource` (um objeto com `read(): Promise<Uint8Array | null>`), o que permite testes
+determinísticos. Chunks parciais e vários quadros num chunk funcionam; os chunks ficam numa lista e só um quadro que
+atravessa chunks é copiado, uma vez (linear nos bytes recebidos). Um quadro dentro de um chunk é uma *view* dele.
+
+| Opção | Padrão | Significado |
+|---|---|---|
+| `header` | `lengthOffset + lengthSize` | bytes do cabeçalho fixo |
+| `lengthOffset` / `lengthSize` | 0 / 4 | posição e tamanho (1 a 4) do campo |
+| `lengthIncludesSelf` | `false` | `true`: o quadro tem `lengthOffset + tamanho` bytes; `false`: `header + tamanho` |
+| `littleEndian` | `false` | ordem do campo |
+| `maxMessage` | 64 MiB | maior quadro (cabeçalho incluído) |
+
+Um quadro acima de `maxMessage` rejeita com `NetError` `EMSGSIZE` **assim que o cabeçalho chega**, antes de guardar o
+corpo; um tamanho menor que o cabeçalho é `EBADMSG`; o fluxo que acaba no meio de um quadro é `ECONNRESET`. Um
+leitor tem um consumidor: um segundo `read()` pendente lança.
+
 ## O programa continua vivo, e o deadlock
 
 Um **listener ou servidor aberto mantém o processo vivo**: um cliente ainda pode conectar, então
@@ -178,5 +242,5 @@ ser fechado. Um programa que atende milhares de requisições roda sob `--max-me
 ## Diferenças em relação ao Node
 
 - API de promessas, sem eventos (`on("data")`) nem `pipe`.
-- Sem TLS, UDP (o HTTP/3 do [`serve`](/stdlib/http#protocolos-e-tls) usa UDP por dentro), `end()` (meio-fechamento), timeouts nem contrapressão além de `write`.
+- Sem UDP (o HTTP/3 do [`serve`](/stdlib/http#protocolos-e-tls) usa UDP por dentro), `end()` (meio-fechamento), timeouts nem contrapressão além de `write`.
 - `read()` devolve `Uint8Array`, nunca `string`; use `TextDecoder`.

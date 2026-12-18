@@ -1,12 +1,12 @@
 // crypto (stage 16a), the Node API over host primitives (vm/crypto.go):
 // createHash, createHmac, randomBytes, randomUUID, randomInt, timingSafeEqual,
 // getRandomValues, and the two password functions hashPassword and
-// verifyPassword (Argon2id, PHC string format), and the Snowflake id
+// verifyPassword (Argon2id, PHC string format), pbkdf2 (stage 31), and the Snowflake id
 // generator (stage 29).
 //
 // ponytail: createHash().update() keeps the chunks and hashes them at digest(),
 // so streaming a very large input holds all of it in memory; the supported
-// algorithms are sha256, sha512, sha1 and md5, with no `crypto.subtle`.
+// algorithms are sha256, sha512, sha384, sha224, sha1 and md5, with no `crypto.subtle`.
 
 native "Crypto.hash" function cryptoHash(alg: string, data: Uint8Array): $any
 native "Crypto.hmac" function cryptoHmac(alg: string, key: Uint8Array, data: Uint8Array): $any
@@ -15,6 +15,8 @@ native "Crypto.fillRandom" function cryptoFillRandom(u: Uint8Array): void
 native "Crypto.randomInt" function cryptoRandomInt(min: number, max: number): number
 native "Crypto.uuid" function cryptoUuid(): string
 native "Crypto.timingSafeEqual" function cryptoTimingSafeEqual(a: Uint8Array, b: Uint8Array): boolean
+native "Crypto.pbkdf2Sync" function cryptoPbkdf2Sync(password: Uint8Array, salt: Uint8Array, iterations: number, keylen: number, digest: string): $any
+native "Crypto.pbkdf2" function cryptoPbkdf2(password: Uint8Array, salt: Uint8Array, iterations: number, keylen: number, digest: string): Promise<$any>
 native "Crypto.argon2id" function cryptoArgon2id(password: Uint8Array, salt: Uint8Array, time: number, memory: number, threads: number, length: number): Promise<$any>
 
 // The OWASP defaults for Argon2id: 19 MiB, two passes, one lane.
@@ -116,6 +118,48 @@ export function getRandomValues(array: Uint8Array): Uint8Array {
 
 /** Compares two buffers in constant time. */
 export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean { return cryptoTimingSafeEqual(a, b) }
+
+/**
+ * PBKDF2 (RFC 8018) with HMAC of `digest` (sha1, sha224, sha256, sha384, sha512, md5), as
+ * Node's `pbkdf2Sync`. Runs on the VM's turn; prefer `pbkdf2` for a high cost.
+ * Bounds (Node allows 2^31-1): iterations 1 to 33554432, keylen 0 to 1 MiB, and
+ * iterations x ceil(keylen / digest size) at most 100000000; outside them, a
+ * RangeError with code ERR_OUT_OF_RANGE. An unknown digest is a TypeError
+ * with code ERR_CRYPTO_INVALID_DIGEST.
+ * @example
+ * pbkdf2Sync("password", "salt", 4096, 32, "sha256").toString("hex")
+ */
+export function pbkdf2Sync(password: string | Uint8Array, salt: string | Uint8Array, iterations: number, keylen: number, digest: string): Buffer {
+  return Buffer.wrap(cryptoPbkdf2Sync(bytesOfData(password, null), bytesOfData(salt, null), iterations, keylen, digest))
+}
+
+/** What `pbkdf2` calls back with; on error the key is an empty Buffer. */
+export type Pbkdf2Callback = (error: Error | null, derivedKey: Buffer) => void
+
+async function pbkdf2Wait(pending: Promise<$any>, callback: Pbkdf2Callback): Promise<void> {
+  let key: Buffer = Buffer.alloc(0)
+  try {
+    key = Buffer.wrap(await pending)
+  } catch (e) {
+    callback(e, key)
+    return
+  }
+  callback(null, key)
+}
+
+/**
+ * Like `pbkdf2Sync` off the VM thread: the callback runs when the key is ready.
+ * Invalid arguments throw at once, as in Node. `promisify(pbkdf2)` gives the
+ * Promise form.
+ */
+export function pbkdf2(password: string | Uint8Array, salt: string | Uint8Array, iterations: number, keylen: number, digest: string, callback: Pbkdf2Callback): void {
+  pbkdf2Wait(cryptoPbkdf2(bytesOfData(password, null), bytesOfData(salt, null), iterations, keylen, digest), callback)
+}
+
+// `promisify(pbkdf2)` is this function (tsv:util, `X$promisified`).
+async function pbkdf2$promisified(password: string | Uint8Array, salt: string | Uint8Array, iterations: number, keylen: number, digest: string): Promise<Buffer> {
+  return Buffer.wrap(await cryptoPbkdf2(bytesOfData(password, null), bytesOfData(salt, null), iterations, keylen, digest))
+}
 
 /**
  * hashPassword returns a PHC string: $argon2id$v=19$m=19456,t=2,p=1$salt$hash,

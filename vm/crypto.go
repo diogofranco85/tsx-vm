@@ -3,6 +3,7 @@ package vm
 import (
 	"crypto/hmac"
 	"crypto/md5"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -30,6 +31,10 @@ func hashFor(name string) (func() hash.Hash, error) {
 		return sha256.New, nil
 	case "sha512":
 		return sha512.New, nil
+	case "sha384":
+		return sha512.New384, nil
+	case "sha224":
+		return sha256.New224, nil
 	case "sha1":
 		return sha1.New, nil
 	case "md5":
@@ -175,4 +180,96 @@ func init() {
 			return Null, nil
 		},
 	}, false)
+}
+
+// pbkdf2 limits (stage 31). Node accepts up to 2^31-1 for both; here the
+// work is bounded, as for Argon2: iterations x blocks of the digest is at most
+// pbkdf2MaxWork HMAC rounds (about 40 s of sha256), the key at most 1 MiB.
+const (
+	pbkdf2MaxIter   = 1 << 25
+	pbkdf2MaxKeyLen = 1 << 20
+	pbkdf2MaxWork   = 100_000_000
+)
+
+type pbkdf2Job struct {
+	pw, salt []byte
+	mk       func() hash.Hash
+	iter, n  int
+}
+
+func cryptoCodeErr(kind, code, format string, args ...any) error {
+	return bufferError(kind, code, format, args...)
+}
+
+// pbkdf2Args validates (password, salt, iterations, keylen, digest) like Node
+// and returns private copies of the bytes, so a goroutine never reads VM memory.
+func pbkdf2Args(a []Value) (*pbkdf2Job, error) {
+	it, kl := asNum(a[2]), asNum(a[3])
+	if it != math.Trunc(it) || it < 1 || it > pbkdf2MaxIter {
+		return nil, cryptoCodeErr(KindRangeError, "ERR_OUT_OF_RANGE", "The value of \"iterations\" is out of range. It must be an integer >= 1 && <= %d. Received %s", pbkdf2MaxIter, FormatNumber(it))
+	}
+	if kl != math.Trunc(kl) || kl < 0 || kl > pbkdf2MaxKeyLen {
+		return nil, cryptoCodeErr(KindRangeError, "ERR_OUT_OF_RANGE", "The value of \"keylen\" is out of range. It must be an integer >= 0 && <= %d. Received %s", pbkdf2MaxKeyLen, FormatNumber(kl))
+	}
+	name := asStr(a[4])
+	mk, err := hashFor(name)
+	if err != nil || strings.HasPrefix(strings.ToLower(name), "blake") {
+		return nil, cryptoCodeErr(KindTypeError, "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest: %s", name)
+	}
+	blocks := (int(kl) + mk().Size() - 1) / mk().Size()
+	if int(it)*max(blocks, 1) > pbkdf2MaxWork {
+		return nil, cryptoCodeErr(KindRangeError, "ERR_OUT_OF_RANGE", "The value of \"iterations\" is out of range. iterations x ceil(keylen / digest size) must be <= %d. Received %s x %d", pbkdf2MaxWork, FormatNumber(it), blocks)
+	}
+	return &pbkdf2Job{pw: append([]byte(nil), bytesOf(a[0]).B...), salt: append([]byte(nil), bytesOf(a[1]).B...), mk: mk, iter: int(it), n: int(kl)}, nil
+}
+
+func (j *pbkdf2Job) run() ([]byte, error) {
+	if j.n == 0 {
+		return []byte{}, nil
+	}
+	return pbkdf2.Key(j.mk, string(j.pw), j.salt, j.iter, j.n)
+}
+
+func init() {
+	register(map[string]NativeFunc{
+		"Crypto.pbkdf2Sync": func(m *Machine, a []Value) (Value, error) {
+			j, err := pbkdf2Args(a)
+			if err != nil {
+				return Null, err
+			}
+			if err := m.fitsErr(bytesBase + j.n); err != nil {
+				return Null, err
+			}
+			k, err := j.run()
+			if err != nil {
+				return Null, plainError(KindError, "pbkdf2: %v", err)
+			}
+			return ownBytes(m, k)
+		},
+	}, true)
+	register(map[string]NativeFunc{
+		// pbkdf2 runs on a goroutine, under the same semaphore as Argon2.
+		"Crypto.pbkdf2": func(m *Machine, a []Value) (Value, error) {
+			j, err := pbkdf2Args(a)
+			if err != nil {
+				return Null, err
+			}
+			if err := m.fitsErr(bytesBase + j.n); err != nil {
+				return Null, err
+			}
+			prom, done := m.beginAsyncWith(false)
+			done.run(func() {
+				argonSem <- struct{}{}
+				k, err := j.run()
+				<-argonSem
+				done(func(m *Machine) (Value, error) {
+					if err != nil {
+						return Null, plainError(KindError, "pbkdf2: %v", err)
+					}
+					return m.hostValue(k), nil
+				})
+			})
+			return Ref(prom), nil
+		},
+	}, true)
 }

@@ -1,0 +1,124 @@
+import { test, describe, expect } from "tsv:test"
+import { MessageReader, MessageReaderOptions, ByteSource } from "tsv:net"
+
+// Deterministic: the source hands out the chunks the test chose.
+
+class Chunks implements ByteSource {
+  private i: number = 0
+  constructor(private readonly parts: Uint8Array[], private readonly fail: boolean = false) {}
+  async read(): Promise<Uint8Array | null> {
+    if (this.i >= this.parts.length) { return null }
+    return this.parts[this.i++]
+  }
+}
+
+function split(all: Buffer, sizes: number[]): Uint8Array[] {
+  const out: Uint8Array[] = []
+  let at = 0
+  let k = 0
+  while (at < all.length) {
+    const n = Math.min(sizes[k % sizes.length], all.length - at)
+    out.push(all.subarray(at, at + n))
+    at += n
+    k++
+  }
+  return out
+}
+
+// Postgres: a type byte, then an Int32 that counts itself and the body.
+function pg(type: string, body: number[]): Buffer {
+  const n = body.length + 4
+  return Buffer.concat([Buffer.from(type), Buffer.from([0, 0, Math.floor(n / 256), n % 256]), Buffer.from(body)])
+}
+
+const PG: MessageReaderOptions = { header: 5, lengthOffset: 1, lengthSize: 4, lengthIncludesSelf: true }
+
+function got(m: Buffer | null): Buffer {
+  if (m === null) { throw new Error("unexpected end") }
+  return m
+}
+
+function pgMax(n: number): MessageReaderOptions {
+  return { header: 5, lengthOffset: 1, lengthIncludesSelf: true, maxMessage: n }
+}
+
+async function all(r: MessageReader): Promise<string[]> {
+  const out: string[] = []
+  for await (const m of r) { out.push(m.toString("hex")) }
+  return out
+}
+
+async function failure(r: MessageReader): Promise<string> {
+  try { while (await r.read() !== null) {} } catch (e) { return e instanceof NetError ? e.code : e.name }
+  return "none"
+}
+
+describe("MessageReader", () => {
+  const wire = Buffer.concat([pg("R", [0, 0, 0, 10]), pg("Z", [73]), pg("C", [])])
+  const want = [wire.subarray(0, 9).toString("hex"), wire.subarray(9, 15).toString("hex"), wire.subarray(15).toString("hex")]
+
+  test("one chunk with several messages", async () => {
+    expect(await all(new MessageReader(new Chunks([wire]), PG))).toEqual(want)
+  })
+  test("every split of the stream gives the same messages", async () => {
+    for (const sizes of [[1], [2], [3], [4, 1], [7], [5, 100], [1, 2, 3]]) {
+      expect(await all(new MessageReader(new Chunks(split(wire, sizes)), PG))).toEqual(want)
+    }
+  })
+  test("empty chunks are skipped, a clean end is null", async () => {
+    const r = new MessageReader(new Chunks([Buffer.alloc(0), wire.subarray(0, 3), Buffer.alloc(0), wire.subarray(3)]), PG)
+    expect(got(await r.read()).length).toBe(9)
+    expect(r.buffered).toBe(wire.length - 9)
+    expect(await all(r)).toEqual(want.slice(1))
+    expect(await r.read()).toBe(null)
+  })
+  test("MySQL: 3-byte little-endian length, sequence byte, length excludes the header", async () => {
+    const m = Buffer.from([3, 0, 0, 1, 0xaa, 0xbb, 0xcc, 0, 0, 0, 2])
+    const r = new MessageReader(new Chunks(split(m, [2])), { header: 4, lengthSize: 3, littleEndian: true })
+    expect(await all(r)).toEqual(["030000" + "01aabbcc", "000000" + "02"])
+  })
+  test("a large message across many chunks is assembled once", async () => {
+    const body: number[] = []
+    for (let i = 0; i < 3000; i++) { body.push(i % 251) }
+    const big = Buffer.from([1, 0, 0, 0x0b, 0xb8])
+    const m = Buffer.concat([big, Buffer.from(body), Buffer.from([2, 0, 0, 0, 1, 7])])
+    // length 0x0bb8 = 3000 excludes the header: frame = 5 + 3000
+    const r = new MessageReader(new Chunks(split(m, [97])), { header: 5, lengthOffset: 1 })
+    const big1 = got(await r.read())
+    expect(big1.length).toBe(3005)
+    expect(big1[5 + 2999]).toBe(2999 % 251)
+    expect(got(await r.read()).length).toBe(6)
+    expect(await r.read()).toBe(null)
+  })
+  test("many tiny frames in one chunk stay linear", async () => {
+    const frames: Uint8Array[] = []
+    for (let i = 0; i < 5000; i++) { frames.push(pg("D", [i % 256])) }
+    const r = new MessageReader(new Chunks([Buffer.concat(frames)]), PG)
+    let n = 0
+    for await (const m of r) { n += m.length }
+    expect(n).toBe(5000 * 6)
+  })
+  test("maxMessage refuses before buffering the body", async () => {
+    const hostile = Buffer.from([0x44, 0x7f, 0xff, 0xff, 0xff, 1, 2, 3])
+    expect(await failure(new MessageReader(new Chunks([hostile]), PG))).toBe("EMSGSIZE")
+    const r = new MessageReader(new Chunks([pg("D", [1, 2, 3, 4, 5, 6])]), pgMax(10))
+    expect(await failure(r)).toBe("EMSGSIZE")
+    expect(await all(new MessageReader(new Chunks([pg("D", [1, 2, 3, 4, 5, 6])]), pgMax(15)))).toHaveLength(1)
+  })
+  test("a length below the header, and a stream cut inside a frame", async () => {
+    expect(await failure(new MessageReader(new Chunks([Buffer.from([0x44, 0, 0, 0, 2])]), PG))).toBe("EBADMSG")
+    expect(await failure(new MessageReader(new Chunks([wire.subarray(0, 12)]), PG))).toBe("ECONNRESET")
+    expect(await failure(new MessageReader(new Chunks([wire.subarray(0, 3)]), PG))).toBe("ECONNRESET")
+  })
+  test("bad options and a concurrent read", async () => {
+    expect(() => new MessageReader(new Chunks([]), { lengthSize: 5 })).toThrow("lengthSize")
+    expect(() => new MessageReader(new Chunks([]), { header: 2, lengthOffset: 1 })).toThrow("header")
+    expect(() => new MessageReader(new Chunks([]), { maxMessage: 2 })).toThrow("maxMessage")
+    const r = new MessageReader(new Chunks([wire]), PG)
+    const first = r.read()
+    let second = "none"
+    try { await r.read() } catch (e) { second = e.message }
+    expect(second).toContain("pending")
+    expect(got(await first).length).toBe(9)
+  })
+})

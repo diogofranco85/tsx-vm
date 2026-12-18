@@ -40,6 +40,8 @@ Malformed password hash: not an argon2id PHC string
 | `timingSafeEqual(a, b)` | tempo constante; tamanhos diferentes lançam `RangeError` |
 | `hashPassword(senha)` | `Promise<string>` |
 | `verifyPassword(senha, hash, limites?)` | `Promise<boolean>`; `limites`: `{ maxMemory, maxTime, maxParallelism }` |
+| `pbkdf2Sync(senha, sal, iteracoes, tamanho, digest)` | PBKDF2 (RFC 8018); `Buffer` |
+| `pbkdf2(senha, sal, iteracoes, tamanho, digest, callback)` | o mesmo fora da thread da VM; `callback(erro, chave)`; `promisify(pbkdf2)` dá a `Promise<Buffer>` |
 | `new Snowflake(maquina?, epoca?, relogio?)` | gerador de IDs de 64 bits; `.next()` devolve `bigint` e `.nextString()` a string decimal |
 
 ## Senhas
@@ -64,6 +66,27 @@ rejeita com `RangeError: ... out of memory`.
 
 O trabalho do Argon2 roda numa goroutine e volta pela fila de conclusões: os outros fibers e
 os timers continuam andando enquanto a senha é calculada.
+
+## PBKDF2
+
+```typescript
+import { pbkdf2Sync, pbkdf2 } from "tsv:crypto"
+import { promisify } from "tsv:util"
+
+pbkdf2Sync("password", "salt", 4096, 32, "sha256").toString("hex")
+const chave = await promisify(pbkdf2)("password", "salt", 4096, 32, "sha256")
+```
+
+`senha` e `sal` são `string` ou `Uint8Array`/`Buffer`; `digest` é `sha1`, `sha224`, `sha256`, `sha384`, `sha512` ou
+`md5`. Os erros trazem o `code` do Node: `RangeError` `ERR_OUT_OF_RANGE` e `TypeError` `ERR_CRYPTO_INVALID_DIGEST`.
+A forma com callback valida os argumentos na hora (lança) e entrega só o resultado no `callback`; o cálculo roda numa
+goroutine, sob o mesmo limite de concorrência do Argon2.
+
+**Limites** (o Node aceita até 2^31-1): `iteracoes` de 1 a 33 554 432, `tamanho` de 0 a 1 MiB, e
+`iteracoes x ceil(tamanho / tamanho do digest)` no máximo 100 000 000 rodadas de HMAC (uns 40 s de sha256). Acima disso,
+`RangeError`. Para um login novo prefira `hashPassword` (Argon2id); `pbkdf2` existe para protocolos, como o
+SCRAM-SHA-256 do Postgres (`examples/scram.test.tsv` calcula o vetor da RFC 7677 com `pbkdf2Sync`, `createHmac` e
+`createHash`).
 
 ## IDs Snowflake
 
@@ -105,7 +128,8 @@ Os 41 bits duram cerca de 69 anos a partir da época. Veja os testes em
 
 - `digest()` e `digest(encoding)` são duas assinaturas escolhidas pelo número de argumentos.
 - `update` guarda os blocos e calcula no `digest`, então uma entrada enorme fica toda em memória.
-- Não há `crypto.subtle`, cifras, assinaturas nem `scrypt` ou `pbkdf2`.
+- Não há `crypto.subtle` (nem `deriveBits`), cifras, assinaturas nem `scrypt`.
+- `pbkdf2` tem teto de trabalho (acima), e a forma com `Promise` vem de `promisify(pbkdf2)`, como no Node; `createHash` aceita também `sha224` e `sha384`.
 - `hashPassword`, `verifyPassword` e `Snowflake` não existem no Node; vêm da decisão do projeto.
 - `verifyPassword` rejeita números com zero à esquerda (`t=02`) e custos fora do intervalo com `Malformed password hash: ...`.
 - `Hash.digest` junta os blocos guardados, então o pico de memória é cerca do dobro da entrada.
