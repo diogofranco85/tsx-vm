@@ -197,6 +197,12 @@ function nome(f: Forma): string {
 Código depois de um `switch` exaustivo em que toda cláusula retorna é `unreachable code`.
 
 <Note>
+  Como no TS, um `while (true)`, `for (;;)` ou `do {} while (true)` sem `break` próprio no fim do corpo
+  conta como "nunca termina": a função não precisa de `return` depois dele. Um `break` que sai desse laço
+  traz o erro de volta.
+</Note>
+
+<Note>
   Uma função pode devolver `never` quando todo caminho dela lança; veja
   [Exceções](/language/errors#never). Uma que pode terminar normalmente, como
   `function falha(): never { }`, é recusada

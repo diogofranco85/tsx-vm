@@ -351,8 +351,8 @@ func (p *parser) classMember(d *ClassDecl) error {
 		return p.errorAt(name, "only a method can be 'async'")
 	}
 	if name.Kind == TokIdent && name.Str == "constructor" && p.at(PuncLParen) {
-		if m.Static || m.Abstract || m.Readonly || m.Override || m.Final || m.Async || m.Access != "" {
-			return p.errorAt(start, "a constructor takes no modifiers")
+		if m.Static || m.Abstract || m.Readonly || m.Override || m.Final || m.Async || m.Accessor != "" {
+			return p.errorAt(start, "a constructor takes no modifiers other than public, private or protected")
 		}
 		if len(decs) > 0 {
 			return newError(p.file, decs[0].Pos.Line, decs[0].Pos.Col, "a constructor cannot be decorated; decorate its parameters or the class")
@@ -368,7 +368,7 @@ func (p *parser) classMember(d *ClassDecl) error {
 			return err
 		}
 		ctor := &FuncDecl{Pos: posOf(name), Name: "constructor", NamePos: posOf(name), Params: params,
-			Result: &TypeNode{Pos: posOf(name), Name: "void"}, Method: true}
+			Result: &TypeNode{Pos: posOf(name), Name: "void"}, Method: true, Access: m.Access}
 		if p.decl && !p.at(PuncLBrace) {
 			if _, err := p.externBody(ctor); err != nil {
 				return err

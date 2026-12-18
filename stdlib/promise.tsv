@@ -110,6 +110,104 @@ async function promiseCatchOkV<T, U, F>(p: Promise<T>, f: F): Promise<U> {
   return null
 }
 
+// --- then(onFulfilled, onRejected): one helper per kind of callback result ---
+// V value, P promise, N void (yields null), Q promise of void (yields null).
+async function promiseThen2VV<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return g(promiseReason(p)) }
+  return f(promiseValue(p))
+}
+
+async function promiseThen2VP<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return await g(promiseReason(p)) }
+  return f(promiseValue(p))
+}
+
+async function promiseThen2VN<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { g(promiseReason(p)); return null }
+  return f(promiseValue(p))
+}
+
+async function promiseThen2VQ<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { await g(promiseReason(p)); return null }
+  return f(promiseValue(p))
+}
+
+async function promiseThen2PV<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return g(promiseReason(p)) }
+  return await f(promiseValue(p))
+}
+
+async function promiseThen2PP<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return await g(promiseReason(p)) }
+  return await f(promiseValue(p))
+}
+
+async function promiseThen2PN<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { g(promiseReason(p)); return null }
+  return await f(promiseValue(p))
+}
+
+async function promiseThen2PQ<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { await g(promiseReason(p)); return null }
+  return await f(promiseValue(p))
+}
+
+async function promiseThen2NV<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return g(promiseReason(p)) }
+  f(promiseValue(p)); return null
+}
+
+async function promiseThen2NP<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return await g(promiseReason(p)) }
+  f(promiseValue(p)); return null
+}
+
+async function promiseThen2NN<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { g(promiseReason(p)); return null }
+  f(promiseValue(p)); return null
+}
+
+async function promiseThen2NQ<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { await g(promiseReason(p)); return null }
+  f(promiseValue(p)); return null
+}
+
+async function promiseThen2QV<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return g(promiseReason(p)) }
+  await f(promiseValue(p)); return null
+}
+
+async function promiseThen2QP<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { return await g(promiseReason(p)) }
+  await f(promiseValue(p)); return null
+}
+
+async function promiseThen2QN<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { g(promiseReason(p)); return null }
+  await f(promiseValue(p)); return null
+}
+
+async function promiseThen2QQ<T, U, F, G>(p: Promise<T>, f: F, g: G): Promise<U> {
+  settle(p)
+  if (promiseFailed(p)) { await g(promiseReason(p)); return null }
+  await f(promiseValue(p)); return null
+}
+
 async function promiseFinally<T, F>(p: Promise<T>, f: F): Promise<T> {
   settle(p)
   await f()

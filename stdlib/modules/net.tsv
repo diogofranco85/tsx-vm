@@ -260,9 +260,9 @@ export function listen(options?: ListenOptions): Listener {
   return new Listener(netListen(hostname, port, pemText("listen tls.cert", cert), pemPath(cert), pemText("listen tls.key", key), pemPath(key)))
 }
 
-/** Anything with a `read()` of chunks that ends with null: a Socket, or a test double. */
+/** Anything with a `read(signal)` of chunks (`null` for none) that ends with null: a Socket, or a test double (declare the `signal: AbortSignal | null` parameter too: an interface method has no optional parameters and no adapter drops one). */
 export interface ByteSource {
-  read(): Promise<Uint8Array | null>
+  read(signal: AbortSignal | null): Promise<Uint8Array | null>
 }
 
 export interface MessageReaderOptions {
@@ -408,7 +408,7 @@ export final class MessageReader {
           e.code = "ECONNRESET"
           throw e
         }
-        const c = await this.source.read()
+        const c = await this.source.read(null)
         if (c === null) {
           this.ended = true
         } else if (c.length > 0) {

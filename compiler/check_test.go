@@ -310,11 +310,15 @@ func TestReturnRules(t *testing.T) {
 		  function main(): void { console.log(f(1)); }`,
 			`a.tsv:1:10: function "f" must return a value of type number on every path`},
 
-		// while(true) is not proven to loop forever: the rule is syntactic,
-		// because proving otherwise needs constant propagation.
-		{`function f(): number { while (true) { return 1; } }
-		  function main(): void { console.log(f()); }`,
+		// A loop on the literal `true` (or `for (;;)`) with no break of its own
+		// never falls through, as in TS; a break that leaves it keeps the error.
+		{`function f(): number { while (true) { if (g()) { break; } } }
+		  function g(): boolean { return true; }`,
 			`a.tsv:1:10: function "f" must return a value of type number on every path`},
+		{`function f(): number { for (;;) { while (g()) { break; } switch (1) { case 1: break; } } }
+		  function g(): boolean { return true; }
+		  function h(): number { do { if (g()) { break; } } while (true); }`,
+			`a.tsv:3:14: function "h" must return a value of type number on every path`},
 
 		{`function f(): number { return; }
 		  function main(): void { console.log(f()); }`,

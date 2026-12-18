@@ -79,7 +79,10 @@ have no `String(x)`; `xs.toString()` and `xs.join(sep?)` are explicit.
 
 `parseInt`, `parseFloat`, `isNaN` and `isFinite` exist as globals and as
 `Number.*`, but take the declared type only: `isNaN("x")` is an error, not a
-coercion.
+coercion. `encodeURIComponent`, `encodeURI`, `decodeURIComponent` and
+`decodeURI` are globals with JS semantics (`URIError` on malformed input), and
+`String.fromCharCode` / `String.fromCodePoint` are static (`...xs` only as the
+sole `number[]` argument).
 
 **Template strings are the one exception.** A `${x}` substitution accepts any
 primitive (`string`, `number`, `i32`, `i64`, `bigint`, `boolean`, `null`, and
@@ -641,7 +644,10 @@ A function value is a pair of (code pointer, captured environment).
   no dynamic `this`, ever, so `.bind()` has no reason to exist.
 - `private` and `protected` are enforced by the checker and have no runtime
   representation. A `protected` member is reachable only through an
-  instance of the accessing class or a subclass of it, as in TS.
+  instance of the accessing class or a subclass of it, as in TS. A
+  `private constructor` allows `new C()` only inside `C`'s declaration, a
+  `protected constructor` inside it and its subclasses (also `super(...)`
+  from a subclass for `protected`); a `static` factory may call it.
 - `readonly` is enforced at every assignment site; the declaring class's
   constructor may assign it through `this`.
 - **Statics.** `static x = v` is a module global named `C.x`, initialized
@@ -748,7 +754,7 @@ A thrown value must be an `Error` or a subclass, not an arbitrary value, so a
 `catch` block has a usable type without inspecting anything.
 
 - **The hierarchy.** `Error`, `TypeError`, `RangeError`, `SyntaxError` and
-  `ReferenceError`, each with a constructor `(message?: string)` and the
+  `ReferenceError` and `URIError`, each with a constructor `(message?: string)` and the
   fields `message`, `name` and `stack` (strings). They are written in TSX-VM
   itself, in `stdlib/error.tsv`, which the compiler adds to every program
   that uses `try`, `throw` or one of their names; redeclaring one is an
@@ -764,7 +770,10 @@ A thrown value must be an `Error` or a subclass, not an arbitrary value, so a
   `only an Error can be thrown, found string; use 'throw new Error("x")'`.
   `throw` ends its path, like `return`: code after it is unreachable, and a
   function every path of which throws may return `never`. A call to a
-  `never` function also ends its path.
+  `never` function also ends its path. So does a `while (true)`, `for (;;)`
+  or `do ... while (true)` (literal `true` only) with no `break` of its own
+  (a `break` inside a nested loop or `switch` does not count): the function
+  need not return after it. Any other constant condition is not proved.
 - **`try { } catch (e) { } finally { }`**, `try/finally` and `catch { }`
   without a binding behave as in JavaScript. `e` is an `Error`; the only
   annotation allowed is `catch (e: Error)`. Narrow it with `instanceof`.

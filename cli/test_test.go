@@ -371,3 +371,35 @@ func TestRecordsExample(t *testing.T) {
 	}
 	mustContain(t, out, "16 passed, 0 failed")
 }
+
+const netHead = head + "import { listen, connect, MessageReader } from \"tsv:net\"\nimport { AbortSignal } from \"tsv:flow\"\n"
+
+// A Socket is a ByteSource, and a read that no peer answers loses against a
+// timer on the virtual clock instead of hanging the test.
+func TestRunnerSocketReaderAndVirtualTimeoutWithPendingIO(t *testing.T) {
+	dir := runnerProject(t, map[string]string{"n.test.tsv": netHead + `
+test("socket as ByteSource", async () => {
+  const server = listen({ port: 0 })
+  const client = await connect({ host: "127.0.0.1", port: server.port })
+  const peer = await server.accept()
+  if (peer === null) { throw new Error("no peer") }
+  await peer.write(Buffer.from([0, 0, 0, 6, 1, 2]))
+  const m = await new MessageReader(client, { lengthSize: 4, lengthIncludesSelf: true }).read()
+  expect(m === null ? -1 : m.length).toBe(6)
+  client.close(); peer.close(); server.close()
+})
+test("timeout beats a silent peer", async () => {
+  const server = listen({ port: 0 })
+  const client = await connect({ host: "127.0.0.1", port: server.port })
+  let failed = false
+  try { await client.read(AbortSignal.timeout(200)) } catch (e) { failed = true }
+  expect(failed).toBe(true)
+  client.close(); server.close()
+})
+`})
+	out, code := tsvTest(t, dir, "--allow-net=127.0.0.1")
+	mustContain(t, out, "✓ socket as ByteSource", "✓ timeout beats a silent peer", "2 passed, 0 failed")
+	if code != 0 {
+		t.Errorf("exit %d", code)
+	}
+}

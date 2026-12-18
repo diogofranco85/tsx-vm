@@ -236,8 +236,10 @@ arrives as a `number` beyond 2^53: the driver must return a `bigint` there (SQLi
 
 `TdbcError` gains `kind: DbErrorKind` (`"unique" | "foreignKey" | "notNull" | "check" | "deadlock" |
 "serialization" | "timeout" | "connection" | "syntax" | "permission" | "canceled" | "other"`) and
-`sqlState: string | null`; `code` is unchanged. A driver passes them to the constructor
-(`new TdbcError(msg, code, sql, kind, sqlState)`); without `kind` the core derives it from `code`
+`sqlState: string | null`, plus `detail: string | null` and `hint: string | null` (the extra
+text a server sends with an error, as Postgres does; always `null` from SQLite); `code` is
+unchanged. A driver passes them to the constructor
+(`new TdbcError(msg, code, sql, kind, sqlState, detail, hint)`, every argument after `msg` optional); without `kind` the core derives it from `code`
 (`TDBC_TIMEOUT`, `TDBC_CANCELED`, `TDBC_CLOSED`, else `"other"`). SQLite, from the extended result
 code: `UNIQUE` and `PRIMARYKEY` are `unique`, `FOREIGNKEY`, `NOTNULL`, `CHECK`; `SQLITE_BUSY`,
 `SQLITE_LOCKED` and `TDBC_TIMEOUT` are `timeout`; `SQLITE_AUTH`, `SQLITE_PERM`, `SQLITE_READONLY`

@@ -101,6 +101,7 @@ Uncaught Error: x
 | API | Tipo |
 |---|---|
 | `p.then(f)` | `Promise<R>`; `f` recebe o valor e devolve `R` ou `Promise<R>` |
+| `p.then(f, g)` | `Promise<A \| B>`, como no TS; `g` trata só a rejeição de `p` (um erro lançado por `f` não passa por `g`). Um callback `void` conta como `null`; os dois `void` mantêm `Promise<void>` |
 | `p.catch(f)` | `Promise<T \| R>`, como no TS; `f` recebe um `Error` e devolve `R` ou `Promise<R>`. Se `f` devolve `void`, o `R` é `null` (`Promise<T \| null>`): é preciso estreitar antes de usar como `T` |
 | `p.finally(f)` | `Promise<T>` |
 | `new Promise<T>((resolve, reject) => ...)` | `Promise<T>`; o argumento de tipo é obrigatório |
@@ -198,7 +199,7 @@ Um `let` local que ninguém mais atribui mantém o refinamento.
 
 ## Limites e diferenças do Node
 
-- `then` recebe um callback só; trate a rejeição com `catch`.
+- `then(f, g)` aceita os dois callbacks; `then(f)` com um só e `catch` continuam valendo.
 - `new Promise<T>` exige o argumento de tipo, e `resolve` recebe um `T`, não uma promise.
 - As entradas de `Promise.all` e companhia precisam ser promises, não valores soltos. Um
   elemento `void` vira `null` numa tupla, e `Promise.all` de `Promise<void>[]` é uma

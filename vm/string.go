@@ -136,12 +136,19 @@ var stringNatives = map[string]NativeFunc{
 	"String.charCodeAt":  strFn(strCharCodeAt),
 	"String.codePointAt": strFn(strCodePointAt),
 	"String.indexOf":     strFn(strIndexOf),
-	"String.lastIndexOf": strFn(func(u ustr, a []Value) (Value, error) { return Num(float64(u.lastIndex(asStr(a[0])))), nil }),
-	"String.includes":    rawStrFn(func(s string, a []Value) Value { return Bool(strings.Contains(s, asStr(a[0]))) }),
-	"String.startsWith":  rawStrFn(func(s string, a []Value) Value { return Bool(strings.HasPrefix(s, asStr(a[0]))) }),
-	"String.endsWith":    rawStrFn(func(s string, a []Value) Value { return Bool(strings.HasSuffix(s, asStr(a[0]))) }),
-	"String.slice":       strFn(strSlice),
-	"String.substring":   strFn(strSubstring),
+	"String.lastIndexOf": strFn(strLastIndexOf),
+	"String.includes": strFn(func(u ustr, a []Value) (Value, error) {
+		return Bool(u.index(asStr(a[0]), clampIndex(optNum(a, 1, 0), u.len())) >= 0), nil
+	}),
+	"String.startsWith": strFn(func(u ustr, a []Value) (Value, error) {
+		return Bool(u.matchesAt(asStr(a[0]), clampIndex(optNum(a, 1, 0), u.len()))), nil
+	}),
+	"String.endsWith": strFn(func(u ustr, a []Value) (Value, error) {
+		end := clampIndex(optNum(a, 1, math.Inf(1)), u.len())
+		return Bool(u.matchesAt(asStr(a[0]), end-newUstr(asStr(a[0])).len())), nil
+	}),
+	"String.slice":     strFn(strSlice),
+	"String.substring": strFn(strSubstring),
 	// ponytail: Go's simple case mapping; JS's special casing ("ß" to "SS",
 	// final sigma) differs. Add a SpecialCase table when a program needs it.
 	"String.toUpperCase": rawStrFn(func(s string, _ []Value) Value { return Str(strings.ToUpper(s)) }),
@@ -229,6 +236,33 @@ func strCodePointAt(u ustr, a []Value) (Value, error) {
 		}
 	}
 	return Num(float64(first)), nil
+}
+
+// matchesAt reports that search occurs exactly at unit position at.
+func (u ustr) matchesAt(search string, at int) bool {
+	if u.units == nil && isASCII(search) {
+		return at >= 0 && at+len(search) <= len(u.s) && u.s[at:at+len(search)] == search
+	}
+	needle := newUstr(search).allUnits()
+	hay := u.allUnits()
+	return at >= 0 && at+len(needle) <= len(hay) && unitsEqual(hay[at:at+len(needle)], needle)
+}
+
+// strLastIndexOf is JS lastIndexOf(search, from?): the last occurrence that
+// starts at or before from (NaN or omitted means the end).
+func strLastIndexOf(u ustr, a []Value) (Value, error) {
+	from := math.Inf(1)
+	if len(a) > 1 && !math.IsNaN(asNum(a[1])) {
+		from = asNum(a[1])
+	}
+	start := clampIndex(from, u.len())
+	n := newUstr(asStr(a[0])).len()
+	for i := min(start, u.len()-n); i >= 0; i-- {
+		if u.matchesAt(asStr(a[0]), i) {
+			return Num(float64(i)), nil
+		}
+	}
+	return Num(-1), nil
 }
 
 func strIndexOf(u ustr, a []Value) (Value, error) {

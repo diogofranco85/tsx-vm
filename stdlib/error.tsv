@@ -39,6 +39,13 @@ class SyntaxError extends Error {
   }
 }
 
+class URIError extends Error {
+  constructor(message?: string) {
+    super(message)
+    this.name = "URIError"
+  }
+}
+
 class ReferenceError extends Error {
   constructor(message?: string) {
     super(message)

@@ -58,10 +58,26 @@ func NewVirtualClock() *VirtualClock { return &VirtualClock{} }
 // Now is the virtual time.
 func (c *VirtualClock) Now() float64 { return c.now }
 
+const ioGraceMs = 1000
+
 // WaitUntil jumps to t, or waits for a completion when io is given.
 func (c *VirtualClock) WaitUntil(t float64, io <-chan func(*Machine)) func(*Machine) {
 	if io != nil {
-		return <-io
+		if math.IsInf(t, 1) || t <= c.now {
+			return <-io
+		}
+		// Real I/O is outstanding next to a timer: give the I/O a bounded
+		// wall-clock wait (the timer's distance, at most ioGrace) and jump to
+		// the timer if nothing arrived, so a peer that never answers cannot
+		// hang a test that races it against a timeout.
+		d := math.Min(t-c.now, ioGraceMs)
+		timer := time.NewTimer(msDuration(d))
+		defer timer.Stop()
+		select {
+		case fn := <-io:
+			return fn
+		case <-timer.C:
+		}
 	}
 	if t > c.now {
 		c.now = t

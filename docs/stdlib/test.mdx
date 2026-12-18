@@ -35,6 +35,8 @@ Os tipos valem: `expect(1).toBe("a")` e `expect(1).toThrow()` são erros de comp
 
 Cada teste roda numa fiber própria e no relógio virtual: `setTimeout(..., 3000)` é instantâneo. O timeout padrão é 5000 ms de tempo virtual (`test(nome, fn, { timeout: 100 })`), com um limite real de 10 s para um teste que nunca devolve o controle. `--real-clock` usa o relógio real. Um erro, uma rejeição sem tratamento ou um deadlock reprovam só aquele teste.
 
+Com E/S do host pendente (leitura de socket, consulta), o relógio só avança quando nenhuma fiber está pronta e nenhuma conclusão está na fila: o runner espera a E/S em tempo real por no máximo a distância até o próximo timer (limite de 1000 ms) e então salta para o timer. Assim um par que nunca responde não trava um teste que compete a leitura com `setTimeout` ou `AbortSignal.timeout`; uma resposta que chega nessa janela vence, como no relógio real.
+
 Se o arquivo importa `"di"`, o container global é restaurado depois de cada teste, e `testContainer()` (de `"test/di"`) dá um container filho.
 
 ## Doctests

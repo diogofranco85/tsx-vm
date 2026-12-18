@@ -68,6 +68,14 @@ test never inherits a DI scope another test opened. The virtual clock is the
 default: a timer jumps to its due time, so `setTimeout(..., 3000)` is instant
 and deterministic. `--real-clock` keeps the wall clock.
 
+The clock only advances when no fiber is runnable and no completion is queued.
+When host I/O is also outstanding (a socket read, a query), the runner waits
+for it in real time for at most the distance to the next timer, capped at
+1000 ms, and then jumps to the timer: a peer that never answers cannot hang a
+test that races the read against `setTimeout` or `AbortSignal.timeout`. A
+reply that arrives within that window wins, as with the wall clock. With no
+I/O outstanding nothing changes (a pure jump, fully deterministic).
+
 When a file imports `"di"` the runner takes a snapshot of the global
 container's registrations before each test and puts them back after it, so
 `container.override(...)` never outlives its test (`test/di`:

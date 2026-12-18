@@ -130,6 +130,8 @@ console.log(Forma.total, formas[0])
 - **`static`** cria uma global `C.x` (precisa de inicializador) ou uma função `C.m()`.
 - **`private` e `protected`** são checados pelo compilador e não existem em tempo de
   execução. **`readonly`** só pode ser atribuído pelo construtor da classe que o declara.
+- **`private constructor` e `protected constructor`**: `new C()` fora da classe (e, no `protected`, fora das
+  subclasses) é erro de compilação; um método `static` da própria classe pode chamá-lo (fábrica, singleton).
 - **`abstract`**: a classe não pode ser instanciada, e uma subclasse concreta precisa
   implementar todo método abstrato.
 - **`override`** é obrigatório ao substituir um método da base, abstrato ou não, e é erro

@@ -63,6 +63,9 @@ func TestExceptionChecks(t *testing.T) {
 		`class E extends Error {} const e = new E(); const f = new E("m")`,
 		`let k = 0; do { k++ } while (k < 3)`,
 		`function f(): number { do { return 1 } while (true) }`,
+		`function f(): number { while (true) { console.log(1) } }`,
+		`function f(): number { for (;;) { while (g()) { break } } } function g(): boolean { return true }`,
+		`function f(): number { do { console.log(1) } while (true) }`,
 	}
 	for _, src := range ok {
 		if msg := checkSrc(t, src); msg != "" {

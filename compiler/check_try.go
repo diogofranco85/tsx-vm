@@ -9,7 +9,7 @@ import (
 // preludeClasses are the classes stdlib/error.tsv declares. A program that
 // names one, or uses `try` or `throw`, gets the prelude.
 var preludeClasses = map[string]bool{
-	"Error": true, "TypeError": true, "RangeError": true, "SyntaxError": true, "ReferenceError": true,
+	"Error": true, "TypeError": true, "RangeError": true, "SyntaxError": true, "ReferenceError": true, "URIError": true,
 	"NetError": true, "FetchError": true,
 	"BufferRangeError": true, "BufferTypeError": true, "SuppressedError": true,
 }

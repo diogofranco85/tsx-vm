@@ -447,13 +447,17 @@ export class TdbcError extends Error {
   sql: string
   kind: DbErrorKind
   sqlState: string | null
-  constructor(message?: string, code?: string, query?: string, kind?: DbErrorKind, sqlState?: string) {
+  detail: string | null
+  hint: string | null
+  constructor(message?: string, code?: string, query?: string, kind?: DbErrorKind, sqlState?: string, detail?: string, hint?: string) {
     super(message)
     this.name = "TdbcError"
     this.code = code ?? "TDBC_ERROR"
     this.sql = query ?? ""
     this.kind = kind ?? kindOfCode(this.code)
     this.sqlState = sqlState ?? null
+    this.detail = detail ?? null
+    this.hint = hint ?? null
   }
 }
 

@@ -199,7 +199,7 @@ const my = new MessageReader(socket, { header: 4, lengthSize: 3, littleEndian: t
 ```
 
 `read()` resolve para um quadro inteiro (cabeçalho incluído) como `Buffer`, ou `null` no fim limpo; também há
-`for await`. Aceita qualquer `ByteSource` (um objeto com `read(): Promise<Uint8Array | null>`), o que permite testes
+`for await`. Aceita qualquer `ByteSource` (um objeto com `read(signal: AbortSignal | null): Promise<Uint8Array | null>`; um `Socket` serve direto, e um dublê de teste declara o parâmetro `signal` também (um método de interface não tem parâmetro opcional)), o que permite testes
 determinísticos. Chunks parciais e vários quadros num chunk funcionam; os chunks ficam numa lista e só um quadro que
 atravessa chunks é copiado, uma vez (linear nos bytes recebidos). Um quadro dentro de um chunk é uma *view* dele.
 

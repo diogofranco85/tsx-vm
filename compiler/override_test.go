@@ -70,7 +70,7 @@ func TestOverrideModifiersParse(t *testing.T) {
 		`class A { readonly readonly x = 1 }`:      `a.tsv:1:20: 'readonly' modifier already seen`,
 		`abstract final class A {}`:                `a.tsv:1:10: a class cannot be both 'abstract' and 'final'`,
 		`final abstract class A {}`:                `a.tsv:1:7: a class cannot be both 'abstract' and 'final'`,
-		`class A { final constructor() {} }`:       `a.tsv:1:11: a constructor takes no modifiers`,
+		`class A { final constructor() {} }`:       `a.tsv:1:11: a constructor takes no modifiers other than public, private or protected`,
 		`class A { final x = 1 }`:                  `a.tsv:1:11: a field cannot be 'abstract', 'override' or 'final'`,
 		`class A { override x = 1 }`:               `a.tsv:1:11: a field cannot be 'abstract', 'override' or 'final'`,
 		`class A { static override m(): void {} }`: `a.tsv:1:27: a static method cannot be 'override' or 'final'`,

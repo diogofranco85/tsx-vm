@@ -19,6 +19,7 @@ const (
 	KindRangeError     = "RangeError"
 	KindReferenceError = "ReferenceError"
 	KindSyntaxError    = "SyntaxError"
+	KindURIError       = "URIError"
 )
 
 // kindError is a native's or a helper's error that names the Error class

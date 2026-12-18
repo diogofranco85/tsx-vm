@@ -116,14 +116,16 @@ Há também `beginTransaction()`, `commit()` e `rollBack()`.
 
 ### Erros
 
-`TdbcError` estende `Error`, com `code`, `sql`, `kind` e `sqlState`. O `code` é o nome do código do SQLite
+`TdbcError` estende `Error`, com `code`, `sql`, `kind`, `sqlState`, `detail` e `hint`. O `code` é o nome do código do SQLite
 (`SQLITE_CONSTRAINT`, `SQLITE_BUSY`...) ou do TDBC: `TDBC_TYPE` (linha que não bate com o tipo),
 `TDBC_CLOSED`, `TDBC_NO_DRIVER`, `TDBC_PARAM`, `TDBC_ERROR`, `TDBC_UNSUPPORTED`, `TDBC_TIMEOUT`, `TDBC_CANCELED`.
 
 `kind` diz o que aconteceu sem olhar o `code`: `"unique"`, `"foreignKey"`, `"notNull"`, `"check"`,
 `"deadlock"`, `"serialization"`, `"timeout"`, `"connection"`, `"syntax"`, `"permission"`, `"canceled"` ou
 `"other"`. `sqlState` é o SQLSTATE do banco; o SQLite não tem, e para as quatro violações de
-integridade devolve os padrão (`23505`, `23503`, `23502`, `23514`), senão `null`.
+integridade devolve os padrão (`23505`, `23503`, `23502`, `23514`), senão `null`. `detail` e `hint`
+(`string | null`) são o texto extra que um servidor manda com o erro (o Postgres); um driver os preenche
+pelo construtor, `new TdbcError(msg, code, sql, kind, sqlState, detail, hint)`, e no SQLite são `null`.
 
 ```typescript
 try { await db.exec("insert into users (name) values (?)", ["ana"]) }

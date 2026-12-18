@@ -17,6 +17,15 @@ console.log(s.length, s[0], s.charAt(2), s.charCodeAt(2), s.codePointAt(4))
 // 6 o á 225 128512
 ```
 
+## `String.fromCharCode`, `String.fromCodePoint` e URI
+
+`String.fromCharCode(...codes)` monta a string de unidades UTF-16 (cada código módulo 2^16; um par de
+substitutos vira um caractere). `String.fromCodePoint(...codes)` dá `RangeError` para código inválido (não
+inteiro, negativo ou acima de `0x10FFFF`). Em ambas, `...xs` só é aceito como único argumento e de tipo
+`number[]`. `encodeURIComponent`, `encodeURI`, `decodeURIComponent` e `decodeURI` são globais com a semântica
+do JS; entrada malformada (`%` solto, UTF-8 inválido) lança `URIError`. Um substituto isolado vira U+FFFD,
+porque uma string da VM é UTF-8.
+
 ## Referência
 
 | Membro | Assinatura | Observação |
@@ -28,10 +37,10 @@ console.log(s.length, s[0], s.charAt(2), s.charCodeAt(2), s.codePointAt(4))
 | `charCodeAt(i)` | `(i: number) => number` | `NaN` fora da faixa |
 | `codePointAt(i)` | `(i: number) => number \| null` | `null` fora da faixa |
 | `indexOf(search, from?)` | `(string, number?) => number` | `-1` se não achar |
-| `lastIndexOf(search)` | `(string) => number` | |
-| `includes(search)` | `(string) => boolean` | |
-| `startsWith(search)` | `(string) => boolean` | |
-| `endsWith(search)` | `(string) => boolean` | |
+| `lastIndexOf(search, from?)` | `(string, number?) => number` | última ocorrência que começa em `from` ou antes |
+| `includes(search, position?)` | `(string, number?) => boolean` | procura a partir de `position` |
+| `startsWith(search, position?)` | `(string, number?) => boolean` | confere em `position` (padrão 0) |
+| `endsWith(search, endPosition?)` | `(string, number?) => boolean` | trata a string como se terminasse em `endPosition` |
 | `slice(start, end?)` | `(number, number?) => string` | índices negativos contam do fim |
 | `substring(start, end?)` | `(number, number?) => string` | troca `start` e `end` se vierem invertidos |
 | `toUpperCase()`, `toLowerCase()` | `() => string` | |

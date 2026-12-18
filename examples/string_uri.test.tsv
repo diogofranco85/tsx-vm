@@ -1,0 +1,38 @@
+import { test, describe, expect } from "tsv:test"
+
+describe("string positions", () => {
+  test("startsWith, endsWith, includes, lastIndexOf take a position", () => {
+    expect("hello".startsWith("ell", 1)).toBe(true)
+    expect("hello".startsWith("hel", 1)).toBe(false)
+    expect("hello".endsWith("ell", 4)).toBe(true)
+    expect("hello".endsWith("llo", 4)).toBe(false)
+    expect("hello".includes("h", 1)).toBe(false)
+    expect("hello".includes("l", 3)).toBe(true)
+    expect("hello".indexOf("l", 3)).toBe(3)
+    expect("hello".lastIndexOf("l", 2)).toBe(2)
+    expect("hello".lastIndexOf("l")).toBe(3)
+    expect("héllo".startsWith("llo", 2)).toBe(true)
+  })
+})
+
+describe("String.fromCharCode and URI functions", () => {
+  test("fromCharCode and fromCodePoint", () => {
+    expect(String.fromCharCode(72, 105)).toBe("Hi")
+    expect(String.fromCharCode(0xD83D, 0xDE00)).toBe("😀")
+    expect(String.fromCodePoint(128512, 65)).toBe("😀A")
+    const codes: number[] = [104, 105]
+    expect(String.fromCharCode(...codes)).toBe("hi")
+    expect(() => String.fromCodePoint(1114112)).toThrow()
+  })
+  test("encode and decode", () => {
+    expect(encodeURIComponent("a b&ç/")).toBe("a%20b%26%C3%A7%2F")
+    expect(encodeURI("a b&/?x=1#h")).toBe("a%20b&/?x=1#h")
+    expect(decodeURIComponent("a%20b%26%C3%A7%2F")).toBe("a b&ç/")
+    expect(decodeURI("%2F%41%20")).toBe("%2FA ")
+  })
+  test("malformed input is a URIError", () => {
+    let name = ""
+    try { decodeURIComponent("%E0%A4%A") } catch (e) { name = e.name }
+    expect(name).toBe("URIError")
+  })
+})

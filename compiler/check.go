@@ -2444,9 +2444,33 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	return sig.Result, nil
 }
 
+// isTrue reports the literal `true`.
+func isTrue(e Expr) bool {
+	b, ok := e.(*BoolLit)
+	return ok && b.Value
+}
+
+// breaksOut reports a `break` that leaves the loop whose body is n: one not
+// nested in an inner loop or switch (it would leave that one) or a function.
+func breaksOut(n Node) bool {
+	switch n.(type) {
+	case *Break:
+		return true
+	case *While, *For, *ForOf, *DoWhile, *Switch, *FuncLit, *FuncStmt:
+		return false
+	}
+	for _, ch := range children(n) {
+		if breaksOut(ch) {
+			return true
+		}
+	}
+	return false
+}
+
 // alwaysReturns reports whether every path through a statement returns. It is
-// deliberately syntactic: `while (true)` without a return is still an error,
-// because proving otherwise needs constant propagation. The one semantic
+// deliberately syntactic: a loop whose condition is the literal `true` (or
+// absent in `for`) and that has no `break` of its own never falls through, as
+// in TS; any other constant condition is not proved. The one semantic
 // input is a switch's exhaustiveness, which the checker has proved.
 func (c *checker) alwaysReturns(s Stmt) bool {
 	if c.callsNever(s) {
@@ -2458,7 +2482,11 @@ func (c *checker) alwaysReturns(s Stmt) bool {
 	case *Try:
 		return tryEnds(x, c.alwaysReturns)
 	case *DoWhile:
-		return c.alwaysReturns(x.Body) && !hasLoopJump(x.Body)
+		return (c.alwaysReturns(x.Body) && !hasLoopJump(x.Body)) || (isTrue(x.Cond) && !breaksOut(x.Body))
+	case *While:
+		return isTrue(x.Cond) && !breaksOut(x.Body)
+	case *For:
+		return (x.Cond == nil || isTrue(x.Cond)) && !breaksOut(x.Body)
 	case *Block:
 		return x.Dead || c.someStmt(x.Stmts, c.alwaysReturns)
 	case *If:

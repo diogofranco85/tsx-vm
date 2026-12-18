@@ -1683,6 +1683,9 @@ type FuncDecl struct {
 	// Method marks a class method or constructor, whose first parameter is
 	// the receiver `this`.
 	Method bool
+	// Access is "private" or "protected" on a constructor (`private
+	// constructor()`), "" otherwise.
+	Access string
 	// TypeParams makes a top-level function or a method generic. Toks are
 	// its tokens: each instantiation parses them again, so every instance
 	// owns its AST (spec/types.md section 6).

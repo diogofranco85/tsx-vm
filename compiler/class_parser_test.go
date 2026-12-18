@@ -102,7 +102,7 @@ func TestClassSyntaxErrors(t *testing.T) {
 		{"class A { x }", "a.tsv:1:11: field 'x' needs a type annotation or an initializer"},
 		{"class A { abstract m(): void {} }", "a.tsv:1:20: abstract method 'm' cannot have a body"},
 		{"class A { constructor() {} constructor() {} }", "a.tsv:1:28: a class may have only one constructor"},
-		{"class A { private constructor() {} }", "a.tsv:1:11: a constructor takes no modifiers"},
+		{"class A { get constructor() {} }", "a.tsv:1:11: a constructor takes no modifiers other than public, private or protected"},
 		{"class A { readonly m(): void {} }", "a.tsv:1:20: a method cannot be 'readonly'"},
 		{"function f(): void { class A {} }", "a.tsv:1:22: classes must be declared at top level"},
 		{"const o = { m() { } }", "a.tsv:1:14: methods in object literals are not supported; use an arrow function property"},

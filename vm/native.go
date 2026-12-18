@@ -25,7 +25,7 @@ func init() {
 		"console.error": consoleError,
 		"console.warn":  consoleError,
 	}, false)
-	for _, table := range []map[string]NativeFunc{stringNatives, arrayNatives, mathNatives, numberNatives} {
+	for _, table := range []map[string]NativeFunc{stringNatives, uriNatives, arrayNatives, mathNatives, numberNatives} {
 		register(table, true)
 	}
 }

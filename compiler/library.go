@@ -91,6 +91,10 @@ var namespaces = map[string]map[string]libFunc{
 		"warn":  variadic("console.warn", TypeVoid, typePrintable, 1),
 	},
 	"Math": mathFuncs(),
+	"String": {
+		"fromCharCode":  variadic("String.fromCharCode", str, num, 0),
+		"fromCodePoint": variadic("String.fromCodePoint", str, num, 0),
+	},
 	"Number": {
 		"parseInt":      opt(fn("Number.parseInt", num, str, num), 1),
 		"parseFloat":    fn("Number.parseFloat", num, str),
@@ -136,6 +140,11 @@ var globalFuncs = map[string]libFunc{
 	"parseFloat": namespaces["Number"]["parseFloat"],
 	"isNaN":      namespaces["Number"]["isNaN"],
 	"isFinite":   namespaces["Number"]["isFinite"],
+
+	"encodeURIComponent": fn("URI.encodeComponent", str, str),
+	"encodeURI":          fn("URI.encode", str, str),
+	"decodeURIComponent": fn("URI.decodeComponent", str, str),
+	"decodeURI":          fn("URI.decode", str, str),
 }
 
 // conversions are the global conversion functions; see checker.conversion.
@@ -158,10 +167,10 @@ var stringMethods = map[string]libFunc{
 	"charCodeAt":  fn("String.charCodeAt", num, num),
 	"codePointAt": fn("String.codePointAt", num.OrNull(), num),
 	"indexOf":     opt(fn("String.indexOf", num, str, num), 1),
-	"lastIndexOf": fn("String.lastIndexOf", num, str),
-	"includes":    fn("String.includes", boolean, str),
-	"startsWith":  fn("String.startsWith", boolean, str),
-	"endsWith":    fn("String.endsWith", boolean, str),
+	"lastIndexOf": opt(fn("String.lastIndexOf", num, str, num), 1),
+	"includes":    opt(fn("String.includes", boolean, str, num), 1),
+	"startsWith":  opt(fn("String.startsWith", boolean, str, num), 1),
+	"endsWith":    opt(fn("String.endsWith", boolean, str, num), 1),
 	"slice":       opt(fn("String.slice", str, num, num), 1),
 	"substring":   opt(fn("String.substring", str, num, num), 1),
 	"toUpperCase": fn("String.toUpperCase", str),
@@ -238,6 +247,19 @@ func (c *checker) namespaceOf(e Expr) (string, bool) {
 // type, used to substitute the signature's placeholders.
 func (c *checker) libCall(call *Call, name string, f libFunc, recv Expr, self Type) (Type, error) {
 	n := len(call.Args)
+	if sp, ok := spreadArg(call); ok && (name == "String.fromCharCode" || name == "String.fromCodePoint") {
+		// ponytail: only these two take `...xs`; Math.max(...xs) needs the
+		// same array form of its native.
+		t, err := c.expect(sp.Operand, ArrayOf(num))
+		if err != nil {
+			return TypeInvalid, err
+		}
+		if !c.assignableTo(t, ArrayOf(num)) {
+			return TypeInvalid, c.errAt(sp.Pos, "argument 1 of %q expects number[], found %s", name, t)
+		}
+		c.lower(call, &Lowering{Native: f.native + "Array", Operands: []Expr{sp.Operand}})
+		return f.result, nil
+	}
 	switch {
 	case f.variadic && n < f.minArgs:
 		return TypeInvalid, c.errAt(call.Pos, "%q expects at least one argument", name)
@@ -549,4 +571,13 @@ func (c *checker) conversion(call *Call, name string) (Type, error) {
 	}
 	c.lower(call, l)
 	return result, nil
+}
+
+// spreadArg is the `...xs` that is a call's only argument.
+func spreadArg(call *Call) (*Spread, bool) {
+	if len(call.Args) != 1 {
+		return nil, false
+	}
+	sp, ok := call.Args[0].(*Spread)
+	return sp, ok
 }

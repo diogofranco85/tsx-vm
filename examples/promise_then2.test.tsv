@@ -1,0 +1,31 @@
+import { test, describe, expect } from "tsv:test"
+
+async function ok(): Promise<number> { return 1 }
+async function bad(): Promise<number> { throw new Error("bad") }
+async function nothing(): Promise<void> {}
+
+describe("then(onFulfilled, onRejected)", () => {
+  test("fulfilled and rejected branches, Promise<A | B>", async () => {
+    const a: string | number = await ok().then((n) => n + 1, (e) => e.message)
+    const b: string | number = await bad().then((n) => n + 1, (e) => e.message)
+    expect(a).toBe(2)
+    expect(b).toBe("bad")
+  })
+  test("callbacks may return promises", async () => {
+    const r = await bad().then((n) => ok(), (e) => Promise.resolve("recovered " + e.message))
+    expect(r).toBe("recovered bad")
+  })
+  test("void callbacks give null; both void keeps Promise<void>", async () => {
+    let seen = ""
+    const r: string | null = await bad().then((n) => "x", (e) => { seen = e.message })
+    expect(r).toBe(null)
+    expect(seen).toBe("bad")
+    await nothing().then(() => { seen = "done" }, (e) => { seen = "failed" })
+    expect(seen).toBe("done")
+  })
+  test("an error in onFulfilled is not caught by onRejected", async () => {
+    let msg = ""
+    try { await ok().then((n) => { throw new Error("in f") }, (e) => 0) } catch (e) { msg = e.message }
+    expect(msg).toBe("in f")
+  })
+})

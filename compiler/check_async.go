@@ -125,13 +125,16 @@ func (c *checker) callLib(call *Call, operands []Expr, idx int) {
 
 // promiseMethod checks `p.then(f)`, `p.catch(f)` and `p.finally(f)`.
 //
-// ponytail: then takes one callback (no onRejected; use catch); catch
+// ponytail: then takes one callback, or two (onFulfilled, onRejected); catch
 // returns Promise<T | R> as in TypeScript (a void R becomes null); a callback
 // that returns a Promise is awaited.
 func (c *checker) promiseMethod(call *Call, m *Member, t Type) (Type, error) {
 	name := m.Name
 	if name != "then" && name != "catch" && name != "finally" {
 		return TypeInvalid, c.noProperty(m, "type "+t.String())
+	}
+	if name == "then" && len(call.Args) == 2 {
+		return c.promiseThenTwo(call, m, t)
 	}
 	if len(call.Args) != 1 {
 		return TypeInvalid, c.errAt(call.Pos, "%q expects 1 argument(s), found %d", name, len(call.Args))
@@ -200,6 +203,58 @@ func (c *checker) promiseMethod(call *Call, m *Member, t Type) (Type, error) {
 	}
 	c.callLib(call, []Expr{m.Object, call.Args[0]}, idx)
 	return result, nil
+}
+
+// promiseThenTwo checks `p.then(onFulfilled, onRejected)`: Promise<A | B>, A
+// and B being what the callbacks return (a promise is awaited, void is null;
+// both void keeps Promise<void>). An error thrown by onFulfilled is not
+// handled by onRejected, as in JS.
+func (c *checker) promiseThenTwo(call *Call, m *Member, t Type) (Type, error) {
+	elem := t.Elem()
+	var params []Type
+	if elem != TypeVoid {
+		params = []Type{elem}
+	}
+	fType, err := c.callback(call.Args[0], "then", params, TypeInvalid)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	gType, err := c.callback(call.Args[1], "then", []Type{c.errorType()}, TypeInvalid)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	resOf := func(f Type) (Type, bool) {
+		if r := f.Result(); r.IsPromise() {
+			return r.Elem(), true
+		} else {
+			return r, false
+		}
+	}
+	a, aP := resOf(fType)
+	b, bP := resOf(gType)
+	bothVoid := a == TypeVoid && b == TypeVoid
+	kind := func(r Type, isP bool) string {
+		switch {
+		case r == TypeVoid && !bothVoid && isP:
+			return "Q"
+		case r == TypeVoid && !bothVoid:
+			return "N"
+		case isP:
+			return "P"
+		}
+		return "V"
+	}
+	u := TypeVoid
+	if !bothVoid {
+		u = UnionOf([]Type{voidToNull(a), voidToNull(b)})
+	}
+	lib := "promiseThen2" + kind(a, aP) + kind(b, bP)
+	idx, _, err := c.stdInst(lib, []Type{elem, u, fType, gType}, fmt.Sprintf("<Promise.then:%s,%s>", fType, gType), call.Pos)
+	if err != nil {
+		return TypeInvalid, err
+	}
+	c.callLib(call, []Expr{m.Object, call.Args[0], call.Args[1]}, idx)
+	return PromiseOf(u), nil
 }
 
 // voidToNull is the type a library instance uses where a user's T is void: a

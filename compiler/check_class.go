@@ -1008,6 +1008,9 @@ func (c *checker) newExpr(x *NewExpr) (Type, error) {
 	if k.decl.Abstract {
 		return TypeInvalid, c.errAt(x.Pos, "cannot create an instance of the abstract class %q", k.name)
 	}
+	if err := c.checkCtorAccess(x.Pos, k); err != nil {
+		return TypeInvalid, err
+	}
 	params := k.ctorSig.Params[1:]
 	args, err := c.ctorArgs(x.Pos, k, x.Args, x.Names, x.NamePos)
 	if err != nil {
@@ -1032,6 +1035,9 @@ func (c *checker) superCall(call *Call, sx *SuperExpr) (Type, error) {
 		return TypeInvalid, err
 	}
 	base := k.base
+	if base.ctor != nil && base.ctor.Access == "private" {
+		return TypeInvalid, c.errAt(call.Pos, "constructor of class '%s' is private and only accessible within the class declaration", base.name)
+	}
 	params := base.ctorSig.Params[1:]
 	args, err := c.ctorArgs(call.Pos, base, call.Args, call.Names, call.NamePos)
 	if err != nil {
@@ -1097,6 +1103,25 @@ func (c *checker) classOf(e Expr) (*classInfo, bool) {
 	}
 	k, ok := c.classes[name]
 	return k, ok
+}
+
+// checkCtorAccess enforces `private constructor` (only inside the class) and
+// `protected constructor` (inside it and its subclasses) on `new`.
+func (c *checker) checkCtorAccess(at Pos, k *classInfo) error {
+	if k.ctor == nil {
+		return nil
+	}
+	switch k.ctor.Access {
+	case "private":
+		if c.class != k && !c.sameGeneric(c.class, k) {
+			return c.errAt(at, "constructor of class '%s' is private and only accessible within the class declaration", k.name)
+		}
+	case "protected":
+		if c.class == nil || !c.class.extends(k) {
+			return c.errAt(at, "constructor of class '%s' is protected and only accessible within the class declaration and its subclasses", k.name)
+		}
+	}
+	return nil
 }
 
 // checkAccess enforces private and protected, which exist only here.
