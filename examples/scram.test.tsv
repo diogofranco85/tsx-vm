@@ -48,20 +48,9 @@ describe("pbkdf2", () => {
   })
 })
 
-// The language has no bitwise operators: xor of two bytes, bit by bit.
-function xorByte(a: number, b: number): number {
-  let out = 0
-  let bit = 1
-  for (let i = 0; i < 8; i++) {
-    if (Math.floor(a / bit) % 2 !== Math.floor(b / bit) % 2) { out += bit }
-    bit *= 2
-  }
-  return out
-}
-
 function xor(a: Buffer, b: Buffer): Buffer {
   const out = Buffer.alloc(a.length)
-  for (let i = 0; i < a.length; i++) { out[i] = xorByte(a[i], b[i]) }
+  for (let i = 0; i < a.length; i++) { out[i] = a[i] ^ b[i] }
   return out
 }
 

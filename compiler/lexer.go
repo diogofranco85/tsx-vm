@@ -117,9 +117,25 @@ const (
 	PuncEllipsis       // ..., only to refuse spread and rest with a clear message
 	PuncDot            // .
 	PuncQuestion       // ?
-	PuncPipe           // |, only in union types for now
+	PuncPipe           // |, a union type or the bitwise or
 	PuncAt             // @, the start of a decorator
 	PuncPipeGt         // |>, the pipe
+	PuncAmp            // &
+	PuncCaret          // ^
+	PuncTilde          // ~
+	PuncAmpAssign      // &=
+	PuncPipeAssign     // |=
+	PuncCaretAssign    // ^=
+
+	// The shifts are never lexed: `<` and `>` stay single tokens so generic
+	// brackets close as before, and the parser joins adjacent ones into
+	// these kinds (see shiftAt).
+	PuncShl        // <<
+	PuncShr        // >>
+	PuncUshr       // >>>
+	PuncShlAssign  // <<=
+	PuncShrAssign  // >>=
+	PuncUshrAssign // >>>=
 )
 
 var kindNames = map[TokenKind]string{
@@ -153,6 +169,8 @@ var kindNames = map[TokenKind]string{
 	PuncLBrace: "{", PuncRBrace: "}", PuncLBracket: "[", PuncRBracket: "]",
 	PuncComma: ",", PuncSemi: ";", PuncColon: ":", PuncDot: ".", PuncEllipsis: "...",
 	PuncQuestion: "?", PuncPipe: "|", PuncAt: "@", PuncPipeGt: "|>",
+	PuncAmp: "&", PuncCaret: "^", PuncTilde: "~", PuncAmpAssign: "&=", PuncPipeAssign: "|=", PuncCaretAssign: "^=",
+	PuncShl: "<<", PuncShr: ">>", PuncUshr: ">>>", PuncShlAssign: "<<=", PuncShrAssign: ">>=", PuncUshrAssign: ">>>=",
 }
 
 // String returns the human-readable name of the kind, used in diagnostics.
@@ -205,7 +223,7 @@ var punctuators = []struct {
 	{"**=", PuncStarStarAssign}, {"&&=", PuncAndAssign}, {"||=", PuncOrAssign},
 	{"??=", PuncNullishAssign}, {"===", PuncStrictEq}, {"!==", PuncStrictNe},
 	{"**", PuncStarStar}, {"++", PuncPlusPlus}, {"--", PuncMinusMinus}, {"+=", PuncPlusAssign}, {"-=", PuncMinusAssign},
-	{"*=", PuncStarAssign}, {"/=", PuncSlashAssign}, {"%=", PuncPercentAssign},
+	{"*=", PuncStarAssign}, {"/=", PuncSlashAssign}, {"%=", PuncPercentAssign}, {"&=", PuncAmpAssign}, {"|=", PuncPipeAssign}, {"^=", PuncCaretAssign},
 	{"?.", PuncQuestionDot},
 	{"|>", PuncPipeGt}, {"<=", PuncLe}, {">=", PuncGe},
 	{"&&", PuncAnd}, {"||", PuncOr}, {"??", PuncNullish}, {"=>", PuncArrow},
@@ -214,7 +232,7 @@ var punctuators = []struct {
 	{"%", PuncPercent}, {"(", PuncLParen}, {")", PuncRParen},
 	{"{", PuncLBrace}, {"}", PuncRBrace}, {"[", PuncLBracket}, {"]", PuncRBracket},
 	{",", PuncComma}, {";", PuncSemi}, {":", PuncColon}, {"...", PuncEllipsis}, {".", PuncDot},
-	{"?", PuncQuestion}, {"|", PuncPipe}, {"@", PuncAt},
+	{"?", PuncQuestion}, {"|", PuncPipe}, {"@", PuncAt}, {"&", PuncAmp}, {"^", PuncCaret}, {"~", PuncTilde},
 }
 
 // looseEquality maps the banned loose operators to their strict replacement.

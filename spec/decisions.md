@@ -263,6 +263,10 @@ uuid), SQLSTATE error codes in `TdbcError.code`, and TLS (`sslmode`). Tests
 run against a real server only when `TSV_TEST_DATABASE_URL` is set; the URL is
 never written to the repository.
 
+Owner, 2026-12-18: the driver lives in its own package, `tsv-pg`
+(`github.com/diogofranco85/tsv-pg`), consumed with `tsv add`, not in the
+standard library. Missing primitives it needs go into the stdlib here.
+
 ## Stage 33: `?:`, `??` and `||`/`&&` as in TS
 
 Added by the owner on 2026-12-03. Today `?:`, `??`, `??=`, `||=`/`&&=` and
@@ -1906,6 +1910,19 @@ No bytecode change. Soundness fix: the checker decided `CALL` versus `INVOKE_VIR
 | `dayPeriod` | `narrow`, `short`, `long` with the 12-hour clock (`B` pattern, generated data in `data.json.gz`: runs by minute and the exact-time periods). Ignored (and not resolved) when the hour cycle is 24-hour, like Node. Not supported: a lone `minute`/`second` with `dayPeriod` (ICU prints `30 ├AM/PM: ...┤`; the period is dropped). |
 | Zone names | `timeZoneName` long/short/generic come from `names.json.gz` (75 KB; 539 zone names including the IANA links, 11 locales), gotten by probing Node at a standard and a daylight instant of each zone; daylight variants apply when the offset is above the zone's 2026 standard offset. Replaces the old abbreviation table. A name the locale lacks falls back to a GMT offset (`GMT+0` for zero). Limit: zones renamed by history (metazone changes) use today's names; the generic name of a past DST era can differ. |
 | Date helpers (non-JS) | `d.diff(other?: Date \| null, unit?: DiffUnit)`, `isAfter`, `isBefore`, `isFuture`, `isPast` in `stdlib/modules/date.tsv`. `diff` is `d - other` (null or omitted is the VM clock `Date.now()`); `"ms"` default; seconds, minutes, hours, days (24 h), weeks fixed and truncated toward zero; `"months"` and `"years"` are calendar differences in **local time** (as `getFullYear`/`getMonth`), truncated toward zero, with no day clamping (Jan 31 to Feb 28 is 0 months). An invalid date gives `NaN`. `isAfter`/`isBefore` are strict; `isFuture`/`isPast` compare with the VM clock (equal is false for both). |
+
+## Bitwise operators (decided by the owner 2026-12-17)
+
+| Topic | Decision |
+|---|---|
+| Operators | `&`, `|`, `^`, `<<`, `>>`, `>>>`, unary `~`, and `&=`, `|=`, `^=`, `<<=`, `>>=`, `>>>=`, exactly like TypeScript. Precedence as JS: `|`, `^`, `&` between `&&` and `===`; shifts between `+` and `<`. Reverses the "no `<<` or `&`" notes of stages 29 and 31. |
+| Types | `number`, `bigint`, `i32`, `i64`; both operands the same type, result the same type; mixing number and bigint (or i32 and number) is a compile error; strings and booleans are an error. `>>>` on `bigint` is a compile error ("BigInts have no unsigned right shift, use >> instead"). |
+| `number` | JS: ToInt32 operands (NaN, infinities, -0 give 0), count masked `& 31`, `>>>` result unsigned, result float64. |
+| `bigint` | Arbitrary precision, two's complement; a negative count flips the direction; a left shift past the BigInt size limit traps `RangeError: Maximum BigInt size exceeded`; a right shift by a huge count gives 0 or -1. |
+| Truthiness | None: `if (a & b)` still needs a boolean (a number is not a condition). |
+| Lexing | `<` and `>` stay single tokens; the parser joins adjacent ones into `<<`, `>>`, `>>>` and their `=` forms (`>>=` is `>` `>=`), so `Map<string, Array<number>>` is untouched. `a > > b` is not a shift. The formatter keeps them joined. |
+| Bytecode | Version 12. No new opcode: `BIT_AND`, `BIT_OR`, `BIT_XOR`, `BIT_NOT`, `SHL`, `SHR`, `USHR` (0x71-0x77, reserved until now for i32/i64) accept number and bigint too; the VM reads the operand kind, the verifier proves both operands share one of the four types and rejects `USHR` on bigint. Older images are refused (rebuild). |
+| Limits | The pipe topic `%` and `|>` are unchanged. Operator overloading of the bit operators in classes is not offered (`operator &` is still an error). The checker does not fold constants. |
 
 ## devDependencies and peerDependencies (decided by the owner 2026-12-17)
 

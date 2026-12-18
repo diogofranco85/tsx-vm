@@ -9,24 +9,29 @@ Da mais fraca para a mais forte:
 
 | Nível | Operadores | Associatividade |
 |---|---|---|
-| 1 | `=` `+=` `-=` `*=` `/=` `%=` `**=` `&&=` `\|\|=` `??=` | direita |
+| 1 | `=` `+=` `-=` `*=` `/=` `%=` `**=` `&&=` `\|\|=` `??=` `&=` `\|=` `^=` `<<=` `>>=` `>>>=` | direita |
 | 2 | `? :` (ternário) | direita |
 | 3 | `??` | esquerda |
 | 4 | `\|\|` | esquerda |
 | 5 | `&&` | esquerda |
-| 6 | `===` `!==` | esquerda |
-| 7 | `<` `<=` `>` `>=` `instanceof` `as` | esquerda |
-| 8 | `+` `-` | esquerda |
-| 9 | `*` `/` `%` | esquerda |
-| 10 | `**` | **direita** |
-| 11 | `!` `-` `+` `++` `--` `typeof` (prefixos) | prefixo |
-| 12 | `++` `--` (pós-fixos) | pós-fixo |
-| 13 | chamada `f(...)`, membro `s.length`, índice `xs[i]`, `?.`, `new C(...)` | esquerda |
+| 6 | `\|` (bit a bit) | esquerda |
+| 7 | `^` | esquerda |
+| 8 | `&` | esquerda |
+| 9 | `===` `!==` | esquerda |
+| 10 | `<` `<=` `>` `>=` `instanceof` `as` | esquerda |
+| 11 | `<<` `>>` `>>>` | esquerda |
+| 12 | `+` `-` | esquerda |
+| 13 | `*` `/` `%` | esquerda |
+| 14 | `**` | **direita** |
+| 15 | `!` `~` `-` `+` `++` `--` `typeof` (prefixos) | prefixo |
+| 16 | `++` `--` (pós-fixos) | pós-fixo |
+| 17 | chamada `f(...)`, membro `s.length`, índice `xs[i]`, `?.`, `new C(...)` | esquerda |
 
 ```typescript
 1 + 2 * 3        // 7
 2 ** 3 ** 2      // 512, ou seja 2 ** (3 ** 2)
 a || b && c      // a || (b && c)
+1 | 2 ^ 3 & 4    // 1 | (2 ^ (3 & 4)), como no JavaScript
 ```
 
 ## Regras de tipo
@@ -36,6 +41,8 @@ a || b && c      // a || (b && c)
 | `+` | dois `number`, `i32`, `i64`, `bigint` ou dois `string` | o mesmo tipo |
 | `-` `*` `/` `%` | dois de um tipo numérico (`bigint` incluído) | o mesmo tipo |
 | `**` | dois `number` ou dois `bigint` | o mesmo tipo |
+| `&` `\|` `^` `<<` `>>` `>>>` | dois `number`, `i32`, `i64` ou `bigint` do mesmo tipo (`>>>` não existe em `bigint`) | o mesmo tipo |
+| `~` | um `number`, `i32`, `i64` ou `bigint` | o mesmo tipo |
 | `<` `<=` `>` `>=` | dois `number`, `i32`, `i64`, `bigint` ou `string` do mesmo tipo | `boolean` |
 | `===` `!==` | dois do mesmo tipo (não `void`), um anulável e `null`, membros de uma union de mesma base, ou objetos relacionados | `boolean` |
 | `typeof x === "k"` | qualquer variável; só em comparação | `boolean` |
@@ -222,3 +229,26 @@ Objetos, instâncias e funções também comparam por **identidade** com `===` e
 | `typeof x` como valor | tipos são estáticos; só `typeof x === "..."` |
 | `in` | `the 'in' operator is not available; object shapes are static` |
 | spread `...` | em arrays (`[...xs]`) e em objetos (`{ ...o }`); em chamadas, só num parâmetro rest |
+
+## Operadores bit a bit
+
+Funcionam como no TypeScript.
+
+- Em `number`, os operandos viram inteiros de 32 bits (`ToInt32`: trunca e dá a volta módulo 2^32; `NaN`, `Infinity` e `-0` viram `0`). A contagem de um deslocamento usa só os 5 bits baixos (`1 << 33` é `2`). O resultado é um `number`; o de `>>>` é sem sinal (`-1 >>> 0` é `4294967295`).
+- Em `bigint`, a precisão é arbitrária e os negativos são complemento de dois (`-5n & 3n` é `3n`, `~5n` é `-6n`). Uma contagem negativa inverte o sentido do deslocamento. `>>>` é erro de compilação (`BigInts have no unsigned right shift, use >> instead`).
+- Misturar `number` e `bigint` é erro, como em toda a linguagem. Em `i32`/`i64` o resultado dá a volta na largura do tipo, e a contagem do deslocamento também é `i32`/`i64`.
+- `a & b` não é booleano: `if (a & b)` segue a regra do `if` (a condição tem de ser `boolean`).
+
+```typescript
+const flags = 0b1010
+flags & 0b0010          // 2
+flags | 1               // 11
+~flags                  // -11
+1 << 31                 // -2147483648
+-1 >>> 0                // 4294967295
+(1n << 100n) - 1n       // 1267650600228229401496703205375n
+let h = 5
+h ^= 3; h <<= 2         // h = 24
+```
+
+Nos tipos, `|` continua sendo a union e `>>` fecha dois genéricos (`Map<string, Array<number>>`). Em expressões, `<<`, `>>` e `>>>` só valem com os sinais colados (`a > > b` é erro).

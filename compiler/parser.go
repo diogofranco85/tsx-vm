@@ -10,24 +10,32 @@ var precedence = map[TokenKind]int{
 	PuncOr:      2,
 	PuncAnd:     3,
 
-	PuncStrictEq: 4,
-	PuncStrictNe: 4,
+	PuncPipe:  4, // bitwise or
+	PuncCaret: 5,
+	PuncAmp:   6,
 
-	PuncLt: 5,
-	PuncLe: 5,
-	PuncGt: 5,
-	PuncGe: 5,
+	PuncStrictEq: 7,
+	PuncStrictNe: 7,
+
+	PuncLt: 8,
+	PuncLe: 8,
+	PuncGt: 8,
+	PuncGe: 8,
 	// instanceof binds like the relational operators, as in JavaScript.
-	KwInstanceof: 5,
+	KwInstanceof: 8,
 
-	PuncPlus:  6,
-	PuncMinus: 6,
+	PuncShl:  9,
+	PuncShr:  9,
+	PuncUshr: 9,
 
-	PuncStar:    7,
-	PuncSlash:   7,
-	PuncPercent: 7,
+	PuncPlus:  10,
+	PuncMinus: 10,
 
-	PuncStarStar: 8, // right-associative, see binary
+	PuncStar:    11,
+	PuncSlash:   11,
+	PuncPercent: 11,
+
+	PuncStarStar: 12, // right-associative, see binary
 }
 
 // compound maps each compound assignment to the binary operator it applies.
@@ -36,6 +44,56 @@ var compound = map[TokenKind]TokenKind{
 	PuncStarAssign: PuncStar, PuncSlashAssign: PuncSlash,
 	PuncPercentAssign: PuncPercent, PuncStarStarAssign: PuncStarStar,
 	PuncAndAssign: PuncAnd, PuncOrAssign: PuncOr, PuncNullishAssign: PuncNullish,
+	PuncAmpAssign: PuncAmp, PuncPipeAssign: PuncPipe, PuncCaretAssign: PuncCaret,
+	PuncShlAssign: PuncShl, PuncShrAssign: PuncShr, PuncUshrAssign: PuncUshr,
+}
+
+// shiftAt reads a shift operator that starts at token i: the lexer yields
+// `<` and `>` one at a time, so that `Map<string, Array<number>>` closes its
+// brackets, and adjacent ones with no gap join here. It returns the operator
+// and how many tokens it takes, or 0 when tokens i.. are no shift.
+func (p *parser) shiftAt(i int) (TokenKind, int) {
+	adj := func(k int, kind TokenKind) bool {
+		if k >= len(p.toks) || p.toks[k].Kind != kind {
+			return false
+		}
+		a, b := p.toks[k-1], p.toks[k]
+		return a.Line == b.Line && a.File == b.File && a.Col+len(a.Text) == b.Col
+	}
+	if i >= len(p.toks) {
+		return 0, 0
+	}
+	switch p.toks[i].Kind {
+	case PuncLt:
+		if adj(i+1, PuncLt) {
+			return PuncShl, 2
+		}
+		if adj(i+1, PuncLe) {
+			return PuncShlAssign, 2
+		}
+	case PuncGt:
+		switch {
+		case adj(i+1, PuncGe):
+			return PuncShrAssign, 2
+		case adj(i+1, PuncGt) && adj(i+2, PuncGt):
+			return PuncUshr, 3
+		case adj(i+1, PuncGt) && adj(i+2, PuncGe):
+			return PuncUshrAssign, 3
+		case adj(i+1, PuncGt):
+			return PuncShr, 2
+		}
+	}
+	return 0, 0
+}
+
+// peekOp is the next operator token, with a joined shift as one token.
+func (p *parser) peekOp() (Token, int) {
+	t := p.peek()
+	if k, n := p.shiftAt(p.i); n > 0 {
+		t.Kind, t.Text = k, k.String()
+		return t, n
+	}
+	return t, 1
 }
 
 type parser struct {
@@ -1623,11 +1681,15 @@ func (p *parser) assignmentBody() (Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	base, isCompound := compound[p.peek().Kind]
+	opTok, n := p.peekOp()
+	base, isCompound := compound[opTok.Kind]
 	if !p.at(PuncAssign) && !isCompound {
 		return left, nil
 	}
 	eq := p.advance()
+	for ; n > 1; n-- {
+		p.advance()
+	}
 
 	if !isLvalue(left) {
 		return nil, newError(p.file, eq.Line, eq.Col,
@@ -1701,7 +1763,7 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 	}
 	for {
 		op := p.peek()
-		if op.Kind == TokIdent && op.Str == "as" && !op.NewlineBefore && minPrec <= 5 {
+		if op.Kind == TokIdent && op.Str == "as" && !op.NewlineBefore && minPrec <= precedence[KwInstanceof] {
 			p.advance()
 			if p.accept(KwConst) {
 				left = &AsExpr{Pos: posOf(op), Expr: left, Const: true}
@@ -1714,11 +1776,14 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 			left = &AsExpr{Pos: posOf(op), Expr: left, Type: ty}
 			continue
 		}
+		op, n := p.peekOp()
 		prec, ok := precedence[op.Kind]
 		if !ok || prec < minPrec {
 			return left, nil
 		}
-		p.advance()
+		for ; n > 0; n-- {
+			p.advance()
+		}
 		next := prec + 1
 		if op.Kind == PuncStarStar {
 			// `-a ** b` is a syntax error in TypeScript, because readers
@@ -1740,7 +1805,7 @@ func (p *parser) binary(minPrec int) (Expr, error) {
 func (p *parser) unary() (Expr, error) {
 	op := p.peek()
 	switch op.Kind {
-	case PuncPlusPlus, PuncMinusMinus, KwAwait, PuncBang, PuncMinus, PuncPlus, KwTypeof:
+	case PuncPlusPlus, PuncMinusMinus, KwAwait, PuncBang, PuncTilde, PuncMinus, PuncPlus, KwTypeof:
 		if err := p.nest(); err != nil { // a chain of prefix operators nests the tree
 			return nil, err
 		}
@@ -1762,7 +1827,7 @@ func (p *parser) unary() (Expr, error) {
 		}
 		return &AwaitExpr{Pos: posOf(op), Operand: operand}, nil
 	}
-	if op.Kind == PuncBang || op.Kind == PuncMinus || op.Kind == PuncPlus || op.Kind == KwTypeof {
+	if op.Kind == PuncBang || op.Kind == PuncTilde || op.Kind == PuncMinus || op.Kind == PuncPlus || op.Kind == KwTypeof {
 		p.advance()
 		operand, err := p.unary()
 		if err != nil {

@@ -100,6 +100,22 @@ arithmetic operator including `**`, no unary `+` (as in JS, where `+1n`
 throws), and never mixes with `number`. Division truncates toward zero and
 `/ 0n` traps.
 
+### Bitwise operators
+
+`&`, `|`, `^`, `<<`, `>>`, `>>>` and `~` (and `&=`, `|=`, `^=`, `<<=`, `>>=`,
+`>>>=`) work as in JavaScript on `number`, `bigint`, `i32` and `i64`; both
+operands have the same type and the result has it too. On `number` the
+operands go through ToInt32 (NaN, the infinities and -0 give 0), a shift
+count uses its low 5 bits, `>>>` yields an unsigned value, and the result is
+a float64. On `bigint` they are arbitrary precision in two's complement; a
+negative count shifts the other way; `>>>` is a compile error ("BigInts have
+no unsigned right shift, use >> instead"). On `i32`/`i64` they wrap at the
+width and the count is masked to 5 or 6 bits. Precedence: `|` < `^` < `&`
+sit between `&&` and `===`; the shifts between `+` and `<`. No truthiness:
+`if (a & b)` still needs a boolean. The lexer yields `<` and `>` singly and
+the parser joins adjacent ones into a shift, so `Array<Array<number>>` is
+unchanged.
+
 ## 2a. Arrays
 
 *Implemented in stage 8.*

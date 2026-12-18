@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 11. Little-endian. Signed integers are two's complement.
+Version 12. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -470,13 +470,18 @@ identity (arrays and objects); `null` equals `null`.
 
 ### Logic and bitwise (0x70–0x7F)
 
-The bitwise opcodes are reserved: the VM runs them, but the compiler never
-emits them yet, because the language has no `&`, `|`, `~` or shift operators.
+The bitwise opcodes serve `number`, `bigint`, `i32` and `i64` (version 12;
+they were reserved for the integers before). Both operands have the same
+type and so has the result. `number`: ToInt32 operands, count masked to 5
+bits, `USHR` gives an unsigned value, result float64. `bigint`: arbitrary
+precision, two's complement, a negative count flips the direction, a too
+large left shift traps `RangeError`, `USHR` is a verification error (a
+`TypeError` if run unverified). The verifier rejects mixed operand types.
 
 | Opcode     | Byte | Stack            | Notes |
 |------------|------|------------------|-------|
 | `NOT`      | 0x70 | `a` → `!a`       | boolean only |
-| `BIT_AND`  | 0x71 | `a b` → `a&b`    | `i32`/`i64` |
+| `BIT_AND`  | 0x71 | `a b` → `a&b`    | `i32`/`i64`/`number`/`bigint` |
 | `BIT_OR`   | 0x72 | `a b` → `a\|b`   | |
 | `BIT_XOR`  | 0x73 | `a b` → `a^b`    | |
 | `BIT_NOT`  | 0x74 | `a` → `~a`       | |
@@ -848,7 +853,7 @@ depth and type consistency are proved by the verifier below.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v11  entry=<module>  globals=1
+TSX-VM bytecode v12  entry=<module>  globals=1
 checksum sha256:<64 hex digits>   (only when the program was loaded from a .tsvc)
 
 files:
@@ -997,6 +1002,12 @@ The fiber context natives `Fiber.getContext` and `Fiber.setContext` are
 described in spec/concurrency.md, section 11.
 
 ## Changes from version 8
+
+Version 12 (bitwise operators, decided 2026-12-17) changes no file layout and
+adds no opcode: `BIT_AND`, `BIT_OR`, `BIT_XOR`, `BIT_NOT`, `SHL`, `SHR` and
+`USHR` also take `number` and `bigint` operands, and the verifier checks them.
+The version is bumped so that an older VM never runs such an image: it would
+read a number as an integer. Images of version 11 are refused ("rebuild").
 
 Version 9 (stage 24) adds the debug sections: a `col` in each line table entry
 and a locals table per function, both present only when header flag bit 0 is

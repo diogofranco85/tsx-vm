@@ -102,7 +102,7 @@ As constantes são deduplicadas por (tag, valor). Um float é comparado pelo pad
 | `0x10–0x1F` | locais, upvalues, globais e células | `LOAD_LOCAL`, `LOAD_UPVALUE`, `LOAD_GLOBAL`, `NEW_CELL`, `LOAD_CELL` |
 | `0x20–0x4F` | aritmética tipada | `ADD_NUM`, `POW_NUM`, `DIV_I32`, `ADD_BIG`, `CONCAT_STR` |
 | `0x50–0x6F` | comparação tipada | `LT_NUM`, `LT_STR`, `EQ_STR`, `EQ_NULL`, `EQ_REF` |
-| `0x70–0x7F` | lógica e bits | `NOT`, `BIT_AND`, `SHL` |
+| `0x70–0x7F` | lógica e bits | `NOT`, `BIT_AND`, `SHL` (valem para `number`, `bigint`, `i32` e `i64`) |
 | `0x80–0x8F` | conversões | `NUM_TO_I32`, `I64_TO_NUM`, `TO_BIG`, `BIG_TO_I64`, `TO_STR` |
 | `0x90–0x9F` | controle de fluxo | `JUMP`, `JUMP_IF_FALSE`, `JUMP_IF_NULL`, `SWITCH_I32`, `SWITCH_STR` |
 | `0xA0–0xAF` | chamadas | `CALL`, `CALL_CLOSURE`, `INVOKE_VIRTUAL`, `INVOKE_INTERFACE`, `CALL_NATIVE`, `MAKE_CLOSURE`, `RET` |
@@ -370,7 +370,7 @@ chamada deixa na pilha; o verificador anota em cada chamada de closure ou de mé
 deixa valor, e o interpretador confere o chamado antes de abrir o frame. `CALL` de corpo de
 gerador e `AWAIT` fora de código async são recusados. A comparação de tipos é memoizada, com
 orçamento: declarações construídas para explodir o custo são recusadas com mensagem clara.
-Nenhuma mudança de formato: continua versão 11.
+Nenhuma mudança de formato: continua versão 11. (A versão 12 não muda o formato nem cria opcodes: `BIT_AND`, `BIT_OR`, `BIT_XOR`, `BIT_NOT`, `SHL`, `SHR` e `USHR` passam a aceitar também `number` e `bigint`, e o verificador confere os operandos.)
 
 <Warning>
   Uma união é aceita quando **algum** membro serve ao opcode, porque a linguagem estreita a

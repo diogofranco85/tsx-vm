@@ -374,6 +374,23 @@ func TestBitwise(t *testing.T) {
 			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpShl), "2\n"},
 		{"i64 shl", []Constant{i64c(1), i64c(40)},
 			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpShl), "1099511627776\n"},
+		// number follows JavaScript: ToInt32 operands, an unsigned >>> result.
+		{"number and", []Constant{num(2*4294967296 + 5), num(-1)},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpBitAnd), "5\n"},
+		{"number not", []Constant{num(5)}, asm(OpPushConst, u32b(0), OpBitNot), "-6\n"},
+		{"number nan is 0", []Constant{num(math.NaN()), num(7)},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpBitOr), "7\n"},
+		{"number ushr", []Constant{num(-1), num(0)},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpUshr), "4294967295\n"},
+		{"number shl count 33", []Constant{num(1), num(33)},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpShl), "2\n"},
+		{"bigint negative and", []Constant{bigc("-5"), bigc("3")},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpBitAnd), "3n\n"},
+		{"bigint shl by a negative count", []Constant{bigc("-9"), bigc("-1")},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpShl), "-5n\n"},
+		{"bigint shr floors", []Constant{bigc("-5"), bigc("1")},
+			asm(OpPushConst, u32b(0), OpPushConst, u32b(1), OpShr), "-3n\n"},
+		{"bigint not", []Constant{bigc("5")}, asm(OpPushConst, u32b(0), OpBitNot), "-6n\n"},
 	}
 	for _, c := range cases {
 		if got := output(t, expr(t, c.consts, c.code)); got != c.want {

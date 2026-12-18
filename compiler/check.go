@@ -1912,6 +1912,11 @@ func (c *checker) unary(u *Unary) (Type, error) {
 			return TypeInvalid, c.errAt(u.Pos, "operator '!' requires boolean, found %s", t)
 		}
 		return TypeBool, nil
+	case PuncTilde:
+		if !t.IsNumeric() {
+			return TypeInvalid, c.errAt(u.Pos, "operator '~' requires a numeric type, found %s", t)
+		}
+		return t, nil
 	case PuncMinus, PuncPlus:
 		if !t.IsNumeric() {
 			return TypeInvalid, c.errAt(u.Pos,
@@ -1987,6 +1992,16 @@ func (c *checker) binary(b *Binary) (Type, error) {
 		if !t.IsNumeric() && t != TypeString {
 			return TypeInvalid, c.errAt(b.Pos,
 				"operator '+' requires a numeric type or string, found %s", t)
+		}
+		return t, nil
+
+	case PuncAmp, PuncPipe, PuncCaret, PuncShl, PuncShr, PuncUshr:
+		if !t.IsNumeric() {
+			return TypeInvalid, c.errAt(b.Pos,
+				"operator '%s' requires a numeric type, found %s", op, t)
+		}
+		if b.Op == PuncUshr && t == TypeBigInt {
+			return TypeInvalid, c.errAt(b.Pos, "BigInts have no unsigned right shift, use >> instead")
 		}
 		return t, nil
 

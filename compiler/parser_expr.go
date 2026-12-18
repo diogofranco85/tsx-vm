@@ -27,7 +27,7 @@ func startsOperand(t Token) bool {
 	switch t.Kind {
 	case TokIdent, TokNumber, TokString, TokBigInt, TokTemplate, TokTemplateHead,
 		KwTrue, KwFalse, KwNull, KwThis, KwNew, KwFunction, KwAsync, KwAwait, KwTypeof, KwIf, KwDo,
-		KwSuper, PuncLParen, PuncLBracket, PuncLBrace, PuncBang, PuncMinus, PuncPlus, PuncPlusPlus, PuncMinusMinus, PuncPercent:
+		KwSuper, PuncLParen, PuncLBracket, PuncLBrace, PuncBang, PuncTilde, PuncMinus, PuncPlus, PuncPlusPlus, PuncMinusMinus, PuncPercent:
 		return true
 	}
 	return false

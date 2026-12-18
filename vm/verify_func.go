@@ -431,18 +431,25 @@ func (fv *fverify) step(pc int, ins instruction, st *vstate) (term bool, targets
 		}
 		var v []uint32
 		if v, err = fv.pop(pc, st, n); err == nil {
-			ok32, ok64 := true, true
-			for i := range v {
-				ok32 = ok32 && a.has(v[i], VTI32)
-				ok64 = ok64 && a.has(v[i], VTI64)
-			}
+			res, kind := a.i32, VTI32
 			switch {
-			case ok32:
-				fv.push(st, a.i32)
-			case ok64:
-				fv.push(st, a.i64)
+			case a.has(v[0], VTI32):
+			case a.has(v[0], VTI64):
+				res, kind = a.i64, VTI64
+			case a.has(v[0], VTNumber):
+				res, kind = a.num, VTNumber
+			case a.has(v[0], VTBigint) && op != OpUshr:
+				res, kind = a.big, VTBigint
 			default:
-				err = fv.fail(pc, "operands are %s, expected i32 or i64", a.text(v[0]))
+				err = fv.fail(pc, "operand is %s, expected i32, i64, number or bigint (no USHR on bigint)", a.text(v[0]))
+			}
+			for i := 1; err == nil && i < len(v); i++ {
+				if !a.has(v[i], kind) {
+					err = fv.fail(pc, "operands are %s and %s, expected the same type", a.text(v[0]), a.text(v[i]))
+				}
+			}
+			if err == nil {
+				fv.push(st, res)
 			}
 		}
 

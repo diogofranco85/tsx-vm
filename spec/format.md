@@ -22,6 +22,7 @@ untouched.
 | Line breaks | **kept as written**; the formatter never joins or splits lines (no line width) |
 | Blank lines | runs collapse to one; none right after an opener or right before a closer; none at the start of the file |
 | Semicolons | a `;` that ends a statement or member is **removed** when a line break, `}` or the end of file follows, unless the next line starts with a token that could continue the expression (`(`, `[`, a template, `+`, `-`, ...). `for (;;)` headers, and `;` between things on one line, stay |
+| Shifts | `<<`, `>>`, `>>>` and their `=` forms are written without spaces inside (the source has two or three adjacent `<`/`>` tokens; the formatter keeps them joined); `~` is unary. Golden: `compiler/testdata/fmt/bitwise.tsv` |
 | Strings | double quotes; `\'` becomes `'`, `"` becomes `\"`; no other escape changes |
 | Numbers, bigints, templates | kept exactly as written; a tag stays attached to its template (`` sql`...` ``) |
 | `keyof`, `T[K]`, rest | `keyof T` has one space; `T[K]` and `E["k"]` none inside the brackets; a rest parameter is `...name: T` (no space after `...`). Golden: `compiler/testdata/fmt/keyof.tsv` |

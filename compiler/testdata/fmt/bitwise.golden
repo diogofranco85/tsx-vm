@@ -1,0 +1,8 @@
+let m: Map<string, Array<Array<number>>> = new Map<string, Array<Array<number>>>()
+const y = ~a & 3 | a << 2 >>> 1 ^ a >> 1
+let z = 1
+z <<= 2; z >>= 1; z >>>= 1; z &= 1; z |= 2; z ^= 3
+const t: number | string = 1
+const neg = -a & ~a
+const lt = a << 1 < 3
+const big = 1n << 100n | ~5n

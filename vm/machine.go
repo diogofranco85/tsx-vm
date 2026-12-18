@@ -791,32 +791,11 @@ func (m *Machine) exec() error {
 		case OpNot:
 			m.push(Bool(!m.popBool()))
 
-		// --- bitwise, on the integer types only ---
-		case OpBitAnd:
-			m.binaryInt(func(a, b int32) int32 { return a & b }, func(a, b int64) int64 { return a & b })
-		case OpBitOr:
-			m.binaryInt(func(a, b int32) int32 { return a | b }, func(a, b int64) int64 { return a | b })
-		case OpBitXor:
-			m.binaryInt(func(a, b int32) int32 { return a ^ b }, func(a, b int64) int64 { return a ^ b })
-		case OpBitNot:
-			switch v := m.pop(); kindOf(v) {
-			case KindI32:
-				m.push(I32(^asI32(v)))
-			default:
-				m.push(I64(^asI64(v)))
+		// --- bitwise: i32, i64, number and bigint (vm/bitops.go) ---
+		case OpBitAnd, OpBitOr, OpBitXor, OpBitNot, OpShl, OpShr, OpUshr:
+			if err := m.bitwise(op); err != nil {
+				return err
 			}
-		case OpShl:
-			m.binaryInt(
-				func(a, b int32) int32 { return a << (uint32(b) & 31) },
-				func(a, b int64) int64 { return a << (uint64(b) & 63) })
-		case OpShr:
-			m.binaryInt(
-				func(a, b int32) int32 { return a >> (uint32(b) & 31) },
-				func(a, b int64) int64 { return a >> (uint64(b) & 63) })
-		case OpUshr:
-			m.binaryInt(
-				func(a, b int32) int32 { return int32(uint32(a) >> (uint32(b) & 31)) },
-				func(a, b int64) int64 { return int64(uint64(a) >> (uint64(b) & 63)) })
 
 		// --- conversions; the lossy ones trap, by design ---
 		case OpNumToI32:
@@ -1295,19 +1274,6 @@ func (m *Machine) exec() error {
 			// reaching here means the loader and this switch disagree.
 			return m.trap("opcode %s is not implemented by this VM", op.Name())
 		}
-	}
-}
-
-// binaryInt applies whichever of the two integer widths is on the stack. The
-// checker guarantees both operands share a type, so peeking at one is enough.
-func (m *Machine) binaryInt(f32 func(a, b int32) int32, f64 func(a, b int64) int64) {
-	switch b := m.pop(); kindOf(b) {
-	case KindI32:
-		a := m.popI32()
-		m.push(I32(f32(a, asI32(b))))
-	default:
-		a := m.popI64()
-		m.push(I64(f64(a, asI64(b))))
 	}
 }
 

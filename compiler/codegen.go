@@ -1240,6 +1240,8 @@ func (g *gen) unary(x *Unary) error {
 	switch x.Op {
 	case PuncBang:
 		g.emit(vm.OpNot)
+	case PuncTilde:
+		g.emit(vm.OpBitNot)
 	case PuncPlus:
 		// Unary plus is the identity on every numeric type.
 	case PuncMinus:
@@ -1767,6 +1769,21 @@ var opTable = map[opKey][]vm.Opcode{
 	{PuncStrictEq, TypeNull}: one(vm.OpEqNull), {PuncStrictNe, TypeNull}: one(vm.OpNeNull),
 
 	{PuncStrictEq, typeArray}: one(vm.OpEqRef), {PuncStrictNe, typeArray}: one(vm.OpNeRef),
+}
+
+// bitOps adds the bitwise operators to opTable. One opcode serves every
+// numeric type (the VM reads the operand kind, the verifier proves it);
+// bigint has no unsigned right shift.
+func init() {
+	bit := map[TokenKind]vm.Opcode{PuncAmp: vm.OpBitAnd, PuncPipe: vm.OpBitOr, PuncCaret: vm.OpBitXor,
+		PuncShl: vm.OpShl, PuncShr: vm.OpShr, PuncUshr: vm.OpUshr}
+	for op, code := range bit {
+		for _, t := range []Type{TypeNumber, TypeI32, TypeI64, TypeBigInt} {
+			if op != PuncUshr || t != TypeBigInt {
+				opTable[opKey{op, t}] = one(code)
+			}
+		}
+	}
 }
 
 // Build is the whole front end: parse, check, generate.

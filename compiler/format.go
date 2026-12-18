@@ -25,6 +25,9 @@ const (
 	roleHdrClose
 	// roleTopic is the '%' of a pipe step: a value, not the remainder operator.
 	roleTopic
+	// roleJoin is a '<' or '>' that continues the shift operator started by
+	// the token before it (`>>`, `<<=`): no space inside it.
+	roleJoin
 	// roleGenStar is the `*` of `function*` and `yield*`: it sticks to the
 	// keyword and a space follows. A method's `*name` is a unary star.
 	roleGenStar
@@ -267,7 +270,7 @@ func (f *formatter) roleOf(ti int) role {
 			return roleGenStar
 		}
 		return roleUnary
-	case PuncBang, PuncEllipsis:
+	case PuncBang, PuncTilde, PuncEllipsis:
 		return roleUnary
 	case PuncQuestion:
 		if (&parser{toks: f.toks, i: ti}).atTry() {
@@ -283,14 +286,15 @@ func (f *formatter) roleOf(ti int) role {
 			return roleCondColon
 		}
 		return roleColon
-	case PuncLt:
+	case PuncLt, PuncLe, PuncGt, PuncGe:
 		if f.angles[ti] {
-			return roleAngleOpen
-		}
-		return roleBinary
-	case PuncGt:
-		if f.angles[ti] {
+			if t.Kind == PuncLt {
+				return roleAngleOpen
+			}
 			return roleAngleClose
+		}
+		if f.inShift(ti) {
+			return roleJoin
 		}
 		return roleBinary
 	case PuncRParen:
@@ -310,6 +314,16 @@ func (f *formatter) roleOf(ti int) role {
 		return roleBinary
 	}
 	return roleNone
+}
+
+// inShift reports token ti as the second or third piece of a shift operator.
+func (f *formatter) inShift(ti int) bool {
+	p := &parser{toks: f.toks}
+	if _, n := p.shiftAt(ti - 1); n >= 2 && ti >= 1 {
+		return true
+	}
+	_, n := p.shiftAt(ti - 2)
+	return ti >= 2 && n == 3
 }
 
 // continues reports a line that is the continuation of the previous one and
@@ -334,7 +348,7 @@ func (f *formatter) continues(ti int) bool {
 		return false
 	}
 	switch lt.role {
-	case roleBinary, roleCondQ, roleCondColon:
+	case roleBinary, roleJoin, roleCondQ, roleCondColon:
 		return true
 	}
 	return lt.kind == PuncDot || lt.kind == PuncQuestionDot
@@ -380,7 +394,7 @@ func (f *formatter) noSpaceBefore(t Token, r role, p *emitted) bool {
 		return p.kind == PuncLBrace
 	}
 	switch r {
-	case rolePostfix, roleColon, roleOptQ, roleAngleClose:
+	case rolePostfix, roleColon, roleOptQ, roleAngleClose, roleJoin:
 		return true
 	case roleGenStar:
 		return true

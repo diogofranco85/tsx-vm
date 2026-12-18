@@ -20,6 +20,8 @@ var assignTokens = map[TokenKind]bool{
 	PuncAssign: true, PuncPlusAssign: true, PuncMinusAssign: true, PuncStarAssign: true,
 	PuncSlashAssign: true, PuncPercentAssign: true, PuncStarStarAssign: true,
 	PuncAndAssign: true, PuncOrAssign: true, PuncNullishAssign: true,
+	PuncAmpAssign: true, PuncPipeAssign: true, PuncCaretAssign: true,
+	PuncShlAssign: true, PuncShrAssign: true, PuncUshrAssign: true,
 	PuncPlusPlus: true, PuncMinusMinus: true,
 }
 
@@ -39,11 +41,12 @@ func EvalProgram(path, source, expr string, params []EvalParam) (*vm.Program, er
 	}
 	var this []Token
 	used := map[string]bool{}
-	for _, t := range toks {
+	sp := &parser{toks: toks}
+	for i, t := range toks {
 		if t.Kind == TokIdent {
 			used[t.Text] = true
 		}
-		if assignTokens[t.Kind] {
+		if k, n := sp.shiftAt(i); n > 0 && compound[k] != 0 || assignTokens[t.Kind] {
 			return nil, newError("<expr>", t.Line, t.Col, "evaluation is read-only: %q writes a variable", t.Text)
 		}
 		if t.Kind == KwThis {

@@ -41,7 +41,7 @@ func TestStage20ParseErrors(t *testing.T) {
 		{"function f(x?: number = 1): void {}", "a.tsv:1:23: a parameter cannot be both optional ('?') and have a default value"},
 		{"function f(x: number = 1, y: number): void {}", "a.tsv:1:27: a required parameter cannot follow an optional parameter or one with a default value"},
 		{"class A { operator ===(o: A): boolean { return true } }", "a.tsv:1:20: operator '===' cannot be overloaded: '===' is always identity"},
-		{"class A { operator &(o: A): A { return o } }", "a.tsv:1:20: unexpected character '&'"},
+		{"class A { operator &(o: A): A { return o } }", "a.tsv:1:20: operator '&' cannot be overloaded; only + - * / % < <= > >= can"},
 		{"function main(): void {\nconst m = match (x) { when : 1 }\n}", "a.tsv:2:28: expected a pattern, found ':'"},
 		{"function main(): void { const m = match (n) { default: 1; when 0: 2 } }", "a.tsv:1:59: 'default' must be the last arm of a match"},
 		{"const t: readonly number = 1", "a.tsv:1:10: 'readonly' can only be applied to an array type, e.g. 'readonly number[]'"},

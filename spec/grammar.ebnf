@@ -248,7 +248,8 @@ assignmentExpr     = patternAssign
                    | yieldExpr
                    | conditionalExpr [ assignmentOp assignmentExpr ] ;
 assignmentOp       = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**="
-                   | "&&=" | "||=" | "??=" ;
+                   | "&&=" | "||=" | "??="
+                   | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" ;
 
 (* The assignment target must be an lvalue: an identifier, a property or
    an element access. The parser rejects anything else at the operator's
@@ -277,10 +278,20 @@ conditionalExpr    = nullishExpr [ "?" assignmentExpr ":" assignmentExpr ] ;
 
 nullishExpr        = logicalOrExpr { "??" logicalOrExpr } ;
 logicalOrExpr      = logicalAndExpr { "||" logicalAndExpr } ;
-logicalAndExpr     = equalityExpr { "&&" equalityExpr } ;
+logicalAndExpr     = bitOrExpr { "&&" bitOrExpr } ;
+bitOrExpr          = bitXorExpr { "|" bitXorExpr } ;
+bitXorExpr         = bitAndExpr { "^" bitAndExpr } ;
+bitAndExpr         = equalityExpr { "&" equalityExpr } ;
+(* Bitwise operators apply to number, i32, i64 and bigint of one type
+   (decisions.md, "Bitwise operators"). *)
 equalityExpr       = relationalExpr { ( "===" | "!==" ) relationalExpr } ;
-relationalExpr     = additiveExpr { ( "<" | "<=" | ">" | ">=" | "instanceof" ) additiveExpr
+relationalExpr     = shiftExpr { ( "<" | "<=" | ">" | ">=" | "instanceof" ) shiftExpr
                                   | "as" type } ;
+shiftExpr          = additiveExpr { ( "<<" | ">>" | ">>>" ) additiveExpr } ;
+(* The lexer never produces "<<", ">>", ">>>", "<<=", ">>=" or ">>>=": it
+   yields "<" and ">" singly so that "Array<Array<number>>" closes its
+   brackets. In an expression the parser joins adjacent ones (no space
+   between) into the shift operators. ">>=" reads as ">" ">=". *)
 additiveExpr       = multiplicativeExpr { ( "+" | "-" ) multiplicativeExpr } ;
 multiplicativeExpr = exponentExpr { ( "*" | "/" | "%" ) exponentExpr } ;
 exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associative *)
@@ -293,7 +304,7 @@ exponentExpr       = postfixExpr [ "**" exponentExpr ]         (* right-associat
    is evaluated once: in "a[f()] += 1" the array and f() are computed a
    single time. *)
 
-unaryExpr          = ( "!" | "-" | "+" | "typeof" | "await" ) unaryExpr
+unaryExpr          = ( "!" | "~" | "-" | "+" | "typeof" | "await" ) unaryExpr
                    | ( "++" | "--" ) unaryExpr
                    | postfixExpr ;
 
@@ -450,6 +461,7 @@ templateSub        = "${" expression "}" ;
 
 punctuator         = "**=" | "&&=" | "||=" | "??=" | "===" | "!=="
                    | "**" | "+=" | "-=" | "*=" | "/=" | "%=" | "?."
+                   | "&=" | "|=" | "^=" | "&" | "|" | "^" | "~"
                    | "++" | "--" | "<=" | ">=" | "&&" | "||" | "??" | "=>"
                    | "=" | "<" | ">" | "!" | "+" | "-" | "*" | "/" | "%"
                    | "(" | ")" | "{" | "}" | "[" | "]" | "," | ";" | ":"
