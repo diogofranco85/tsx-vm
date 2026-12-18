@@ -78,12 +78,20 @@ Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perf
 ## `tsv build`
 
 ```bash
-tsv build [--debug|--release] <arquivo.tsv> [-o saida.tsvc]
-tsv build --lib [--sign <chave.key>] <arquivo.tsv> [-o saida.tsvl]
+tsv build [--debug|--release] <arquivo.tsv> [-o saida.tsvc | --out-dir pasta]
+tsv build --lib [--sign <chave.key>] <arquivo.tsv> [-o saida.tsvl | --out-dir pasta]
 tsv keygen <nome>
 ```
 
 Compila para bytecode. Sem `-o`, troca `.tsv` por `.tsvc` ao lado do fonte.
+
+A pasta de saída vem, nesta ordem, de `-o` (o arquivo exato), `--out-dir pasta` (relativa ao diretório
+atual) ou `"outDir"` na seção `tsv` do `tsv.package.json` (relativa ao manifesto); sem nenhum deles, o
+arquivo fica ao lado do fonte. A pasta é criada se não existir.
+
+```json
+{ "tsv": { "outDir": "dist" } }
+```
 
 Com `--lib`, o arquivo é uma **biblioteca**: escreve `saida.tsvl` (bytecode, declarações e genéricos) e
 `saida.d.tsv` (as declarações com a documentação), por padrão ao lado do fonte com o nome do arquivo. Antes de

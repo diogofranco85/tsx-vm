@@ -41,10 +41,11 @@ usage:
       --only                        run only tests marked .only (a file with none runs nothing)
       --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
       --allow-read[=paths] ...      same permission flags as run (denied by default)
-  tsv build [--debug|--release] <file.tsv> [-o out]
+  tsv build [--debug|--release] <file.tsv> [-o out | --out-dir dir]
                                    compile to bytecode (.tsvc); --release drops columns and the
-                                   locals table, --debug (the default) keeps them
-  tsv build --lib [--sign <keyfile>] <file.tsv> [-o out.tsvl]
+                                   locals table, --debug (the default) keeps them; --out-dir
+                                   (or "outDir" in tsv.package.json) picks the folder
+  tsv build --lib [--sign <keyfile>] <file.tsv> [-o out.tsvl | --out-dir dir]
   tsv keygen <name>                write <name>.key (private, 0600) and print the public key
   tsv debug [flags] <file.tsv>     debug a program: a DAP server on stdio (VS Code), or with
       --port <n>                    listen on a TCP port instead
@@ -315,7 +316,7 @@ func manifestEnvFiles(entry string) ([]string, error) {
 }
 
 func cmdBuild(args []string) error {
-	var src, out string
+	var src, out, outDir string
 	var pf permFlags
 	release, lib := false, false
 	signKey := ""
@@ -344,15 +345,21 @@ func cmdBuild(args []string) error {
 			}
 			out = args[i+1]
 			i++
+		case "--out-dir":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--out-dir needs a directory")
+			}
+			outDir = args[i+1]
+			i++
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl]")
+				return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl | --out-dir dir]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl]")
+		return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl | --out-dir dir]")
 	}
 	rp, err := resolvePerms(entryDir(src), &pf, "")
 	if err != nil {
@@ -361,11 +368,23 @@ func cmdBuild(args []string) error {
 	if signKey != "" && !lib {
 		return fmt.Errorf("--sign only applies to --lib")
 	}
+	// -o wins, then --out-dir, then tsv.outDir of the manifest, then next to the source.
+	if outDir == "" && rp.manifest != nil && rp.manifest.TSV.OutDir != "" {
+		outDir = filepath.Join(rp.manifest.Dir, rp.manifest.TSV.OutDir)
+	}
+	if out == "" && outDir != "" {
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			return err
+		}
+	}
 	if lib {
-		return buildLib(src, out, signKey, rp.build())
+		return buildLib(src, out, outDir, signKey, rp.build())
 	}
 	if out == "" {
 		out = strings.TrimSuffix(src, ".tsv") + ".tsvc"
+		if outDir != "" {
+			out = filepath.Join(outDir, filepath.Base(out))
+		}
 	}
 	p, err := load(src, rp.build())
 	if err != nil {
@@ -387,13 +406,16 @@ func cmdBuild(args []string) error {
 
 // buildLib is `tsv build --lib`: the library's .tsvl and the .d.tsv next to
 // it, checked the way a consumer would link them.
-func buildLib(src, out, signKey string, opts compiler.BuildOptions) error {
+func buildLib(src, out, outDir, signKey string, opts compiler.BuildOptions) error {
 	r, err := compiler.BuildLibrary(src, opts)
 	if err != nil {
 		return err
 	}
+	if outDir == "" {
+		outDir = filepath.Dir(src)
+	}
 	if out == "" {
-		out = filepath.Join(filepath.Dir(src), r.Name+compiler.LibSuffix)
+		out = filepath.Join(outDir, r.Name+compiler.LibSuffix)
 	}
 	tsvl, dtsv, err := compiler.WriteLibrary(r, out)
 	if err != nil {

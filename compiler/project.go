@@ -56,6 +56,8 @@ type Manifest struct {
 		// (stage 39c). Only the root project's count.
 		TrustedKeys   []string `json:"trustedKeys,omitempty"`
 		RequireSigned bool     `json:"requireSigned,omitempty"`
+		// OutDir is where `tsv build` writes, relative to the manifest.
+		OutDir string `json:"outDir,omitempty"`
 	} `json:"tsv"`
 	Perms *ManifestPerms `json:"-"`
 	Auto  *AutoImport    `json:"-"`
@@ -326,7 +328,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 			return nil, keyErr(file, src, "tsv", "\"tsv\" must be an object")
 		}
 	}
-	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "devDependencies", "peerDependencies", "peerDependenciesMeta", "envFiles", "permissions", "autoImport", "trustedKeys", "requireSigned"}, "\"tsv\""); err != nil {
+	if err := rejectUnknownKeys(file, src, sect, []string{"dependencies", "devDependencies", "peerDependencies", "peerDependenciesMeta", "envFiles", "permissions", "autoImport", "trustedKeys", "requireSigned", "outDir"}, "\"tsv\""); err != nil {
 		return nil, err
 	}
 	m := &Manifest{File: file, Dir: filepath.Dir(path)}
