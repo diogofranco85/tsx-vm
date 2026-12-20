@@ -423,6 +423,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	}
 	c.devirtualize(o.open || o.globals != nil)
 	c.info.Open = o.open
+	c.info.Units = o.units
 	c.info.Classes = append(c.allClasses, c.instClasses...)
 	c.info.Literals = c.literalSigs(mods)
 	c.info.Insts = c.instOf

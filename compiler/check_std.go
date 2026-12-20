@@ -136,6 +136,7 @@ type schema struct {
 	F []schemaField `json:"f,omitempty"`
 	T int           `json:"t,omitempty"`
 	L any           `json:"l,omitempty"`
+	M int           `json:"m,omitempty"` // vm.SchemaMark, unit mode only
 }
 
 type schemaField struct {
@@ -267,6 +268,9 @@ func (g *gen) schemaText(t Type, db bool) (string, error) {
 	s, err := schemaOfMode(t, g.typeIndex, map[Type]bool{}, db)
 	if err != nil {
 		return "", err
+	}
+	if g.info.Units {
+		s.M = 1
 	}
 	b, err := json.Marshal(s)
 	return strings.TrimSpace(string(b)), err

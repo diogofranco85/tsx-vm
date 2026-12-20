@@ -1,7 +1,6 @@
 package vm
 
 import (
-	"encoding/binary"
 	"fmt"
 	"math"
 	"sort"
@@ -394,6 +393,10 @@ func (l *linker) sameLayout(have, lib TypeInfo) error {
 	if have.SuperIndex != l.types[lib.SuperIndex] {
 		return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: the declaration extends a different class than the bytecode", lib.Name)}
 	}
+	if len(lib.Fields) != len(have.Fields) || len(lib.Methods) != len(have.Methods) {
+		return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: the declaration has %d field(s) and %d method(s), the bytecode %d and %d", lib.Name,
+			len(have.Fields), len(have.Methods), len(lib.Fields), len(lib.Methods))}
+	}
 	for k, f := range lib.Fields {
 		if f.Repr != have.Fields[k].Repr {
 			return &LinkError{Name: lib.Name, Class: true, Msg: fmt.Sprintf("class %s: field %q is declared with a different kind of type than the bytecode's", lib.Name, f.Name)}
@@ -487,7 +490,13 @@ func (l *linker) mapFuncs(lib *Library) error {
 			next++
 		}
 	}
-	// Method tables of the appended types can be finished now.
+	l.finishMethods()
+	return nil
+}
+
+// finishMethods rewrites the function and signature of every method of the
+// appended types, once the function map exists.
+func (l *linker) finishMethods() {
 	for i := 1; i < len(l.lib.Types); i++ {
 		if !l.fresh[i] {
 			continue
@@ -500,7 +509,6 @@ func (l *linker) mapFuncs(lib *Library) error {
 			out.Methods[k].Sig = l.vt(out.Methods[k].Sig)
 		}
 	}
-	return nil
 }
 
 func (l *linker) mapGlobals(lib *Library) error {
@@ -637,82 +645,26 @@ func (p *Program) signatureText(f *Function) string {
 	return "(" + strings.Join(ps, ", ") + ") => " + r
 }
 
-// function copies f with every index rewritten.
-func (l *linker) function(f *Function) (*Function, error) {
-	g := *f
-	g.expect = nil
-	g.Stub = ""
-	g.Code = append([]byte(nil), f.Code...)
-	for pc := 0; pc < len(g.Code); {
-		ins, err := decode(g.Code, pc)
-		if err != nil {
-			return nil, err
+// index adapts a lookup table to idxMap's form; an entry noIdx is a hole.
+func table(t []uint32) func(uint32) (uint32, bool) {
+	return func(i uint32) (uint32, bool) {
+		if int(i) >= len(t) || t[i] == noIdx {
+			return 0, false
 		}
-		if err := l.operands(g.Code, ins); err != nil {
-			return nil, err
-		}
-		pc += ins.Size
+		return t[i], true
 	}
-	g.Handlers = append([]Handler(nil), f.Handlers...)
-	for i, h := range g.Handlers {
-		if h.TypeIndex != 0 {
-			g.Handlers[i].TypeIndex = l.types[h.TypeIndex]
-		}
-	}
-	g.Lines = append([]Line(nil), f.Lines...)
-	for i := range g.Lines {
-		g.Lines[i].File = l.files[g.Lines[i].File]
-	}
-	g.Upvalues = append([]Upvalue(nil), f.Upvalues...)
-	for i := range g.Upvalues {
-		g.Upvalues[i].VT = l.vt(g.Upvalues[i].VT)
-	}
-	g.LocalTypes = make([]uint32, len(f.LocalTypes))
-	for i, t := range f.LocalTypes {
-		g.LocalTypes[i] = l.vt(t)
-	}
-	g.Result = l.vt(f.Result)
-	g.Hints = append([]Hint(nil), f.Hints...)
-	for i := range g.Hints {
-		g.Hints[i].VT = l.vt(g.Hints[i].VT)
-	}
-	return &g, nil
 }
 
-// operands rewrites, in code, the indices the instruction carries.
-func (l *linker) operands(code []byte, ins instruction) error {
-	at := ins.PC + 1
-	put := func(off int, table []uint32) error {
-		old := binary.LittleEndian.Uint32(code[at+off:])
-		if int(old) >= len(table) {
-			return fmt.Errorf("%s at offset %d has the index %d out of range", ins.Op.Name(), ins.PC, old)
-		}
-		binary.LittleEndian.PutUint32(code[at+off:], table[old])
-		return nil
+// idx is the linker's tables as an idxMap.
+func (l *linker) idx() *idxMap {
+	return &idxMap{
+		Const: table(l.consts), Global: table(l.globals), Func: table(l.funcs), Native: table(l.natives), Type: table(l.types),
+		File: func(i uint32) uint32 { return l.files[i] }, VT: l.vt,
 	}
-	switch ins.Op {
-	case OpPushConst:
-		return put(0, l.consts)
-	case OpLoadGlobal, OpStoreGlobal:
-		return put(0, l.globals)
-	case OpCall, OpMakeClosure:
-		return put(0, l.funcs)
-	case OpCallNative:
-		return put(0, l.natives)
-	case OpNew, OpIsType, OpCast, OpGetField, OpSetField, OpGetProp, OpSetProp, OpInvokeVirtual, OpInvokeInterface:
-		return put(0, l.types)
-	case OpSwitchStr:
-		for k := range ins.Table {
-			off := 4 + k*8
-			old := binary.LittleEndian.Uint32(code[at+off:])
-			if int(old) >= len(l.consts) {
-				return fmt.Errorf("SWITCH_STR at offset %d has the constant %d out of range", ins.PC, old)
-			}
-			binary.LittleEndian.PutUint32(code[at+off:], l.consts[old])
-		}
-	}
-	return nil
 }
+
+// function copies f with every index rewritten.
+func (l *linker) function(f *Function) (*Function, error) { return l.idx().function(f) }
 
 // copyMeta carries the class metadata (constructor parameters, decorator
 // sites, providers) of the classes the library adds.

@@ -143,6 +143,9 @@ type Info struct {
 	// Open marks a library build (`tsv build --lib`): the program is linked into
 	// another one, so a class's index is written as a marker the linker maps.
 	Open bool
+	// Units marks a unit-mode build (stage 55b): the JSON schemas it writes
+	// carry a marker, so Split and LinkUnits can renumber the types they name.
+	Units bool
 	// Inits holds the functions that stand for the top-level code of a module:
 	// <module> (module key "") and, in unit mode, one $init per module (its
 	// key).

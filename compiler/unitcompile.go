@@ -81,6 +81,7 @@ func ownership(mods []*Module, info *Info, g *gen) *vm.UnitMap {
 			if m := byFile[fn.Pos.File]; m != nil {
 				ref.Unit, ref.Copy = unitOf(m), false
 				um.Inits[ref.Unit] = uint32(g.fnIdx(i))
+				um.AllInits = append(um.AllInits, uint32(g.fnIdx(i)))
 			}
 		case info.Parent[fn] != nil:
 			ref = funcRef(info.FuncOf[info.Parent[fn]])

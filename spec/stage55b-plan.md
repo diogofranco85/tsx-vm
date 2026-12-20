@@ -270,6 +270,16 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    unit-mode program; every unit marshals, unmarshals, has only Foreign references to unit ids
    that precede it in module order (or `@std`), and the union of owned functions equals the
    program's non-copy functions; canonical-order test (splitting twice gives identical bytes).
+   *Phase 3 done (notes):* `vm/split.go` (+ `vm/initcat.go`, `vm/remap.go`, `vm/schemamark.go`).
+   Function 0 of a unit is its init (index 0 means "abstract" in a method table, so no method may
+   sit there); the init is a joined function when the unit has several (`UnitMap.AllInits` lists
+   every init, the standard modules share one unit) and an empty `RET` when it has none. Roots are
+   walked in key order (types, globals, functions); stub types keep their layout (fields,
+   method signatures, `FuncIndex 0`) and so cascade through field and signature types; stub
+   functions keep name, params, async/gen, result and param types. `JSON.parse<R>` and row
+   schemas embed type indices in a string constant (`"t":N`): unit mode ends each with `,"m":1}`
+   (`Info.Units`), Split renumbers them to the unit's table, LinkUnits to the final one and drops
+   the mark (text equals the whole build's). A union's members are sorted by new index.
 4. **LinkUnits and init concatenation.** `vm/linkunits.go` (+ shared remap helpers out of
    `link.go`). The round trip `compile(units) → Split → LinkUnits` runs end to end, the std
    unit still split from the same program. Acceptance: `TestUnitRoundTrip` (in `cli`, like the

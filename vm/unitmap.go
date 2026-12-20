@@ -8,6 +8,10 @@ type UnitMap struct {
 	Funcs, Types, Globals []UnitRef
 	// Inits maps a unit id to its init function.
 	Inits map[string]uint32
+	// AllInits lists every init function in function order, with those of
+	// the standard modules (they share the unit StdUnit, so Inits keeps only
+	// one of them).
+	AllInits []uint32
 }
 
 // Reserved unit ids.
