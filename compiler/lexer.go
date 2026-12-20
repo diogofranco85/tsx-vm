@@ -503,11 +503,14 @@ func tokenize(source, file string) ([]Token, []Comment, error) {
 }
 
 func (l *lexer) hasPrefix(s string) bool {
-	r := []rune(s)
-	if l.i+len(r) > len(l.src) {
-		return false
+	i := l.i
+	for _, r := range s {
+		if i >= len(l.src) || l.src[i] != r {
+			return false
+		}
+		i++
 	}
-	return string(l.src[l.i:l.i+len(r)]) == s
+	return true
 }
 
 // skipBlockComment consumes /* ... */, counting lines. It does not nest.

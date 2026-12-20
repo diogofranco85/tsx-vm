@@ -9,6 +9,7 @@ import (
 	"runtime/pprof"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/diogofranco85/tsx-vm/compiler"
 	"github.com/diogofranco85/tsx-vm/debugger"
@@ -41,7 +42,7 @@ usage:
       --only                        run only tests marked .only (a file with none runs nothing)
       --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
       --allow-read[=paths] ...      same permission flags as run (denied by default)
-  tsv build [--debug|--release] <file.tsv> [-o out | --out-dir dir]
+  tsv build [--debug|--release] [--timings] <file.tsv> [-o out | --out-dir dir]
                                    compile to bytecode (.tsvc); --release drops columns and the
                                    locals table, --debug (the default) keeps them; --out-dir
                                    (or "outDir" in tsv.package.json) picks the folder
@@ -323,7 +324,7 @@ func manifestEnvFiles(entry string) ([]string, error) {
 func cmdBuild(args []string) error {
 	var src, out, outDir string
 	var pf permFlags
-	release, lib := false, false
+	release, lib, timings := false, false, false
 	signKey := ""
 	for i := 0; i < len(args); i++ {
 		if ok, err := pf.take(args[i]); err != nil {
@@ -332,6 +333,8 @@ func cmdBuild(args []string) error {
 			continue
 		}
 		switch args[i] {
+		case "--timings":
+			timings = true
 		case "--lib":
 			lib = true
 		case "--sign":
@@ -391,21 +394,36 @@ func cmdBuild(args []string) error {
 			out = filepath.Join(outDir, filepath.Base(out))
 		}
 	}
-	p, err := load(src, rp.build())
+	bo := rp.build()
+	var tm compiler.Timings
+	if timings {
+		bo.Timings = &tm
+	}
+	p, err := load(src, bo)
 	if err != nil {
 		return err
 	}
 	if release {
 		p = p.Release()
 	}
+	t0 := time.Now()
 	image, err := p.Marshal()
 	if err != nil {
 		return err
 	}
+	tMarshal := time.Since(t0)
+	t0 = time.Now()
 	if err := os.WriteFile(out, image, 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s (%d bytes)\n", out, len(image))
+	if timings {
+		tWrite := time.Since(t0)
+		t0 = time.Now()
+		verr := vm.Verify(p)
+		fmt.Fprintf(os.Stderr, "timings: load(read+parse) %v, check %v, codegen %v, marshal %v, write %v (verify, not part of build: %v, err=%v)\n",
+			tm.Load, tm.Check, tm.Codegen, tMarshal, tWrite, time.Since(t0), verr)
+	}
 	return nil
 }
 

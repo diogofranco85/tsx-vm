@@ -42,6 +42,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv run --allow-run=git,ls <arquivo.tsv>  # tsv:child_process: programas que pode iniciar (nome ou caminho absoluto); sem valor libera tudo; NÃO é sandbox (o filho não é limitado)
 ./bin/tsv run --allow-net=127.0.0.1,api.example.com:443 <arquivo.tsv>  # rede (net, fetch, serve): host ou host:porta; sem valor libera tudo (cobre o UDP do HTTP/3); certificados e serveStatic pedem --allow-read
 ./bin/tsv run examples/modules/main.tsv  # o programa é o arquivo de entrada mais o que ele importa
+./bin/tsv build --timings <arquivo.tsv>  # tempo de load(parse)/check/codegen/marshal/write em stderr; projeto sintético: go run ./bench/genproject -lines 100000 -out /tmp/proj
 ./bin/tsv build --release <arquivo.tsv>  # sem colunas nem tabela de locais (o padrão é --debug)
 ./bin/tsv build --lib <entrada.tsv> [-o x.tsvl]  # biblioteca compilada: x.tsvl + x.d.tsv; `import ... from "./x.tsvl"` liga o bytecode no programa
 ./bin/tsv debug <arquivo.tsv>   # servidor DAP em stdio (VS Code); --port N para TCP; --repl para a linha de comando

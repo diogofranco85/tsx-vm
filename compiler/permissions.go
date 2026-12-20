@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/diogofranco85/tsx-vm/vm"
 )
@@ -179,6 +180,13 @@ type BuildOptions struct {
 	// AllowDev lets the program import the project's devDependencies; set by
 	// `tsv test`, `tsv dev`, `tsv repl`, `tsv debug` and the language server.
 	AllowDev bool
+	// Timings, when set, receives how long each phase of BuildFile took.
+	Timings *Timings
+}
+
+// Timings are the phases of a build (`tsv build --timings`).
+type Timings struct {
+	Load, Check, Codegen time.Duration
 }
 
 func firstOpts(opts []BuildOptions) BuildOptions {
