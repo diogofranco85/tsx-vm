@@ -292,6 +292,10 @@ type checkOpts struct {
 	// open: classes may gain subclasses this check does not see (a compiled
 	// library, a `tsv repl` session), so calls stay virtual.
 	open bool
+	// units compiles for the per-module cache (stage 55b, compileUnits): open,
+	// and every module gets its own init function instead of sharing the
+	// <module> function.
+	units bool
 }
 
 // checkAll is checkModules for callers that want more. The Info built so far
@@ -299,6 +303,7 @@ type checkOpts struct {
 // at its first error).
 func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	keep := o.keep
+	o.open = o.open || o.units
 	entry := mods[len(mods)-1]
 	module := &FuncDecl{Pos: Pos{Line: 1, Col: 1, File: fileID(entry.Name)}, Name: ModuleName, Body: &Block{}}
 	// The big maps are sized from the declarations (a large program has ~25
@@ -340,6 +345,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 			Desugar:    map[Expr]Expr{},
 			ArgOrder:   map[Expr][]Expr{},
 			Matches:    map[*Match]*MatchPlan{},
+			Inits:      map[*FuncDecl]string{module: ""},
 		},
 		resolving: map[string]bool{},
 		missing:   map[*symbol]missingInfo{},
@@ -384,6 +390,10 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	c.modFn = &fnState{decl: module, result: TypeVoid, upIndex: map[*symbol]int{}}
 
 	for _, m := range mods {
+		init := module
+		if o.units {
+			init = c.newInit(m)
+		}
 		if err := c.checkModule(m); err != nil {
 			return c.info, err
 		}
@@ -396,20 +406,44 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 				}
 			}
 		}
-		module.Body.Stmts = append(module.Body.Stmts, stmts...)
+		init.Body.Stmts = append(init.Body.Stmts, stmts...)
+		if o.units {
+			c.finishInit(init)
+		}
 	}
 	if err := c.diValidate(); err != nil {
 		return c.info, err
 	}
-	c.info.LocalCount[module] = c.modFn.maxSlot
-	c.info.LocalNames[module] = c.modFn.localNames
-	c.info.Captures[module] = c.modFn.captures
+	if o.units {
+		c.info.LocalCount[module] = 0
+	} else {
+		c.info.LocalCount[module] = c.modFn.maxSlot
+		c.info.LocalNames[module] = c.modFn.localNames
+		c.info.Captures[module] = c.modFn.captures
+	}
 	c.devirtualize(o.open || o.globals != nil)
 	c.info.Open = o.open
 	c.info.Classes = append(c.allClasses, c.instClasses...)
 	c.info.Literals = c.literalSigs(mods)
 	c.info.Insts = c.instOf
 	return c.info, nil
+}
+
+// newInit starts the init function of m (unit mode): its own frame, which
+// the module's top-level code is checked in.
+func (c *checker) newInit(m *Module) *FuncDecl {
+	init := &FuncDecl{Pos: Pos{Line: 1, Col: 1, File: fileID(m.Name)}, Name: InitName, Body: &Block{}}
+	c.register(init, Signature{Name: InitName, Result: TypeVoid})
+	c.info.Inits[init] = m.Key
+	c.modFn = &fnState{decl: init, result: TypeVoid, upIndex: map[*symbol]int{}}
+	return init
+}
+
+// finishInit records the frame layout of an init function.
+func (c *checker) finishInit(init *FuncDecl) {
+	c.info.LocalCount[init] = c.modFn.maxSlot
+	c.info.LocalNames[init] = c.modFn.localNames
+	c.info.Captures[init] = c.modFn.captures
 }
 
 // clashes refuses a declaration that redeclares a name the preludes own.

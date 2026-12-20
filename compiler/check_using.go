@@ -24,7 +24,7 @@ func memberFunc(t Type, name string) (Type, bool) {
 // TC39).
 func (c *checker) usingDecl(d *VarDecl, t Type) error {
 	u := d.Using
-	if u.Await && !c.fn.decl.Async && !c.fn.decl.GenAsync && c.fn.decl != c.info.Module {
+	if u.Await && !c.fn.decl.Async && !c.fn.decl.GenAsync && !c.isInit(c.fn.decl) {
 		return c.errAt(u.AwaitPos, "'await using' is only allowed in an async function or at the top level of the module")
 	}
 	nt := t.NonNull()

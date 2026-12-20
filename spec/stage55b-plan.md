@@ -248,6 +248,14 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    `TestUnitOwnership`: every function/type/global has an owner or `Copy`, every non-std
    module has exactly one init, instances are `Copy`; whole-program path untouched (suite
    green, no output change).
+   *Phase 1 done (notes):* `compileUnits(mods)` runs the check itself (no `info` parameter).
+   The round program is not verified: top-level `await` is legal only in the entry, which the
+   link builds from the inits (phase 4). The empty `<module>` entry is owned by `vm.EntryUnit`
+   (`"@entry"`); `Info.Inits` maps each init function (and `<module>`, key `""`) to its module key.
+   Generic instances are recognized by `<` after the first character of the name; a type
+   argument's declaring file is added to the class key only for class arguments (one level;
+   a nested `Foo[]` argument is written without its file: `ponytail:` extend if two same-named
+   classes ever meet there).
 2. **Container v4 with Foreign table.** `vm/library.go` (v4 write, v3+v4 read, `ForeignRef`,
    `Copies`, `IRItems`, `Init`, stub body `RET`), disasm, `spec/bytecode.md`. Acceptance:
    marshal/unmarshal round trip with stubs of all three kinds; corrupt Foreign index refused;

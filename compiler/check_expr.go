@@ -123,7 +123,7 @@ func (c *checker) tryExpr(x *TryExpr) (Type, error) {
 	if !ok {
 		return TypeInvalid, c.errAt(x.Pos, "'?' needs a Result<T, E>, found %s", sym.Type)
 	}
-	if c.fn.decl == c.info.Module || c.fn.infer {
+	if c.isInit(c.fn.decl) || c.fn.infer {
 		return TypeInvalid, c.errAt(x.Pos, "'?' can only be used in a function that declares a Result<T, E> return type")
 	}
 	_, outErr, ok := resultOf(c.fn.result)

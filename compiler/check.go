@@ -9,6 +9,9 @@ import (
 // It is the program's entry point.
 const ModuleName = "<module>"
 
+// InitName is the init function of a module in unit mode (stage 55b).
+const InitName = "$init"
+
 // symbol is a resolved variable or parameter, with the storage the codegen
 // will use for it.
 type symbol struct {
@@ -140,6 +143,10 @@ type Info struct {
 	// Open marks a library build (`tsv build --lib`): the program is linked into
 	// another one, so a class's index is written as a marker the linker maps.
 	Open bool
+	// Inits holds the functions that stand for the top-level code of a module:
+	// <module> (module key "") and, in unit mode, one $init per module (its
+	// key).
+	Inits map[*FuncDecl]string
 	// Globals names the module-level variables, by global index; GlobalSyms
 	// holds their symbols, so `tsv dev` can compare their types.
 	Globals    []string
@@ -325,6 +332,12 @@ func (c *checker) newInput(prev, next Stmt) bool {
 		}
 	}
 	return false
+}
+
+// isInit reports whether fn is the function holding a module's top-level code.
+func (c *checker) isInit(fn *FuncDecl) bool {
+	_, ok := c.info.Inits[fn]
+	return ok
 }
 
 // register appends a function to the table and returns its index.
@@ -646,7 +659,7 @@ func (c *checker) checkFunc(fn *FuncDecl) error {
 	defer c.inDecl(fn.Pos)()
 	sig := c.info.Sigs[c.info.FuncOf[fn]]
 	c.fn = &fnState{decl: fn, result: bodyResult(fn, sig.Result), upIndex: map[*symbol]int{}}
-	if fn == c.info.Module {
+	if c.isInit(fn) {
 		// The module's own top-level declarations live in the globals scope
 		// itself, so functions see them.
 		c.scope = c.globals
@@ -692,7 +705,7 @@ func (c *checker) body(fn *FuncDecl, sig Signature) error {
 			}
 		}
 	}
-	if fn != c.info.Module {
+	if !c.isInit(fn) {
 		c.info.ScopeSyms[fn] = c.scope.order
 	}
 	c.info.LocalCount[fn] = c.fn.maxSlot
@@ -1309,7 +1322,7 @@ func (c *checker) varDecl(d *VarDecl) error {
 
 func (c *checker) returnStmt(r *Return) error {
 	fn := c.fn.decl
-	if fn == c.info.Module {
+	if c.isInit(fn) {
 		return c.errAt(r.Pos, "'return' is only allowed inside a function")
 	}
 	if c.fn.infer {
