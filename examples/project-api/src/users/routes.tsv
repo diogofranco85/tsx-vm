@@ -1,0 +1,25 @@
+import { App, HttpError } from "tsv:http"
+import { NewUser } from "./user.tsv"
+import { UserService } from "./user_service.tsv"
+
+// Registra as rotas de /users; não conhece o banco, só o serviço.
+export function mountUserRoutes(app: App, service: UserService): void {
+  app.group("/users", (g) => {
+    g.get("/", async (ctx) => ctx.json(await service.list()))
+
+    g.get("/:id", async (ctx) => {
+      const user = await service.find(Number(ctx.params.id))
+      if (user === null) { throw new HttpError(404, "user not found") }
+      return ctx.json(user)
+    })
+
+    g.post("/", async (ctx) => {
+      const body = await ctx.req.json<NewUser>()
+      try {
+        return ctx.json(await service.register(body), { status: 201 })
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message)
+      }
+    })
+  })
+}

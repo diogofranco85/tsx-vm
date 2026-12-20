@@ -1,0 +1,17 @@
+export interface User {
+  id: number
+  name: string
+  email: string
+}
+
+export interface NewUser {
+  name: string
+  email: string
+}
+
+// O serviço depende desta interface; a implementação é escolhida pelo DI.
+export interface UserRepository {
+  list(): Promise<User[]>
+  find(id: number): Promise<User | null>
+  create(input: NewUser): Promise<User>
+}

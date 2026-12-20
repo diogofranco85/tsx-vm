@@ -1,0 +1,89 @@
+---
+title: "flow"
+description: "Referência de tsv:flow: cancelamento, channels, select, grupos de tarefas, timeouts, Mutex, Semaphore e Disposable."
+---
+
+Índice de tudo o que `tsv:flow` exporta, com assinatura. A explicação e os exemplos longos estão em
+[Concorrência](/language/concurrency). `AbortSignal`, `AbortController`, `Channel`, `select`, `after`, `taskGroup`,
+`sleep` e os demais nomes desta página, exceto `Mutex`, `MutexGuard` e `Semaphore`, não precisam de import.
+
+```typescript
+import { Mutex, Semaphore } from "tsv:flow"
+```
+
+## Cancelamento
+
+| API | Descrição |
+|---|---|
+| `AbortError(message?)`, `TimeoutError(message?)` | erros; `TimeoutError` é um `AbortError` |
+| `new AbortController()` | `.signal` e `abort(reason?: Error)` |
+| `signal.aborted`, `signal.reason`, `signal.cause(): Error`, `signal.throwIfAborted()` | estado |
+| `signal.onAbort(cb): number`, `signal.offAbort(id)` | callbacks no lugar de `addEventListener` |
+| `signal.detach()` | solta os callbacks que um sinal de `any` deixou nos de origem |
+| `AbortSignal.abort(reason?)`, `AbortSignal.timeout(ms)`, `AbortSignal.any(signals)` | construtores |
+| `sleep(ms, signal?): Promise<void>` | dorme; rejeita na hora se o sinal abortar |
+| `abortable<T>(p, signal): Promise<T>` | para de esperar `p` quando o sinal aborta (o trabalho por trás não é interrompido) |
+| `cancelToken(signal): number` | liga um sinal ao cancelamento de um nativo de E/S |
+
+## Channels
+
+| API | Descrição |
+|---|---|
+| `new Channel<T>(capacity = 0, name?)` | fila entre fibras; capacidade 0 é sem buffer |
+| `Channel.bounded<T>(n, name?)`, `Channel.unbounded<T>(name?)`, `Channel.rendezvous<T>(name?)` | construtores nomeados; `boundedChannel`, `unboundedChannel`, `rendezvousChannel` são apelidos |
+| `ch.send(v, signal?)`, `ch.trySend(v): boolean` | envia; rejeita se fechou |
+| `ch.receive(signal?): Promise<T \| null>`, `ch.tryReceive(): T \| null` | `null` com o canal fechado e vazio |
+| `ch.receiveResult(): Promise<IteratorResult<T, null>>` | distingue um valor `null` do fim |
+| `ch.close()`, `ch.closeWith(e: Error)`, `ch.isClosed()`, `ch.size()` | ciclo de vida; `closeWith` faz o `receive` rejeitar depois de esvaziar o buffer |
+| `ch.reader: ChannelReader<T>`, `ch.writer: ChannelWriter<T>` | só uma ponta; o leitor tem `receive`, `receiveResult`, `tryReceive`, `recv`; o escritor `send`, `trySend`, `sendCase`, `close` |
+| `ch.recv(): Case<T>`, `ch.sendCase(v): Case<T>`, `after<T>(ms): Case<T>` | casos de `select` |
+| `select<T>(cases, signal?): Promise<Selected<T>>` | `{ kind: "recv", index, value } \| { kind: "sent", index } \| { kind: "timeout", index }` |
+
+`Channel` também é `AsyncIterable` (`for await`) e `Disposable` (`dispose()` fecha).
+
+## Tarefas e timeouts
+
+| API | Descrição |
+|---|---|
+| `taskGroup<R>(body: (g: TaskGroup) => Promise<R>, signal?): Promise<R>` | espera todas as filhas; a primeira falha cancela as outras e é relançada |
+| `supervisedGroup<R>(body, signal?)` | uma filha que falha não cancela as irmãs; os erros ficam em `g.errors()` |
+| `taskGroupHandle(signal?): TaskGroup` | grupo com vida de objeto, para `await using g = taskGroupHandle()` |
+| `g.spawn(fn: (signal) => Promise<void>)` | filha sem resultado |
+| `g.async<T>(fn): Task<T>` | filha com resultado; `await task.promise` |
+| `g.produce<T>(fn, cap?)`, `g.fanOut<T, U>(src, n, fn, cap?)`, `g.fanIn<T>(srcs, cap?)` | produtor, trabalhadores e junção de `ChannelReader` |
+| `g.cancel(reason?)`, `g.error()`, `g.errors()`, `g.drain()`, `g.asyncDispose()` | controle |
+| `task.done`, `task.cancelled`, `task.cancel(reason?)`, `task.promise` | estado de uma `Task<T>` |
+| `withTimeout<R>(ms, fn: (signal) => Promise<R>)` | rejeita com `TimeoutError` |
+| `withTimeoutOrNull<R>(ms, fn)` | devolve `null` no timeout |
+
+## Sincronização (`import { ... } from "tsv:flow"`)
+
+| API | Descrição |
+|---|---|
+| `new Semaphore(n)` | `available`, `tryAcquire(): boolean`, `acquire(signal?)`, `release()`, `withPermit(fn, signal?)`; FIFO |
+| `new Mutex()` | `locked`, `lock(signal?): Promise<MutexGuard>`, `tryLock(): MutexGuard \| null`, `unlock()`, `withLock(fn, signal?)` |
+| `MutexGuard` | `release()` e `dispose()`, para `using _ = await m.lock()` |
+
+## Descarte
+
+| API | Descrição |
+|---|---|
+| `interface Disposable { dispose(): void }` | para `using` |
+| `interface AsyncDisposable { asyncDispose(): Promise<void> }` | para `await using` |
+| `new DisposableStack()` | `use(x)`, `adopt(value, onDispose)`, `defer(fn)`, `move()`, `dispose()`, `disposed`; descarta do último para o primeiro e encadeia erros em `SuppressedError` |
+| `new AsyncDisposableStack()` | os mesmos, mais `useSync(x)`, assíncronos, com `asyncDispose()` |
+
+```typescript
+import { Semaphore } from "tsv:flow"
+
+async function main(): Promise<void> {
+  const vagas = new Semaphore(2)
+  const r = await taskGroup(async (g) => {
+    const t = g.async<number>(async (s) => await vagas.withPermit(async () => 21 * 2))
+    return await t.promise
+  })
+  console.log(r)
+}
+main()
+main()
+```

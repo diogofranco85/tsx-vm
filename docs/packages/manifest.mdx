@@ -1,0 +1,88 @@
+---
+title: "Manifesto e configuração"
+description: "Todas as chaves do tsv.package.json e do tsv.config.json em uma página."
+---
+
+Um projeto tem dois arquivos, procurados subindo a partir do arquivo de entrada até o primeiro `.git` ou `$HOME`
+(um arquivo em `/`, no tmp, gravável por todos ou de outro dono é recusado, com erro). Chaves desconhecidas são erro com
+`arquivo:linha:coluna`.
+
+| Arquivo | Formato | Conteúdo |
+|---|---|---|
+| `tsv.package.json` | JSON estrito (o `tsv add` e o `tsv prune` o reescrevem) | identidade, dependências, permissões, `.env`, autoImport, assinatura |
+| `tsv.config.json` | JSONC (`//`, `/* */`, vírgula final) | aliases de import |
+
+O programa nunca escreve `tsv.package.json`, `tsv.config.json` e `tsv.sum` do próprio projeto.
+
+## `tsv.package.json`
+
+Chaves do topo: `name`, `version`, `description`, `homepage`, `author`, `repository`, `main` e `tsv`.
+Tudo o que é específico da toolchain fica dentro de `tsv`.
+
+| Chave | Tipo | Significado |
+|---|---|---|
+| `name` | string | nome do pacote; também o nome pelo qual dependentes o importam (veja [dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote)) |
+| `version` | string | versão do pacote, usada por `tsv publish` |
+| `description`, `homepage` | string | metadados de publicação |
+| `author` | string ou objeto | `"Nome <email>"` ou `{ "name", "email", "url" }` |
+| `repository` | string | registro OCI de destino do `tsv publish` (ghcr.io) |
+| `main` | string | arquivo de entrada `.tsv` da biblioteca, relativo ao manifesto e dentro do projeto |
+| `tsv.dependencies` | objeto | módulo remoto para versão: `{ "github.com/dono/pacote": "v1.0.0" }`; com nome: `{ "dono/pacote": { "github.com/dono/pacote": "v1.0.0" } }` |
+| `tsv.devDependencies` | objeto | só sob `tsv test`, `dev`, `repl` e `debug`; `tsv install --production` as pula |
+| `tsv.peerDependencies` | objeto | faixas semver do npm que o projeto raiz precisa satisfazer |
+| `tsv.peerDependenciesMeta` | objeto | `{ "módulo": { "optional": true } }` |
+| `tsv.envFiles` | string[] | arquivos `.env` carregados antes do programa (como `--env-file`); ficam dentro da pasta do manifesto |
+| `tsv.permissions` | objeto | permissões e perfis, veja [permissões](/tooling/permissions#no-manifesto) |
+| `tsv.autoImport` | objeto | `{ "include": [globs], "exclude": [globs] }`, veja [Módulos](/language/modules#arquivos-que-ninguem-importa-autoimport) |
+| `tsv.trustedKeys` | string[] | chaves públicas `ed25519:...` de bibliotecas assinadas (só o manifesto raiz) |
+| `tsv.requireSigned` | boolean | recusa bibliotecas `.tsvl` sem assinatura (só o manifesto raiz) |
+| `tsv.outDir` | string | pasta onde o `tsv build` escreve, relativa ao manifesto (a flag `--out-dir` vence) |
+
+`tsv.permissions` aceita `read`, `write`, `env`, `net`, `sys`, `run`, `import`, `all` e `profiles`
+(cada perfil com as mesmas chaves). Veja [permissões](/tooling/permissions) para a precedência.
+
+Exemplo completo:
+
+```json
+{
+  "name": "api",
+  "version": "0.1.0",
+  "main": "src/main.tsv",
+  "tsv": {
+    "dependencies": { "github.com/dono/pacote": "v1.0.0" },
+    "devDependencies": { "github.com/dono/mocks": "v0.4.0" },
+    "envFiles": [".env"],
+    "outDir": "dist",
+    "permissions": {
+      "read": ["./.env"],
+      "env": ["PORT"],
+      "profiles": { "test": { "env": true }, "prod": { "net": ["0.0.0.0:8080"] } }
+    },
+    "autoImport": { "include": ["src/**/*.tsv"], "exclude": ["src/**/*.test.tsv", "src/main.tsv"] }
+  }
+}
+```
+
+Os arquivos que o `tsv add`/`install` geram ao lado: `tsv.sum` (hash de árvore de cada dependência) e `vendor/`
+(cópia das dependências). Veja [criando pacotes](/language/creating-packages).
+
+## `tsv.config.json`
+
+Só tem a chave `compilerOptions`, que por sua vez só aceita estas duas:
+
+| Chave | Significado |
+|---|---|
+| `compilerOptions.baseUrl` | base dos alvos de `paths`, relativa ao arquivo; não pode sair da raiz do projeto |
+| `compilerOptions.paths` | aliases com a semântica do `paths` do TS: um `*` no máximo; vários alvos tentados em ordem; o padrão exato vence, depois o prefixo mais longo |
+
+```json
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@app/*": ["src/app/*"], "@cfg": ["src/config.tsv"] }
+  }
+}
+```
+
+Aliases com `tsv:` ou `node:` são recusados (esses prefixos são da biblioteca padrão). Os aliases valem só para o
+projeto atual; um pacote remoto usa o `tsv.config.json` dele. Detalhes em [Módulos](/language/modules#aliases-de-path).

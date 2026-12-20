@@ -1,0 +1,218 @@
+---
+title: "Estruturando um projeto"
+description: "Layout recomendado para uma CLI e para uma API HTTP com banco: pastas, DI, configuração, testes, permissões, aliases e CI."
+---
+
+Um projeto TSX-VM é uma pasta com um [`tsv.package.json`](/packages/manifest) na raiz. Não há comando de scaffold: as
+pastas abaixo são convenções que o compilador não exige, exceto o que o manifesto configura (`autoImport`, aliases,
+permissões). O projeto completo deste guia está em `examples/project-api/` e é testado com `tsv test`.
+
+## Uma CLI pequena
+
+```text
+ola/
+  tsv.package.json        { "name": "ola", "version": "0.1.0" }
+  tsv.config.json         aliases (@app/*)
+  src/
+    main.tsv              entrada
+    greet.tsv
+    greet.test.tsv        teste ao lado do código
+  .gitignore              .tsv-cache/ e dist/
+```
+
+```typescript
+// src/main.tsv
+import { greet } from "@app/greet.tsv"
+
+const nome = process.argv.length > 1 ? process.argv[1] : "mundo"
+console.log(greet(nome))
+```
+
+`process.argv[0]` é o arquivo executado e os argumentos vêm depois dele.
+
+```bash
+tsv run src/main.tsv Ana      # Olá, Ana!
+tsv test                      # todos os *.test.tsv sob .
+```
+
+Sem E/S, a CLI não precisa de nenhuma permissão. Quando precisar (ler arquivos, variáveis de ambiente), declare em
+`tsv.permissions` em vez de repetir flags (veja abaixo).
+
+## Uma API HTTP com banco
+
+```text
+project-api/
+  tsv.package.json            manifesto: permissões por perfil, autoImport, envFiles
+  tsv.config.json             aliases @shared/* e @users/*
+  .env                        padrões de desenvolvimento (sem segredos)
+  .env.local                  segredos (fora do git)
+  .gitignore
+  src/
+    main.tsv                  entrada: lê a configuração, abre o banco, sobe o servidor
+    app.tsv                   buildApp(): monta o roteador, sem rede
+    app.test.tsv              testa as rotas com SQLite em memória
+    shared/
+      config.tsv              Settings lidas do ambiente
+      database.tsv            Database: dono da conexão TDBC
+    users/                    uma pasta por recurso
+      user.tsv                tipos e a interface UserRepository
+      sqlite_user_repository.tsv
+      user_service.tsv        regras de negócio
+      user_service.test.tsv   teste do serviço com repositório falso
+      routes.tsv              rotas HTTP; só conhecem o serviço
+```
+
+As camadas se enxergam em uma direção: `routes` -> `service` -> `repository` (interface) -> `Database`. Cada uma é testável
+sem as de baixo.
+
+### Configuração: `.env` e `--env-file`
+
+`config.int("PORT", 3000)` e `config.string("DATABASE_URL", "sqlite::memory:")` (de [`tsv:di`](/stdlib/di#configuração-tipada))
+leem o ambiente. Os arquivos `.env` vêm de `tsv.envFiles` no manifesto, ou da flag `--env-file` (repetível; o ambiente do
+processo vence, e entre arquivos o último vence). Um `envFiles` que aponta para um arquivo inexistente é erro, então o `.env`
+commitado tem só padrões de desenvolvimento, e os segredos ficam num arquivo fora do git:
+
+```bash
+tsv run --permission-profile=prod --env-file=.env.local src/main.tsv
+```
+
+### Permissões por perfil
+
+Tudo é negado por padrão. O manifesto declara a base e um perfil por ambiente (`tsv run --permission-profile=prod`; o
+`tsv dev` usa `dev` e o `tsv test` usa `test` sozinhos). Os perfis somam à base:
+
+```json
+{
+  "name": "project-api",
+  "version": "0.1.0",
+  "tsv": {
+    "envFiles": [".env"],
+    "outDir": "dist",
+    "permissions": {
+      "read": ["./.env"],
+      "env": ["PORT", "DATABASE_URL"],
+      "profiles": {
+        "dev": { "net": ["127.0.0.1"], "write": ["./data"], "read": ["./data"] },
+        "test": { "env": true },
+        "prod": { "net": ["0.0.0.0"], "write": ["./data"], "read": ["./data"] }
+      }
+    },
+    "autoImport": {
+      "include": ["src/**/*.tsv"],
+      "exclude": ["src/main.tsv", "src/**/*.test.tsv"]
+    }
+  }
+}
+```
+
+`tsv permissions check src/main.tsv` mostra o que o programa alcança e o que falta. Um `.tsvc` **não** lê o manifesto:
+`tsv run dist/main.tsvc` precisa das flags `--allow-*` e `--env-file` explícitas.
+
+### Aliases: `tsv.config.json`
+
+```json
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@shared/*": ["src/shared/*"], "@users/*": ["src/users/*"] }
+  }
+}
+```
+
+`import { Database } from "@shared/database.tsv"` vale em qualquer profundidade, sem `../../`. Dentro da mesma pasta, use o
+caminho relativo (`./user.tsv`).
+
+### DI e `autoImport`
+
+O serviço pede uma **interface** no construtor (`constructor(private repo: UserRepository)`) e a classe
+`@injectable() class SqliteUserRepository implements UserRepository` fica em outro arquivo que ninguém importa. O programa
+é só a entrada mais o que ela importa; sem ajuda, o compilador não veria a implementação e o grafo falharia na compilação
+(`no implementation registered for interface UserRepository`). O `autoImport` do manifesto inclui `src/**/*.tsv`, menos o
+`main.tsv` (a entrada) e os testes. Veja [Módulos](/language/modules#arquivos-que-ninguem-importa-autoimport) e [DI](/stdlib/di).
+
+Em `main.tsv`, `container.resolve(UserService)` entrega o serviço já com o repositório e o `Database` ligados:
+
+```typescript
+async function main(): Promise<void> {
+  const settings = loadSettings()
+  const database = container.resolve(Database)
+  await database.open(settings.databaseUrl)
+
+  const app = buildApp(container.resolve(UserService))
+  const server = app.listen({ port: settings.port })
+  console.log("listening on port", server.port)
+
+  process.on("SIGTERM", () => { app.close() })
+}
+main()
+```
+
+### Repositórios sobre TDBC
+
+O `Database` abre a conexão e cria o schema; o repositório usa `database.db.query<User>(sql, params)` e
+`database.db.run(sql, params)`, sempre com parâmetros (`?`), nunca concatenando valores no SQL
+([SQL injection](/stdlib/tdbc#sql-injection)). Trocar o banco é trocar o DSN e a implementação da interface; o serviço e as
+rotas não mudam.
+
+### Rotas sem rede
+
+`buildApp(users)` devolve o `App` sem chamar `listen`. Os testes usam `app.handle(new Request(...))`, que roda o ciclo
+inteiro (middlewares, `onError`, status) sem socket e sem `--allow-net`:
+
+```typescript
+const res = await app.handle(new Request("http://t/users/9"))
+expect(res.status).toBe(404)
+```
+
+### Testes ao lado do código
+
+`*.test.tsv` fica na mesma pasta do que testa; o `autoImport` os exclui do programa de produção. O teste do serviço usa um
+repositório falso **sem** `@injectable` (se tivesse, haveria duas implementações de `UserRepository` e o DI acusaria
+ambiguidade); o teste das rotas usa o SQLite em memória (`sqlite::memory:`) e monta o grafo à mão com `new`.
+Veja [test](/stdlib/test).
+
+## Dependências, `vendor/` e cache
+
+```bash
+tsv add github.com/dono/pacote@v1.0.0     # tsv.package.json + tsv.sum + vendor/
+tsv add -D github.com/dono/mocks          # só para test/dev/repl/debug
+tsv add --name dono/pacote github.com/dono/pacote   # nome curto: import x from "dono/pacote"
+tsv install --frozen                      # CI: falha se o tsv.sum mudaria
+```
+
+Commite `tsv.package.json`, `tsv.sum` e `vendor/` (o build funciona sem rede e o hash de cada arquivo é conferido).
+O `.gitignore` leva o que é gerado:
+
+```text
+.env.local
+.tsv-cache/
+dist/
+data/
+```
+
+`.tsv-cache/` guarda o `.tsvc` final de cada build (`tsv cache dir` mostra onde, `tsv cache clean` esvazia).
+`outDir` no manifesto (ou `--out-dir`) escolhe a pasta de `tsv build`. Veja [Manifesto e configuração](/packages/manifest).
+
+## Comandos do dia a dia
+
+| Comando | Para quê |
+|---|---|
+| `tsv run src/main.tsv` | compila e executa (use `--permission-profile=<perfil>`) |
+| `tsv dev src/main.tsv` | recarrega a cada mudança, com o perfil `dev` ([dev](/tooling/dev)) |
+| `tsv test` | testes e doctests, com o perfil `test` |
+| `tsv fmt` / `tsv fmt --check` | formata / confere o formato |
+| `tsv build --release src/main.tsv` | gera `dist/main.tsvc` (sem colunas nem tabela de locais) |
+| `tsv run --verify <arquivo>` | prova o bytecode antes de rodar |
+| `tsv permissions check src/main.tsv` | o que o programa pode alcançar |
+
+## CI
+
+```bash
+tsv install --frozen          # só se há dependências remotas
+tsv fmt --check
+tsv test
+tsv build --release src/main.tsv
+```
+
+`tsv test` sai com 1 se algo falha, se um arquivo não compila ou se nenhum teste roda (a menos que haja
+`--pass-with-no-tests`). `tsv fmt --check` sai com 1 se algo precisa de formatação.

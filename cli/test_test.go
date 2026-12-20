@@ -248,6 +248,15 @@ func TestExamplesTesting(t *testing.T) {
 	}
 }
 
+// The project-API example (docs/guides/project-structure.mdx): manifest,
+// aliases, autoImport and DI, with its own tests.
+func TestExampleProjectAPI(t *testing.T) {
+	out, code := tsvTest(t, "../examples/project-api")
+	if code != 0 || !strings.Contains(out, "API de usuários > cria, lê e lista") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
 // An explicit type argument cannot loosen a matcher's bound: it is tied to
 // the receiver's type.
 func TestRunnerExplicitMatcherTypeArgumentsAreErrors(t *testing.T) {

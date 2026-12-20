@@ -540,6 +540,22 @@ main()
 Com TLS e HTTP/2: `app.listen({ port: 8443, tls: { cert: { path: "cert.pem" }, key: { path: "key.pem" } } })`
 (`req.httpVersion` diz `"2"` ao handler; ver [Protocolos e TLS](#protocolos-e-tls)).
 
+### Tipos do roteador
+
+| Tipo | Definição |
+|---|---|
+| `Ctx<P>` | o contexto de uma rota; `P` são os `params` tipados pelo literal da rota |
+| `Context` | `Ctx<NoParams>` (middleware e hooks, onde não há `params`) |
+| `Middleware` | `(ctx, next: () => Promise<Response>) => Promise<Response>` |
+| `ErrorHandler` | `(err: Error, ctx) => Response \| Promise<Response>` |
+| `NotFoundHandler` | `(ctx) => Response \| Promise<Response>` |
+| `RequestHook` | `(ctx) => Response \| null \| Promise<Response \| null>`; uma `Response` encerra o ciclo; `null` segue |
+| `ResponseHook` | `(ctx, res) => Response \| null \| Promise<Response \| null>`; uma `Response` troca a resposta; `null` segue |
+| `HttpOptions` | `prefix?: string` (sem parâmetros) e `securityHeaders?: boolean \| SecurityHeaders` |
+| `SecurityHeaders` | `xContentTypeOptions` (`"nosniff"`), `referrerPolicy` (`"strict-origin-when-cross-origin"`), `xFrameOptions` (`"DENY"`), `strictTransportSecurity` (`"max-age=15552000"`, só com TLS), `contentSecurityPolicy` (nenhum); cada um é `string` ou `false` para tirar |
+| `CookieOptions` | `path`, `domain`, `maxAge` (segundos, inteiro), `expires: Date`, `httpOnly`, `secure`, `sameSite: "Strict" \| "Lax" \| "None"` |
+| `HttpError`, `Key<T>`, `Cookies`, `Router<P>`, `App` | erro com status, chave tipada de `ctx.set/get`, jar de cookies, roteador de grupo e a aplicação (`http`) |
+
 ### Limites do roteador
 
 Sem compressão, sem limite de corpo ou timeout por rota (os do servidor são as opções de
@@ -646,7 +662,7 @@ mantém a conexão aberta até o programa acabar.
 fetch(url: string | URL | Request, init?: RequestInit): Promise<Response>
 ```
 
-`init`: `method`, `headers`, `body` (`string` ou `Uint8Array`), `redirect` (`"follow"`, o
+`init`: `method`, `headers`, `body` (`string` ou `Uint8Array`), `signal` (um `AbortSignal`: cancela a requisição no host e rejeita com o motivo), `redirect` (`"follow"`, o
 padrão, `"manual"` ou `"error"`), `maxResponseSize` e `tls: { ca }` (veja [abaixo](#fetch-e-certificados)). Até 20 redirecionamentos são seguidos; `res.redirected` e
 `res.url` dizem o que aconteceu. Só `http:` e `https:`.
 

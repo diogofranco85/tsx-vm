@@ -1,0 +1,21 @@
+{
+  "name": "project-api",
+  "version": "0.1.0",
+  "tsv": {
+    "envFiles": [".env"],
+    "outDir": "dist",
+    "permissions": {
+      "read": ["./.env"],
+      "env": ["PORT", "DATABASE_URL"],
+      "profiles": {
+        "dev": { "net": ["127.0.0.1"], "write": ["./data"], "read": ["./data"] },
+        "test": { "env": true },
+        "prod": { "net": ["0.0.0.0"], "write": ["./data"], "read": ["./data"] }
+      }
+    },
+    "autoImport": {
+      "include": ["src/**/*.tsv"],
+      "exclude": ["src/main.tsv", "src/**/*.test.tsv"]
+    }
+  }
+}

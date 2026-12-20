@@ -559,3 +559,28 @@ Compilar com `-tags nosqlite` (ou `CGO_ENABLED=0`) tira o driver: `TDBC.connect(
   (o limite do SQLite vale para o processo todo).
 - `prepare` aceita um comando (comentários e espaços depois dele são aceitos); use `exec` para um script. Um byte NUL no SQL é erro.
 - Sem `blob` incremental, sem funções definidas pelo usuário.
+
+## Referência de tipos
+
+`import { ... } from "tsv:tdbc"` traz `TDBC`, `Connection`, `Statement`, `Row`, `Pool` e os tipos abaixo. Quem escreve um driver
+importa de `tsv:tdbc/core` (`DriverConnectionBase`, `DriverStatementBase`, `Driver`) e o driver SQLite fica em `tsv:tdbc/sqlite`
+(`SqliteDriver`).
+
+| Tipo | Campos |
+|---|---|
+| `Param`, `Params` | `Param` é `string \| number \| bigint \| boolean \| null \| Uint8Array \| Date`; `Params` é `Param[]` (posicional) ou `Map<string, Param>` (nomeado) |
+| `RunResult` | `changes: number`, `lastInsertId: number \| bigint`, `generated: Row[]` |
+| `RunOptions` | `signal?`, `timeoutMs?` e `returning?: string[]` (colunas devolvidas em `generated`, SQL `RETURNING`) |
+| `QueryOptions` | `signal?: AbortSignal` (aborta: `TDBC_CANCELED`, `kind: "canceled"`), `timeoutMs?: number` (`TDBC_TIMEOUT`, `kind: "timeout"`) |
+| `CursorOptions` | `QueryOptions` mais `fetchSize?` (inteiro >= 1; padrão 500) |
+| `TransactionOptions` | `isolation?: "read committed" \| "repeatable read" \| "serializable"`, `readOnly?: boolean`; o SQLite recusa com `TDBC_UNSUPPORTED` qualquer nível que não seja `serializable` |
+| `PoolOptions` | `ConnectOptions` mais `min`, `max`, `idleTimeoutMs`, `maxLifetimeMs`, `acquireTimeoutMs`, `validate?: "ping" \| "none"` |
+| `PoolStats` | `max`, `open`, `idle`, `inUse`, `waiting` |
+| `ColumnType` | `"int" \| "float" \| "numeric" \| "text" \| "bool" \| "bytes" \| "timestamp" \| "json" \| "uuid" \| "unknown"` |
+| `TableInfo` | `name`, `kind: "table" \| "view"` |
+| `ColumnInfo` | `name`, `declaredType`, `type: ColumnType`, `nullable`, `default: string \| null`, `primaryKey` (posição na chave, 0 se não faz parte) |
+| `IndexInfo` | `name`, `unique`, `columns`, `origin: "create" \| "unique" \| "primaryKey"` |
+| `ForeignKeyInfo` | `columns`, `refTable`, `refColumns`, `onUpdate`, `onDelete` |
+| `DbErrorKind` | `"unique" \| "foreignKey" \| "notNull" \| "check" \| "deadlock" \| "serialization" \| "timeout" \| "connection" \| "syntax" \| "permission" \| "canceled" \| "other"` |
+| `TdbcError` | `code`, `sql`, `kind: DbErrorKind`, `sqlState`, `detail`, `hint` (os três últimos `string \| null`) |
+| `RegisterOptions` | `replace?: boolean`, de `TDBC.registerDriver` |

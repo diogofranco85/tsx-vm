@@ -291,3 +291,21 @@ class UserService {
   create(name: string): void { this.events.emit("user.created", name) }
 }
 ```
+
+## Referência de tipos
+
+| Tipo ou função | Descrição |
+|---|---|
+| `Lifecycle` | `"transient" \| "singleton" \| "scoped"` |
+| `Provider<T>` | `useValue?`, `useFactory?: (r: Resolver) => T`, `useAsync?: (r) => Promise<T>`, `useClass?: Token<T>`, `useToken?: Token<T> \| string`, `init?: (x: T) => Promise<void>`, `destroy?: (x: T) => Promise<void>` |
+| `RegisterOptions` | `lifecycle?`, `scope?`, `name?`, `tags?: string[]`, `eager?: boolean` |
+| `InjectableOptions` | `lifecycle?`, `implements?: TokenKey \| TokenKey[]`, `scope?`, `name?`, `tags?`, `lazy?`, `eager?`; o argumento de `@injectable`, `@singleton` e `@scoped(escopo)` |
+| `Token<T>`, `TokenKey` | o que se registra e resolve; o compilador cria os de classe e de interface |
+| `Resolver` | recebido pelas factories: `get<T>(token)`, `getOrNull<T>(token)`, `all<T>(token)` |
+| `Scope` | uma execução de um ciclo `scoped` (uma requisição, um job): `name`, `parent`; vive no contexto da fiber e as fibers filhas o herdam |
+| `container.scope(nome, fn)`, `container.scopeOf(nome, fn)` | executam `fn` dentro de um escopo (`scopeOf` devolve o resultado) |
+| `container.start()`, `container.snapshot()` | cria as instâncias `eager` / devolve o desfazer do estado atual (usado pelo isolamento de teste) |
+| `provide(token, provider)`, `provideWith(token, provider, opções)`, `registry([...])` | `Registration`s para agrupar registros; `@registry([...])` os aplica; `Registration.into(container)` |
+| `@inject(token)`, `@injectAll(token)` | decorators de parâmetro |
+| `config`, `fromEnv` | `string`, `int`, `bool` (com valor padrão opcional) e `required` em `config`; `fromEnv` devolve o `Provider` correspondente |
+| `DiError` | todo erro do container; a mensagem começa pela cadeia `A -> B -> Logger: ...` |

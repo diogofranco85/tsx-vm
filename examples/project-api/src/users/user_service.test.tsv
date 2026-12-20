@@ -1,0 +1,39 @@
+import { test, describe, expect } from "tsv:test"
+import { User, NewUser, UserRepository } from "./user.tsv"
+import { UserService } from "./user_service.tsv"
+
+// Repositório falso em memória: sem @injectable, então não entra no grafo do DI.
+class MemoryRepository implements UserRepository {
+  private users: User[] = []
+
+  async list(): Promise<User[]> { return this.users }
+
+  async find(id: number): Promise<User | null> {
+    for (const u of this.users) {
+      if (u.id === id) { return u }
+    }
+    return null
+  }
+
+  async create(input: NewUser): Promise<User> {
+    const u: User = { id: this.users.length + 1, name: input.name, email: input.email }
+    this.users.push(u)
+    return u
+  }
+}
+
+describe("UserService", () => {
+  test("registra e encontra", async () => {
+    const service = new UserService(new MemoryRepository())
+    const ana = await service.register({ name: "Ana", email: "ana@x.com" })
+    expect(ana.id).toBe(1)
+    expect(await service.find(1)).toEqual(ana)
+    expect(await service.find(2)).toBeNull()
+  })
+
+  test("valida nome e e-mail", async () => {
+    const service = new UserService(new MemoryRepository())
+    await expect(service.register({ name: " ", email: "a@x.com" })).rejects.toThrow("name is required")
+    await expect(service.register({ name: "Ana", email: "ana" })).rejects.toThrow("invalid email")
+  })
+})

@@ -1,0 +1,29 @@
+---
+title: "regex"
+description: "Regex: subconjunto de expressões regulares em tempo linear, sem backtracking."
+---
+
+A linguagem não tem literal de regex. `tsv:regex` exporta a classe `Regex`, escrita em TSX-VM, usada pelas
+restrições de rota do [roteador http](/stdlib/http#restrições-o-subconjunto-de-regex).
+
+```typescript
+import { Regex } from "tsv:regex"
+
+const slug = new Regex("[a-z0-9-]+")
+console.log(slug.test("abc-1")) // true
+console.log(slug.test("ABC"))   // false
+```
+
+| API | Descrição |
+|---|---|
+| `new Regex(source)` | compila; um padrão inválido ou fora do subconjunto lança `SyntaxError` que nomeia o recurso |
+| `regex.source` | o texto do padrão |
+| `regex.test(text): boolean` | `true` se o texto **inteiro** casa (o casamento é sempre ancorado) |
+
+Suportado: literais, `.`, classes `[a-z]` e `[^...]`, `\d \D \w \W \s \S` (só ASCII), `\n \r \t \f \v \0`, `\` antes de pontuação,
+quantificadores gulosos `* + ? {n} {n,} {n,m}` (n e m até 1000; programa expandido até 20000 instruções), alternância `a|b` e
+grupos `( )` e `(?: )` (só agrupam; não capturam).
+
+Não suportado, cada um um `SyntaxError`: `^` e `$`, `\b \B`, referências, quantificadores preguiçosos ou possessivos, lookahead,
+lookbehind, grupos nomeados, flags, `\x \u \p \k` e captura. O casamento é uma simulação de NFA: tempo
+O(entrada x programa), então `(a+)+b` não explode.

@@ -1,0 +1,14 @@
+import { config } from "tsv:di"
+
+export interface Settings {
+  port: number
+  databaseUrl: string
+}
+
+// Lê o ambiente (carregado do .env pelo "envFiles" do manifesto).
+export function loadSettings(): Settings {
+  return {
+    port: config.int("PORT", 3000),
+    databaseUrl: config.string ("DATABASE_URL", "sqlite::memory:")
+  }
+}

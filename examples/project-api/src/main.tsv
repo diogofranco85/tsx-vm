@@ -1,0 +1,19 @@
+import { container } from "tsv:di"
+import { loadSettings } from "@shared/config.tsv"
+import { Database } from "@shared/database.tsv"
+import { UserService } from "@users/user_service.tsv"
+import { buildApp } from "./app.tsv"
+
+async function main(): Promise<void> {
+  const settings = loadSettings()
+  const database = container.resolve(Database)
+  await database.open(settings.databaseUrl)
+
+  const app = buildApp(container.resolve(UserService))
+  const server = app.listen({ port: settings.port })
+  console.log("listening on port", server.port)
+
+  process.on("SIGTERM", () => { app.close() })
+}
+
+main()

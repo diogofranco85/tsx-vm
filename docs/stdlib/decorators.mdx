@@ -1,0 +1,54 @@
+---
+title: "decorators"
+description: "Referência de tsv:decorators: chaves de metadata tipadas, contextos de decorator, leitores e TypeRef."
+---
+
+Os nomes abaixo também existem como globais; o import é opcional. O modelo (o que um decorator pode fazer, a ordem de
+execução) está em [Decorators](/language/decorators).
+
+```typescript
+import { MetadataKey, metadataOf, MethodDecorator } from "tsv:decorators"
+
+const Rota = new MetadataKey<string>("rota")
+function get(p: string): (ctx: MethodDecorator) => void {
+  return (ctx: MethodDecorator): void => { ctx.metadata.set(Rota, p) }
+}
+class C { @get("/x") f(): void {} }
+console.log(metadataOf(C).member("f").get(Rota)) // /x
+```
+
+## Gravar
+
+| API | Descrição |
+|---|---|
+| `new MetadataKey<T>(name)` | slot tipado; `name` é `readonly` |
+| `key.put(scope, value)`, `key.lookup(scope)`, `key.scopesWith(prefix)` | acesso por escopo (texto); o uso normal é por `MetadataWriter`/`MetadataView` |
+| `ctx.metadata: MetadataWriter` | escreve só no alvo decorado |
+| `writer.set<T>(key, value)` | grava um `T` |
+| `writer.get<T>(key)` | lê o que este alvo já gravou: `T \| null` |
+
+## Contextos
+
+`ClassDecorator`, `MethodDecorator`, `FieldDecorator` e `ParameterDecorator`, todos com campos `readonly`:
+`kind`, `name`, `static` (a classe é sempre `false`), `class: ClassHandle` e `metadata`. O de parâmetro tem também
+`method` e `index`.
+
+## Ler
+
+| API | Descrição |
+|---|---|
+| `metadataOf(c: ClassHandle): ClassMetadata` | a classe pode ser passada pelo nome (`metadataOf(C)`) |
+| `meta.handle` | o `ClassHandle` |
+| `meta.get(key)`, `meta.getAll(key)` | valor da classe ou da superclasse mais próxima; `getAll` lista cada classe da cadeia, base primeiro |
+| `meta.member(name)`, `meta.staticMember(name)` | `MetadataView` de um método ou campo |
+| `meta.param(method, i)`, `meta.staticParam(method, i)` | `MetadataView` de um parâmetro (`"constructor"` para o construtor) |
+| `meta.memberNames(key, isStatic)` | membros que gravaram a chave, os herdados primeiro |
+| `meta.constructorParams()` | `TypeRef[]` dos parâmetros do construtor |
+| `view.get(key)`, `view.getAll(key)` | leitura de um `MetadataView` (a herança vale) |
+
+`ClassHandle`: `id`, `name` e `parent()` (`ClassHandle | null`); há um por classe, então serve de chave de `Map`.
+
+## TypeRef
+
+`name`, `kind: TypeRefKind` (`"class" | "interface" | "primitive" | "array" | "function" | "union" | "null"`),
+`nullable`, `args: TypeRef[]`, `classRef: ClassHandle | null` (só para `kind` `"class"`) e `toString()`.

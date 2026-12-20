@@ -48,6 +48,8 @@ tsv run --allow-sys=userInfo,networkInterfaces app.tsv
 | `getPriority(pid?)` | valor nice de -20 a 19 | `getPriority` |
 | `setPriority(pid?, priority)` | `void`; `setPriority(5)` age no próprio processo | `setPriority` |
 
+Cada `NetworkInterfaceInfo` tem `address`, `netmask`, `family` (`"IPv4"` ou `"IPv6"`), `mac`, `internal`, `cidr` e `scopeid`.
+
 Diferenças do Node: não há índices de objeto, então `networkInterfaces()` é um `Map`;
 `scopeid` é `number | null` (`null` no IPv4); `userInfo` só aceita `{ encoding: "utf8" }`.
 `setPriority` valida o intervalo (`RangeError`) antes de chamar o sistema; uma falha do

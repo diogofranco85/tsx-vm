@@ -1,0 +1,11 @@
+import { http, App } from "tsv:http"
+import { UserService } from "@users/user_service.tsv"
+import { mountUserRoutes } from "@users/routes.tsv"
+
+// A aplicação sem rede: os testes chamam app.handle(request).
+export function buildApp(users: UserService): App {
+  const app = http.create()
+  app.get("/health", (ctx) => ctx.json({ status: "ok" }))
+  mountUserRoutes(app, users)
+  return app
+}

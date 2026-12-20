@@ -1,0 +1,17 @@
+import { injectable } from "tsv:di"
+import { User, NewUser, UserRepository } from "./user.tsv"
+
+@injectable()
+export class UserService {
+  constructor(private repo: UserRepository) {}
+
+  list(): Promise<User[]> { return this.repo.list() }
+
+  find(id: number): Promise<User | null> { return this.repo.find(id) }
+
+  async register(input: NewUser): Promise<User> {
+    if (input.name.trim() === "") { throw new Error("name is required") }
+    if (!input.email.includes("@")) { throw new Error("invalid email") }
+    return await this.repo.create(input)
+  }
+}

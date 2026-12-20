@@ -55,6 +55,12 @@
             ]
           },
           {
+            "group": "Guias",
+            "pages": [
+              "guides/project-structure"
+            ]
+          },
+          {
             "group": "Referência da linguagem",
             "pages": [
               "language/syntax",
@@ -92,7 +98,9 @@
               "stdlib/number",
               "stdlib/collections",
               "stdlib/seq",
+              "stdlib/iter",
               "stdlib/json",
+              "stdlib/regex",
               "stdlib/date",
               "stdlib/intl",
               "stdlib/process",
@@ -112,7 +120,9 @@
               "stdlib/logger",
               "stdlib/dotenv",
               "stdlib/di",
+              "stdlib/decorators",
               "stdlib/events",
+              "stdlib/flow",
               "stdlib/test"
             ]
           }
@@ -143,6 +153,7 @@
             "pages": [
               "packages/overview",
               "packages/cli",
+              "packages/manifest",
               "packages/compiler",
               "packages/vm",
               "packages/bytecode"

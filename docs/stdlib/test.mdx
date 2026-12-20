@@ -31,13 +31,27 @@ tsv test --reporter=json      # saída para máquinas
 
 Os tipos valem: `expect(1).toBe("a")` e `expect(1).toThrow()` são erros de compilação.
 
+## Registro: referência
+
+| API | Descrição |
+|---|---|
+| `test(nome, fn, opções?)`, `it(...)` | um caso; `TestOptions` tem `timeout` (ms de tempo virtual, padrão 5000) |
+| `test.skip`, `test.only`, `test.todo(nome)` | e os mesmos em `it` |
+| `describe(nome, fn)`, `describe.skip`, `describe.only` | grupo; aninha |
+| `beforeAll(fn)`, `afterAll(fn)` | uma vez por `describe` (ou por arquivo, fora de um) |
+| `beforeEach(fn)`, `afterEach(fn)` | ao redor de cada caso; do mais externo ao mais interno antes, e o inverso depois |
+| `expect(valor)` | devolve `Expect<V>`; `.not`, `.rejects`, `.resolves` |
+| `AssertionError` | o erro que um matcher reprovado lança |
+
+Um `beforeAll` que falha reprova todos os testes abaixo dele. `fn` pode ser `async`.
+
 ## Isolamento e tempo
 
 Cada teste roda numa fiber própria e no relógio virtual: `setTimeout(..., 3000)` é instantâneo. O timeout padrão é 5000 ms de tempo virtual (`test(nome, fn, { timeout: 100 })`), com um limite real de 10 s para um teste que nunca devolve o controle. `--real-clock` usa o relógio real. Um erro, uma rejeição sem tratamento ou um deadlock reprovam só aquele teste.
 
 Com E/S do host pendente (leitura de socket, consulta), o relógio só avança quando nenhuma fiber está pronta e nenhuma conclusão está na fila: o runner espera a E/S em tempo real por no máximo a distância até o próximo timer (limite de 1000 ms) e então salta para o timer. Assim um par que nunca responde não trava um teste que compete a leitura com `setTimeout` ou `AbortSignal.timeout`; uma resposta que chega nessa janela vence, como no relógio real.
 
-Se o arquivo importa `"di"`, o container global é restaurado depois de cada teste, e `testContainer()` (de `"test/di"`) dá um container filho.
+Se o arquivo importa `"di"`, o container global é restaurado depois de cada teste, e `testContainer()` (de `"test/di"`) dá um container filho. `isolateContainer()` (também de `"test/di"`) faz cada teste do arquivo começar com os registros que o container tem naquele momento e terminar com eles de volta.
 
 ## Doctests
 
@@ -63,7 +77,7 @@ import { Response } from "tsv:http"
 const res = await testClient((req) => new Response("oi")).get("/x")
 ```
 
-Sem socket e sem `--allow-net`. Veja também a especificação em `spec/testing.md`.
+`TestClient` tem `request(path, init?)`, `get`, `post(path, body?, init?)`, `put`, `patch` e `delete`; um caminho que começa com `/` é resolvido contra `http://localhost`. Sem socket e sem `--allow-net`. Veja também a especificação em `spec/testing.md`.
 
 ## Permissões e saída
 

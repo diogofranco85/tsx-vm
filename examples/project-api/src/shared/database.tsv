@@ -1,0 +1,25 @@
+import { singleton } from "tsv:di"
+import { TDBC, Connection } from "tsv:tdbc"
+
+// Um só Database por programa; o repositório pede este objeto no construtor.
+@singleton()
+export class Database {
+  private conn: Connection | null = null
+
+  async open(url: string): Promise<void> {
+    const c = await TDBC.connect(url)
+    await c.exec("create table if not exists users (id integer primary key, name text not null, email text not null unique)")
+    this.conn = c
+  }
+
+  get db(): Connection {
+    const c = this.conn
+    if (c === null) { throw new Error("database is not open") }
+    return c
+  }
+
+  async close(): Promise<void> {
+    const c = this.conn
+    if (c !== null) { await c.close() }
+  }
+}

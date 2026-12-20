@@ -1,0 +1,10 @@
+{
+  // Aliases de import: "@users/service.tsv" em vez de "../users/service.tsv".
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@shared/*": ["src/shared/*"],
+      "@users/*": ["src/users/*"]
+    }
+  }
+}

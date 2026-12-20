@@ -176,3 +176,7 @@ Não implementados: `fork` (precisa de IPC e de reentrar a VM num `.tsv`), `deta
 saída `output` do `spawnSync`. Um filho não é morto quando a VM termina (como no Node). O programa é procurado no
 `PATH` da VM, não no `PATH` da opção `env`. Com o relógio virtual (`--virtual-clock`, testes), `timeout` não
 dispara enquanto o filho é a única coisa pendente: nos testes use as formas síncronas.
+
+## Eventos do stdin
+
+`child.stdin` (um `Writable`) emite `finish`, `close` e `error(err)` (`WritableEvents`).

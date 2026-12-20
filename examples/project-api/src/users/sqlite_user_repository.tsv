@@ -1,0 +1,22 @@
+import { injectable } from "tsv:di"
+import { Database } from "@shared/database.tsv"
+import { User, NewUser, UserRepository } from "./user.tsv"
+
+@injectable()
+export class SqliteUserRepository implements UserRepository {
+  constructor(private database: Database) {}
+
+  async list(): Promise<User[]> {
+    return await this.database.db.query<User>("select id, name, email from users order by id")
+  }
+
+  async find(id: number): Promise<User | null> {
+    const rows = await this.database.db.query<User>("select id, name, email from users where id = ?", [id])
+    return rows.length === 0 ? null : rows[0]
+  }
+
+  async create(input: NewUser): Promise<User> {
+    const r = await this.database.db.run("insert into users (name, email) values (?, ?)", [input.name, input.email])
+    return { id: Number(String(r.lastInsertId)), name: input.name, email: input.email }
+  }
+}

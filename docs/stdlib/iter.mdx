@@ -1,0 +1,31 @@
+---
+title: "iter"
+description: "Interfaces de iteração (Iterator, Iterable e as versões assíncronas) e as classes Generator e AsyncGenerator."
+---
+
+`for...of`, `yield` e `function*` usam estes tipos. Eles estão disponíveis sem import; o módulo é `tsv:iter`.
+O uso na linguagem está em [Geradores](/language/generators).
+
+| Tipo | Forma |
+|---|---|
+| `IteratorResult<T, R>` | `{ done: false, value: T } \| { done: true, value: R }` |
+| `Iterator<T, R, N>` | `next(v: N \| null): IteratorResult<T, R>` e `close(): void` (o `return()` do JS; um `for...of` que sai cedo o chama) |
+| `Iterable<T>` | `iterator(): Iterator<T, null, null>` (um array não é `Iterable`: use `xs.seq()` ou `iterate`) |
+| `AsyncIterator<T, R, N>` | o mesmo, com `Promise` |
+| `AsyncIterable<T>` | `asyncIterator(): AsyncIterator<T, null, null>` |
+| `Generator<T, R = null, N = null>` | `next(v?)`, `return(v)`, `throw(e)`, `close()`, `iterator()` |
+| `AsyncGenerator<T, R = null, N = null>` | os mesmos, assíncronos, mais `asyncIterator()` |
+| `IterableIterator<T>`, `AsyncIterableIterator<T>` | apelidos de `Generator<T, null, null>` e `AsyncGenerator<T, null, null>` |
+
+`iterate<T>(xs: T[]): IterableIterator<T>` percorre um array como iterador.
+
+```typescript
+import { iterate } from "tsv:iter"
+
+function* dobro(xs: number[]): IterableIterator<number> {
+  for (const x of iterate(xs)) { yield x * 2 }
+}
+for (const n of dobro([1, 2, 3])) { console.log(n) }
+```
+
+Para consultas encadeadas sobre qualquer iterável, veja [seq](/stdlib/seq).

@@ -192,3 +192,7 @@ são regras simplificadas: cada ideograma Han ou Hiragana é um segmento (o ICU 
 - Os dados são os do CLDR 48 (ICU 78); uma versão futura do Node pode formatar diferente.
 - O mecanismo e os dados ficam em `vm/intl/`; os dados são gerados por `vm/intl/gen/gen.js`
   (precisa do Node só para regenerar). Veja `spec/intl.md`.
+
+## Opções
+
+Os objetos de opções (`NumberFormatOptions`, `DateTimeFormatOptions`, `CollatorOptions`, `PluralRulesOptions`, `RelativeTimeFormatOptions`, `ListFormatOptions`, `DisplayNamesOptions`, `SegmenterOptions`) e os `Resolved*` devolvidos por `resolvedOptions()` seguem a ECMA-402, com as mesmas chaves e valores (`localeMatcher`, `minimumSignificantDigits`, `formatMatcher` etc.). `LocaleTextInfo` tem `direction`; `LocaleWeekInfo` tem `firstDay` e `weekend`; `SegmentData` tem `segment`, `index`, `input` e `isWordLike?`.
