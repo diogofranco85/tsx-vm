@@ -46,6 +46,9 @@ func cmdDev(args []string) error {
 	if cfg.Entry == "" || strings.HasSuffix(cfg.Entry, ".tsvc") {
 		return errors.New(use)
 	}
+	if err := refuseProgramEntry(cfg.Entry); err != nil {
+		return err
+	}
 	dir := filepath.Dir(cfg.Entry)
 	// A program that rewrites its manifest must not widen its own grants:
 	// when a recomputation grows them, the run keeps the ones it started with.

@@ -1,0 +1,8 @@
+// Uses the compiled library toolkit.tsvl (built from toolkit.tsv).
+import { Box, LIMIT, Person, Registry, made, twice } from "./toolkit.tsvl"
+
+const b = new Box<string>("a").add("b").add("c").add("d")
+console.log("size:", b.size, "limit:", LIMIT, "made:", made)
+Registry.register("x")
+console.log("names:", Registry.names, "registered:", Registry.register("y"))
+console.log(new Person("ana").greet(), twice(21), "ok".shout())

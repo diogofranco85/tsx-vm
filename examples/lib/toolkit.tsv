@@ -1,0 +1,41 @@
+// A compiled library with what 39b left out (stage 55a): exported variables,
+// a generic class, static fields, a trait, a renamed export and an extension.
+// Build it with `tsv build --lib examples/lib/toolkit.tsv`.
+
+/** How many boxes were made. */
+export let made = 0
+
+/** The largest size a box may take. */
+export const LIMIT = 3
+
+/** A box of values. */
+export class Box<T> {
+  private items: T[] = []
+  constructor(first: T) { this.items.push(first); made++ }
+  /** Adds a value; a full box ignores it. */
+  add(x: T): Box<T> { if (this.items.length < LIMIT) { this.items.push(x) } return this }
+  get size(): number { return this.items.length }
+  all(): T[] { return this.items }
+}
+
+export class Registry {
+  /** The names registered so far. */
+  static names: string[] = []
+  static register(name: string): number { Registry.names.push(name); return Registry.names.length }
+  constructor() {}
+}
+
+export trait Greeter {
+  name(): string
+  greet(): string { return "hello " + this.name() }
+}
+
+export class Person implements Greeter {
+  constructor(private n: string) {}
+  name(): string { return this.n }
+}
+
+function double(x: number): number { return x * 2 }
+export { double as twice }
+
+export extension string { shout(): string { return this.toUpperCase() + "!" } }

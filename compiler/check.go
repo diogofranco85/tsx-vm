@@ -34,6 +34,10 @@ type symbol struct {
 	imported bool
 	// mod is the module that declares it.
 	mod *Module
+	// linked names the .d.tsv whose compiled library holds the variable
+	// (`declare const x: T;`), linkedAt where it is declared.
+	linked   string
+	linkedAt Pos
 }
 
 // isCell reports a variable stored in a heap cell shared by its frame and
@@ -133,6 +137,9 @@ type Info struct {
 	// SelfRefs binds the name of a named function expression, in the
 	// enclosing frame, so the function can call itself.
 	SelfRefs map[*FuncLit]*symbol
+	// Open marks a library build (`tsv build --lib`): the program is linked into
+	// another one, so a class's index is written as a marker the linker maps.
+	Open bool
 	// Globals names the module-level variables, by global index; GlobalSyms
 	// holds their symbols, so `tsv dev` can compare their types.
 	Globals    []string
@@ -1235,6 +1242,11 @@ func (c *checker) varDecl(d *VarDecl) error {
 		if declared == TypeVoid {
 			return c.errAt(d.NamePos, "variable %q cannot have type 'void'", d.Name)
 		}
+	}
+	if d.Extern {
+		sym := c.declare(d, d.Name, declared, d.IsConst)
+		sym.linked, sym.linkedAt = d.Linked, d.NamePos
+		return nil
 	}
 	// An annotated function literal may call itself by the name it is being
 	// bound to, as in TypeScript; the name exists before the value does.

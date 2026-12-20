@@ -41,7 +41,7 @@ understand only by length, so every table is length-prefixed.
 |-------------|------|--------------------------------------------|
 | magic       | u32  | `0x5653_5400` (`"TSV\0"`)                  |
 | version     | u16  | `11`                                       |
-| flags       | u16  | bit 0: debug info present (line columns and the locals table, version 9); others reserved |
+| flags       | u16  | bit 0: debug info present (line columns and the locals table, version 9); bit 1: library image (the code embedded in a `.tsvl`, stage 55a; refused as a program); others reserved |
 | entryIndex  | u32  | function table index of the entry point    |
 | globals     | vec  | `str` name of each module-level variable   |
 | files       | vec  | `str` name of each source file; index 0 is "no file" (`""`) |
@@ -1326,13 +1326,15 @@ and linking produces an ordinary program.
 
 ```
 u32  magic        0x4c565354  ("TSVL" in memory order, little endian)
-u16  version      2
+u16  version      3   (55a: variables and generic classes; 39c was 2, refused with "rebuild")
 str  name
 u32  n, n x str   standard modules the code links ("map", "fs", "<prelude:error>"...)
 str  declarations the text of the .d.tsv
 str  ir           the generic functions, comments removed, locals renamed `$0`, `$1`...
 u32  n, n x (str name, u32 function index)   exported functions, "f" or "Class.method"
 u32  n, n x (str name, u32 type index)       exported classes
+u32  n, n x (str name, u32 global index)     variables the declarations name (exported and private ones the generic text uses)
+u32  n, n x str                              generic classes: a library instance of one merges with the consumer's
 u32  size, bytes  the library's program: a complete .tsvc image, with its own trailer
 u8   signed       0, or 1 followed by: str key id, [64] ed25519 signature
 [32] sha256 of every byte before it
@@ -1352,15 +1354,22 @@ so each declared function, method, constructor, class and the library's own top-
 | Table | Rule |
 |---|---|
 | files, constants | looked up by value, appended when new |
-| types | a class stub takes the library's class of that name (layout compared); a standard-library class (no file, or an `@std/` file) or a view or shape merges with the program's type of the same name, layout and member types; anything else is appended |
+| types | a library instance of a generic class (`Box<number>`, listed in the container) is the consumer's instance of the same name, layout and member types; a class stub takes the library's class of that name (layout compared); a standard-library class (no file, or an `@std/` file) or a view or shape merges with the program's type of the same name, layout and member types; anything else is appended |
 | descriptors | rewritten through the type map, unions re-sorted, interned |
 | functions | a stub takes the library function of that name (parameter count, `async`, generator, parameter and result descriptors compared); the rest are appended |
-| globals | standard-module globals map to the program's by name; the rest are appended |
+| globals | standard-module globals map to the program's by name; a *global stub* (`declare const x: T;`, also the `static` fields as `C.x`) is the library's global of that name, descriptor compared; the rest are appended |
 | natives | looked up by name, argument count, async and descriptors; each must exist in the host (`builtinNatives`) and agree with `native_sigs.go`, else the link fails |
 | class metadata | appended for the library's classes that are new, remapped |
+| class ids | a library build writes the type index of a class (decorator and DI runners, `metadataOf`, tokens) as a signaling NaN with payload `0x7FF4_0000_0000_0000 \| index` (`vm.LibClassMark`); Link replaces it with the linked index |
 | code | every `PUSH_CONST`, `LOAD/STORE_GLOBAL`, `CALL`, `MAKE_CLOSURE`, `CALL_NATIVE`, type-carrying opcode and `SWITCH_STR` key; handlers' types, hints, local, upvalue and result descriptors, line files |
 
 A mismatch is a `LinkError` the compiler reports at the declaration (`lib.d.tsv:6:25: "add" is
 declared (number, number) => string but the bytecode is (number, number) => number`). The result
 is then verified with `Verify`, always, even for a program that is not written to a file.
 A program built from a library has no `.tsvl` at run time.
+
+**Library flag.** Header `flags` bit 1 (`FlagLibrary`) marks the image embedded in a `.tsvl`. `Unmarshal` refuses
+an image that has it (`this is the code of a compiled package (library), not a program`) and a file with the
+`TSVL` magic of any container version (`this is a compiled package (library) file, not a program`); only
+`UnmarshalLibrary` reads it. `Program.Link` clears the flag in the linked program, and the disassembler prints
+`flags: library image`. The header layout and the bytecode version do not change.

@@ -354,8 +354,8 @@ func (g *gen) objectLit(x *ObjectLit) error {
 // classStmt initializes a class's static fields where it is declared.
 func (g *gen) classStmt(s *ClassStmt) error {
 	for _, k := range g.info.Classes {
-		if k.decl != s.Decl {
-			continue
+		if k.decl != s.Decl || k.decl.Linked != "" {
+			continue // a compiled library's class: its code ran its own statics and decorators
 		}
 		// Decorators run before the static fields, as in TC39.
 		for _, r := range s.Runs {

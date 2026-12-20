@@ -177,6 +177,9 @@ func LoadProgram(entry string, read ReadFunc, opts ...BuildOptions) ([]*Module, 
 	if err != nil {
 		return nil, err
 	}
+	if err := RefuseBytecodeEntry(abs, src); err != nil {
+		return nil, err
+	}
 	return loadFrom(abs, string(src), read, opts...)
 }
 

@@ -188,6 +188,10 @@ func (g *gen) finishTypes() {
 			t = g.vtValue(g.info.GlobalSyms[i].Type)
 		}
 		g.prog.GlobalTypes[i] = t
+		if i < len(g.info.GlobalSyms) && g.info.GlobalSyms[i] != nil && g.info.GlobalSyms[i].linked != "" {
+			sym := g.info.GlobalSyms[i]
+			g.prog.GlobalStubs = append(g.prog.GlobalStubs, vm.GlobalStub{Index: uint32(i), Lib: sym.linked, Name: sym.Name})
+		}
 	}
 	g.prog.VTypes = g.vtypes
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -257,6 +258,10 @@ type Program struct {
 	// global.
 	VTypes      []VTNode
 	GlobalTypes []uint32
+	// GlobalStubs marks the globals the compiler declared from a .d.tsv
+	// (`declare const x: T;`, stage 55a); never serialized. Program.Link
+	// points each at the library's global.
+	GlobalStubs []GlobalStub
 	// Classes is the metadata table (version 6, extended in 7): one entry per class with its
 	// constructor parameter types and decorator sites.
 	Classes []ClassMeta
@@ -711,13 +716,21 @@ func (r *reader) count(elemSize int) (int, error) {
 // Unmarshal parses a .tsvc image. It validates the header, every opcode, every
 // index and every jump target, so the interpreter can run without bounds
 // checks on the code stream.
-func Unmarshal(data []byte) (prog *Program, err error) {
+func Unmarshal(data []byte) (prog *Program, err error) { return unmarshal(data, false) }
+
+// ErrLibraryImage is the refusal of an image that is the code of a package.
+const errLibraryImage = "this is the code of a compiled package (library), not a program: import the package from a .tsv entry file"
+
+func unmarshal(data []byte, inLibrary bool) (prog *Program, err error) {
 	defer recoverLoad(&err, &prog)
 	r := &reader{b: data}
 
 	magic, err := r.u32()
 	if err != nil {
 		return nil, fmt.Errorf("reading magic: %w", err)
+	}
+	if magic == MagicLib {
+		return nil, fmt.Errorf("this is a compiled package (library) file, not a program: import it from a .tsv entry file")
 	}
 	if magic != Magic {
 		return nil, fmt.Errorf("not a .tsvc file: magic is %#08x, want %#08x", magic, Magic)
@@ -748,6 +761,9 @@ func Unmarshal(data []byte) (prog *Program, err error) {
 	p := &Program{Checksum: hex.EncodeToString(data[len(body):])}
 	if p.Flags, err = r.u16(); err != nil {
 		return nil, fmt.Errorf("reading flags: %w", err)
+	}
+	if p.Flags&FlagLibrary != 0 && !inLibrary {
+		return nil, errors.New(errLibraryImage)
 	}
 	entry, err := r.u32()
 	if err != nil {
@@ -1391,4 +1407,11 @@ func recoverLoad[T any](err *error, dst **T) {
 	if r := recover(); r != nil {
 		*err, *dst = fmt.Errorf("malformed image: %v", r), nil
 	}
+}
+
+// GlobalStub is a global declared in a .d.tsv: Lib names the declaration
+// file, Name the variable as the library's export table calls it.
+type GlobalStub struct {
+	Index     uint32
+	Lib, Name string
 }

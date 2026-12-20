@@ -1,0 +1,34 @@
+// Declarations of the compiled library lib, written by `tsv build --lib`.
+// Do not edit: the bytecode in the .tsvl is checked against them.
+
+declare let calls: number
+
+export trait Show {
+  label(): string
+  banner(): string { const $0 = this.label(); calls++; return "[" + $0 + "]" }
+}
+
+export declare class Tag implements Show {
+  constructor(private n: string)
+  label(): string
+}
+
+export declare class Plain {
+  constructor(public v: number)
+}
+
+impl Named for Plain {
+  name(): string
+}
+
+export trait Named { name(): string; greet(): string { return "hi " + this.name() } }
+
+export enum Shape { Circle(r: number), Rect(w: number, h: number), Dot() }
+
+export declare function area(s: Shape): number
+
+export extension string { shout(): string { const $0 = this.toUpperCase(); return $0 + "!" } }
+
+export extension<T> T[] { second(): T | null { const $0 = this.length; return $0 > 1 ? this[1] : null } }
+
+export declare function banners(): number

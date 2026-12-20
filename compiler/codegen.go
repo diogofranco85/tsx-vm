@@ -530,6 +530,9 @@ func (g *gen) stmt(s Stmt) error {
 	defer g.closeScopes(len(g.scopes))
 	switch x := s.(type) {
 	case *VarDecl:
+		if x.Extern {
+			return nil // the compiled library holds it
+		}
 		g.mark(x.Pos)
 		if err := g.expr(x.Value); err != nil {
 			return err
@@ -784,6 +787,16 @@ func (g *gen) forOf(x *ForOf) error {
 	return nil
 }
 
+// classID is the number the runtime knows a class by (its type table index).
+// In a library the index is only the library's: it is written as a NaN with
+// the payload vm.LibClassID, and Program.Link rewrites it to the linked one.
+func (g *gen) classID(t Type) float64 {
+	if g.info.Open {
+		return vm.LibClassMark(uint32(g.typeIndex(t)))
+	}
+	return float64(g.typeIndex(t))
+}
+
 func (g *gen) pushNumber(v float64) error {
 	idx, err := g.constNumber(v)
 	if err != nil {
@@ -930,10 +943,10 @@ func (g *gen) value(e Expr) error {
 		return g.arrayLit(x)
 
 	case *TypeIdx:
-		return g.pushNumber(float64(g.typeIndex(x.T)))
+		return g.pushNumber(g.classID(x.T))
 
 	case *ClassRef:
-		idx, err := g.constNumber(float64(g.typeIndex(x.Class.typ)))
+		idx, err := g.constNumber(g.classID(x.Class.typ))
 		if err != nil {
 			return err
 		}

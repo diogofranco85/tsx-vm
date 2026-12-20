@@ -29,6 +29,7 @@ const InitStub = "$init"
 type LinkError struct {
 	Name  string
 	Class bool
+	Var   bool
 	Msg   string
 }
 
@@ -61,6 +62,7 @@ func (p *Program) Link(lib *Library, id string) (err error) {
 		}
 	}()
 	l := &linker{dst: p, lib: lib.Prog, id: id}
+	p.Flags &^= FlagLibrary // the linked program is a program, whatever it was built from
 	if err := l.run(lib); err != nil {
 		if _, ok := err.(*LinkError); ok {
 			return err
@@ -72,8 +74,10 @@ func (p *Program) Link(lib *Library, id string) (err error) {
 
 func (l *linker) run(lib *Library) error {
 	l.mapFiles()
-	l.mapConsts()
 	if err := l.mapTypes(lib); err != nil {
+		return err
+	}
+	if err := l.mapConsts(); err != nil {
 		return err
 	}
 	l.mapVTypes()
@@ -83,7 +87,9 @@ func (l *linker) run(lib *Library) error {
 	if err := l.mapFuncs(lib); err != nil {
 		return err
 	}
-	l.mapGlobals()
+	if err := l.mapGlobals(lib); err != nil {
+		return err
+	}
 	if err := l.mapNatives(); err != nil {
 		return err
 	}
@@ -116,6 +122,14 @@ func (l *linker) mapFiles() {
 	}
 }
 
+// libClassBits marks a number constant of a library that is a class's type
+// index: a signaling NaN whose payload is the index. No program computes one.
+const libClassBits = 0x7FF4_0000_0000_0000
+
+// LibClassMark is the constant a library build writes for the class with type
+// index idx; Link replaces it with the index in the linked program.
+func LibClassMark(idx uint32) float64 { return math.Float64frombits(libClassBits | uint64(idx)) }
+
 func constKey(c Constant) string {
 	switch c.Kind {
 	case ConstNumber:
@@ -128,7 +142,7 @@ func constKey(c Constant) string {
 	return fmt.Sprintf("%d%s", c.Kind, c.Str)
 }
 
-func (l *linker) mapConsts() {
+func (l *linker) mapConsts() error {
 	at := map[string]uint32{}
 	for i, c := range l.dst.Constants {
 		if _, dup := at[constKey(c)]; !dup {
@@ -137,6 +151,13 @@ func (l *linker) mapConsts() {
 	}
 	l.consts = make([]uint32, len(l.lib.Constants))
 	for i, c := range l.lib.Constants {
+		if c.Kind == ConstNumber && math.Float64bits(c.Num)&^0xFFFF_FFFF == libClassBits {
+			t := uint32(math.Float64bits(c.Num))
+			if int(t) >= len(l.types) {
+				return fmt.Errorf("a class marker names the type %d, which does not exist", t)
+			}
+			c = Constant{Kind: ConstNumber, Num: float64(l.types[t])}
+		}
 		j, ok := at[constKey(c)]
 		if !ok {
 			j = uint32(len(l.dst.Constants))
@@ -145,6 +166,7 @@ func (l *linker) mapConsts() {
 		}
 		l.consts[i] = j
 	}
+	return nil
 }
 
 // stdFile reports whether a source file name is the standard library's.
@@ -192,6 +214,19 @@ func (l *linker) mapTypes(lib *Library) error {
 			have[l.fingerprint(l.dst, t)] = uint32(j)
 		}
 	}
+	// The consumer compiles a generic class from the library's source, so
+	// its instances exist twice (the library's own, and the consumer's); a
+	// library instance is the consumer's when name and layout agree.
+	generic := map[string]bool{}
+	for _, g := range lib.Generics {
+		generic[g] = true
+	}
+	inst := map[string]uint32{}
+	for j, t := range l.dst.Types {
+		if j > 0 && t.Stub == "" && t.Kind == TypeClass && isInstanceOf(t.Name, generic) && !l.shared(l.dst, t) {
+			inst[l.fingerprint(l.dst, t)] = uint32(j)
+		}
+	}
 	l.types = make([]uint32, len(l.lib.Types))
 	l.fresh = make([]bool, len(l.lib.Types))
 	l.stubbed = make([]bool, len(l.lib.Types))
@@ -204,6 +239,12 @@ func (l *linker) mapTypes(lib *Library) error {
 			}
 			l.types[i], l.stubbed[i] = j, true
 			continue
+		}
+		if t.Kind == TypeClass && isInstanceOf(t.Name, generic) && !l.shared(l.lib, t) {
+			if j, ok := inst[l.fingerprint(l.lib, t)]; ok {
+				l.types[i] = j
+				continue
+			}
 		}
 		key := ""
 		if l.shared(l.lib, t) {
@@ -221,6 +262,13 @@ func (l *linker) mapTypes(lib *Library) error {
 		}
 	}
 	return nil
+}
+
+// isInstanceOf reports a type named like an instance of one of the generic
+// classes: `Box<number>`.
+func isInstanceOf(name string, generic map[string]bool) bool {
+	i := strings.IndexByte(name, '<')
+	return i > 0 && generic[name[:i]]
 }
 
 // shared reports whether t may be merged with an equal type of the other
@@ -455,13 +503,40 @@ func (l *linker) mapFuncs(lib *Library) error {
 	return nil
 }
 
-func (l *linker) mapGlobals() {
+func (l *linker) mapGlobals(lib *Library) error {
 	at := map[string]uint32{}
 	for i, g := range l.dst.Globals {
 		at[g] = uint32(i)
 	}
+	vars := map[string]uint32{}
+	for _, v := range lib.Vars {
+		vars[v.Name] = v.Index
+	}
 	l.globals = make([]uint32, len(l.lib.Globals))
+	taken := make([]bool, len(l.lib.Globals))
+	for k, st := range l.dst.GlobalStubs {
+		if st.Lib != l.id {
+			continue
+		}
+		i, ok := vars[st.Name]
+		if !ok {
+			return &LinkError{Name: st.Name, Var: true, Msg: fmt.Sprintf("the library does not export the variable %q", st.Name)}
+		}
+		if taken[i] {
+			return &LinkError{Name: st.Name, Var: true, Msg: fmt.Sprintf("%q is declared twice", st.Name)}
+		}
+		if got, have := l.vt(l.lib.GlobalTypes[i]), l.dst.GlobalTypes[st.Index]; got != have {
+			return &LinkError{Name: st.Name, Var: true, Msg: fmt.Sprintf("variable %q is declared as %s but compiled as %s", st.Name,
+				l.dst.describeVT(have), l.dst.describeVT(got))}
+		}
+		taken[i] = true
+		l.globals[i] = st.Index
+		l.dst.GlobalStubs[k].Lib = ""
+	}
 	for i, g := range l.lib.Globals {
+		if taken[i] {
+			continue
+		}
 		if j, ok := at[g]; ok && stdFile(g) {
 			l.globals[i] = j
 			continue
@@ -470,6 +545,7 @@ func (l *linker) mapGlobals() {
 		l.dst.Globals = append(l.dst.Globals, g)
 		l.dst.GlobalTypes = append(l.dst.GlobalTypes, l.vt(l.lib.GlobalTypes[i]))
 	}
+	return nil
 }
 
 func (l *linker) mapNatives() error {

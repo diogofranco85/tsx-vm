@@ -405,6 +405,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	c.info.LocalNames[module] = c.modFn.localNames
 	c.info.Captures[module] = c.modFn.captures
 	c.devirtualize(o.open || o.globals != nil)
+	c.info.Open = o.open
 	c.info.Classes = append(c.allClasses, c.instClasses...)
 	c.info.Literals = c.literalSigs(mods)
 	c.info.Insts = c.instOf

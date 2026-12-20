@@ -74,7 +74,12 @@ func (l *loader) parseLib(key, name, source string, ctx *pkgCtx) (*Module, error
 			if decl == nil {
 				return nil, newError(irName, body.Pos.Line, body.Pos.Col, "the library's generic body %q has no declaration in %s", body.Name, declName)
 			}
-			decl.Body, decl.Toks, decl.Extern, decl.Linked = body.Body, body.Toks, false, ""
+			decl.Body, decl.ExprBody, decl.Arrow, decl.Toks, decl.Extern, decl.Linked = body.Body, body.ExprBody, body.Arrow, body.Toks, false, ""
+		}
+	}
+	if lib.IR != "" {
+		if err := attachClassIR(f, lib, strings.TrimSuffix(name, LibSuffix)+".ir.tsv", declName); err != nil {
+			return nil, err
 		}
 	}
 	for _, d := range f.Funcs {
@@ -85,8 +90,58 @@ func (l *loader) parseLib(key, name, source string, ctx *pkgCtx) (*Module, error
 	at := Pos{Line: 1, Col: 1, File: fileID(declName)}
 	f.Funcs = append(f.Funcs, &FuncDecl{Pos: at, Name: vm.InitStub, NamePos: at, Result: &TypeNode{Pos: at, Name: "void"},
 		Body: &Block{Pos: at}, Extern: true, Linked: declName})
-	f.Stmts = append(f.Stmts, &ExprStmt{Pos: at, Expr: &Call{Pos: at, Callee: &Ident{Pos: at, Name: vm.InitStub}}})
+	// first: the library's top level runs before everything in this module
+	f.Stmts = append([]Stmt{&ExprStmt{Pos: at, Expr: &Call{Pos: at, Callee: &Ident{Pos: at, Name: vm.InitStub}}}}, f.Stmts...)
 	return m, nil
+}
+
+// attachClassIR gives the generic classes, and the generic methods of the
+// others, of the declarations the source the library carried for them.
+func attachClassIR(f *File, lib *vm.Library, irName, declName string) error {
+	ir, err := Parse(lib.IR, irName)
+	if err != nil {
+		return err
+	}
+	fill := func(dst, src *FuncDecl) {
+		dst.Body, dst.ExprBody, dst.Extern, dst.Linked = src.Body, src.ExprBody, false, ""
+	}
+	for _, ic := range ir.Classes {
+		var decl *ClassDecl
+		for _, d := range f.Classes {
+			if d.Name == ic.Name {
+				decl = d
+			}
+		}
+		if decl == nil {
+			return newError(irName, ic.NamePos.Line, ic.NamePos.Col, "the library's generic class %q has no declaration in %s", ic.Name, declName)
+		}
+		generic := len(decl.TypeParams) > 0
+		if generic {
+			decl.Toks = ic.Toks
+			if decl.Ctor != nil && ic.Ctor != nil {
+				fill(decl.Ctor, ic.Ctor)
+			}
+		}
+		for _, im := range ic.Members {
+			if im.Fn == nil || !generic && len(im.Fn.TypeParams) == 0 {
+				continue
+			}
+			for _, dm := range decl.Members {
+				if dm.Fn != nil && dm.Name == im.Name && dm.Static == im.Static {
+					fill(dm.Fn, im.Fn)
+					dm.Fn.Toks, dm.Toks = im.Fn.Toks, im.Toks
+				}
+			}
+		}
+	}
+	for _, d := range f.Classes {
+		for _, m := range d.Members {
+			if m.Fn != nil && len(m.Fn.TypeParams) > 0 && m.Fn.Extern {
+				return newError(declName, m.NamePos.Line, m.NamePos.Col, "the generic method %q has no body in the library", m.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // libStd makes the standard modules the library's code needs part of the
@@ -138,6 +193,12 @@ func (g *gen) linkLibs() error {
 // noStubs refuses a declaration nothing implements: a .d.tsv imported by
 // itself, without the .tsvl it describes.
 func (g *gen) noStubs() error {
+	for _, st := range g.prog.GlobalStubs {
+		if st.Lib != "" {
+			sym := g.info.GlobalSyms[st.Index]
+			return newError(sym.linked, sym.linkedAt.Line, sym.linkedAt.Col, "%q is declared here but no compiled library implements it: import the .tsvl, not its .d.tsv", sym.Name)
+		}
+	}
 	for i, fn := range g.info.Funcs {
 		if fn.Extern && g.prog.Functions[g.fnIdx(i)].Stub != "" {
 			return newError(fn.Linked, fn.NamePos.Line, fn.NamePos.Col, "%q is declared here but no compiled library implements it: import the .tsvl, not its .d.tsv", fn.Name)
@@ -158,6 +219,12 @@ func (g *gen) linkError(u LibUse, err error) error {
 		for _, k := range g.info.Classes {
 			if k.decl != nil && k.decl.Linked == u.ID && k.name == le.Name {
 				at = k.decl.NamePos
+			}
+		}
+	} else if le.Var {
+		for _, sym := range g.info.GlobalSyms {
+			if sym != nil && sym.linked == u.ID && sym.Name == le.Name {
+				at = sym.linkedAt
 			}
 		}
 	} else {
@@ -227,6 +294,14 @@ func BuildLibrary(entry string, opts ...BuildOptions) (*LibraryResult, error) {
 	}
 	inferred := map[*ClassDecl]map[string]string{}
 	for _, k := range info.Classes {
+		for _, st := range k.statics {
+			if k.decl != nil {
+				if inferred[k.decl] == nil {
+					inferred[k.decl] = map[string]string{}
+				}
+				inferred[k.decl][st.member.Name] = st.sym.Type.str(true)
+			}
+		}
 		for _, f := range k.fields {
 			if k.decl != nil && f.owner == k {
 				if inferred[k.decl] == nil {
@@ -236,12 +311,13 @@ func BuildLibrary(entry string, opts ...BuildOptions) (*LibraryResult, error) {
 			}
 		}
 	}
-	_, decl, ir, err := generateDecls(srcs, name, func(d *ClassDecl, field string) string { return inferred[d][field] })
+	dg, decl, ir, err := generateDecls(srcs, name, func(d *ClassDecl, field string) string { return inferred[d][field] },
+		func(d *VarDecl) string { return info.Refs[d].sym.Type.str(true) })
 	if err != nil {
 		return nil, err
 	}
 	stripNames(p)
-	lib := &vm.Library{Name: name, Std: std, Decl: decl, IR: ir, Prog: p}
+	lib := &vm.Library{Name: name, Std: std, Decl: decl, IR: ir, Prog: p, Generics: dg.generics}
 	byName := map[string][]uint32{}
 	for i, fn := range info.Funcs {
 		if _, nested := info.Parent[fn]; nested || !own[fn.Pos.File] || strings.Contains(fn.Name, "<") {
@@ -265,6 +341,18 @@ func BuildLibrary(entry string, opts ...BuildOptions) (*LibraryResult, error) {
 			lib.Classes = append(lib.Classes, vm.LibRef{Name: n, Index: idx[0]})
 		}
 	}
+	vars := map[string][]uint32{}
+	for i, sym := range info.GlobalSyms {
+		if sym != nil && !sym.imported && sym.mod != nil && own[fileID(sym.mod.Name)] && !strings.ContainsAny(sym.Name, "$<%") {
+			vars[sym.Name] = append(vars[sym.Name], uint32(i))
+		}
+	}
+	for n, idx := range vars {
+		if len(idx) == 1 {
+			lib.Vars = append(lib.Vars, vm.LibRef{Name: n, Index: idx[0]})
+		}
+	}
+	sort.Slice(lib.Vars, func(i, j int) bool { return lib.Vars[i].Name < lib.Vars[j].Name })
 	sort.Slice(lib.Funcs, func(i, j int) bool { return lib.Funcs[i].Name < lib.Funcs[j].Name })
 	sort.Slice(lib.Classes, func(i, j int) bool { return lib.Classes[i].Name < lib.Classes[j].Name })
 	return &LibraryResult{Name: name, Lib: lib, Decl: decl}, nil
@@ -323,13 +411,23 @@ func CheckLibrary(path string) error {
 	}
 	var names []string
 	for _, e := range f.Exports {
-		names = append(names, e.Local)
+		if strings.HasPrefix(e.Export, "ext$") { // an extension method: applies by importing the module
+			continue
+		}
+		if e.Export == "default" {
+			names = append(names, "default as $default")
+		} else {
+			names = append(names, e.Export)
+		}
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	src := fmt.Sprintf("import { %s } from %q;\n", strings.Join(names, ", "), "./"+filepath.Base(abs))
+	src := fmt.Sprintf("import %q;\n", "./"+filepath.Base(abs))
+	if len(names) > 0 {
+		src += fmt.Sprintf("import { %s } from %q;\n", strings.Join(names, ", "), "./"+filepath.Base(abs))
+	}
 	entry := filepath.Join(filepath.Dir(abs), "$check.tsv")
 	mods, err := loadFrom(entry, src, osRead, BuildOptions{SkipSignatures: true})
 	if err != nil {
@@ -337,4 +435,30 @@ func CheckLibrary(path string) error {
 	}
 	_, err = buildModules(mods)
 	return err
+}
+
+// RefuseBytecodeEntry is the error for an entry file that is already compiled:
+// a .tsvc (or a file that starts like one) or a .tsvl, whatever it is called.
+// A program is built from source; a package is imported.
+func RefuseBytecodeEntry(path string, head []byte) error {
+	base := filepath.Base(path)
+	switch EntryKind(path, head) {
+	case "package":
+		return fmt.Errorf("%s is a compiled package; build takes a .tsv source file (import the package from your .tsv instead)", base)
+	case "bytecode":
+		return fmt.Errorf("%s is already compiled bytecode; build takes a .tsv source file", base)
+	}
+	return nil
+}
+
+// EntryKind says what a file is, by its name and by the magic of its first
+// bytes: "package" (.tsvl), "bytecode" (.tsvc) or "source".
+func EntryKind(path string, head []byte) string {
+	switch {
+	case strings.HasSuffix(path, LibSuffix) || len(head) >= 6 && string(head[:4]) == "TSVL" && head[4] < 32 && head[5] < 32:
+		return "package"
+	case strings.HasSuffix(path, ".tsvc") || len(head) >= 4 && head[0] == 0 && string(head[1:4]) == "TSV":
+		return "bytecode"
+	}
+	return "source"
 }

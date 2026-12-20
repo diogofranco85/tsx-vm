@@ -1,0 +1,33 @@
+// Declarations of the compiled library lib, written by `tsv build --lib`.
+// Do not edit: the bytecode in the .tsvl is checked against them.
+
+import { injectable, singleton, inject } from "tsv:di"
+import { OnEvent } from "tsv:events"
+import { MetadataKey, MethodDecorator, ClassDecorator } from "tsv:decorators"
+
+export interface AppEvents {
+  "user.created": (name: string) => void
+}
+
+export interface Logger { log(line: string): void }
+
+export declare const Route: MetadataKey<string>
+
+declare function route(path: string): (ctx: MethodDecorator) => void
+
+@singleton()
+export declare class ConsoleLogger implements Logger {
+  constructor()
+  log(line: string): void
+}
+
+@injectable()
+export declare class Service {
+  constructor(@inject(ConsoleLogger) private logger: Logger)
+  @route("/hello")
+  hello(): string
+  @OnEvent<AppEvents>("user.created")
+  onUser(name: string): void
+}
+
+export declare function count(): number

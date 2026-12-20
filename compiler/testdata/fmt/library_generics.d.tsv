@@ -1,0 +1,26 @@
+// Declarations of the compiled library lib, written by `tsv build --lib`.
+// Do not edit: the bytecode in the .tsvl is checked against them.
+
+declare let made: number
+
+export declare class Box<T> {
+  private items: T[]
+  constructor(private first: T)
+  add(x: T): Box<T>
+  get size(): number
+  map<U>(f: (x: T) => U): Box<U>
+  static of<V>(v: V): Box<V>
+  all(): T[]
+}
+
+export declare class Util {
+  constructor()
+  pick<T>(xs: T[], i: number): T | null
+  static twice<T>(x: T): [T, T]
+}
+
+export declare function numbers(): Box<number>
+
+export declare function total(b: Box<number>): number
+
+export declare function madeCount(): number

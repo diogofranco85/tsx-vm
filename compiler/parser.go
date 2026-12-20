@@ -1323,6 +1323,10 @@ func (p *parser) varDeclFrom(kw Token) (*VarDecl, error) {
 
 	// An initializer is mandatory: without it there is no type to infer and no
 	// defined value, and the language has no `undefined`.
+	if p.decl && declared != nil && !p.at(PuncAssign) {
+		return &VarDecl{Pos: posOf(kw), Name: name.Str, NamePos: posOf(name), Declared: declared,
+			Value: &NullLit{Pos: posOf(name)}, IsConst: kw.Kind == KwConst, Extern: true, Linked: p.file}, nil
+	}
 	if !p.at(PuncAssign) {
 		t := p.peek()
 		return nil, p.errorAt(t, "%s %s must be initialized with %s, found %s",

@@ -277,13 +277,9 @@ func TestLibraryImportResolution(t *testing.T) {
 
 func TestBuildLibraryRefusals(t *testing.T) {
 	cases := []struct{ name, src, want string }{
-		{"a variable", "export const x = 1\n", "cannot export a variable"},
-		{"a generic class", "export class Box<T> { v: T; constructor(v: T) { this.v = v } }\n", "a generic class cannot be part of a compiled library yet"},
-		{"a static field", "export class A { static n = 1; constructor() {} }\n", "a static field cannot be part of a compiled library yet"},
-		{"an implicit constructor in a subclass", "class B { constructor() {} }\nexport class A extends B {}\n", "write its constructor"},
-		{"a re-export", "export { x } from \"./other.tsv\"\n", "re-exports are not supported"},
-		{"an arrow constant", "export const id = <T>(x: T): T => x\n", "declared with `function`"},
 		{"a remote import", "import { x } from \"github.com/a/b\"\nexport function f(): number { return 1 }\n", "github.com/a/b"},
+		{"optional parameters in an inherited constructor", "class B { constructor(public x: number = 1) {} }\nexport class A extends B {}\n", "write its constructor"},
+		{"a generic class without a typed field", "export class Box<T> { n = 0; constructor() {} }\n", "needs a type annotation"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

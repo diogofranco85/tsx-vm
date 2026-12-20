@@ -189,6 +189,34 @@ func run(args []string) error {
 	}
 }
 
+// refuseProgramEntry stops a compiled package from being run, debugged or
+// reloaded as a program, whatever it is called or which version wrote it.
+func refuseProgramEntry(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil // the command reports it
+	}
+	defer f.Close()
+	head := make([]byte, 6)
+	n, _ := f.Read(head)
+	if compiler.EntryKind(path, head[:n]) == "package" {
+		return fmt.Errorf("%s is a compiled package (library), not a program: import it from a .tsv entry file", filepath.Base(path))
+	}
+	return nil
+}
+
+// refuseBuildInput stops `tsv build` from taking bytecode as its input.
+func refuseBuildInput(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	head := make([]byte, 6)
+	n, _ := f.Read(head)
+	return compiler.RefuseBytecodeEntry(path, head[:n])
+}
+
 // load produces a program from either a source file or a bytecode image,
 // deciding by extension so `tsv run` works on both.
 func load(path string, opts ...compiler.BuildOptions) (*vm.Program, error) {
@@ -295,6 +323,9 @@ func cmdRun(args []string) error {
 	}
 	if file == "" {
 		return errors.New(use)
+	}
+	if err := refuseProgramEntry(file); err != nil {
+		return err
 	}
 	rp, err := resolvePerms(entryDir(file), &pf, "")
 	if err != nil {
@@ -407,6 +438,9 @@ func cmdBuild(args []string) error {
 	}
 	if src == "" {
 		return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl | --out-dir dir]")
+	}
+	if err := refuseBuildInput(src); err != nil {
+		return err
 	}
 	rp, err := resolvePerms(entryDir(src), &pf, "")
 	if err != nil {
@@ -601,6 +635,11 @@ func cmdDebug(args []string) error {
 			i++
 		default:
 			cfg.Path = a
+		}
+	}
+	if cfg.Path != "" {
+		if err := refuseProgramEntry(cfg.Path); err != nil {
+			return err
 		}
 	}
 	switch {

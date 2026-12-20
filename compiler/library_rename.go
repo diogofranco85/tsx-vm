@@ -43,6 +43,51 @@ func (s *libSource) renameLocals(d *FuncDecl, from, to int) ([]textEdit, error) 
 	return r.edits, r.err
 }
 
+// renameMembers returns the edits that make the locals of the given members
+// (and of the constructor, when given) opaque; the class spans tokens [from, to).
+func (s *libSource) renameMembers(ms []*ClassMember, ctor *FuncDecl, from, to int) ([]textEdit, error) {
+	r := &renamer{s: s, used: map[string]bool{}}
+	for i := from; i < to && i < len(s.toks); i++ {
+		if s.toks[i].Kind == TokIdent {
+			r.used[s.toks[i].Text] = true
+		}
+	}
+	r.push()
+	if ctor != nil {
+		r.fn(ctor, r.params(ctor, true))
+	}
+	for _, m := range ms {
+		switch {
+		case m.Fn != nil:
+			r.fn(m.Fn, r.params(m.Fn, true))
+		case m.Value != nil:
+			r.walk(m.Value)
+		}
+	}
+	return r.edits, r.err
+}
+
+// renameFuncs is renameMembers for plain functions and trait defaults (class
+// members given as `ms`) written inside the tokens [from, to).
+func (s *libSource) renameFuncs(fns []*FuncDecl, ms []*ClassMember, from, to int) ([]textEdit, error) {
+	r := &renamer{s: s, used: map[string]bool{}}
+	for i := from; i < to && i < len(s.toks); i++ {
+		if s.toks[i].Kind == TokIdent {
+			r.used[s.toks[i].Text] = true
+		}
+	}
+	r.push()
+	for _, f := range fns {
+		r.fn(f, r.params(f, true))
+	}
+	for _, m := range ms {
+		if m.Fn != nil {
+			r.fn(m.Fn, r.params(m.Fn, true))
+		}
+	}
+	return r.edits, r.err
+}
+
 func (r *renamer) push() { r.scope = append(r.scope, map[string]*localBind{}) }
 func (r *renamer) pop()  { r.scope = r.scope[:len(r.scope)-1] }
 

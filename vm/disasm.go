@@ -68,6 +68,9 @@ func (p *Program) Disassemble() string {
 	if p.Checksum != "" {
 		fmt.Fprintf(&sb, "checksum sha256:%s\n", p.Checksum)
 	}
+	if p.Flags&FlagLibrary != 0 {
+		sb.WriteString("flags: library image (the code of a compiled package; not a program)\n")
+	}
 
 	if len(p.Files) > 1 {
 		sb.WriteString("\nfiles:\n")

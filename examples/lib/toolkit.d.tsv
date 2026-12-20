@@ -1,0 +1,41 @@
+// Declarations of the compiled library toolkit, written by `tsv build --lib`.
+// Do not edit: the bytecode in the .tsvl is checked against them.
+
+/** How many boxes were made. */
+export declare let made: number;
+
+/** The largest size a box may take. */
+export declare const LIMIT: number;
+
+/** A box of values. */
+export declare class Box<T> {
+  private items: T[];
+  constructor(first: T);
+  /** Adds a value; a full box ignores it. */
+  add(x: T): Box<T>;
+  get size(): number;
+  all(): T[];
+}
+
+export declare class Registry {
+  /** The names registered so far. */
+  static names: string[];
+  static register(name: string): number;
+  constructor();
+}
+
+export trait Greeter {
+  name(): string
+  greet(): string { return "hello " + this.name() }
+}
+
+export declare class Person implements Greeter {
+  constructor(private n: string);
+  name(): string;
+}
+
+declare function double(x: number): number;
+
+export extension string { shout(): string { return this.toUpperCase() + "!" } }
+
+export { double as twice };

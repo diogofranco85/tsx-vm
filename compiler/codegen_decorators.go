@@ -43,7 +43,7 @@ func (g *gen) runDecorator(k *classInfo, r *DecoratorRun) error {
 		g.push(1)
 		argc++
 	}
-	if err := number(float64(g.typeIndex(k.typ))); err != nil {
+	if err := number(g.classID(k.typ)); err != nil {
 		return err
 	}
 	if err := text(r.Name); err != nil {

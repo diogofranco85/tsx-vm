@@ -21,20 +21,33 @@ type topItem struct {
 	exported   bool
 }
 
-type declCounts [7]int
+type declCounts [9]int
 
 func countDecls(f *File) declCounts {
-	return declCounts{len(f.Funcs), len(f.Aliases), len(f.Interfaces), len(f.Classes), len(f.Enums), len(f.Imports), len(f.Stmts)}
+	return declCounts{len(f.Funcs), len(f.Aliases), len(f.Interfaces), len(f.Classes), len(f.Enums), len(f.Imports), len(f.Stmts), len(f.Impls), len(f.Extensions)}
 }
 
 func newTopItem(f *File, before declCounts, start, end int) *topItem {
 	it := &topItem{start: start, end: end}
 	after := countDecls(f)
+	switch {
+	case after[8] == before[8]+1:
+		it.decl = f.Extensions[before[8]]
+		return it
+	case after[7] == before[7]+1:
+		it.decl = f.Impls[before[7]]
+		return it
+	}
 	grew, which := 0, -1
 	for i := range after[:6] { // a class also adds its statement
 		if after[i] > before[i] {
 			grew += after[i] - before[i]
 			which = i
+		}
+	}
+	if grew == 0 && after[6] == before[6]+1 {
+		if v, ok := f.Stmts[before[6]].(*VarDecl); ok && !isHidden(v.Name) && v.Shape == nil {
+			it.decl = v
 		}
 	}
 	if grew != 1 {
@@ -68,6 +81,8 @@ func declNameOf(n Node) string {
 	case *ClassDecl:
 		return d.Name
 	case *EnumDecl:
+		return d.Name
+	case *VarDecl:
 		return d.Name
 	}
 	return ""
@@ -182,6 +197,7 @@ type libItem struct {
 type declGen struct {
 	srcs    []*libSource // library files, dependencies first, the entry last
 	items   map[string][]*libItem
+	impls   map[string][]*libItem // by class name
 	emitted map[*libItem]bool
 	queue   []*libItem
 	imports []string
@@ -195,6 +211,22 @@ type declGen struct {
 	// linker finds the bytecode by.
 	classes []*ClassDecl
 	funcs   []*FuncDecl
+	vars    []*VarDecl
+	// stdExports and aliasClause are the export clauses the declarations
+	// need besides `export` written before a declaration: re-exports of
+	// the standard library, and renamed or re-exported names.
+	generics    []string
+	stdExports  []string
+	aliasClause []string
+	// varType is the type the checker gave a variable.
+	varType func(*VarDecl) string
+}
+
+func asName(local, export string) string {
+	if local == export {
+		return ""
+	}
+	return " as " + export
 }
 
 type emittedDecl struct {
@@ -204,45 +236,65 @@ type emittedDecl struct {
 
 // generate returns the text of the .d.tsv and of the IR for the exports of the
 // entry (the last source).
-func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, string) string) (g *declGen, decl, ir string, err error) {
-	g = &declGen{srcs: srcs, items: map[string][]*libItem{}, emitted: map[*libItem]bool{}, seen: map[string]bool{}, fieldType: fieldType}
+func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, string) string, varType func(*VarDecl) string) (g *declGen, decl, ir string, err error) {
+	g = &declGen{srcs: srcs, items: map[string][]*libItem{}, impls: map[string][]*libItem{}, emitted: map[*libItem]bool{}, seen: map[string]bool{}, fieldType: fieldType, varType: varType}
 	entry := srcs[len(srcs)-1]
-	exported := map[string]bool{}
-	for _, e := range entry.m.File.Exports {
-		switch {
-		case e.From != nil:
-			return nil, "", "", g.errAt(entry, e.Pos, "re-exports are not supported in a compiled library; export the declaration where it is written")
-		case e.Internal:
-		case e.Local != e.Export:
-			return nil, "", "", g.errAt(entry, e.Pos, "an export renamed with `as` is not supported in a compiled library")
-		default:
-			exported[e.Local] = true
-		}
-	}
-	if len(entry.m.File.Stars) > 0 {
-		return nil, "", "", g.errAt(entry, entry.m.File.Imports[0].Pos, "`export * from` is not supported in a compiled library")
-	}
+	byMod := map[*Module]*libSource{}
 	for _, s := range srcs {
+		byMod[s.m] = s
 		for _, it := range s.m.File.items {
+			switch d := it.decl.(type) {
+			case *ImplDecl:
+				g.impls[d.Class] = append(g.impls[d.Class], &libItem{src: s, it: it, name: d.Class})
+				continue
+			case *ExtDecl:
+				li := &libItem{src: s, it: it, name: "extension:" + d.Funcs[0].Name}
+				for _, fn := range d.Funcs {
+					g.items[fn.Name] = append(g.items[fn.Name], li)
+				}
+				continue
+			}
 			n := declNameOf(it.decl)
 			if n == "" {
 				continue
 			}
-			li := &libItem{src: s, it: it, name: n, exported: s == entry && exported[n]}
-			g.items[n] = append(g.items[n], li)
+			g.items[n] = append(g.items[n], &libItem{src: s, it: it, name: n})
 		}
 	}
 	if err := g.imports_(); err != nil {
 		return nil, "", "", err
 	}
-	for n := range exported {
-		li := g.find(entry, n)
-		if li == nil {
-			return nil, "", "", g.errAt(entry, Pos{Line: 1, Col: 1}, "export %q is not a function, class, interface, type or enum: a compiled library cannot export a variable (export a function that returns it)", n)
+	var names []string
+	for n, e := range entry.m.exports {
+		if e.internal == "" {
+			names = append(names, n)
 		}
-		li.exported = true // `export { Base }` of an imported name exports it too
+	}
+	sort.Strings(names)
+	var clause []string
+	for _, n := range names {
+		e := entry.m.exports[n]
+		src := byMod[e.mod]
+		if src == nil { // a re-export of a standard module: repeat the clause
+			for _, x := range entry.m.File.Exports {
+				if x.From != nil && x.Export == n {
+					g.stdExports = append(g.stdExports, fmt.Sprintf("export { %s%s } from %q;", x.Local, asName(x.Local, n), x.From.Path))
+				}
+			}
+			continue
+		}
+		li := g.find(src, e.name)
+		if li == nil {
+			return nil, "", "", g.errAt(entry, e.pos, "export %q is not a function, class, interface, type, enum or variable declared on its own (one variable per statement, no destructuring)", n)
+		}
+		if src == entry && e.name == n {
+			li.exported = true
+		} else {
+			clause = append(clause, e.name+asName(e.name, n))
+		}
 		g.queue = append(g.queue, li)
 	}
+	g.aliasClause = clause
 	sort.Slice(g.queue, func(i, j int) bool { return g.queue[i].it.start < g.queue[j].it.start })
 	for len(g.queue) > 0 {
 		li := g.queue[0]
@@ -284,6 +336,12 @@ func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, st
 	}
 	for _, d := range g.decls {
 		sb.WriteString(d.text + "\n\n")
+	}
+	if len(g.aliasClause) > 0 {
+		sb.WriteString("export { " + strings.Join(g.aliasClause, ", ") + " };\n\n")
+	}
+	for _, x := range g.stdExports {
+		sb.WriteString(x + "\n\n")
 	}
 	text := strings.TrimRight(sb.String(), "\n") + "\n"
 	return g, text, strings.Join(g.ir, "\n\n"), nil
@@ -391,8 +449,11 @@ func (g *declGen) refs(s *libSource, ranges [][2]int, code bool) {
 				continue
 			}
 			for _, li := range g.items[s.toks[i].Text] {
-				if _, isFn := li.it.decl.(*FuncDecl); isFn && !code {
-					continue
+				switch li.it.decl.(type) {
+				case *FuncDecl, *VarDecl:
+					if !code {
+						continue
+					}
 				}
 				if !g.emitted[li] {
 					g.queue = append(g.queue, li)
@@ -435,11 +496,28 @@ func (g *declGen) emit(li *libItem) error {
 	text := ""
 	switch d := it.decl.(type) {
 	case *FuncDecl:
-		if d.Arrow || d.Body == nil || d.Native != "" {
-			return g.errAt(s, d.NamePos, "a function of a compiled library must be declared with `function` and a body (not an arrow constant)")
+		if d.Native != "" || (d.Arrow && len(d.TypeParams) == 0) || (!d.Arrow && d.Body == nil) {
+			return g.errAt(s, d.NamePos, "a function of a compiled library must be declared with `function` and a body")
 		}
-		body := s.bodyRange(d.Body)
-		sig := strings.TrimRight(s.slice(s.tokOff(idx), s.off(d.Body.Pos)), " \t\r\n")
+		var sig string
+		if d.Arrow { // `const f = <T>(x: T): T => x` is declared as the function it is
+			a := idx + 3
+			for depth := 0; ; a++ {
+				k := s.toks[a].Kind
+				if k == PuncArrow && depth == 0 {
+					break
+				}
+				switch k {
+				case PuncLt, PuncLParen, PuncLBracket, PuncLBrace:
+					depth++
+				case PuncGt, PuncRParen, PuncRBracket, PuncRBrace:
+					depth--
+				}
+			}
+			sig = "function " + d.Name + strings.TrimRight(s.slice(s.tokOff(idx+3), s.tokOff(a)), " \t\r\n")
+		} else {
+			sig = strings.TrimRight(s.slice(s.tokOff(idx), s.off(d.Body.Pos)), " \t\r\n")
+		}
 		text = s.doc(it.start) + head + "declare " + sig + ";"
 		g.funcs = append(g.funcs, d)
 		if len(d.TypeParams) > 0 {
@@ -450,8 +528,30 @@ func (g *declGen) emit(li *libItem) error {
 			}
 			g.ir = append(g.ir, head+strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
 		} else {
+			body := s.bodyRange(d.Body)
 			g.refs(s, [][2]int{{idx, body[0]}}, false)
 		}
+	case *VarDecl:
+		kw := "let"
+		if d.IsConst {
+			kw = "const"
+		}
+		typ := g.varType(d)
+		if d.Declared != nil {
+			c := s.tokAt[[2]int{d.NamePos.Line, d.NamePos.Col}]
+			if s.toks[c+1].Kind == PuncColon { // `x: T = ...`: the type as written
+				e := c + 2
+				for s.toks[e].Kind != PuncAssign {
+					e++
+				}
+				typ = strings.TrimSpace(s.slice(s.tokOff(c+2), s.tokOff(e)))
+				g.refs(s, [][2]int{{c + 2, e}}, false)
+			}
+		} else {
+			g.refWords(typ)
+		}
+		text = s.doc(it.start) + head + "declare " + kw + " " + d.Name + ": " + typ + ";"
+		g.vars = append(g.vars, d)
 	case *ClassDecl:
 		t, err := g.classText(li, d, idx, head)
 		if err != nil {
@@ -459,17 +559,46 @@ func (g *declGen) emit(li *libItem) error {
 		}
 		text = t
 		g.classes = append(g.classes, d)
-	case *AliasDecl, *InterfaceDecl, *EnumDecl:
-		if i, ok := d.(*InterfaceDecl); ok && i.Trait {
-			return g.errAt(s, i.NamePos, "a trait cannot be part of a compiled library yet")
-		}
-		if e, ok := d.(*EnumDecl); ok {
-			for _, m := range e.Members {
-				if m.Data {
-					return g.errAt(s, m.Pos, "an enum with data cannot be part of a compiled library yet")
+		for _, im := range g.impls[d.Name] {
+			if im.src == s {
+				t, err := g.implText(im)
+				if err != nil {
+					return err
 				}
+				text += "\n\n" + t
 			}
 		}
+	case *ExtDecl:
+		// An extension ships as source: it is monomorphized (generic) or a
+		// plain function the consumer compiles from the same text.
+		edits, err := s.renameFuncs(d.Funcs, nil, idx, it.end)
+		if err != nil {
+			return err
+		}
+		g.refs(s, [][2]int{{idx, it.end}}, true)
+		text = s.doc(it.start) + head + strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits))
+	case *InterfaceDecl:
+		src := strings.TrimRight(s.slice(s.tokOff(idx), s.itemEnd(it)), " \t\r\n")
+		if d.Trait && len(d.Defaults) > 0 { // the defaults are source, copied into each implementing class
+			var ms []*ClassMember
+			for _, def := range d.Defaults {
+				m, err := parseDefault(def)
+				if err != nil {
+					return err
+				}
+				ms = append(ms, m)
+			}
+			edits, err := s.renameFuncs(nil, ms, idx, it.end)
+			if err != nil {
+				return err
+			}
+			src = strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits))
+			g.refs(s, [][2]int{{idx, it.end}}, true)
+		} else {
+			g.refs(s, [][2]int{{idx, it.end}}, false)
+		}
+		text = s.doc(it.start) + head + src
+	case *AliasDecl, *EnumDecl:
 		text = s.doc(it.start) + head + strings.TrimRight(s.slice(s.tokOff(idx), s.itemEnd(it)), " \t\r\n")
 		g.refs(s, [][2]int{{idx, it.end}}, false)
 	}
@@ -490,14 +619,58 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 	// A record's header is its constructor and its generated members are
 	// written again when the declaration is read: only the body's methods
 	// are text of the source.
-	written := func(m *ClassMember) bool { return !d.Record || m.Pos != d.NamePos && m.Pos != d.Pos }
-	switch {
-	case len(d.TypeParams) > 0:
-		return "", g.errAt(s, d.NamePos, "a generic class cannot be part of a compiled library yet (export generic functions, or ship the source)")
-	case len(d.Decorators) > 0:
-		return "", g.errAt(s, d.Decorators[0].Pos, "a decorated class cannot be part of a compiled library yet")
-	case implicit && d.Extends != nil:
-		return "", g.errAt(s, d.NamePos, "class %s extends another class: write its constructor so the library's declarations can carry it", d.Name)
+	written := func(m *ClassMember) bool {
+		// Members of `impl` blocks and copies of trait defaults are not written in the class.
+		ti, in := s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}]
+		if m.Pos.File != d.Pos.File || !in || ti < li.it.start || ti >= li.it.end {
+			return false
+		}
+		return !d.Record || m.Pos != d.NamePos && m.Pos != d.Pos
+	}
+	generic := len(d.TypeParams) > 0
+	// Decorators stay in the declaration: the consumer's checker needs them
+	// (injectable classes, metadata, @OnEvent) and never runs them.
+	decText, decFrom := "", -1
+	if s.toks[idx].Kind == PuncAt {
+		decFrom = idx
+		j := idx
+		for depth := 0; ; j++ {
+			k := s.toks[j].Kind
+			if depth == 0 && (k == KwExport || k == KwClass || k == TokIdent && (s.toks[j].Str == "abstract" || s.toks[j].Str == "final" || s.toks[j].Str == "record")) {
+				break
+			}
+			switch k {
+			case PuncLParen, PuncLBracket, PuncLBrace:
+				depth++
+			case PuncRParen, PuncRBracket, PuncRBrace:
+				depth--
+			}
+		}
+		decText = strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(j)), " \t\r\n") + "\n"
+		if s.toks[j].Kind == KwExport {
+			j++
+		}
+		idx = j
+	}
+	decorated := decFrom >= 0
+	if generic && implicit && d.Extends != nil {
+		return "", g.errAt(s, d.NamePos, "generic class %s extends another class: write its constructor so the library's declarations can carry it", d.Name)
+	}
+	// A subclass without a constructor takes its base's parameters.
+	implicitCtor := "constructor();"
+	if implicit && d.Extends != nil && d.Ctor != nil {
+		var ps []string
+		for i, p := range d.Ctor.Params {
+			if i == 0 && p.Name == "this" {
+				continue
+			}
+			if p.Optional || p.Rest || p.Default != nil || p.Type == nil || p.Type.Known == 0 {
+				return "", g.errAt(s, d.NamePos, "class %s extends a class whose constructor has optional or rest parameters: write its constructor so the library's declarations can carry it", d.Name)
+			}
+			ps = append(ps, fmt.Sprintf("a%d: %s", len(ps), p.Type.Known.String()))
+			g.refWords(p.Type.Known.String())
+		}
+		implicitCtor = "constructor(" + strings.Join(ps, ", ") + ");"
 	}
 	open := idx
 	for s.toks[open].Kind != PuncLBrace {
@@ -509,15 +682,15 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 		if !written(m) {
 			continue
 		}
-		switch {
-		case len(m.Decorators) > 0:
-			return "", g.errAt(s, m.Decorators[0].Pos, "a decorated member cannot be part of a compiled library yet")
-		case m.Fn == nil && m.Static:
-			return "", g.errAt(s, m.NamePos, "a static field cannot be part of a compiled library yet (use a static method)")
-		case m.Fn != nil && len(m.Fn.TypeParams) > 0:
-			return "", g.errAt(s, m.NamePos, "a generic method cannot be part of a compiled library yet")
+		start := s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}]
+		if len(m.Decorators) > 0 {
+			start = s.tokAt[[2]int{m.Decorators[0].Pos.Line, m.Decorators[0].Pos.Col}]
+			decorated = true
 		}
-		mems = append(mems, libMember{start: s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}], field: m, pos: m.NamePos})
+		if generic && m.Fn == nil && m.Type == nil && !m.Static {
+			return "", g.errAt(s, m.NamePos, "field %q of a generic class needs a type annotation in a compiled library", m.Name)
+		}
+		mems = append(mems, libMember{start: start, field: m, pos: m.NamePos})
 		if m.Fn != nil {
 			mems[len(mems)-1].body = m.Fn.Body
 		}
@@ -528,9 +701,9 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 	}
 	sort.Slice(mems, func(i, j int) bool { return mems[i].start < mems[j].start })
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s%sdeclare %s {\n", s.doc(it.start), head, strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(open)), " \t\r\n"))
+	fmt.Fprintf(&sb, "%s%s%sdeclare %s {\n", s.doc(it.start), decText, head, strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(open)), " \t\r\n"))
 	if implicit && !d.Record {
-		sb.WriteString("  constructor();\n")
+		sb.WriteString("  " + implicitCtor + "\n")
 	}
 	for i, m := range mems {
 		limit := s.limit(closing)
@@ -562,6 +735,110 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 			}
 		}
 		sb.WriteString("  " + line + "\n")
+	}
+	sb.WriteString("}")
+	g.refs(s, outside(idx, it.end, cut), decorated)
+	if decFrom >= 0 {
+		g.refs(s, [][2]int{{decFrom, idx}}, true)
+	}
+	if err := g.classIR(li, d, idx, head, mems); err != nil {
+		return "", err
+	}
+	return sb.String(), nil
+}
+
+// classIR ships the text of a generic class, or of the generic methods of
+// another one, as source the consumer's compiler instantiates; its locals are
+// renamed like a generic function's.
+func (g *declGen) classIR(li *libItem, d *ClassDecl, idx int, head string, mems []libMember) error {
+	s, it := li.src, li.it
+	if len(d.TypeParams) > 0 {
+		edits, err := s.renameMembers(d.Members, writtenCtor(d), idx, it.end)
+		if err != nil {
+			return err
+		}
+		g.refs(s, [][2]int{{idx, it.end}}, true)
+		g.ir = append(g.ir, head+strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
+		g.generics = append(g.generics, d.Name)
+		return nil
+	}
+	var gen []*ClassMember
+	for _, m := range d.Members {
+		if m.Fn != nil && len(m.Fn.TypeParams) > 0 {
+			gen = append(gen, m)
+		}
+	}
+	if len(gen) == 0 {
+		return nil
+	}
+	edits, err := s.renameMembers(gen, nil, idx, it.end)
+	if err != nil {
+		return err
+	}
+	var sb strings.Builder
+	sb.WriteString("class " + d.Name + " {\n")
+	for i, m := range mems {
+		if m.field == nil || m.field.Fn == nil || len(m.field.Fn.TypeParams) == 0 {
+			continue
+		}
+		limit, end := s.limit(it.end-1), it.end
+		if i+1 < len(mems) {
+			limit, end = s.limit(mems[i+1].start), mems[i+1].start
+		}
+		g.refs(s, [][2]int{{m.start, end}}, true)
+		sb.WriteString("  " + strings.TrimSpace(s.rewrite(s.tokOff(m.start), limit, edits)) + "\n")
+	}
+	sb.WriteString("}")
+	g.ir = append(g.ir, sb.String())
+	return nil
+}
+
+func writtenCtor(d *ClassDecl) *FuncDecl {
+	if d.Ctor == nil || d.Ctor.Body == nil || d.Ctor.Body.End.Line == 0 {
+		return nil
+	}
+	return d.Ctor
+}
+
+// refWords queues the declarations a type written by the checker names.
+func (g *declGen) refWords(typ string) {
+	for _, w := range strings.FieldsFunc(typ, func(r rune) bool {
+		return !(r == '_' || r == '$' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+	}) {
+		for _, li := range g.items[w] {
+			switch li.it.decl.(type) {
+			case *AliasDecl, *InterfaceDecl, *ClassDecl, *EnumDecl:
+				if !g.emitted[li] {
+					g.queue = append(g.queue, li)
+				}
+			}
+		}
+	}
+}
+
+// implText declares an `impl Trait for Class` block: its methods stay
+// bytecode, as the methods of the class do.
+func (g *declGen) implText(li *libItem) (string, error) {
+	s, it := li.src, li.it
+	d := li.it.decl.(*ImplDecl)
+	var sb strings.Builder
+	sb.WriteString(s.doc(it.start))
+	idx := it.start
+	if s.toks[idx].Kind == KwExport {
+		idx++
+	}
+	var open int
+	for open = idx; s.toks[open].Kind != PuncLBrace; open++ {
+	}
+	sb.WriteString(strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(open)), " \t\r\n") + " {\n")
+	var cut [][2]int
+	for _, m := range d.Members {
+		if m.Fn == nil || m.Fn.Body == nil || len(m.Fn.TypeParams) > 0 {
+			return "", g.errAt(s, m.NamePos, "a generic method of an impl block cannot be part of a compiled library yet")
+		}
+		start := s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}]
+		sb.WriteString("  " + strings.TrimRight(s.slice(s.tokOff(start), s.off(m.Fn.Body.Pos)), " \t\r\n") + ";\n")
+		cut = append(cut, s.bodyRange(m.Fn.Body))
 	}
 	sb.WriteString("}")
 	g.refs(s, outside(idx, it.end, cut), false)

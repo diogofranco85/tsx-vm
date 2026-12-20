@@ -431,6 +431,12 @@ const (
 	// only offset, line and file, which is what stack traces need.
 	FlagDebugInfo uint16 = 1 << 0
 
+	// FlagLibrary marks the image embedded in a compiled package (.tsvl): its
+	// top level is only the package's own initialization, and its stubs and
+	// markers are meaningful only to Program.Link. Unmarshal refuses it, so an
+	// image extracted from a .tsvl and renamed .tsvc never runs; Link clears it.
+	FlagLibrary uint16 = 1 << 1
+
 	// MaxFrames bounds one fiber's call stack. Frames live on the VM heap, so
 	// this is a policy limit rather than a host stack limit.
 	MaxFrames = 10000

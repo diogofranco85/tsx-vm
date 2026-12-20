@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/diogofranco85/tsx-vm/vm"
 )
 
 // The example library is rebuilt and must equal the one committed (a stale
@@ -97,9 +99,9 @@ func TestDisasmOfALibrary(t *testing.T) {
 
 func TestLibraryErrorsAreCompileErrors(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "lib.tsv"), []byte("export const x = 1\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "lib.tsv"), []byte("import { x } from \"github.com/a/b\"\nexport function f(): number { return x }\n"), 0o644)
 	_, stderr, code := tsv(t, "build", "--lib", filepath.Join(dir, "lib.tsv"))
-	if code == 0 || !strings.Contains(stderr, "lib.tsv:") || !strings.Contains(stderr, "cannot export a variable") {
+	if code == 0 || !strings.Contains(stderr, "lib.tsv:") || !strings.Contains(stderr, "github.com/a/b") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }
@@ -195,5 +197,122 @@ func TestCompiledLibraryRecord(t *testing.T) {
 	write("main.tsv", "import { Pt, mk } from \"./p.tsvl\"\nconst a = mk()\nconsole.log(a.sum(), a.equals(new Pt(1, 2)), a.copy(y: 9))\n")
 	if got := runOK(t, "run", filepath.Join(dir, "main.tsv")); got != "3 true Pt { x: 1, y: 9 }\n" {
 		t.Errorf("run:\n%s", got)
+	}
+}
+
+// A compiled package is never a program (stage 55a): not to run, debug, dev or
+// build, whatever it is called and whichever version wrote it; and its image,
+// pulled out and renamed, does not run either.
+func TestCompiledPackageIsNotAProgram(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, data, 0o644)
+		return p
+	}
+	write("lib.tsv", []byte("export function f(): number { return 1 }\n"))
+	lib := filepath.Join(dir, "lib.tsvl")
+	runOK(t, "build", "--lib", filepath.Join(dir, "lib.tsv"), "-o", lib)
+	data, _ := os.ReadFile(lib)
+	old := append([]byte(nil), data...)
+	old[4] = 2 // a container of an older version
+	renamed := write("lib.txt", data)
+	want := "is a compiled package (library), not a program: import it from a .tsv entry file"
+	for _, cmd := range [][]string{{"run"}, {"run", "--no-cache"}, {"dev"}, {"debug", "--repl"}} {
+		for _, f := range []string{lib, renamed, write("old.tsvl", old), write("old.tsvc", old)} {
+			if cmd[0] == "dev" && strings.HasSuffix(f, ".tsvc") {
+				continue // dev takes no bytecode at all
+			}
+			_, stderr, code := tsv(t, append(append([]string{}, cmd...), f)...)
+			if code == 0 || !strings.Contains(stderr, want) {
+				t.Errorf("tsv %v %s: exit %d, stderr %q", cmd, filepath.Base(f), code, stderr)
+			}
+		}
+	}
+	// A package renamed .tsvc, and the image inside it renamed .tsvc.
+	for name, content := range map[string][]byte{"pkg.tsvc": data, "old2.tsvc": old} {
+		_, stderr, code := tsv(t, "run", write(name, content))
+		if code == 0 || !strings.Contains(stderr, "is a compiled package (library), not a program") {
+			t.Errorf("run %s: exit %d, stderr %q", name, code, stderr)
+		}
+	}
+	extracted := filepath.Join(dir, "image.tsvc")
+	parsed, err := vm.UnmarshalLibrary(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := parsed.Prog.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(extracted, img, 0o644)
+	if _, stderr, code := tsv(t, "run", extracted); code == 0 || !strings.Contains(stderr, "compiled package (library), not a program") {
+		t.Errorf("run of the extracted image: exit %d, stderr %q", code, stderr)
+	}
+	if out := runOK(t, "disasm", lib); !strings.Contains(out, "library image") {
+		t.Errorf("disasm of the package does not show the flag:\n%s", out)
+	}
+	// The linked program is a program.
+	write("main.tsv", []byte("import { f } from \"./lib.tsvl\"\nconsole.log(f())\n"))
+	if got := runOK(t, "run", filepath.Join(dir, "main.tsv")); got != "1\n" {
+		t.Errorf("linked run = %q", got)
+	}
+	linked := filepath.Join(dir, "main.tsvc")
+	runOK(t, "build", filepath.Join(dir, "main.tsv"), "-o", linked)
+	if got := runOK(t, "run", linked); got != "1\n" {
+		t.Errorf("run of the linked image = %q", got)
+	}
+	if out := runOK(t, "disasm", linked); strings.Contains(out, "library image") {
+		t.Errorf("the linked program shows the library flag:\n%s", out)
+	}
+}
+
+func TestBuildTakesSourceOnly(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.tsv")
+	os.WriteFile(src, []byte("export function f(): number { return 1 }\nconsole.log(1)\n"), 0o644)
+	image := filepath.Join(dir, "a.tsvc")
+	runOK(t, "build", src, "-o", image)
+	lib := filepath.Join(dir, "a.tsvl")
+	runOK(t, "build", "--lib", src, "-o", lib)
+	imageData, _ := os.ReadFile(image)
+	libData, _ := os.ReadFile(lib)
+	os.WriteFile(filepath.Join(dir, "sniffed.bin"), imageData, 0o644)
+	os.WriteFile(filepath.Join(dir, "sniffed.dat"), libData, 0o644)
+	for _, args := range [][]string{{"build"}, {"build", "--lib"}, {"build", "--release"}} {
+		for file, want := range map[string]string{
+			"a.tsvc":      "a.tsvc is already compiled bytecode; build takes a .tsv source file",
+			"sniffed.bin": "sniffed.bin is already compiled bytecode; build takes a .tsv source file",
+			"a.tsvl":      "a.tsvl is a compiled package; build takes a .tsv source file (import the package from your .tsv instead)",
+			"sniffed.dat": "sniffed.dat is a compiled package; build takes a .tsv source file (import the package from your .tsv instead)",
+		} {
+			_, stderr, code := tsv(t, append(append([]string{}, args...), filepath.Join(dir, file))...)
+			if code == 0 || !strings.Contains(stderr, want) {
+				t.Errorf("tsv %v %s: exit %d, stderr %q", args, file, code, stderr)
+			}
+		}
+	}
+}
+
+// The stage 55a example library (variables, generic class, statics, trait,
+// renamed export, extension) is rebuilt and must equal the committed one.
+func TestToolkitLibraryExample(t *testing.T) {
+	dir := t.TempDir()
+	runOK(t, "build", "--lib", "examples/lib/toolkit.tsv", "-o", filepath.Join(dir, "toolkit.tsvl"))
+	for _, ext := range []string{".tsvl", ".d.tsv"} {
+		built, _ := os.ReadFile(filepath.Join(dir, "toolkit"+ext))
+		committed, err := os.ReadFile("../examples/lib/toolkit" + ext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(built) != string(committed) {
+			t.Errorf("examples/lib/toolkit%s is stale: run `tsv build --lib examples/lib/toolkit.tsv`", ext)
+		}
+	}
+	want := "size: 3 limit: 3 made: 1\nnames: [ 'x', 'y' ] registered: 2\nhello ana 42 OK!\n"
+	for _, flag := range []string{"--no-cache", "--verify"} {
+		if got := runOK(t, "run", flag, "examples/lib/toolkit_main.tsv"); got != want {
+			t.Errorf("run %s:\n%s", flag, got)
+		}
 	}
 }

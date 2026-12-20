@@ -761,7 +761,7 @@ func (c *checker) addStatic(k *classInfo, m *ClassMember, claim func(string, Pos
 	if err := claim(m.Name, m.NamePos, true); err != nil {
 		return err
 	}
-	if m.Value == nil && !m.Optional {
+	if m.Value == nil && !m.Optional && k.decl.Linked == "" {
 		return c.errAt(m.NamePos, "static field %q needs an initializer", m.Name)
 	}
 	t, err := c.memberType(m)
@@ -772,6 +772,9 @@ func (c *checker) addStatic(k *classInfo, m *ClassMember, claim func(string, Pos
 	c.scope = c.globals
 	sym := c.declare(m, k.name+"."+m.Name, t, m.Readonly)
 	c.scope = saved
+	if k.decl.Linked != "" { // a compiled library's: its code initializes it
+		sym.linked, sym.linkedAt = k.decl.Linked, m.NamePos
+	}
 	k.statics = append(k.statics, &staticField{member: m, sym: sym, access: m.Access})
 	return nil
 }

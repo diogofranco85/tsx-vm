@@ -17,7 +17,7 @@ import (
 // Library file constants.
 const (
 	MagicLib   uint32 = 0x4c565354 // "TSVL"
-	LibVersion uint16 = 2
+	LibVersion uint16 = 3
 )
 
 // Library is a decoded .tsvl.
@@ -39,6 +39,12 @@ type Library struct {
 	// runs the library's own top-level code.
 	Funcs   []LibRef
 	Classes []LibRef
+	// Vars maps the module-level variables the declarations name to their
+	// global of the program (stage 55a). Generics lists the generic classes
+	// the consumer instantiates from the IR: a type of the library's own
+	// instance of one merges with the consumer's of the same name and layout.
+	Vars     []LibRef
+	Generics []string
 	// Prog is the library's program.
 	Prog *Program
 	// KeyID and Sig are the optional ed25519 signature (stage 39c) over
@@ -103,6 +109,7 @@ func (l *Library) SignatureValid(pub ed25519.PublicKey) bool {
 
 // content is everything the signature covers.
 func (l *Library) content() ([]byte, error) {
+	l.Prog.Flags |= FlagLibrary
 	img, err := l.Prog.Marshal()
 	if err != nil {
 		return nil, err
@@ -117,12 +124,16 @@ func (l *Library) content() ([]byte, error) {
 	}
 	w.str(l.Decl)
 	w.str(l.IR)
-	for _, refs := range [][]LibRef{l.Funcs, l.Classes} {
+	for _, refs := range [][]LibRef{l.Funcs, l.Classes, l.Vars} {
 		w.u32(uint32(len(refs)))
 		for _, ref := range refs {
 			w.str(ref.Name)
 			w.u32(ref.Index)
 		}
+	}
+	w.u32(uint32(len(l.Generics)))
+	for _, g := range l.Generics {
+		w.str(g)
 	}
 	w.bytes(img)
 	return w.b, nil
@@ -171,7 +182,7 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 	if l.IR, err = r.str(); err != nil {
 		return nil, err
 	}
-	for _, dst := range []*[]LibRef{&l.Funcs, &l.Classes} {
+	for _, dst := range []*[]LibRef{&l.Funcs, &l.Classes, &l.Vars} {
 		n, err := r.count(8)
 		if err != nil {
 			return nil, err
@@ -187,6 +198,17 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 			*dst = append(*dst, ref)
 		}
 	}
+	ng, err := r.count(4)
+	if err != nil {
+		return nil, err
+	}
+	for i := 0; i < ng; i++ {
+		g, err := r.str()
+		if err != nil {
+			return nil, err
+		}
+		l.Generics = append(l.Generics, g)
+	}
 	size, err := r.u32()
 	if err != nil {
 		return nil, err
@@ -195,7 +217,7 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if l.Prog, err = Unmarshal(img); err != nil {
+	if l.Prog, err = unmarshal(img, true); err != nil {
 		return nil, fmt.Errorf("the library's program: %w", err)
 	}
 	if err := validateLinkable(l.Prog); err != nil {
@@ -208,6 +230,11 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 	for _, ref := range l.Funcs {
 		if int(ref.Index) >= len(l.Prog.Functions) {
 			return nil, fmt.Errorf("the library exports %q from function %d, which does not exist", ref.Name, ref.Index)
+		}
+	}
+	for _, ref := range l.Vars {
+		if int(ref.Index) >= len(l.Prog.Globals) {
+			return nil, fmt.Errorf("the library exports the variable %q from global %d, which does not exist", ref.Name, ref.Index)
 		}
 	}
 	for _, ref := range l.Classes {

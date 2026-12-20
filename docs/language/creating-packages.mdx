@@ -222,11 +222,29 @@ parâmetros da própria função genérica (estão no `.d.tsv`, e quem chama pod
 membros e de tipos. Um erro que o compilador de quem usa aponta dentro de uma função genérica cita a biblioteca
 (`geometry.ir.tsv:linha:coluna`) e mostra esses nomes opacos.
 
-**O que ainda não é aceito** em uma biblioteca compilada (erro em `tsv build --lib`, com arquivo, linha e
-coluna): variáveis exportadas (exporte uma função que as devolve), classes e métodos genéricos, campos
-`static`, decorators, `trait`, `enum` com dados, `export ... from`, `export { a as b }`,
-genéricos escritos como `const f = <T>(...) =>`, e uma subclasse sem construtor escrito. Uma biblioteca compilada
-também não importa outra, nem pacotes remotos. `tsv dev` e `tsv repl` ainda não aceitam programas que a usam.
+**O que uma biblioteca compilada aceita** (etapa 55a): além de funções e classes, variáveis exportadas
+(`export const`/`export let`, lidas ao vivo pelo consumidor; o código de topo da biblioteca roda uma vez, antes
+do de quem importa), classes e métodos genéricos, campos e acessores `static`, decorators (incluindo `@injectable`,
+`@singleton`, `@inject` e `@OnEvent`: o consumidor os vê e o container os usa), `trait` e `impl`, extensões
+(inclusive genéricas), `enum` com dados, `export { a as b }`, `export { x } from "./y"`, genéricos escritos como
+`const f = <T>(...) =>` e subclasses sem construtor escrito. Classes genéricas, métodos genéricos, extensões e os
+métodos padrão de um `trait` vão como **texto** (sem comentários e sem nomes locais, como as funções genéricas) e
+o compilador de quem usa os instancia; as instâncias de uma classe genérica criadas dentro da biblioteca e no
+consumidor são o mesmo tipo.
+
+Limites que ficam: o tipo de uma variável exportada sem anotação é o que o compilador inferiu, escrito como tipo
+(um tipo de função ganha parâmetros `p0`, `p1`...); um campo de classe genérica precisa de anotação; uma subclasse
+sem construtor cuja base tem parâmetros opcionais ou `rest` precisa do construtor escrito; classes genéricas não
+têm campos `static` (regra da linguagem); no editor, a documentação `/** */` de métodos genéricos e de campos
+`static` não aparece no hover. Uma biblioteca compilada **ainda não importa outra `.tsvl` nem pacotes remotos**
+(a ligação de bibliotecas aninhadas e a identidade dos tipos entre elas não estão desenhadas). `tsv dev` e
+`tsv repl` ainda não aceitam programas que a usam.
+
+**Um pacote não é um programa.** `tsv run`, `tsv debug` e `tsv dev` recusam um `.tsvl`
+(`x.tsvl is a compiled package (library), not a program: import it from a .tsv entry file`), qualquer que seja a
+extensão ou a versão, e `tsv build` (com ou sem `--lib`) e `tsv publish` recusam bytecode (`.tsvc` ou `.tsvl`) como
+entrada. A imagem dentro do `.tsvl` leva a marca *library* no cabeçalho (`flags` bit 1): extraída e renomeada
+`.tsvc`, não roda; o programa ligado não tem a marca.
 
 ## Assinar uma biblioteca
 

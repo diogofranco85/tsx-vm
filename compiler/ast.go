@@ -569,12 +569,16 @@ func (t Type) Result() Type {
 
 // String prints a type the way it is written. A function type lists only
 // its parameter types: `(number, string) => boolean`.
-func (t Type) String() string {
+func (t Type) String() string { return t.str(false) }
+
+// str is String; src writes a function type's parameters with names, so the text
+// parses as a type (`(p0: number) => string`, for the .d.tsv of a library).
+func (t Type) str(src bool) string {
 	s := typeNames[t&kindMask]
 	switch {
 	case t.IsArray():
 		e := t.Elem()
-		s = e.String()
+		s = e.str(src)
 		if e.IsNullable() || e.IsFunc() || e.IsUnion() {
 			s = "(" + s + ")"
 		}
@@ -583,12 +587,12 @@ func (t Type) String() string {
 			s = "readonly " + s
 		}
 	case t.IsPromise():
-		s = "Promise<" + t.Elem().String() + ">"
+		s = "Promise<" + t.Elem().str(src) + ">"
 	case t.IsTuple():
 		elems := t.TupleElems()
 		parts := make([]string, len(elems))
 		for i, e := range elems {
-			parts[i] = e.String()
+			parts[i] = e.str(src)
 		}
 		s = "[" + strings.Join(parts, ", ") + "]"
 	case t.hasMembers():
@@ -596,17 +600,20 @@ func (t Type) String() string {
 	case t.IsLiteral():
 		s = t.lit().String()
 	case t.IsUnion():
-		s = unionString(t.Members())
+		s = unionString(t.Members(), src)
 	case t.IsFunc():
 		params := t.Params()
 		parts := make([]string, len(params))
 		for i, p := range params {
-			parts[i] = p.String()
+			parts[i] = p.str(src)
+			if src {
+				parts[i] = fmt.Sprintf("p%d: %s", i, parts[i])
+			}
 		}
 		if t.IsRestFunc() {
 			parts[len(parts)-1] = "..." + parts[len(parts)-1]
 		}
-		s = "(" + strings.Join(parts, ", ") + ") => " + t.Result().String()
+		s = "(" + strings.Join(parts, ", ") + ") => " + t.Result().str(src)
 		if t.IsNullable() {
 			s = "(" + s + ")"
 		}
@@ -619,7 +626,7 @@ func (t Type) String() string {
 
 // unionString prints a union, as the enum's name when it is exactly one
 // enum's members.
-func unionString(ms []Type) string {
+func unionString(ms []Type, src bool) string {
 	if e := ms[0]; e.IsLiteral() && e.lit().enum != nil && e.lit().enum.count == len(ms) {
 		en := e.lit().enum
 		same := true
@@ -632,7 +639,7 @@ func unionString(ms []Type) string {
 	}
 	parts := make([]string, len(ms))
 	for i, m := range ms {
-		parts[i] = m.String()
+		parts[i] = m.str(src)
 		if m.IsFunc() {
 			parts[i] = "(" + parts[i] + ")"
 		}
@@ -1367,6 +1374,10 @@ type VarDecl struct {
 	// Using marks a `using` / `await using` declaration (stage 43); the
 	// parser already built the try/catch/finally around the rest of the block.
 	Using *UsingInfo
+	// Extern marks `declare const x: T;` of a .d.tsv: the compiled library
+	// holds the variable (Linked names the declaration file, stage 55a).
+	Extern bool
+	Linked string
 }
 
 // UsingInfo is what the checker needs to validate a `using` declaration and
@@ -1906,3 +1917,6 @@ type ExportSpec struct {
 	Internal      bool
 	From          *ModuleRef
 }
+
+func (d *ImplDecl) Position() Pos { return d.Pos }
+func (d *ExtDecl) Position() Pos  { return d.Pos }
