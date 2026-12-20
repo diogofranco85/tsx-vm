@@ -1878,6 +1878,11 @@ type File struct {
 	// docs holds the `/** */` comments by the position of the name they
 	// document (jsdoc.go); only the language server reads it.
 	docs map[[2]int]string
+	// docAt is where each comment of docs starts; pkgDoc is the
+	// `@packageDocumentation` comment and pkgAt where it starts.
+	docAt  map[[2]int][2]int
+	pkgDoc string
+	pkgAt  [2]int
 	// items are the top-level items in source order with the tokens they
 	// span; `tsv build --lib` writes the .d.tsv from them (library_decl.go).
 	items []*topItem

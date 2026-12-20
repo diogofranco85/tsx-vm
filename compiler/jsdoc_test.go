@@ -160,3 +160,115 @@ func TestParseDoc(t *testing.T) {
 		t.Errorf("one-liner %+v", one)
 	}
 }
+
+func TestParseTSDoc(t *testing.T) {
+	d := ParseDoc(`/**
+ * Does {@link other | the other} things.
+ * @remarks Longer text.
+ * @typeParam T - the element
+ * @param a - the first
+ * @param b the second (JSDoc form)
+ * @param [c=1] - optional
+ * @returns the sum
+ * @defaultValue 3
+ * @privateRemarks secret
+ * @example
+ * first()
+ * @example
+ * ` + "```ts" + `
+ * second()
+ * ` + "```" + `
+ * @beta
+ * @sealed
+ * @packageDocumentation
+ * @bogus x
+ */`)
+	if len(d.TypeParams) != 1 || d.TypeParams[0] != (DocParam{"T", "the element"}) {
+		t.Errorf("typeParams %+v", d.TypeParams)
+	}
+	if got := d.Params; len(got) != 3 || got[0] != (DocParam{"a", "the first"}) || got[1] != (DocParam{"b", "the second (JSDoc form)"}) || got[2].Name != "c" {
+		t.Errorf("params %+v", got)
+	}
+	if d.Remarks != "Longer text." || d.DefaultValue != "3" || len(d.Examples) != 2 || !d.Package {
+		t.Errorf("tags %+v", d)
+	}
+	if len(d.Modifiers) != 2 || d.Modifiers[0] != "beta" || len(d.Tags) != 1 || d.Tags[0].Name != "bogus" {
+		t.Errorf("modifiers %v tags %v", d.Modifiers, d.Tags)
+	}
+	md := d.Markdown()
+	if strings.Contains(md, "secret") {
+		t.Errorf("privateRemarks shown:\n%s", md)
+	}
+	for _, want := range []string{"the other", "`@beta` `@sealed`", "**Type parameters**", "**Default value**: 3", "```tsv\nfirst()\n```", "```ts\nsecond()"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown lacks %q:\n%s", want, md)
+		}
+	}
+	order := []string{"Does", "`@beta`", "Longer text.", "**Type parameters**", "**Parameters**", "**Returns**", "**Default value**", "**Example**"}
+	last := -1
+	for _, o := range order {
+		i := strings.Index(md, o)
+		if i < last {
+			t.Errorf("%q out of order in:\n%s", o, md)
+		}
+		last = i
+	}
+}
+
+func TestInlineTags(t *testing.T) {
+	link := func(ref string) (string, bool) { return "file:///x#L3", ref == "Known.m" }
+	for in, want := range map[string]string{
+		"{@link Known.m}":                         "[`Known.m`](file:///x#L3)",
+		"{@link Known.m | text}":                  "[text](file:///x#L3)",
+		"{@link Nope}":                            "`Nope`",
+		"{@link https://a.b/c | site}":            "[site](https://a.b/c)",
+		"see {@inheritDoc X}{@label L}!":          "see !",
+		"`{@link Known.m}` inside code":           "`{@link Known.m}` inside code",
+		"{@link}":                                 "{@link}",
+		"{@link Known.m} and {@link Known.m}":     "[`Known.m`](file:///x#L3) and [`Known.m`](file:///x#L3)",
+		"```\n{@link Known.m}\n```\n{@link Nope}": "```\n{@link Known.m}\n```\n`Nope`",
+	} {
+		if got := renderInline(in, link); got != want {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLintDoc(t *testing.T) {
+	items := lintDoc("/**\n * Sum.\n * @parm a - x\n * @param zz - y\n * @typeParam T\n * {@link Foo bar} {@link } {@link a-b} {@link Foo\n */")
+	got := map[string]docItem{}
+	for _, it := range items {
+		got[it.Kind+":"+it.Name] = it
+	}
+	if it, ok := got["unknown:"]; !ok || it.Row != 2 || it.Col != 3 || !strings.Contains(it.Msg, "did you mean @param") {
+		t.Errorf("unknown %+v", it)
+	}
+	if it, ok := got["param:zz"]; !ok || it.Row != 3 || it.Col != 10 || it.EndCol != 12 {
+		t.Errorf("param %+v", it)
+	}
+	if _, ok := got["typeParam:T"]; !ok {
+		t.Errorf("typeParam missing: %+v", items)
+	}
+	if _, ok := got["link:Foo"]; !ok {
+		t.Errorf("link missing: %+v", items)
+	}
+	var mal int
+	for _, it := range items {
+		if it.Kind == "malformed" {
+			mal++
+		}
+	}
+	if mal != 3 {
+		t.Errorf("malformed = %d: %+v", mal, items)
+	}
+}
+
+func TestPackageDocIsNotAttached(t *testing.T) {
+	f, err := Parse("/** @packageDocumentation\n * The module. */\n\n/** F. */\nexport function f(): void {}\n", "p.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.pkgDoc, "The module.") || ParseDoc(f.docs[key(f.Funcs[0].NamePos)]).Summary != "F." {
+		t.Errorf("pkg %q docs %v", f.pkgDoc, f.docs)
+	}
+}

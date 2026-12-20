@@ -342,3 +342,21 @@ func TestLibraryMergesStdlibImportsOfSeveralFiles(t *testing.T) {
 		t.Fatalf("stdlib imports not merged:\n%s", r.Decl)
 	}
 }
+
+func TestDeclarationsKeepTSDoc(t *testing.T) {
+	src := "/**\n * Twice.\n * {@link other | the other}\n * @typeParam T - item\n * @param xs - the list\n * @beta\n */\nexport function twice<T>(xs: T[]): T[] { return xs }\n\nexport function other(): void {}\n"
+	dir := writeFiles(t, map[string]string{"lib.tsv": src})
+	r := buildLib(t, dir, "lib.tsv")
+	for _, want := range []string{"{@link other | the other}", "@typeParam T - item", "@param xs - the list", "@beta"} {
+		if !strings.Contains(r.Decl, want) {
+			t.Errorf("the .d.tsv lost %q:\n%s", want, r.Decl)
+		}
+	}
+	f, err := Parse(r.Decl, "lib.d.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := ParseDoc(f.docs[key(f.Funcs[0].NamePos)]); len(d.TypeParams) != 1 || len(d.Modifiers) != 1 || d.Modifiers[0] != "beta" {
+		t.Errorf("parsed doc %+v", d)
+	}
+}

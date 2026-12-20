@@ -198,7 +198,8 @@ func parseMode(source, file string, decl bool) (*File, map[int]bool, error) {
 	p := &parser{file: file, toks: toks, angles: map[int]bool{}, std: isStdFile(file), decl: decl}
 	f, err := p.parseFile()
 	if f != nil {
-		f.docs = docComments(toks, comments)
+		ds := docComments(toks, comments)
+		f.docs, f.docAt, f.pkgDoc, f.pkgAt = ds.text, ds.at, ds.pkg, ds.pkgAt
 	}
 	return f, p.angles, err
 }

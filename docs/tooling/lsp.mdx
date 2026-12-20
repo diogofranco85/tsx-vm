@@ -31,37 +31,69 @@ importa outro. Editar um arquivo reavalia os outros documentos abertos que o imp
 
 Escreva um comentário `/** ... */` logo antes da declaração (funções, classes, interfaces, aliases, enums e
 seus membros, métodos, campos e `const` exportados). Só `/**` vale; `//` e `/* */` são comentários comuns.
+O formato é o [TSDoc](https://tsdoc.org); os comentários no estilo JSDoc continuam valendo.
 
 ```tsv
 /**
- * Soma dois números.
- * @param a o primeiro
- * @param b o segundo
- * @returns a soma
+ * Mapeia cada item com {@link Box.get | o getter} ou com uma função.
+ *
+ * @remarks
+ * Texto longo, mostrado depois do resumo. Veja {@link https://tsdoc.org | TSDoc}.
+ *
+ * @typeParam T - o tipo dos itens
+ * @param items - a lista de entrada
+ * @param fn - chamada uma vez por item
+ * @returns uma lista nova
+ * @throws RangeError se `items` passar de mil itens
+ * @defaultValue a lista vazia
  * @example
- * add(1, 2) // 3
+ * map([1, 2], (x) => x * 2) // [2, 4]
+ * @see {@link Box}
+ * @privateRemarks nota interna: nunca aparece no editor
+ * @beta
  */
-export function add(a: number, b: number): number { return a + b }
+export function map<T>(items: T[], fn: (x: T) => T): T[] { return items.map(fn) }
 
 /**
  * Forma antiga.
- * @deprecated use add
+ * @deprecated use {@link map}
  */
 export function plus(a: number, b: number): number { return a + b }
+
+/** {@inheritDoc map} */
+export function map2<T>(items: T[], fn: (x: T) => T): T[] { return map(items, fn) }
 ```
 
 | Tag | Efeito |
 |---|---|
-| `@param nome texto` | aparece na lista de parâmetros e na ajuda de assinatura |
-| `@returns` / `@return` | o que a função devolve |
-| `@example` | várias linhas, mostrado como bloco de código |
-| `@deprecated [motivo]` | o item aparece riscado e cada uso vira uma dica (nunca um erro) |
-| `@throws`, `@see` | listados no hover |
-| outras | mostradas como estão |
+| `@param nome - texto` | lista de parâmetros e ajuda de assinatura (também vale `@param nome texto`) |
+| `@typeParam T - texto` | lista de parâmetros de tipo |
+| `@returns` | o que a função devolve |
+| `@remarks` | texto longo, depois do resumo |
+| `@example` | vários; sem cerca vira um bloco `tsv`, com cerca fica como está |
+| `@throws`, `@see`, `@defaultValue` | listados no hover |
+| `@deprecated [motivo]` | aviso no topo, o item aparece riscado e cada uso vira uma dica (nunca um erro) |
+| `@privateRemarks` | nunca aparece |
+| `@public` `@internal` `@alpha` `@beta` `@experimental` `@readonly` `@override` `@sealed` `@virtual` `@eventProperty` | etiquetas na linha de modificadores do hover |
+| `@packageDocumentation` | documenta o módulo (veja abaixo) |
+
+Tags inline: `{@link Nome}`, `{@link Nome | texto}`, `{@link Classe.membro}`, `{@link https://url | texto}`
+(os nomes viram links clicáveis para a declaração; um nome que não resolve vira código), `{@inheritDoc Nome}`
+(copia a documentação de `Nome`) e `{@label}`.
 
 Um método sem comentário próprio herda o da classe base ou da interface que ele sobrescreve ou implementa.
+
+Um comentário com `@packageDocumentation` no começo do arquivo documenta o módulo: o hover sobre o caminho do
+`import` (`"./lib.tsv"`, `"tsv:http"`, um pacote remoto) ou sobre o nome de um `import` default mostra essa
+documentação e a lista dos exports com as assinaturas (até 40). Depois de `ns.`, o autocompletar lista os
+exports com a documentação de cada um.
+
+O editor também avisa, como dica (nunca erro, e o `tsv build` não vê): `@param`/`@typeParam` com nome que não
+existe, tag desconhecida (com sugestão), `{@link}` malformado e `{@link Nome}` que não resolve.
+
 A biblioteca padrão (`tsv:http`, `tsv:events`, `tsv:di`, `tsv:tdbc`, `tsv:crypto`, `tsv:fs`, `tsv:path`,
-`tsv:process`) já vem documentada assim.
+`tsv:process`) já vem documentada assim, e o `.d.tsv` de uma biblioteca `.tsvl` guarda os comentários, então o
+hover de um pacote compilado mostra o TSDoc também.
 
 ## Sem rede
 

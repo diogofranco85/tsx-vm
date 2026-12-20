@@ -365,6 +365,10 @@ func (s *Server) publish(uri string) {
 		diags = append(diags, diagnostic{Severity: 4, Source: "tsv", Message: dp.Message, Tags: []int{2},
 			Range: toRange(d.text, dp.Line, dp.Col, dp.Line, dp.EndCol)})
 	}
+	for _, dp := range a.DocDiagnostics() {
+		diags = append(diags, diagnostic{Severity: 4, Source: "tsv", Message: dp.Message,
+			Range: toRange(d.text, dp.Line, dp.Col, dp.Line, dp.EndCol)})
+	}
 	s.published[uri] = true
 	v := d.version
 	s.notify("textDocument/publishDiagnostics", publishDiagnosticsParams{URI: uri, Version: &v, Diagnostics: diags})

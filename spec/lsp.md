@@ -102,8 +102,7 @@ a mismatch between the `.d.tsv` and the bytecode is reported by `tsv build` and 
 A `/** ... */` comment that precedes a declaration documents it (rules in `spec/decisions.md`,
 "LSP doc comments"): functions, classes, interfaces, aliases, enums and their members, class
 members, interface members, top-level `const`/`let` and `native` declarations. It is parsed into a
-summary and tags (`@param`, `@returns`, `@throws`, `@see`, `@example`, `@deprecated`, others
-verbatim) with the ` * ` gutter removed, and rendered as markdown.
+summary and tags (TSDoc, below; others verbatim) with the ` * ` gutter removed, and rendered as markdown.
 
 - **Hover**: the signature block, a rule, then the rendered documentation.
 - **Completion**: each item has `detail` (the signature) and `documentation` (markdown); a
@@ -112,6 +111,31 @@ verbatim) with the ` * ` gutter removed, and rendered as markdown.
 - **Inheritance**: a member without its own comment shows the one it overrides or implements.
 - **Deprecation**: a use of a `@deprecated` symbol is a diagnostic of severity 4 (Hint) with tag 2
   (Deprecated). It is never an error.
+
+### TSDoc
+
+The comments follow TSDoc (tsdoc.org); the JSDoc spellings stay valid (`@param {t} a text`, `@return`).
+
+- **Block tags**: `@param name - text` (the hyphen is optional), `@typeParam`, `@returns`, `@remarks`,
+  `@example` (several; no fence means a `tsv` block), `@throws`, `@see`, `@deprecated`, `@defaultValue`,
+  `@privateRemarks` (parsed, never shown). Other tags are kept verbatim.
+- **Modifier tags**: `@public @internal @alpha @beta @experimental @readonly @override @sealed @virtual
+  @eventProperty` are shown as labels on one line after the summary; they change nothing else.
+  `@packageDocumentation` makes the comment the module's: it is attached to no declaration.
+- **Inline tags**: `{@link Name}`, `{@link Name | text}`, `{@link Class.member}`, `{@link ns.name}`,
+  `{@link https://url | text}`, `{@inheritDoc Name}` (fills what the comment lacks from the target's doc;
+  depth-limited, so cycles end) and `{@label}` (dropped). A `{@link}` to a name with a file is rendered as
+  `[text](file:///path#Lline)`, resolved like go-to-definition; otherwise as code. Code spans and fences are
+  not scanned.
+- **Order**: deprecation, summary, modifiers, remarks, type parameters, parameters, returns, throws,
+  default value, examples, see, other tags.
+- **Modules**: hover on an import path or a default-import name shows the `@packageDocumentation` and the
+  exports with their signatures (at most 40, then `… e mais N`). `ns.` completion lists the exports with docs.
+- **Diagnostics** (severity 4, Hint, no tag; never an error, invisible to build and run): `@param` or
+  `@typeParam` naming something the declaration lacks (only for functions, methods, constructors, classes,
+  interfaces and aliases), unknown block tag (with the closest known one), malformed inline tag (no target,
+  unclosed, invalid name) and an unresolved `{@link Name}`.
+- **Libraries**: the `.d.tsv` keeps the comment text, so a `.tsvl` hovers with TSDoc.
 
 ## Signature help
 

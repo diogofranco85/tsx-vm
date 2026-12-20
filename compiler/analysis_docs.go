@@ -1,6 +1,9 @@
 package compiler
 
 import (
+	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -21,7 +24,9 @@ func docIn(m *Module, pos Pos) *Doc {
 
 // declDoc is the documentation of a declaration: its own comment, or, for a
 // class member, the one of the member it overrides or implements.
-func (a *Analysis) declDoc(d declInfo) *Doc {
+func (a *Analysis) declDoc(d declInfo) *Doc { return a.declDocN(d, 0) }
+
+func (a *Analysis) declDocN(d declInfo, depth int) *Doc {
 	switch d.Kind {
 	case "parameter", "module", "namespace", "":
 		return nil
@@ -30,14 +35,104 @@ func (a *Analysis) declDoc(d declInfo) *Doc {
 	if m == nil {
 		m = a.moduleOf(d.Pos)
 	}
-	if doc := docIn(m, d.Pos); doc != nil {
+	member := d.Kind == "method" || d.Kind == "property" || d.Kind == "constructor"
+	doc := docIn(m, d.Pos)
+	if doc == nil && member {
+		doc = a.inheritedDoc(m, d.Pos)
+	}
+	if doc == nil || depth > 8 {
 		return doc
 	}
-	if d.Kind == "method" || d.Kind == "property" || d.Kind == "constructor" {
-		return a.inheritedDoc(m, d.Pos)
+	// {@inheritDoc X} copies what X documents; the guard on depth ends cycles.
+	for _, ref := range doc.inherit {
+		if ref == "" {
+			if member {
+				if o := a.inheritedDoc(m, d.Pos); o != nil {
+					doc.fillFrom(o)
+				}
+			}
+		} else if td, ok := a.refDecl(m, ref); ok && key(td.Pos) != key(d.Pos) {
+			if o := a.declDocN(td, depth+1); o != nil {
+				doc.fillFrom(o)
+			}
+		}
 	}
-	return nil
+	return doc
 }
+
+// refDecl resolves a declaration reference (`Name`, `Class.member`,
+// `ns.name`) as seen from module m, like go-to-definition does.
+func (a *Analysis) refDecl(m *Module, ref string) (declInfo, bool) {
+	parts := strings.Split(ref, ".")
+	d, ok := a.resolveName(m, parts[0], 0)
+	for _, p := range parts[1:] {
+		if !ok {
+			break
+		}
+		d, ok = a.subDecl(d, p)
+	}
+	return d, ok
+}
+
+// subDecl is the member called name of a class, interface, enum or module.
+func (a *Analysis) subDecl(d declInfo, name string) (declInfo, bool) {
+	switch n := d.Node.(type) {
+	case *Module:
+		if e := n.exports[name]; e != nil {
+			return a.resolveName(e.mod, e.name, 0)
+		}
+	case *ClassDecl:
+		for _, mem := range n.Members {
+			if mem.Name == name || mem.Prop == name {
+				kind := "property"
+				if mem.Fn != nil && mem.Accessor == "" {
+					kind = "method"
+				}
+				return declInfo{Name: name, Kind: kind, Pos: mem.NamePos, Node: mem, Mod: d.Mod}, true
+			}
+		}
+	case *InterfaceDecl:
+		for _, p := range n.Props {
+			if p.Name == name {
+				kind := "property"
+				if p.Method {
+					kind = "method"
+				}
+				return declInfo{Name: name, Kind: kind, Pos: p.Pos, Node: p, Mod: d.Mod}, true
+			}
+		}
+	case *EnumDecl:
+		for _, em := range n.Members {
+			if em.Name == name {
+				return declInfo{Name: name, Kind: "enumMember", Pos: em.Pos, Node: em, Mod: d.Mod}, true
+			}
+		}
+	}
+	return declInfo{}, false
+}
+
+// linkFor resolves `{@link Name}` as seen from module m to the location of
+// the declaration: a file URI with #Lline, which an editor makes clickable.
+func (a *Analysis) linkFor(m *Module) linkFn {
+	return func(ref string) (string, bool) {
+		d, ok := a.refDecl(m, ref)
+		if !ok {
+			return "", false
+		}
+		p := a.pathOf(fileName(d.Pos.File))
+		if p == "" && d.Pos.File == 0 {
+			p = a.Path
+		}
+		if p == "" {
+			return "", false
+		}
+		u := url.URL{Scheme: "file", Path: p}
+		return u.String() + "#L" + strconv.Itoa(d.Pos.Line), true
+	}
+}
+
+// render is the markdown of doc, which belongs to module m.
+func (a *Analysis) render(doc *Doc, m *Module) string { return doc.markdown(a.linkFor(m)) }
 
 // inheritedDoc finds the class of m with a member named at pos and looks for
 // the member of the same name in its base class and interfaces.
@@ -119,7 +214,11 @@ func (a *Analysis) docText(d declInfo) (string, bool) {
 	if doc == nil {
 		return "", false
 	}
-	return doc.Markdown(), doc.Deprecated
+	m := d.Mod
+	if m == nil {
+		m = a.moduleOf(d.Pos)
+	}
+	return a.render(doc, m), doc.Deprecated
 }
 
 // shortSig is a one-line description for a completion item's detail.
@@ -403,9 +502,17 @@ func (a *Analysis) signatureOf(d declInfo, isNew bool) (SignatureInfo, bool) {
 		i++
 	}
 	if doc != nil {
-		info.Doc = doc.Markdown()
+		info.Doc = a.render(doc, a.docMod(d))
 	}
 	return info, true
+}
+
+// docMod is the module d is declared in.
+func (a *Analysis) docMod(d declInfo) *Module {
+	if d.Mod != nil {
+		return d.Mod
+	}
+	return a.moduleOf(d.Pos)
 }
 
 // propSignature is the signature of a method written in an interface.
@@ -428,7 +535,7 @@ func (a *Analysis) propSignature(d declInfo, p *PropSig) (SignatureInfo, bool) {
 		info.Params = append(info.Params, pi)
 	}
 	if doc != nil {
-		info.Doc = doc.Markdown()
+		info.Doc = a.render(doc, a.docMod(d))
 	}
 	return info, true
 }
@@ -452,6 +559,166 @@ func splitTop(s string) []string {
 	}
 	if t := strings.TrimSpace(s[start:]); t != "" {
 		out = append(out, t)
+	}
+	return out
+}
+
+// --- modules ---
+
+// maxModuleExports bounds the list of exports shown on a module's hover.
+const maxModuleExports = 40
+
+// moduleDoc is the hover text of a module: its `@packageDocumentation` and
+// its exports, each with its signature.
+func (a *Analysis) moduleDoc(m *Module) string {
+	var parts []string
+	if m.File != nil && m.File.pkgDoc != "" {
+		if s := a.render(ParseDoc(m.File.pkgDoc), m); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	names := sortedKeys(m.exports)
+	var b strings.Builder
+	for i, n := range names {
+		if i == maxModuleExports {
+			b.WriteString("… e mais " + strconv.Itoa(len(names)-i) + "\n")
+			break
+		}
+		e := m.exports[n]
+		if d, ok := a.resolveName(e.mod, e.name, 0); ok {
+			if sig := a.shortSig(d); sig != "" {
+				b.WriteString(sig + "\n")
+				continue
+			}
+		}
+		b.WriteString(n + "\n")
+	}
+	if b.Len() > 0 {
+		parts = append(parts, "**Exports**\n```tsv\n"+b.String()+"```")
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// --- documentation diagnostics ---
+
+// DocDiagnostic is a remark on a documentation comment: a hint, never an error.
+type DocDiagnostic struct {
+	Line, Col, EndCol int
+	Message           string
+}
+
+// declNames are the parameters and type parameters a comment may document.
+type declNames struct {
+	params, typeParams       []string
+	hasParams, hasTypeParams bool
+}
+
+func typeParamNames(ps []TypeParam) (out []string) {
+	for _, p := range ps {
+		out = append(out, p.Name)
+	}
+	return out
+}
+
+func funcNames(fn *FuncDecl, extra []TypeParam) declNames {
+	n := declNames{hasParams: true, hasTypeParams: true, typeParams: typeParamNames(append(append([]TypeParam{}, extra...), fn.TypeParams...))}
+	for _, p := range fn.Params {
+		if p.Name != "this" {
+			n.params = append(n.params, p.Name)
+		}
+	}
+	return n
+}
+
+// declNamesAt is what the declaration named at k can document; zero when it
+// is not known (nothing is then reported).
+func declNamesAt(f *File, k [2]int) declNames {
+	for _, fn := range f.Funcs {
+		if key(fn.NamePos) == k {
+			return funcNames(fn, nil)
+		}
+	}
+	tp := func(ps []TypeParam) declNames { return declNames{hasTypeParams: true, typeParams: typeParamNames(ps)} }
+	for _, c := range f.Classes {
+		if key(c.NamePos) == k {
+			return tp(c.TypeParams)
+		}
+		if c.Ctor != nil && key(c.Ctor.NamePos) == k {
+			return funcNames(c.Ctor, c.TypeParams)
+		}
+		for _, m := range c.Members {
+			if key(m.NamePos) == k && m.Fn != nil {
+				return funcNames(m.Fn, c.TypeParams)
+			}
+		}
+	}
+	for _, i := range f.Interfaces {
+		if key(i.NamePos) == k {
+			return tp(i.TypeParams)
+		}
+	}
+	for _, al := range f.Aliases {
+		if key(al.NamePos) == k {
+			return tp(al.TypeParams)
+		}
+	}
+	return declNames{}
+}
+
+// DocDiagnostics checks the documentation comments of the document: a @param
+// or @typeParam that names nothing, an unknown tag, a malformed or unresolved
+// {@link}. They are hints; nothing but the language server asks for them.
+func (a *Analysis) DocDiagnostics() (out []DocDiagnostic) {
+	if a.File == nil || a.entry == nil {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
+	f := a.File
+	check := func(raw string, at [2]int, names declNames) {
+		for _, it := range lintDoc(raw) {
+			col, end := it.Col, it.EndCol
+			if it.Row == 0 {
+				col, end = col+at[1]-1, end+at[1]-1
+			}
+			d := DocDiagnostic{Line: at[0] + it.Row, Col: col + 1, EndCol: end + 1}
+			switch it.Kind {
+			case "param":
+				if !names.hasParams || contains(names.params, it.Name) {
+					continue
+				}
+				d.Message = "@param names '" + it.Name + "', which is not a parameter"
+			case "typeParam":
+				if !names.hasTypeParams || contains(names.typeParams, it.Name) {
+					continue
+				}
+				d.Message = "@typeParam names '" + it.Name + "', which is not a type parameter"
+			case "link":
+				if _, ok := a.refDecl(a.entry, it.Name); ok {
+					continue
+				}
+				d.Message = "cannot resolve {@link " + it.Name + "}"
+			default:
+				d.Message = it.Msg
+			}
+			out = append(out, d)
+		}
+	}
+	keys := make([][2]int, 0, len(f.docs))
+	for k := range f.docs {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return keys[i][0] < keys[j][0] || keys[i][0] == keys[j][0] && keys[i][1] < keys[j][1]
+	})
+	for _, k := range keys {
+		check(f.docs[k], f.docAt[k], declNamesAt(f, k))
+	}
+	if f.pkgDoc != "" {
+		check(f.pkgDoc, f.pkgAt, declNames{})
 	}
 	return out
 }

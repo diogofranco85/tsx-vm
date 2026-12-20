@@ -1322,6 +1322,19 @@ Prerequisite of stage 39 ("Editor support"). No bytecode change; the language is
 | Deprecation | A use of a `@deprecated` symbol is a Hint (severity 4) with `DiagnosticTag.Deprecated`; completion items carry `CompletionItemTag.Deprecated`. They are not errors: `tsv build` and `tsv run` never see them. Tags are always sent; clients that do not know them ignore them. |
 | Stdlib | The most used APIs of `tsv:http`, `events`, `di`, `tdbc`, `crypto`, `fs`, `path` and `process` got `/** */` (existing `//` notes were converted, not dropped). The comments shift the line numbers of the stdlib in the line tables of programs that import those modules, so their `.tsvc` differ from before in line tables only. |
 
+## TSDoc (taken without consultation)
+
+Upgrade of "LSP doc comments"; language, formatter and bytecode unchanged. `/** */` is parsed as TSDoc
+(tsdoc.org) and the old JSDoc spellings keep working.
+
+| Question | Decision |
+|---|---|
+| Modifier tags | Labels only, including `@alpha`/`@beta`/`@experimental`: no hint, no diagnostic. |
+| `{@link}` | Resolved with the go-to-definition resolution (`Name`, `Class.member`, `ns.name`) to `file://path#Lline`; no location (the standard library) or no match renders as code. `{@inheritDoc X}` fills the empty parts of the comment from X (depth 8). |
+| `@packageDocumentation` | The first such comment is the module's and attaches to no declaration. Shown on hover over an import path and a default-import name, with the exports. |
+| Diagnostics | Hints only (severity 4): bad `@param`/`@typeParam`, unknown tag, malformed or unresolved `{@link}`. Not checked: arrow functions in variables, properties. |
+| Stdlib | No rewrite; its comments already use the standard tags. |
+
 ## Stage 39a (taken without consultation)
 
 The verifier (`vm/verify*.go`, `vm.Verify`) and bytecode **v11**.

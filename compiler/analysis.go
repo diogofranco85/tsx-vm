@@ -462,6 +462,9 @@ func (a *Analysis) Hover(line, col int) (h Hover, ok bool) {
 	if d, found := a.declAt(t); found {
 		h.Text = a.signature(d, false)
 		h.Doc, _ = a.docText(d)
+		if m, ok := d.Node.(*Module); ok && (d.Kind == "module" || d.Kind == "namespace") {
+			h.Doc = a.moduleDoc(m)
+		}
 		return h, h.Text != ""
 	}
 	if text := a.exprText(t); text != "" {
@@ -509,6 +512,10 @@ func (a *Analysis) declAt(t Token) (declInfo, bool) {
 		}
 	}
 	for _, d := range a.File.Imports {
+		// the default import name: the token after `import` (and `type`)
+		if d.Default != "" && t.Text == d.Default && key(d.Pos) != k && a.afterImport(d, t) {
+			return a.resolveName(a.entry, d.Default, 0)
+		}
 		for _, s := range d.Names {
 			if key(s.Pos) == k {
 				if m := a.importTarget(d); m != nil {
@@ -535,6 +542,21 @@ func (a *Analysis) declAt(t Token) (declInfo, bool) {
 		}
 	}
 	return declInfo{}, false
+}
+
+// afterImport reports whether t is the name an import declaration binds by
+// default: the token right after `import`, or after `import type`.
+func (a *Analysis) afterImport(d *ImportDecl, t Token) bool {
+	for i, x := range a.toks {
+		if x.Line == d.Pos.Line && x.Col == d.Pos.Col && i+1 < len(a.toks) {
+			j := i + 1
+			if a.toks[j].Text == "type" && j+1 < len(a.toks) && a.toks[j+1].Kind == TokIdent && a.toks[j+1].Text == d.Default {
+				j++
+			}
+			return a.toks[j].Line == t.Line && a.toks[j].Col == t.Col
+		}
+	}
+	return false
 }
 
 // baseName strips a namespace qualifier: `ns.Type` names Type.
@@ -1279,7 +1301,7 @@ func (a *Analysis) membersOf(t Type) []Completion {
 			add(m.Name, kind, m.Type.String())
 			if idecl != nil {
 				if doc := a.ifaceDoc(imod, idecl, m.Name, 0); doc != nil {
-					out[len(out)-1].Doc, out[len(out)-1].Deprecated = doc.Markdown(), doc.Deprecated
+					out[len(out)-1].Doc, out[len(out)-1].Deprecated = a.render(doc, imod), doc.Deprecated
 				}
 			}
 		}
