@@ -136,6 +136,50 @@ Repositório **privado**: o download usa o `git` do sistema, então as credencia
 credential helper) valem. O compilador só busca hosts permitidos por `--allow-import` ou pela chave
 `import` do manifesto ([Permissões](/tooling/permissions)).
 
+## Dependências com nome e o default do pacote
+
+Uma entrada pode ter **nome**: `"nome": { "módulo": "versão" }` (um nome, exatamente um módulo), em
+`dependencies`, `devDependencies` e `peerDependencies`.
+
+```json
+{
+  "name": "app",
+  "tsv": {
+    "dependencies": {
+      "diogofranco85/tsv-pg": { "github.com/diogofranco85/tsv-pg": "v0.1.0" },
+      "github.com/u/outro": "v1.2.3"
+    }
+  }
+}
+```
+
+Os dois imports valem e são o **mesmo módulo** (uma cópia, uma inicialização), também com subcaminho:
+
+```typescript
+import pg from "diogofranco85/tsv-pg"
+import { PgDriver } from "github.com/diogofranco85/tsv-pg"
+import { x } from "diogofranco85/tsv-pg/sub/x"
+```
+
+Regras do nome (erro com `arquivo:linha:coluna`): `dono/pacote` ou um segmento só, em minúsculas
+`[a-z0-9][a-z0-9._-]*`; não começa com `.`, `/`, `@` (aliases do `tsv.config.json`), `tsv:` nem `node:`;
+não é um módulo da stdlib (`fs`, `http`...); o primeiro segmento não tem ponto (pareceria um host); nomes
+não se repetem e cada módulo tem um nome só. Os nomes são **por manifesto**: o import dentro de um pacote
+resolve pelos nomes do manifesto dele. Ordem de resolução: caminho relativo, stdlib, aliases, nome de
+dependência (o prefixo mais longo), caminho do módulo.
+
+`tsv add github.com/diogofranco85/tsv-pg` grava a forma com nome quando o `tsv.package.json` do pacote tem
+`"name": "dono/pacote"` (e diz qual nome usou). `--name <n>` escolhe outro nome, `--no-name` mantém a
+forma simples; um nome já usado por outro módulo é erro sugerindo `--name`. `tsv add` também aceita
+`https://github.com/dono/repo`, `https://github.com/dono/repo.git` e `git@github.com:dono/repo.git`
+(normalizados para `github.com/dono/repo`, com um aviso). `remove`, `update` e `why` aceitam o nome ou o
+módulo.
+
+**Default do pacote.** O `import x from "pacote"` de um pacote de dependência (git ou `ghcr.io`, fonte ou
+`.tsvl`) que **não** declara `export default` é o namespace das exportações dele, como nos módulos
+`tsv:`: `pg.PgDriver`, `pg.register()`. Se o pacote declara `export default`, ele vale. Arquivos do
+próprio projeto continuam como no TS: só têm default se declararem.
+
 ## devDependencies e peerDependencies
 
 ```json

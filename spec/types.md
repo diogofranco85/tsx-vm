@@ -919,10 +919,17 @@ export default function () {}            // also a class, an interface or an exp
 **Resolution order** of an import specifier, in one resolver
 (`compiler/module.go`, shared by build, run, disasm and fmt):
 1. relative (`./`, `../`): extension optional (`.tsv`, then `.tsvl`, then `index.tsv`), or `.tsvl` for a compiled library (below);
-2. an alias of the importing package's `tsv.config.json`;
-3. a standard module (`tsv:fs`, `fs`, `node:fs`...);
-4. a remote package `host/owner/repo[/path]`, from `vendor/` when it exists,
+2. a standard module (`tsv:fs`, `fs`, `node:fs`...);
+3. an alias of the importing package's `tsv.config.json`;
+4. a named dependency of the importing package's manifest (longest name prefix; rewritten to its module path);
+5. a remote package `host/owner/repo[/path]`, from `vendor/` when it exists,
    else from the global cache.
+
+**Named dependencies** (2026-12-20). An entry of `dependencies`, `devDependencies` or `peerDependencies` may be
+`"owner/pkg": { "github.com/owner/pkg": "v1.0.0" }`; `import x from "owner/pkg[/sub]"` and the module path name the same
+module (one copy, one init). Name rules and `tsv add` behavior: `spec/decisions.md`, "Named dependencies and package
+defaults". A dependency package module without `export default` has the namespace default of its exports, as `tsv:`
+modules do; a local file only has a default if it declares one.
 
 **Compiled libraries** (stage 39b, `spec/bytecode.md` "Compiled libraries"). A path that ends in
 `.tsvl` (relative, an alias target, a file of a vendored or cached package) names a library built

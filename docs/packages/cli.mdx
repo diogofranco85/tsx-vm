@@ -226,8 +226,9 @@ Uma versão já publicada é erro. Detalhes em [Publicar no GitHub Packages](/la
 tsv add <módulo>[@<versão>] ...   # aliases: install <módulo>, i <módulo>; também ghcr.io/dono/pacote@0.1.0
 tsv add -D <módulo>[@<versão>]    # --save-dev, --dev: grava em devDependencies
 tsv add --peer <módulo>[@<faixa>] # --save-peer: grava em peerDependencies (sem faixa: ^<última>)
+tsv add [--name <n> | --no-name] <módulo>   # nome da dependência (veja abaixo); aceita URL https://github.com/dono/repo[.git] e git@github.com:dono/repo.git
 tsv install [--frozen] [--production]   # alias: i; --omit=dev é igual a --production
-tsv remove <módulo> ...           # aliases: rm, uninstall, un
+tsv remove <módulo|nome> ...      # aliases: rm, uninstall, un
 tsv update [<módulo> ...]         # alias: up
 tsv prune
 tsv vendor [--production]
@@ -238,6 +239,8 @@ tsv list                          # alias: ls
 `install` sem argumentos baixa o grafo do manifesto e grava o `tsv.sum`, sem mexer no manifesto;
 `--frozen` falha se o `tsv.sum` mudaria (para CI). `get`, `tidy` e `mod` foram renomeados e hoje só
 imprimem o nome novo (saída 2).
+
+Uma dependência pode ter um nome (`"dono/pacote": { "github.com/dono/pacote": "v1.0.0" }`), e o import vale com o nome ou com o módulo. `tsv add` usa o `name` `dono/pacote` do manifesto do pacote (`--name`/`--no-name` mudam isso); `remove`, `update` e `why` aceitam nome ou módulo. Veja [Dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote).
 
 `remove` tira o módulo de qualquer seção (`dependencies`, `devDependencies`, `peerDependencies`).
 `list` e `why` marcam `(dev)` e `(peer)`. `prune` considera todos os imports, inclusive os de

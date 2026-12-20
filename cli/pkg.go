@@ -17,7 +17,21 @@ func cmdAdd(args []string) error {
 	}
 	sec := compiler.SecDeps
 	var mods []string
-	for _, a := range args {
+	var opt compiler.AddOptions
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--no-name":
+			opt.NoName = true
+			continue
+		case a == "--name" && i+1 < len(args):
+			i++
+			opt.Name = args[i]
+			continue
+		case strings.HasPrefix(a, "--name="):
+			opt.Name = strings.TrimPrefix(a, "--name=")
+			continue
+		}
 		switch a {
 		case "-D", "--save-dev", "--dev":
 			sec = compiler.SecDev
@@ -25,7 +39,7 @@ func cmdAdd(args []string) error {
 			sec = compiler.SecPeer
 		default:
 			if strings.HasPrefix(a, "-") {
-				return errors.New("usage: tsv add [-D|--save-dev|--dev | --peer|--save-peer] <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3; with --peer the version is an npm range (tsv add --peer github.com/user/repo@\">=1 <3\")")
+				return errors.New("usage: tsv add [-D|--save-dev|--dev | --peer|--save-peer] [--name <n> | --no-name] <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3; with --peer the version is an npm range (tsv add --peer github.com/user/repo@\">=1 <3\")")
 			}
 			mods = append(mods, a)
 		}
@@ -33,11 +47,23 @@ func cmdAdd(args []string) error {
 	if len(mods) == 0 {
 		return errors.New("tsv add: no module given")
 	}
+	if opt.Name != "" && len(mods) != 1 {
+		return errors.New("tsv add: --name takes exactly one module")
+	}
 	for _, a := range mods {
 		mod, ver, _ := strings.Cut(a, "@")
-		got, err := compiler.AddTo(".", mod, ver, sec)
+		if strings.HasPrefix(a, "git@") { // git@host:owner/repo.git[@version]
+			mod, ver = a, ""
+			if i := strings.LastIndex(a, "@"); i > len("git@") {
+				mod, ver = a[:i], a[i+1:]
+			}
+		}
+		got, note, err := compiler.AddWith(".", mod, ver, sec, opt)
 		if err != nil {
 			return err
+		}
+		if note != "" {
+			fmt.Println("note:", note)
 		}
 		fmt.Println("added", got)
 	}

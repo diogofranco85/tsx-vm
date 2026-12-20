@@ -609,7 +609,7 @@ func (a *Analysis) resolveName(m *Module, name string, depth int) (declInfo, boo
 				}
 			}
 		}
-		if d.Default == name && ri.target.Std && ri.target.exports["default"] == nil {
+		if d.Default == name && ri.target.nsDefault() && ri.target.exports["default"] == nil {
 			return declInfo{Name: name, Kind: "namespace", Pos: Pos{Line: 1, Col: 1, File: fileID(ri.target.Name)}, Node: ri.target, Mod: ri.target}, true
 		}
 		if d.Default == name {
@@ -1145,6 +1145,9 @@ func Complete(path, source string, line, col int, read ReadFunc, opts BuildOptio
 		i--
 	}
 	prefix := string(runes[i:min(col-1, len(runes))])
+	if items, ok := completeImportSpec(path, string(runes[:min(col-1, len(runes))])); ok {
+		return items
+	}
 	if i > 0 && (runes[i-1] == '.') {
 		return completeMembers(path, source, line, i-1, prefix, read, opts)
 	}

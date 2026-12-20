@@ -43,6 +43,14 @@ func (r *remoteSet) saveManifest() error {
 
 // finish resolves the graph, drops stale tsv.sum lines and writes both files.
 func (r *remoteSet) finish() error {
+	if err := r.settle(); err != nil {
+		return err
+	}
+	return r.saveManifest()
+}
+
+// settle is finish without writing the manifest.
+func (r *remoteSet) settle() error {
 	r.g = nil
 	g, err := r.graph()
 	if err != nil {
@@ -52,10 +60,7 @@ func (r *remoteSet) finish() error {
 		return err
 	}
 	r.retain(g)
-	if err := r.writeSum(); err != nil {
-		return err
-	}
-	return r.saveManifest()
+	return r.writeSum()
 }
 
 // Section is the manifest section a package command writes to.
@@ -76,12 +81,41 @@ func Add(dir, mod, ver string) (string, error) { return AddTo(dir, mod, ver, Sec
 // AddTo is Add into a section. A devDependency is fetched like a dependency;
 // a peerDependency takes an npm range (default ^<latest>) and is not fetched.
 func AddTo(dir, mod, ver string, sec Section) (string, error) {
-	if err := validModule(mod); err != nil {
-		return "", err
+	got, _, err := AddWith(dir, mod, ver, sec, AddOptions{})
+	return got, err
+}
+
+// AddOptions are the naming flags of `tsv add`.
+type AddOptions struct {
+	Name   string // --name: record the dependency under this name
+	NoName bool   // --no-name: keep the plain form
+}
+
+// AddWith is AddTo with naming (depnames.go). mod may be a module path, a
+// URL of the repository or the name of a dependency already in the manifest;
+// note says what was normalized or which name was used.
+func AddWith(dir, mod, ver string, sec Section, opt AddOptions) (got, note string, err error) {
+	if mod, note, err = normalizeModuleArg(mod); err != nil {
+		return "", "", err
 	}
 	r, err := openManifest(dir, true)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	mod = r.root.resolveDep(mod)
+	if err := validModule(mod); err != nil {
+		return "", "", err
+	}
+	if opt.Name != "" {
+		if opt.NoName {
+			return "", "", errorf("--name and --no-name cannot be used together")
+		}
+		if err := checkName(opt.Name); err != nil {
+			return "", "", err
+		}
+		if other, ok := r.root.Names[opt.Name]; ok && other != mod {
+			return "", "", errorf("the name %q is already used for %s", opt.Name, other)
+		}
 	}
 	r.vendor = "" // a new dependency comes from the cache; `tsv vendor` copies it afterwards
 	if ociHost(mod) && sec != SecPeer && plainVerRe.MatchString(ver) {
@@ -89,42 +123,47 @@ func AddTo(dir, mod, ver string, sec Section) (string, error) {
 	}
 	if ver == "" {
 		if ver, err = latestVersion(mod); err != nil {
-			return "", err
+			return "", "", err
 		}
 		if sec == SecPeer {
 			ver = "^" + strings.TrimPrefix(ver, "v")
 		}
 	}
 	t := &r.root.TSV
-	var target *map[string]string
+	var target *Deps
 	switch sec {
 	case SecPeer:
 		if _, err := ParseSemRange(ver); err != nil {
-			return "", err
+			return "", "", err
 		}
 		target = &t.PeerDependencies
 	case SecDev:
 		if _, ok := t.Dependencies[mod]; ok {
-			return "", errorf("%s is already in dependencies; a package cannot be in both dependencies and devDependencies", mod)
+			return "", "", errorf("%s is already in dependencies; a package cannot be in both dependencies and devDependencies", mod)
 		}
 		target = &t.DevDependencies
 	default:
 		if _, ok := t.DevDependencies[mod]; ok {
-			return "", errorf("%s is already in devDependencies; a package cannot be in both dependencies and devDependencies", mod)
+			return "", "", errorf("%s is already in devDependencies; a package cannot be in both dependencies and devDependencies", mod)
 		}
 		target = &t.Dependencies
 	}
 	if sec != SecPeer && !validVersion(ver) {
-		return "", errorf("version %q must be an exact semver tag (v1.2.3) or a commit hash; ranges and branches are not supported", ver)
+		return "", "", errorf("version %q must be an exact semver tag (v1.2.3) or a commit hash; ranges and branches are not supported", ver)
 	}
 	if *target == nil {
-		*target = map[string]string{}
+		*target = Deps{}
 	}
 	(*target)[mod] = ver
-	if err := r.finish(); err != nil {
-		return "", err
+	if err := r.settle(); err != nil {
+		return "", "", err
 	}
-	return mod + "@" + ver, nil
+	if n, nerr := r.chooseName(mod, sec, opt); nerr != nil {
+		return "", "", nerr
+	} else if n != "" {
+		note = strings.TrimSpace(note + " named " + n)
+	}
+	return mod + "@" + ver, note, r.saveManifest()
 }
 
 // Install downloads every module of the graph into the cache (or checks
@@ -183,6 +222,7 @@ func Remove(dir string, mods []string) error {
 	r.vendor = "" // see Add
 	for _, m := range mods {
 		t := &r.root.TSV
+		m = r.root.resolveDep(m)
 		_, d := t.Dependencies[m]
 		_, v := t.DevDependencies[m]
 		_, p := t.PeerDependencies[m]
@@ -193,6 +233,7 @@ func Remove(dir string, mods []string) error {
 		delete(t.DevDependencies, m)
 		delete(t.PeerDependencies, m)
 		delete(t.PeerDependenciesMeta, m)
+		r.root.dropName(m)
 	}
 	return r.finish()
 }
@@ -218,6 +259,7 @@ func UpdateDeps(dir string, mods []string) ([]string, error) {
 	}
 	var out []string
 	for _, m := range mods {
+		m = r.root.resolveDep(m)
 		cur := deps
 		old, ok := deps[m]
 		if !ok {
@@ -305,6 +347,11 @@ func Prune(dir string) (added, removed []string, err error) {
 	deps, devs := r.root.TSV.Dependencies, r.root.TSV.DevDependencies
 	used := map[string]bool{}
 	for _, spec := range specs {
+		if _, ok, _ := stdSpec(spec); !ok {
+			if full, named := r.root.expandName(spec); named {
+				spec = full
+			}
+		}
 		if !remoteLike(spec) {
 			continue
 		}
@@ -349,6 +396,7 @@ func Prune(dir string) (added, removed []string, err error) {
 			if !used[mod] {
 				removed = append(removed, mod+"@"+set[mod])
 				delete(set, mod)
+				r.root.dropName(mod)
 			}
 		}
 	}
@@ -434,6 +482,7 @@ func Why(dir, mod string) ([]string, error) {
 		return nil, err
 	}
 	r.learn = false
+	mod = r.root.resolveDep(mod)
 	g, err := r.graph()
 	if err != nil {
 		return nil, err

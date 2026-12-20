@@ -44,12 +44,12 @@ type Manifest struct {
 	Repository  string          `json:"repository,omitempty"`
 	Main        string          `json:"main,omitempty"`
 	TSV         struct {
-		Dependencies map[string]string `json:"dependencies,omitempty"`
+		Dependencies Deps `json:"dependencies,omitempty"`
 		// DevDependencies are used only under test/dev/repl/debug; of a
 		// dependency they are ignored. PeerDependencies are npm-style ranges
 		// the root project must satisfy with its own dependencies.
-		DevDependencies      map[string]string   `json:"devDependencies,omitempty"`
-		PeerDependencies     map[string]string   `json:"peerDependencies,omitempty"`
+		DevDependencies      Deps                `json:"devDependencies,omitempty"`
+		PeerDependencies     Deps                `json:"peerDependencies,omitempty"`
 		PeerDependenciesMeta map[string]PeerMeta `json:"peerDependenciesMeta,omitempty"`
 		EnvFiles             []string            `json:"envFiles,omitempty"`
 		// Permissions is kept raw so `tsv add` and `prune` rewrite it intact;
@@ -65,10 +65,12 @@ type Manifest struct {
 		// OutDir is where `tsv build` writes, relative to the manifest.
 		OutDir string `json:"outDir,omitempty"`
 	} `json:"tsv"`
-	Perms *ManifestPerms `json:"-"`
-	Auto  *AutoImport    `json:"-"`
-	File  string         `json:"-"` // as shown in diagnostics
-	Dir   string         `json:"-"` // the package root
+	// Names maps a dependency name to its module path (depnames.go).
+	Names map[string]string `json:"-"`
+	Perms *ManifestPerms    `json:"-"`
+	Auto  *AutoImport       `json:"-"`
+	File  string            `json:"-"` // as shown in diagnostics
+	Dir   string            `json:"-"` // the package root
 }
 
 // Peers is peerDependencies plus, as npm does, every optional
@@ -344,6 +346,9 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	if err := m.checkPublishKeys(file, src); err != nil {
 		return nil, err
 	}
+	if m.Names, err = parseNames(file, src, sect); err != nil {
+		return nil, err
+	}
 	for mod, ver := range m.TSV.Dependencies {
 		if err := validModule(mod); err != nil {
 			return nil, keyErr(file, src, mod, "%s", err)
@@ -374,6 +379,13 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	var rawMeta map[string]map[string]json.RawMessage
 	if raw, ok := sect["peerDependenciesMeta"]; ok {
 		json.Unmarshal(raw, &rawMeta) // the typed decode above already vetted the shape
+	}
+	for k, meta := range m.TSV.PeerDependenciesMeta { // a key may be a dependency name
+		if mod, ok := m.Names[k]; ok {
+			delete(m.TSV.PeerDependenciesMeta, k)
+			m.TSV.PeerDependenciesMeta[mod] = meta
+			rawMeta[mod] = rawMeta[k]
+		}
 	}
 	for mod := range m.TSV.PeerDependenciesMeta {
 		if err := validModule(mod); err != nil {

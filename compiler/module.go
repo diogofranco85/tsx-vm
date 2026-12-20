@@ -63,6 +63,14 @@ type Module struct {
 	alias []string
 }
 
+// nsDefault reports whether the default import of m, when it declares no
+// default, is the namespace of its exports: standard modules and the modules
+// of a dependency package (decisions.md "Named dependencies and package
+// defaults"). A local file only has a default if it writes `export default`.
+func (m *Module) nsDefault() bool {
+	return m.Std || (m.ctx != nil && m.ctx.remote != nil)
+}
+
 // pkgCtx is what a file's imports are resolved against: the project's
 // configuration and manifest for local files, the module's own for remote
 // ones. root bounds `internal`; a remote package's imports stay inside it.
@@ -360,7 +368,13 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		}
 		return l.load(from, abs, spec, errAt)
 	}
-	if cfg := from.ctx.cfg; cfg != nil && !strings.HasPrefix(spec, "tsv:") && !strings.HasPrefix(spec, "node:") {
+	if name, ok, err := stdSpec(spec); ok {
+		if err != nil {
+			return nil, errAt("%v", err)
+		}
+		return l.std(name)
+	}
+	if cfg := from.ctx.cfg; cfg != nil {
 		rule, star, err := cfg.aliasMatch(spec)
 		if err != nil {
 			return nil, errAt("%v", err)
@@ -369,11 +383,10 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 			return l.viaAlias(from, rule, star, spec, errAt)
 		}
 	}
-	if name, ok, err := stdSpec(spec); ok {
-		if err != nil {
-			return nil, errAt("%v", err)
+	if man := from.ctx.man; man != nil {
+		if full, named := man.expandName(spec); named {
+			return l.viaRemote(from, full, errAt)
 		}
-		return l.std(name)
 	}
 	if remoteLike(spec) {
 		return l.viaRemote(from, spec, errAt)

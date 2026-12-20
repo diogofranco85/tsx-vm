@@ -204,7 +204,7 @@ func (c *checker) bindImports(m *Module, before []*Module) error {
 			continue
 		}
 		path := d.Ref.Path
-		if d.Default != "" && ri.target.Std && ri.target.exports["default"] == nil {
+		if d.Default != "" && ri.target.nsDefault() && ri.target.exports["default"] == nil {
 			// A standard module's default is the namespace of its named exports
 			// (process and cluster declare a real default object).
 			if err := claim(d.Default, d.Pos); err != nil {

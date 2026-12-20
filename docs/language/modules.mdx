@@ -156,7 +156,7 @@ funciona, clonado de `https://<módulo>.git`.
 
 | Comando | O que faz |
 |---|---|
-| `tsv add <módulo>[@<versão>] ...` (`install`, `i`) | adiciona ou atualiza dependências no manifesto e no `tsv.sum` (sem versão, a última tag) |
+| `tsv add <módulo>[@<versão>] ...` (`install`, `i`) | adiciona ou atualiza dependências no manifesto e no `tsv.sum` (sem versão, a última tag); aceita URL do repositório e grava o nome `dono/pacote` do pacote (`--name`, `--no-name`) |
 | `tsv install [--frozen]` | baixa o grafo e grava o `tsv.sum` sem mexer no manifesto; `--frozen` falha se o `tsv.sum` mudaria |
 | `tsv remove <módulo> ...` (`rm`, `uninstall`, `un`) | tira do manifesto e do `tsv.sum` |
 | `tsv update [<módulo> ...]` (`up`) | leva as dependências diretas (ou as dadas) à última tag |
@@ -176,6 +176,8 @@ m.tsv:1:19: checksum mismatch for github.com/u/repo@v1.2.3
   expected: h1:...
   actual:   h1:...
 ```
+
+Uma dependência pode ter um nome curto (`import pg from "dono/tsv-pg"`), e o default de um pacote é o namespace das suas exportações: veja [Dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote).
 
 Um pacote ausente do manifesto sugere `tsv add`:
 

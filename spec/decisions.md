@@ -2009,3 +2009,16 @@ Owner requests added to this stage (2026-12-20):
 | Build takes source only | `tsv build` and `tsv build --lib` (CLI check) and `LoadProgram` (so `tsv publish`, `tsv run x`, the debugger and every API that loads an entry) refuse bytecode as the entry: by extension or by magic, `x.tsvc is already compiled bytecode; build takes a .tsv source file` and `x.tsvl is a compiled package; build takes a .tsv source file (import the package from your .tsv instead)`. |
 
 Known limits of 55a: the editor shows the `/** */` of generic classes and exported variables, not of generic methods or `static` fields (the IR text has no comments); a variable whose inferred type is an anonymous object or a function is written as the checker prints it; the library's own copy of a shipped trait default, extension function or generic instance is dead code in the linked program (the consumer's copy is the one called); `Link` of two libraries that both declare the same standard module global still maps by name.
+
+## Named dependencies and package defaults (decided by the owner 2026-12-20)
+
+| Topic | Decision |
+|---|---|
+| Named entries | `dependencies`, `devDependencies` and `peerDependencies` accept `"owner/pkg": { "<module path>": "<version or range>" }` besides the plain form (ghcr.io module paths too). Both import forms and subpaths (`owner/pkg/sub`) name the same module: one copy, one identity, one init. Names are per manifest; a package's imports resolve against its own manifest. `peerDependenciesMeta` keys may be a name (read as the module). |
+| Name rules | `owner/pkg` or one segment, lowercase `[a-z0-9][a-z0-9._-]*`; not starting with `.`, `/`, `@`, `tsv:`, `node:`; not a stdlib module name; no dot in the first segment (it would look like a host, which also keeps a name from equalling a module path); no name used for two modules, no module with two names; the inner object has exactly one key. Errors carry file:line:col (the first occurrence of the key). |
+| Resolution | relative/absolute, then `tsv:`/`node:`/stdlib bare names, then `tsv.config.json` aliases, then the named dependency (longest prefix), then the module path. |
+| `tsv add` | Records the name found in the added package's own manifest (`owner/pkg` form) and prints `named <n>`; an existing name is kept; `--name <n>` overrides (one module only); `--no-name` keeps the plain form; a name already used by another module is an error suggesting `--name`; peers are named only with `--name`. Accepts `https://host/owner/repo[.git]` and `git@host:owner/repo.git` (normalized, with a note); other schemes: "expected host/owner/repo ... (drop the https:// prefix)". `remove`, `update`, `why` take a name or a module path; `remove` and `prune` drop the name with the module; `tsv.sum` stays keyed by module path. |
+| Package default | A dependency package module (git or ghcr.io, source or `.tsvl`) without its own `export default` has the namespace default of its exports (`import pg from "owner/pkg"; pg.PgDriver`); an explicit `export default` wins. Local files keep TS semantics. |
+| LSP | Completion inside an import specifier lists the dependency names and module paths of the manifest; definition and hover of names imported through a named dependency work like any import. |
+| Limits | A key of `peerDependenciesMeta` written as a name is saved back as the module path. |
+
