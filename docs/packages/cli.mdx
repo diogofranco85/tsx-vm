@@ -227,7 +227,8 @@ tsv add <módulo>[@<versão>] ...   # aliases: install <módulo>, i <módulo>; t
 tsv add -D <módulo>[@<versão>]    # --save-dev, --dev: grava em devDependencies
 tsv add --peer <módulo>[@<faixa>] # --save-peer: grava em peerDependencies (sem faixa: ^<última>)
 tsv add [--name <n> | --no-name] <módulo>   # nome da dependência (veja abaixo); aceita URL https://github.com/dono/repo[.git] e git@github.com:dono/repo.git
-tsv install [--frozen] [--production]   # alias: i; --omit=dev é igual a --production
+tsv add --global <módulo>[@<versão>]   # -g: guarda a cópia em ~/.tsv/vendor, para todos os projetos, e nenhuma em ./vendor
+tsv install [--frozen] [--global] [--production]   # alias: i; --omit=dev é igual a --production
 tsv remove <módulo|nome> ...      # aliases: rm, uninstall, un
 tsv update [<módulo> ...]         # alias: up
 tsv prune
@@ -241,6 +242,14 @@ tsv list                          # alias: ls
 imprimem o nome novo (saída 2).
 
 Uma dependência pode ter um nome (`"dono/pacote": { "github.com/dono/pacote": "v1.0.0" }`), e o import vale com o nome ou com o módulo. `tsv add` usa o `name` `dono/pacote` do manifesto do pacote (`--name`/`--no-name` mudam isso); `remove`, `update` e `why` aceitam nome ou módulo. Veja [Dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote).
+
+`add`, `install`, `update`, `prune` e `remove` sempre deixam as dependências em `./vendor`, mesmo sem
+rodar `tsv vendor` (e tiram de lá o que saiu do grafo). Com `--global` a cópia vai para
+`~/.tsv/vendor/<módulo>@<versão>` (`TSV_HOME` muda o `~/.tsv`), o manifesto e o `tsv.sum` são
+gravados como sempre e `./vendor` não é criado; essa pasta nunca é limpa pelos comandos. Na compilação
+o módulo é procurado em `./vendor`, depois em `~/.tsv/vendor`, depois no cache e na rede, e o hash do
+`tsv.sum` é conferido em toda cópia usada. `tsv vendor` continua copiando tudo (inclusive o que só
+existe no global) para `./vendor`.
 
 `remove` tira o módulo de qualquer seção (`dependencies`, `devDependencies`, `peerDependencies`).
 `list` e `why` marcam `(dev)` e `(peer)`. `prune` considera todos os imports, inclusive os de

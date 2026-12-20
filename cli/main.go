@@ -64,14 +64,14 @@ usage:
                                    definition, completion, outline (see docs/tooling/lsp.mdx)
   tsv repl [--allow-...] [--permission-profile=<name>]
                                    an interactive session on one persistent VM (see docs/tooling/repl.mdx)
-  tsv add <module>[@<version>] ... add (or move) remote packages in tsv.package.json and tsv.sum
+  tsv add [--global] <module>[@<version>] ... add (or move) remote packages in tsv.package.json and tsv.sum
                                    (aliases: install, i; no version = latest tag)
-  tsv install [--frozen]           download every dependency, write tsv.sum; --frozen fails if it
+  tsv install [--frozen|--global]  download every dependency, write tsv.sum; --frozen fails if it
                                    would change (alias: i)
   tsv remove <module> ...          drop dependencies from the manifest and tsv.sum (rm, uninstall, un)
   tsv update [module ...]          move dependencies to their latest tag (up)
   tsv prune                        add the packages the code imports, drop the unused, rewrite tsv.sum
-  tsv vendor                       copy every dependency into ./vendor
+  tsv vendor                       copy every dependency into ./vendor (add/install already do)
   tsv why <module>                 print the chain of requirements that needs a module
   tsv list                         print the requirement graph (ls)
   tsv --version                    print the version, commit and build date

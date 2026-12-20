@@ -54,7 +54,7 @@ make docs                       # documentação Mintlify em http://localhost:30
 ./bin/tsv fix [--check] [--bare] [caminho...]  # troca imports node: por tsv: (spec/fix.md)
 ./bin/tsv fmt [--check] [caminho...] # formata .tsv (regras em spec/format.md; sem opções)
 ./bin/tsv lsp                   # servidor de linguagem (LSP) em stdio: diagnósticos, hover, definição, completion, signature help, docs `/** */` (spec/lsp.md)
-./bin/tsv add <módulo>[@versão] ...   # pacote remoto no tsv.package.json e tsv.sum (aliases install, i; sem versão = última tag)
+./bin/tsv add [--global] <módulo>[@versão] ...   # pacote remoto no tsv.package.json e tsv.sum, sempre copiado para ./vendor (aliases install, i; sem versão = última tag); --global guarda em ~/.tsv/vendor (TSV_HOME) para todos os projetos; leitura: ./vendor, ~/.tsv/vendor, cache
 ./bin/tsv install [--frozen]    # baixa o grafo e escreve o tsv.sum sem tocar o manifesto; --frozen falha se o tsv.sum mudaria
 ./bin/tsv add -D <módulo>[@versão]   # devDependencies (--save-dev, --dev); só tsv test/dev/repl/debug as importam
 ./bin/tsv add --peer <módulo>[@faixa]  # peerDependencies, faixa semver do npm (--save-peer); install/vendor aceitam --production

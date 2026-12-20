@@ -42,7 +42,9 @@ type remoteSet struct {
 	// omitDev leaves the root's devDependencies out of the graph (builds and
 	// runs, `tsv install --production`).
 	omitDev bool
-	vendor  string // <root>/vendor when it exists; trees are read from there
+	vendor  string // <root>/vendor: first place a tree is looked for ("" skips it)
+	global  string // ~/.tsv/vendor: second place ("" skips it)
+	toHome  bool   // --global: save trees in global, not in vendor
 	trees   map[node]string
 	mans    map[node]*Manifest
 	g       *graph
@@ -50,10 +52,9 @@ type remoteSet struct {
 
 func newRemoteSet(root *Manifest, learn bool) *remoteSet {
 	r := &remoteSet{root: root, learn: learn, trees: map[node]string{}, mans: map[node]*Manifest{}}
+	r.global = globalVendor()
 	if root != nil {
-		if st, err := os.Stat(filepath.Join(root.Dir, "vendor")); err == nil && st.IsDir() {
-			r.vendor = filepath.Join(root.Dir, "vendor")
-		}
+		r.vendor = filepath.Join(root.Dir, "vendor")
 	}
 	return r
 }
@@ -108,11 +109,25 @@ func (r *remoteSet) writeSum() error {
 	return os.WriteFile(r.sumPath(), []byte(b.String()), 0o644)
 }
 
-// location is where the tree of n lives: vendor/ when it exists, else the
-// global cache.
+// local is the copy of n in vendor/ or in ~/.tsv/vendor, in that order, or "".
+func (r *remoteSet) local(n node) string {
+	for _, base := range []string{r.vendor, r.global} {
+		if base == "" {
+			continue
+		}
+		d := filepath.Join(base, filepath.FromSlash(n.mod)+"@"+n.ver)
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			return d
+		}
+	}
+	return ""
+}
+
+// location is where the tree of n lives: a local copy when there is one, else
+// the global cache.
 func (r *remoteSet) location(n node) (string, error) {
-	if r.vendor != "" {
-		return filepath.Join(r.vendor, filepath.FromSlash(n.mod)+"@"+n.ver), nil
+	if d := r.local(n); d != "" {
+		return d, nil
 	}
 	c, err := cacheRoot()
 	if err != nil {
@@ -139,7 +154,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !listed && r.learn && r.vendor == "" && !r.offline {
+	if !listed && r.learn && r.local(n) == "" && !r.offline {
 		// First pin: whatever the cache holds under this name is not evidence,
 		// so the tree is downloaded afresh, hashed there, and only then put in
 		// the cache's place.
@@ -163,9 +178,6 @@ func (r *remoteSet) tree(n node) (string, error) {
 		return dir, nil
 	}
 	if _, err := os.Stat(dir); err != nil {
-		if r.vendor != "" {
-			return "", errorf("vendor/ has no copy of %s; run `tsv vendor`", n)
-		}
 		if r.offline {
 			return "", errorf("%s is not in the cache; run `tsv install` (the language server never downloads)", n)
 		}
@@ -181,7 +193,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 	case !listed:
 		r.sum[key], r.dirty = got, true
 	case got != want:
-		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache or vendor/ is stale, delete that copy and run `tsv install` again", n, want, got, dir)
+		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache, vendor/ or ~/.tsv/vendor is stale or was edited, delete that copy and run `tsv install` again", n, want, got, dir)
 	}
 	r.trees[n] = dir
 	return dir, nil

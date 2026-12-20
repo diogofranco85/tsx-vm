@@ -21,6 +21,9 @@ func cmdAdd(args []string) error {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case a == "--global" || a == "-g":
+			opt.Global = true
+			continue
 		case a == "--no-name":
 			opt.NoName = true
 			continue
@@ -39,7 +42,7 @@ func cmdAdd(args []string) error {
 			sec = compiler.SecPeer
 		default:
 			if strings.HasPrefix(a, "-") {
-				return errors.New("usage: tsv add [-D|--save-dev|--dev | --peer|--save-peer] [--name <n> | --no-name] <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3; with --peer the version is an npm range (tsv add --peer github.com/user/repo@\">=1 <3\")")
+				return errors.New("usage: tsv add [-D|--save-dev|--dev | --peer|--save-peer] [--global] [--name <n> | --no-name] <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3; with --peer the version is an npm range (tsv add --peer github.com/user/repo@\">=1 <3\")")
 			}
 			mods = append(mods, a)
 		}
@@ -73,10 +76,12 @@ func cmdAdd(args []string) error {
 // cmdInstall is `tsv install`: with modules it is `tsv add`, without it
 // downloads what the manifest lists.
 func cmdInstall(args []string) error {
-	frozen, production := false, false
+	frozen, production, global := false, false, false
 	var mods []string
 	for _, a := range args {
 		switch a {
+		case "--global", "-g":
+			global = true
 		case "--frozen":
 			frozen = true
 		case "--production", "--omit=dev":
@@ -87,11 +92,17 @@ func cmdInstall(args []string) error {
 	}
 	if len(mods) > 0 {
 		if frozen || production {
-			return errors.New("usage: tsv install [--frozen] [--production|--omit=dev]   (the flags take no modules; use tsv add)")
+			return errors.New("usage: tsv install [--frozen] [--global] [--production|--omit=dev]   (the flags take no modules; use tsv add)")
+		}
+		if global {
+			mods = append([]string{"--global"}, mods...)
 		}
 		return cmdAdd(mods)
 	}
-	got, err := compiler.Install(".", frozen, production)
+	if global && frozen {
+		return errors.New("usage: tsv install [--global] [--production|--omit=dev]   (--frozen changes nothing, so --global has no effect)")
+	}
+	got, err := compiler.InstallWith(".", frozen, production, global)
 	if err != nil {
 		return err
 	}

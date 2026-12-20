@@ -24,6 +24,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	tsvBinary = filepath.Join(dir, "tsv")
+	os.Setenv("TSV_HOME", filepath.Join(dir, "home")) // never the real ~/.tsv
 
 	build := exec.Command("go", "build", "-o", tsvBinary, ".")
 	build.Env = append(os.Environ(), "GOTOOLCHAIN=local")

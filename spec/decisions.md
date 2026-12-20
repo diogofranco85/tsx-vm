@@ -2022,3 +2022,14 @@ Known limits of 55a: the editor shows the `/** */` of generic classes and export
 | LSP | Completion inside an import specifier lists the dependency names and module paths of the manifest; definition and hover of names imported through a named dependency work like any import. |
 | Limits | A key of `peerDependenciesMeta` written as a name is saved back as the module path. |
 
+
+## Local vendor by default and `--global` (decided by the owner 2026-12-20)
+
+| Topic | Decision |
+|---|---|
+| Always local | `tsv add`, `install`, `update`, `prune` and `remove` end by syncing `<root>/vendor` with the graph: a missing `module@version` is copied there (through a temporary name, hashed against `tsv.sum` before it takes its place) and entries the graph no longer has are deleted. `install --production` adds but never deletes; `install --frozen` writes nothing. `vendor/` no longer means "vendor-only mode": it is the first lookup place, and a module missing from it falls through. |
+| `--global` | `tsv add --global`/`-g` and `tsv install --global`: manifest and `tsv.sum` as usual, the copy goes to `~/.tsv/vendor/<module>@<version>` (`TSV_HOME` replaces `~/.tsv`), `./vendor` is not created or changed. The global folder is never pruned. |
+| Resolution | `<root>/vendor`, then `~/.tsv/vendor`, then the download cache (`TSV_CACHE`, `~/.cache/tsv/pkg`) and the network. The first copy found is the one used, even if a later one exists. |
+| Integrity | `tsv.sum` is checked for the copy used, wherever it is: a tampered vendor or global copy is a `checksum mismatch` error naming the folder (no silent fallback to another copy). The first pin of a module not in `tsv.sum` is still downloaded fresh. |
+| `tsv vendor` | Unchanged and explicit: replaces `./vendor` with the whole graph, reading from `~/.tsv/vendor` or the cache, so global-only dependencies are copied in. |
+| Limits | No `tsv remove --global`; delete the folder by hand. Build-cache keys already hash every file read, so global copies are covered. |

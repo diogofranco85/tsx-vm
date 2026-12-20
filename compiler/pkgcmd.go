@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -60,7 +61,84 @@ func (r *remoteSet) settle() error {
 		return err
 	}
 	r.retain(g)
-	return r.writeSum()
+	if err := r.writeSum(); err != nil {
+		return err
+	}
+	return r.syncVendor(g)
+}
+
+// syncVendor makes every node of g present in ./vendor (in ~/.tsv/vendor with
+// --global, which touches nothing else) and drops the ./vendor entries the
+// graph no longer has. Each copy is hashed against tsv.sum.
+func (r *remoteSet) syncVendor(g *graph) error {
+	dest := r.vendor
+	if r.toHome {
+		dest = r.global
+	}
+	if dest == "" {
+		return errorf("no home directory for ~/.tsv/vendor; set TSV_HOME")
+	}
+	keep := map[string]bool{}
+	for _, n := range g.nodes {
+		rel := filepath.FromSlash(n.mod) + "@" + n.ver
+		keep[rel] = true
+		target := filepath.Join(dest, rel)
+		if _, err := os.Stat(target); err == nil {
+			continue
+		}
+		src, err := r.tree(n)
+		if err != nil {
+			return err
+		}
+		if err := copyVerified(r, n, src, target); err != nil {
+			return err
+		}
+	}
+	if r.toHome || r.omitDev {
+		return nil // the shared copy is never pruned; a production install keeps dev trees
+	}
+	return pruneVendor(dest, keep)
+}
+
+// copyVerified copies src to target through a temporary name and checks the
+// copy against tsv.sum before it takes its place.
+func copyVerified(r *remoteSet, n node, src, target string) error {
+	tmp := target + ".tmp-" + strconv.Itoa(os.Getpid())
+	removeTree(tmp)
+	defer removeTree(tmp)
+	if err := copyTree(src, tmp); err != nil {
+		return err
+	}
+	got, err := dirHash(n.mod, n.ver, tmp)
+	if err != nil {
+		return err
+	}
+	if got != r.sum[n.mod+" "+n.ver] {
+		return errorf("checksum mismatch for %s after copying to %s", n, target)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(tmp, target)
+}
+
+// pruneVendor removes the <module>@<version> directories of dir not in keep.
+func pruneVendor(dir string, keep map[string]bool) error {
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) && p == dir {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() || p == dir || !strings.Contains(d.Name(), "@") || strings.Contains(d.Name(), ".tmp-") {
+			return nil
+		}
+		if rel, _ := filepath.Rel(dir, p); !keep[rel] {
+			removeTree(p)
+		}
+		return filepath.SkipDir
+	})
 }
 
 // Section is the manifest section a package command writes to.
@@ -88,6 +166,7 @@ func AddTo(dir, mod, ver string, sec Section) (string, error) {
 // AddOptions are the naming flags of `tsv add`.
 type AddOptions struct {
 	Name   string // --name: record the dependency under this name
+	Global bool   // --global: keep the copy in ~/.tsv/vendor, none in ./vendor
 	NoName bool   // --no-name: keep the plain form
 }
 
@@ -117,7 +196,7 @@ func AddWith(dir, mod, ver string, sec Section, opt AddOptions) (got, note strin
 			return "", "", errorf("the name %q is already used for %s", opt.Name, other)
 		}
 	}
-	r.vendor = "" // a new dependency comes from the cache; `tsv vendor` copies it afterwards
+	r.toHome = opt.Global
 	if ociHost(mod) && sec != SecPeer && plainVerRe.MatchString(ver) {
 		ver = "v" + ver // the registry tag has no v (0.1.0); the manifest keeps vX.Y.Z
 	}
@@ -172,10 +251,17 @@ func AddWith(dir, mod, ver string, sec Section, opt AddOptions) (got, note strin
 // error. With production the project's devDependencies are skipped (tsv.sum
 // keeps their lines). It returns the modules of the graph.
 func Install(dir string, frozen, production bool) ([]string, error) {
+	return InstallWith(dir, frozen, production, false)
+}
+
+// InstallWith is Install; with global the copies go to ~/.tsv/vendor instead
+// of ./vendor.
+func InstallWith(dir string, frozen, production, global bool) ([]string, error) {
 	r, err := openManifest(dir, false)
 	if err != nil {
 		return nil, err
 	}
+	r.toHome = global
 	r.omitDev = production
 	r.learn = !frozen
 	g, err := r.graph()
@@ -208,7 +294,10 @@ func Install(dir string, frozen, production bool) ([]string, error) {
 	if !production {
 		r.retain(g)
 	}
-	return out, r.writeSum()
+	if err := r.writeSum(); err != nil {
+		return nil, err
+	}
+	return out, r.syncVendor(g)
 }
 
 // Remove deletes the direct packages mods from every section of the manifest
@@ -219,7 +308,6 @@ func Remove(dir string, mods []string) error {
 	if err != nil {
 		return err
 	}
-	r.vendor = "" // see Add
 	for _, m := range mods {
 		t := &r.root.TSV
 		m = r.root.resolveDep(m)
@@ -246,7 +334,6 @@ func UpdateDeps(dir string, mods []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.vendor = "" // see Add
 	deps, devs := r.root.TSV.Dependencies, r.root.TSV.DevDependencies
 	if len(mods) == 0 {
 		for m := range deps {
@@ -335,7 +422,6 @@ func Prune(dir string) (added, removed []string, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	r.vendor = "" // see Add
 	specs, err := importedModules(r.root.Dir)
 	if err != nil {
 		return nil, nil, err
@@ -416,7 +502,7 @@ func Vendor(dir string, production bool) ([]string, error) {
 	}
 	r.omitDev = production
 	r.learn = false
-	r.vendor = "" // copy from the cache, not from the copy being replaced
+	r.vendor = "" // copy from ~/.tsv/vendor or the cache, not from the copy being replaced
 	final := filepath.Join(r.root.Dir, "vendor")
 	tmp := final + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {

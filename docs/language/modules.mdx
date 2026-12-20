@@ -161,7 +161,7 @@ funciona, clonado de `https://<módulo>.git`.
 | `tsv remove <módulo> ...` (`rm`, `uninstall`, `un`) | tira do manifesto e do `tsv.sum` |
 | `tsv update [<módulo> ...]` (`up`) | leva as dependências diretas (ou as dadas) à última tag |
 | `tsv prune` | acrescenta o que os imports pedem, remove o que não é usado e reescreve o `tsv.sum` |
-| `tsv vendor` | copia as dependências para `./vendor`; quando existe, o compilador lê dele em vez do cache |
+| `tsv vendor` | recria `./vendor` com todas as dependências (inclusive as só globais); `add`/`install` já mantêm `./vendor`, e `--global` usa `~/.tsv/vendor`. O compilador lê de `./vendor`, depois de `~/.tsv/vendor`, depois do cache |
 | `tsv why <módulo>` | mostra a cadeia de requisitos que exige o módulo |
 | `tsv list` (`ls`) | mostra o grafo de requisitos (`de para`) |
 
@@ -169,7 +169,7 @@ O `tsv.sum`, que vai para o git, tem uma linha `módulo versão h1:<hash>` por v
 dirhash do Go: SHA-256 de uma lista ordenada de `sha256-do-arquivo  módulo@versão/caminho`. Se o
 pacote traz bibliotecas compiladas assinadas, a linha ganha `signer:<id>` com o id da chave, e uma
 troca de assinante entre versões aparece no diff do `tsv.sum`. **Toda
-compilação verifica** o hash; arquivos adulterados no cache ou no `vendor/` são erro:
+compilação verifica** o hash; arquivos adulterados no cache, no `vendor/` ou em `~/.tsv/vendor` são erro:
 
 ```text
 m.tsv:1:19: checksum mismatch for github.com/u/repo@v1.2.3
@@ -216,7 +216,7 @@ Aliases **não** podem cobrir `tsv:` nem `node:`: um padrão que começa assim �
 `tsv.config.json:linha:coluna`, e esses imports sempre vão para a biblioteca padrão. Uma pasta local
 `@std/` é um diretório comum, sem privilégio algum da biblioteca padrão.
 
-Ordem: `tsv:`/`node:` (biblioteca padrão), caminho relativo, alias, biblioteca padrão pelo nome, pacote remoto (de `vendor/` quando existe,
+Ordem: `tsv:`/`node:` (biblioteca padrão), caminho relativo, alias, biblioteca padrão pelo nome, pacote remoto (de `./vendor`, senão de `~/.tsv/vendor`,
 senão do cache).
 
 ### Diferenças do TS `paths` e dos módulos do Go

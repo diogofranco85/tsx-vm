@@ -223,7 +223,8 @@ func TestRemoteGetBuildAndTamper(t *testing.T) {
 	if !strings.HasPrefix(string(sum), "github.com/u/lib v1.0.0 h1:") {
 		t.Fatalf("tsv.sum: %q", sum)
 	}
-	// Tamper with the cache: a hard error naming module, version and both hashes.
+	// Tamper with the cache (the project's vendor/ copy would win, so drop it): a hard error naming module, version and both hashes.
+	os.RemoveAll(filepath.Join(dir, "vendor"))
 	cache := filepath.Join(os.Getenv("TSV_CACHE"), "github.com", "u", "lib@v1.0.0")
 	os.Chmod(cache, 0o755)
 	os.Chmod(filepath.Join(cache, "index.tsv"), 0o644)
