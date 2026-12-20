@@ -28,7 +28,29 @@ func unitPrograms(t *testing.T) []string {
 	if err != nil {
 		t.Fatalf("genproject: %v\n%s", err, out)
 	}
-	return append(files, filepath.Join(dir, "main.tsv"))
+	files = append(files, filepath.Join(dir, "main.tsv"))
+	// The driver builds programs with DI, events or decorators whole
+	// (unitEligible), so the tests of the unit pipeline leave them out.
+	kept := files[:0]
+	for _, f := range files {
+		if mods, err := LoadProgram(f, osRead); err == nil && usesStage55c(mods) {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept
+}
+
+func usesStage55c(mods []*Module) bool {
+	for _, m := range mods {
+		for _, d := range m.deps {
+			switch d.Key {
+			case stdModuleKey("di"), stdModuleKey("events"), stdModuleKey("decorators"):
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestUnitOwnership(t *testing.T) {

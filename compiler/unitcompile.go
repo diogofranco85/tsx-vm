@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/diogofranco85/tsx-vm/vm"
@@ -122,7 +123,7 @@ func ownership(mods []*Module, info *Info, g *gen) *vm.UnitMap {
 // it; instances of generic classes, views and shapes are copies.
 func typeRef(t Type, byFile map[int]*Module) vm.UnitRef {
 	if !t.IsClass() {
-		return vm.UnitRef{Key: t.String(), Copy: true}
+		return vm.UnitRef{Key: shapeKey(t), Copy: true}
 	}
 	k := t.obj().class
 	if k.decl == nil {
@@ -134,6 +135,19 @@ func typeRef(t Type, byFile map[int]*Module) vm.UnitRef {
 		return vm.UnitRef{Key: key, Copy: true}
 	}
 	return vm.UnitRef{Unit: unitOf(m), Key: key}
+}
+
+// shapeKey is the name of a type; a named interface also lists its members,
+// because two interfaces of one name in different files are different types.
+func shapeKey(t Type) string {
+	key := t.String()
+	if !t.IsObject() || t.obj().name == "" {
+		return key
+	}
+	for _, m := range t.obj().members {
+		key += fmt.Sprintf("|%s:%s:%v%v%v", m.Name, m.Type, m.Optional, m.Readonly, m.Method)
+	}
+	return key
 }
 
 // classKey is "file:Class"; for a generic instance the type arguments are
