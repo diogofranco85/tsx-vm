@@ -11,7 +11,7 @@ Order is by how many projects need it. Each package starts with a short spec in 
 
 | # | Repo | Scope | Depends on |
 |---|---|---|---|
-| E1 | `tsv-validate` | Input validation: schema builder typed from the declared type (`v.object({ ... })` infers `T`), parse to `Result<T, ValidationError[]>`, path + message per error, integration with the `tsv:http` router (`ctx.body(schema)`) | core |
+| E1 | `tsv-validate` | Validation and transformation in the style of class-validator + class-transformer, on classes and records (design below) | core stage for record decorators |
 | E2 | `tsv-log` | Structured logs over the core `tsv:logger`: JSON lines, child loggers with bound fields, per-request context through the fiber context, redaction of keys, transports (stdout, file with rotation) | core |
 | E3 | `tsv-auth` | JWT (HS256/RS256/EdDSA, `exp`/`nbf`/`aud` checks), password hashing on core Argon2id, sessions with pluggable stores (memory, TDBC, Redis), `tsv:http` middleware and guards | E1, E5 (optional store) |
 | E4 | `tsv-mail` | SMTP client over `tsv:net` with STARTTLS/TLS and AUTH PLAIN/LOGIN, MIME builder (text, HTML, attachments), pluggable transport for tests | core |
@@ -21,3 +21,46 @@ Order is by how many projects need it. Each package starts with a short spec in 
 Each package's own roadmap lives in its repository (`ROADMAP.md`); this table only tracks
 order and dependencies. A package is "done" here when it has a tagged release, docs in its
 README and a page under `docs/ecosystem/` in this repository linking to it.
+
+## E1 `tsv-validate` design (owner decision 2026-12-20)
+
+Style of **class-validator + class-transformer**: rules are field decorators on the declared
+type; there is no schema builder (the language has no mapped/conditional types, so a schema
+cannot infer its type). It must work the same on `class` and on `record`.
+
+```ts
+import { IsEmail, MinLength, Min, IsOptional, ValidateNested, Type, Expose, Exclude, Transform,
+         plainToInstance, instanceToPlain, validate } from "diogofranco85/tsv-validate"
+
+record Endereco(@MinLength(3) rua: string, @Matches(/^\d{5}-\d{3}$/) cep: string)
+
+class CriarUsuario {
+  @MinLength(2) nome: string
+  @IsEmail() @Transform((s: string) => s.toLowerCase()) email: string
+  @Min(18) idade: number
+  @IsOptional() bio: string | null
+  @ValidateNested() @Type(Endereco) endereco: Endereco
+  @Exclude() senhaHash: string
+}
+
+const u = plainToInstance<CriarUsuario>(jsonValue)   // Result<CriarUsuario, ValidationError[]> (shape + types)
+const errs = validate(obj)                            // ValidationError[]: { path, constraint, message }
+const plain = instanceToPlain(obj)                    // honours @Expose/@Exclude/@Transform
+```
+
+- class-validator names: `IsString`, `IsNumber`, `IsInt`, `IsBoolean`, `IsEmail`, `IsUrl`,
+  `IsUUID`, `IsDate`, `IsEnum`, `IsIn`, `Min`, `Max`, `MinLength`, `MaxLength`, `Length`,
+  `Matches`, `ArrayMinSize`, `ArrayMaxSize`, `IsOptional`, `ValidateNested`, `ValidateIf`,
+  groups, custom constraints (`registerConstraint`), messages per locale (pt-BR, en).
+- class-transformer names: `plainToInstance`, `instanceToPlain`, `@Expose`, `@Exclude`,
+  `@Type`, `@Transform`; `excludeExtraneousValues` option.
+- `tsv:http` integration: `body<T>()` middleware, 422 with `{ errors: [{ path, message }] }`.
+- Records: construction goes through the record constructor, so a record is always valid once
+  built; `copy(...)` re-validates.
+
+Core prerequisites (each a small core stage, measured before the package starts):
+1. Decorators on record components (`parser_record.go` refuses them today), registered as
+   field decorators of the generated class.
+2. Reading and constructing instances by field name at runtime for the decorated class
+   (what `JSON.parse<R>` already does internally), exposed through `tsv:decorators`
+   metadata so the package needs no compiler intrinsic.
