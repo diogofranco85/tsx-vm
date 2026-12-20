@@ -16,8 +16,13 @@ import (
 
 // Library file constants.
 const (
-	MagicLib   uint32 = 0x4c565354 // "TSVL"
-	LibVersion uint16 = 3
+	MagicLib uint32 = 0x4c565354 // "TSVL"
+	// LibVersion is the version written (stage 55b: the unit sections after
+	// Generics). UnmarshalLibrary also reads libLegacy, which has none.
+	LibVersion uint16 = 4
+	libLegacy  uint16 = 3
+	// NoInit is Library.Init of a library with no init function.
+	NoInit = ^uint32(0)
 )
 
 // Library is a decoded .tsvl.
@@ -45,6 +50,21 @@ type Library struct {
 	// instance of one merges with the consumer's of the same name and layout.
 	Vars     []LibRef
 	Generics []string
+	// A unit (stage 55b) is a library that came out of Split. Foreign lists
+	// the items of Prog that are only stubs for an item of another unit
+	// (function, type or global; Unit, Key name the target); Copies the items
+	// that have no owner (a generic instance, an extension, a helper) by Key,
+	// so linking merges the copies of the units that use them; IRItems the
+	// generic and trait bodies with the position they have in the source;
+	// Init the function that holds the unit's top-level code (NoInit: none).
+	// A version 3 file has none of these.
+	Foreign []ForeignRef
+	Copies  []ForeignRef
+	IRItems []IRItem
+	Init    uint32
+	// Version is the container version the library was read from (0 for one
+	// that was built in memory).
+	Version uint16
 	// Prog is the library's program.
 	Prog *Program
 	// KeyID and Sig are the optional ed25519 signature (stage 39c) over
@@ -60,6 +80,34 @@ type Library struct {
 type LibRef struct {
 	Name  string
 	Index uint32
+}
+
+// ForeignKind says which table of the program a ForeignRef indexes.
+type ForeignKind byte
+
+// Foreign kinds.
+const (
+	ForeignFunc ForeignKind = iota
+	ForeignType
+	ForeignGlobal
+)
+
+// ForeignRef is an item of a unit's program named by its stable key. In
+// Library.Foreign it stands for an item that another unit owns: Unit is that
+// unit's id and the item is a stub. In Library.Copies Unit is empty.
+type ForeignRef struct {
+	Kind  ForeignKind
+	Index uint32
+	Unit  string
+	Key   string
+}
+
+// IRItem is one generic, trait or extension declaration kept as text, with the
+// line and column (1-based) the text had in its source file, so the code
+// compiled from it points at the real place.
+type IRItem struct {
+	Line, Col uint32
+	Text      string
 }
 
 // Marshal serializes the library: header, name, standard modules, declaration
@@ -110,6 +158,9 @@ func (l *Library) SignatureValid(pub ed25519.PublicKey) bool {
 // content is everything the signature covers.
 func (l *Library) content() ([]byte, error) {
 	l.Prog.Flags |= FlagLibrary
+	if err := l.sealStubs(); err != nil {
+		return nil, err
+	}
 	img, err := l.Prog.Marshal()
 	if err != nil {
 		return nil, err
@@ -135,8 +186,96 @@ func (l *Library) content() ([]byte, error) {
 	for _, g := range l.Generics {
 		w.str(g)
 	}
+	for _, refs := range [][]ForeignRef{l.Foreign, l.Copies} {
+		w.u32(uint32(len(refs)))
+		for _, ref := range refs {
+			w.b = append(w.b, byte(ref.Kind))
+			w.u32(ref.Index)
+			w.str(ref.Unit)
+			w.str(ref.Key)
+		}
+	}
+	w.u32(uint32(len(l.IRItems)))
+	for _, it := range l.IRItems {
+		w.u32(it.Line)
+		w.u32(it.Col)
+		w.str(it.Text)
+	}
+	w.u32(l.Init)
 	w.bytes(img)
 	return w.b, nil
+}
+
+// size is the number of entries each table a ForeignRef can index has.
+func (l *Library) size(k ForeignKind) (int, bool) {
+	switch k {
+	case ForeignFunc:
+		return len(l.Prog.Functions), true
+	case ForeignType:
+		return len(l.Prog.Types), true
+	case ForeignGlobal:
+		return len(l.Prog.Globals), true
+	}
+	return 0, false
+}
+
+// checkRefs proves every ForeignRef names an item that exists, and that a
+// foreign function is a stub (one RET), once each.
+func (l *Library) checkRefs() error {
+	seen := map[[2]uint32]bool{}
+	for i, ref := range l.Foreign {
+		n, ok := l.size(ref.Kind)
+		if !ok || int(ref.Index) >= n || (ref.Kind == ForeignType && ref.Index == 0) {
+			return fmt.Errorf("foreign reference %d (%q) names item %d of kind %d, which does not exist", i, ref.Key, ref.Index, ref.Kind)
+		}
+		if seen[[2]uint32{uint32(ref.Kind), ref.Index}] {
+			return fmt.Errorf("foreign reference %d (%q) repeats item %d", i, ref.Key, ref.Index)
+		}
+		seen[[2]uint32{uint32(ref.Kind), ref.Index}] = true
+		if ref.Unit == "" || ref.Key == "" {
+			return fmt.Errorf("foreign reference %d has no unit or key", i)
+		}
+		if ref.Kind == ForeignFunc {
+			if c := l.Prog.Functions[ref.Index].Code; len(c) != 1 || Opcode(c[0]) != OpRet {
+				return fmt.Errorf("foreign reference %d (%q) is function %d, which is not a stub", i, ref.Key, ref.Index)
+			}
+		}
+	}
+	for i, ref := range l.Copies {
+		if n, ok := l.size(ref.Kind); !ok || int(ref.Index) >= n || ref.Key == "" || ref.Unit != "" {
+			return fmt.Errorf("copy %d (%q) is malformed or names item %d of kind %d, which does not exist", i, ref.Key, ref.Index, ref.Kind)
+		}
+	}
+	if l.Init != NoInit && int(l.Init) >= len(l.Prog.Functions) {
+		return fmt.Errorf("the init function %d does not exist", l.Init)
+	}
+	return nil
+}
+
+// sealStubs gives each foreign function the one-instruction body a stub is
+// serialized with, then checks the references.
+func (l *Library) sealStubs() error {
+	for _, ref := range l.Foreign {
+		if ref.Kind == ForeignFunc && int(ref.Index) < len(l.Prog.Functions) && len(l.Prog.Functions[ref.Index].Code) == 0 {
+			l.Prog.Functions[ref.Index].Code = []byte{byte(OpRet)}
+		}
+	}
+	return l.checkRefs()
+}
+
+// restoreStubs marks the items the foreign table names the way the compiler
+// marks a declaration from a .d.tsv (Stub), which is what Link reads.
+func (l *Library) restoreStubs() {
+	for _, ref := range l.Foreign {
+		switch ref.Kind {
+		case ForeignFunc:
+			l.Prog.Functions[ref.Index].Stub = ref.Unit
+		case ForeignType:
+			l.Prog.Types[ref.Index].Stub = ref.Unit
+		case ForeignGlobal:
+			l.Prog.GlobalStubs = append(l.Prog.GlobalStubs, GlobalStub{Index: ref.Index, Lib: ref.Unit, Name: ref.Key})
+		}
+	}
 }
 
 // UnmarshalLibrary parses a .tsvl. The trailer is checked first, and the
@@ -153,15 +292,15 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 		return nil, fmt.Errorf("not a .tsvl file: magic is %#08x, want %#08x", magic, MagicLib)
 	}
 	version, _ := r.u16()
-	if version != LibVersion {
-		return nil, fmt.Errorf("unsupported .tsvl version %d, this VM supports %d: rebuild the library with this tsv", version, LibVersion)
+	if version != LibVersion && version != libLegacy {
+		return nil, fmt.Errorf("unsupported .tsvl version %d, this VM supports %d and %d: rebuild the library with this tsv", version, libLegacy, LibVersion)
 	}
 	body := data[:len(data)-ChecksumSize]
 	if sum := sha256.Sum256(body); !bytes.Equal(sum[:], data[len(body):]) {
 		return nil, fmt.Errorf("checksum mismatch (the file was modified or is corrupt)")
 	}
 	r.b = body
-	l := &Library{Checksum: hex.EncodeToString(data[len(body):])}
+	l := &Library{Checksum: hex.EncodeToString(data[len(body):]), Version: version, Init: NoInit}
 	if l.Name, err = r.str(); err != nil {
 		return nil, err
 	}
@@ -209,6 +348,11 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 		}
 		l.Generics = append(l.Generics, g)
 	}
+	if version >= LibVersion {
+		if err := l.readUnit(r); err != nil {
+			return nil, err
+		}
+	}
 	size, err := r.u32()
 	if err != nil {
 		return nil, err
@@ -227,6 +371,10 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 	if err := l.readSignature(r); err != nil {
 		return nil, err
 	}
+	if err := l.checkRefs(); err != nil {
+		return nil, err
+	}
+	l.restoreStubs()
 	for _, ref := range l.Funcs {
 		if int(ref.Index) >= len(l.Prog.Functions) {
 			return nil, fmt.Errorf("the library exports %q from function %d, which does not exist", ref.Name, ref.Index)
@@ -243,6 +391,54 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 		}
 	}
 	return l, nil
+}
+
+// readUnit reads the sections version 4 adds (their indexes are checked once
+// the program is read).
+func (l *Library) readUnit(r *reader) error {
+	for _, dst := range []*[]ForeignRef{&l.Foreign, &l.Copies} {
+		n, err := r.count(13)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < n; i++ {
+			var ref ForeignRef
+			k, err := r.u8()
+			if err != nil {
+				return err
+			}
+			ref.Kind = ForeignKind(k)
+			if ref.Index, err = r.u32(); err != nil {
+				return err
+			}
+			if ref.Unit, err = r.str(); err != nil {
+				return err
+			}
+			if ref.Key, err = r.str(); err != nil {
+				return err
+			}
+			*dst = append(*dst, ref)
+		}
+	}
+	n, err := r.count(12)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < n; i++ {
+		var it IRItem
+		if it.Line, err = r.u32(); err != nil {
+			return err
+		}
+		if it.Col, err = r.u32(); err != nil {
+			return err
+		}
+		if it.Text, err = r.str(); err != nil {
+			return err
+		}
+		l.IRItems = append(l.IRItems, it)
+	}
+	l.Init, err = r.u32()
+	return err
 }
 
 // readSignature reads the optional signature section that ends the body.
@@ -274,7 +470,11 @@ func (l *Library) readSignature(r *reader) error {
 // harder to read, it does not hide it.
 func (l *Library) Disassemble() string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "TSX-VM library %s  v%d  checksum sha256:%s\n", l.Name, LibVersion, l.Checksum)
+	version := l.Version
+	if version == 0 {
+		version = LibVersion
+	}
+	fmt.Fprintf(&sb, "TSX-VM library %s  v%d  checksum sha256:%s\n", l.Name, version, l.Checksum)
 	if len(l.Sig) > 0 {
 		fmt.Fprintf(&sb, "signed by key %s\n", l.KeyID)
 	} else {
@@ -283,10 +483,41 @@ func (l *Library) Disassemble() string {
 	if len(l.Std) > 0 {
 		fmt.Fprintf(&sb, "standard modules: %s\n", strings.Join(l.Std, ", "))
 	}
+	if len(l.Foreign)+len(l.Copies) > 0 || l.Init != NoInit || len(l.IRItems) > 0 {
+		l.disassembleUnit(&sb)
+	}
 	fmt.Fprintf(&sb, "\n== declarations (%s%s)\n%s", l.Name, ".d.tsv", l.Decl)
 	if l.IR != "" {
 		fmt.Fprintf(&sb, "\n== generic bodies\n%s", l.IR)
 	}
 	fmt.Fprintf(&sb, "\n== program\n%s", l.Prog.Disassemble())
 	return sb.String()
+}
+
+// disassembleUnit prints the unit sections: the foreign table, the copies, the
+// generic items and the init function.
+func (l *Library) disassembleUnit(sb *strings.Builder) {
+	kinds := [...]string{"function", "type", "global"}
+	name := func(r ForeignRef) string {
+		if int(r.Kind) < len(kinds) {
+			return kinds[r.Kind]
+		}
+		return fmt.Sprintf("kind %d", r.Kind)
+	}
+	sb.WriteString("\n== unit\n")
+	if l.Init != NoInit {
+		fmt.Fprintf(sb, "init: function %d\n", l.Init)
+	}
+	fmt.Fprintf(sb, "foreign (%d):\n", len(l.Foreign))
+	for _, r := range l.Foreign {
+		fmt.Fprintf(sb, "  %s %d -> %s %s\n", name(r), r.Index, r.Unit, r.Key)
+	}
+	fmt.Fprintf(sb, "copies (%d):\n", len(l.Copies))
+	for _, r := range l.Copies {
+		fmt.Fprintf(sb, "  %s %d %s\n", name(r), r.Index, r.Key)
+	}
+	fmt.Fprintf(sb, "generic items (%d):\n", len(l.IRItems))
+	for _, it := range l.IRItems {
+		fmt.Fprintf(sb, "  %d:%d %s\n", it.Line, it.Col, strings.SplitN(it.Text, "\n", 2)[0])
+	}
 }

@@ -260,6 +260,12 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    `Copies`, `IRItems`, `Init`, stub body `RET`), disasm, `spec/bytecode.md`. Acceptance:
    marshal/unmarshal round trip with stubs of all three kinds; corrupt Foreign index refused;
    existing v3 test libraries still load; `TestEveryCompiledProgramVerifies` green.
+   *Phase 2 done (notes):* `Copies` is `[]ForeignRef` with an empty `Unit` (it needs the kind;
+   `LibRef` has none). `IRItem` fields are `u32`. `Library.Version` records the version read.
+   `Marshal` fills the stub body (`RET`) of a foreign function and checks the references
+   (`checkRefs`: index range, type 0, one `RET`, no repeats, `Init`); stubs are not detected
+   for types and globals beyond the range check (the image has no marker for them).
+   `tsv build --lib` now writes version 4 (empty unit sections).
 3. **Split.** `vm/split.go`. Acceptance: `TestSplitExamples`: for each example, split the
    unit-mode program; every unit marshals, unmarshals, has only Foreign references to unit ids
    that precede it in module order (or `@std`), and the union of owned functions equals the

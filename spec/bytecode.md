@@ -1326,7 +1326,7 @@ and linking produces an ordinary program.
 
 ```
 u32  magic        0x4c565354  ("TSVL" in memory order, little endian)
-u16  version      3   (55a: variables and generic classes; 39c was 2, refused with "rebuild")
+u16  version      4   (55b: the unit sections below; 3 is still read, with none of them; 39c was 2, refused with "rebuild")
 str  name
 u32  n, n x str   standard modules the code links ("map", "fs", "<prelude:error>"...)
 str  declarations the text of the .d.tsv
@@ -1335,12 +1335,25 @@ u32  n, n x (str name, u32 function index)   exported functions, "f" or "Class.m
 u32  n, n x (str name, u32 type index)       exported classes
 u32  n, n x (str name, u32 global index)     variables the declarations name (exported and private ones the generic text uses)
 u32  n, n x str                              generic classes: a library instance of one merges with the consumer's
+-- version 4 only (stage 55b, a "unit": one module of a per-module build, see spec/decisions.md "Stage 55b") --
+u32  n, n x (u8 kind, u32 index, str unit, str key)   foreign: items of the program that are stubs for an item another unit owns
+u32  n, n x (u8 kind, u32 index, str "", str key)     copies: items nobody owns (generic instances, extensions, helpers), merged by key at link
+u32  n, n x (u32 line, u32 col, str text)             IR items: generic, trait and extension declarations with their source position
+u32  init         the function holding the unit's top-level code, 0xFFFFFFFF for none
+-- end of the version 4 sections --
 u32  size, bytes  the library's program: a complete .tsvc image, with its own trailer
 u8   signed       0, or 1 followed by: str key id, [64] ed25519 signature
 [32] sha256 of every byte before it
 ```
 
-`str` is `u32` length and UTF-8 bytes. `UnmarshalLibrary` checks the trailer first, then the
+`str` is `u32` length and UTF-8 bytes. `kind` is 0 function, 1 type, 2 global; `index` is into the embedded program's
+table of that kind. A *stub* is serialized as a one-instruction body (`RET`) for a function and with its declared layout
+for a type; `UnmarshalLibrary` refuses a foreign entry whose index does not exist (type 0 included), that names a
+function whose body is not exactly one `RET`, that repeats an item, or that has no unit or key, a copy with a unit, and an
+`init` out of range; it then marks the stubs the way the compiler marks a `.d.tsv` declaration (`Function.Stub`,
+`TypeInfo.Stub`, `Program.GlobalStubs`, with the unit id as the library). Version 3 files (and the libraries
+`tsv build --lib` writes, which have none of these items) carry empty sections. `tsv disasm` prints the foreign table, the
+copies, the generic items and the init. `UnmarshalLibrary` checks the trailer first, then the
 embedded image with `Unmarshal` (every opcode, index and jump), then that each exported index
 exists. The signature (stage 39c, optional) covers `"TSVL-sig-v1\0"` plus every byte before the `signed` byte; the key id is the first 16 hex digits of the SHA-256 of the public key. The compiler checks it against `trustedKeys` of the root `tsv.package.json` (`spec/decisions.md` "Stage 39c"). The disassembler (`tsv disasm x.tsvl`) prints the name, the signer's key id, the checksum, the standard
 modules, the declarations, the IR and the program's disassembly. The trailer detects corruption,
