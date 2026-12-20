@@ -64,11 +64,11 @@ var blobDigestRe = regexpMust(`^sha256:[0-9a-f]{64}$`)
 // dest as a tree: index.tsvl, index.d.tsv, a tsv.package.json made from the
 // config blob and oci-manifest.json, the manifest as the registry sent it, so
 // the tree's h1 hash pins the manifest digest too.
-func ociDownload(mod, ver, dest string) error {
+func ociDownload(mod, ver, dest string, onPct func(float64)) error {
 	if !semverRe.MatchString(ver) {
 		return errorf("cannot download %s@%s: a registry package needs a semver version (v1.2.3)", mod, ver)
 	}
-	files, err := ociFetch(mod, strings.TrimPrefix(ver, "v"))
+	files, err := ociFetch(mod, strings.TrimPrefix(ver, "v"), onPct)
 	if err != nil {
 		return errorf("cannot download %s@%s: %v", mod, ver, err)
 	}
@@ -102,7 +102,7 @@ func ociPath(mod string) (host, repo string) {
 	return host, strings.ToLower(path)
 }
 
-func ociFetch(mod, tag string) (map[string][]byte, error) {
+func ociFetch(mod, tag string, onPct func(float64)) (map[string][]byte, error) {
 	host, repo := ociPath(mod)
 	c, err := newOCIClient(host, repo, strings.SplitN(repo, "/", 2)[0], registryToken(""), false)
 	if err != nil {
@@ -121,6 +121,13 @@ func ociFetch(mod, tag string) (map[string][]byte, error) {
 		return nil, errorf("%s:%s is not a tsv package (artifactType %q)", repo, tag, m.ArtifactType)
 	}
 	blobs := make([][]byte, 3)
+	var sum, read int64
+	for _, d := range []ociDesc{m.Config, m.Layers[0], m.Layers[1]} {
+		sum += d.Size
+	}
+	if onPct != nil && sum > 0 {
+		c.onBytes = func(n int) { read += int64(n); onPct(float64(read) / float64(sum)) }
+	}
 	for i, d := range []ociDesc{m.Config, m.Layers[0], m.Layers[1]} {
 		if !blobDigestRe.MatchString(d.Digest) {
 			return nil, errorf("the manifest has a bad digest %q", d.Digest)

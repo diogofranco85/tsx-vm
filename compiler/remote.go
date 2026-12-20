@@ -41,18 +41,20 @@ type remoteSet struct {
 	dirty   bool
 	// omitDev leaves the root's devDependencies out of the graph (builds and
 	// runs, `tsv install --production`).
-	omitDev bool
-	vendor  string // <root>/vendor: first place a tree is looked for ("" skips it)
-	global  string // ~/.tsv/vendor: second place ("" skips it)
-	toHome  bool   // --global: save trees in global, not in vendor
-	trees   map[node]string
-	mans    map[node]*Manifest
-	g       *graph
+	omitDev  bool
+	vendor   string // <root>/vendor: first place a tree is looked for ("" skips it)
+	global   string // ~/.tsv/vendor: second place ("" skips it)
+	toHome   bool   // --global: save trees in global, not in vendor
+	trees    map[node]string
+	mans     map[node]*Manifest
+	g        *graph
+	progress *Progress // nil: silent
 }
 
 func newRemoteSet(root *Manifest, learn bool) *remoteSet {
 	r := &remoteSet{root: root, learn: learn, trees: map[node]string{}, mans: map[node]*Manifest{}}
 	r.global = globalVendor()
+	r.progress = installProgress
 	if root != nil {
 		r.vendor = filepath.Join(root.Dir, "vendor")
 	}
@@ -154,6 +156,22 @@ func (r *remoteSet) tree(n node) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	src := "download"
+	if d := r.local(n); d != "" {
+		src = "global"
+		if r.vendor != "" && strings.HasPrefix(d, r.vendor+string(filepath.Separator)) {
+			src = "vendor"
+		}
+	} else if _, serr := os.Stat(dir); serr == nil {
+		src = "cache"
+	}
+	r.progress.begin(n.String(), src)
+	ok := false
+	defer func() { r.progress.end(ok) }()
+	onPct := r.progress.set
+	if r.progress == nil {
+		onPct = nil
+	}
 	if !listed && r.learn && r.local(n) == "" && !r.offline {
 		// First pin: whatever the cache holds under this name is not evidence,
 		// so the tree is downloaded afresh, hashed there, and only then put in
@@ -163,7 +181,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 			return "", err
 		}
 		defer removeTree(fresh)
-		if err := download(n.mod, n.ver, fresh); err != nil {
+		if err := download(n.mod, n.ver, fresh, onPct); err != nil {
 			return "", err
 		}
 		got, err := dirHash(n.mod, n.ver, fresh)
@@ -175,13 +193,14 @@ func (r *remoteSet) tree(n node) (string, error) {
 		}
 		r.sum[key], r.dirty = got, true
 		r.trees[n] = dir
+		ok = true
 		return dir, nil
 	}
 	if _, err := os.Stat(dir); err != nil {
 		if r.offline {
 			return "", errorf("%s is not in the cache; run `tsv install` (the language server never downloads)", n)
 		}
-		if err := download(n.mod, n.ver, dir); err != nil {
+		if err := download(n.mod, n.ver, dir, onPct); err != nil {
 			return "", err
 		}
 	}
@@ -196,6 +215,7 @@ func (r *remoteSet) tree(n node) (string, error) {
 		return "", errorf("checksum mismatch for %s\n  expected: %s\n  actual:   %s\nthe files in %s differ from what tsv.sum recorded; if the tag moved, or the cache, vendor/ or ~/.tsv/vendor is stale or was edited, delete that copy and run `tsv install` again", n, want, got, dir)
 	}
 	r.trees[n] = dir
+	ok = true
 	return dir, nil
 }
 

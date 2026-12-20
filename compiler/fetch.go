@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -176,7 +177,11 @@ func gitURL(mod string) string {
 	return "https://" + mod + ".git"
 }
 
-func git(dir string, args ...string) (string, error) {
+func git(dir string, args ...string) (string, error) { return gitRun(dir, nil, args...) }
+
+// gitRun is git; with onPct, "Receiving objects: NN%" lines of git's stderr
+// (run it with --progress) are reported as they stream in.
+func gitRun(dir string, onPct func(float64), args ...string) (string, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", errorf("git is required to fetch remote packages, and it was not found in PATH")
 	}
@@ -185,18 +190,65 @@ func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append(pin, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	out, err := cmd.CombinedOutput()
+	var out []byte
+	var err error
+	if onPct == nil {
+		out, err = cmd.CombinedOutput()
+	} else {
+		out, err = runGitProgress(cmd, onPct)
+	}
 	if err != nil {
 		return "", errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
 }
 
+var receivingRe = regexp.MustCompile(`Receiving objects:\s+(\d+)%`)
+
+// runGitProgress runs cmd with stdout and stderr in one pipe, split at \r and
+// \n, and keeps all of it for the error message.
+func runGitProgress(cmd *exec.Cmd, onPct func(float64)) ([]byte, error) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = pw, pw
+	if err := cmd.Start(); err != nil {
+		pr.Close()
+		pw.Close()
+		return nil, err
+	}
+	pw.Close()
+	var all bytes.Buffer
+	var line []byte
+	buf := make([]byte, 4096)
+	for {
+		n, rerr := pr.Read(buf)
+		all.Write(buf[:n])
+		for _, c := range buf[:n] {
+			if c != '\r' && c != '\n' {
+				line = append(line, c)
+				continue
+			}
+			if m := receivingRe.FindSubmatch(line); m != nil {
+				v, _ := strconv.Atoi(string(m[1]))
+				onPct(float64(v) / 100)
+			}
+			line = line[:0]
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	pr.Close()
+	return all.Bytes(), cmd.Wait()
+}
+
 // download clones mod at ver into dest: a plain tree, with no .git and no
 // symbolic links, read-only.
-func download(mod, ver, dest string) error {
+func download(mod, ver, dest string, onPct func(float64)) error {
 	if ociHost(mod) {
-		return ociDownload(mod, ver, dest)
+		return ociDownload(mod, ver, dest, onPct)
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
@@ -210,7 +262,11 @@ func download(mod, ver, dest string) error {
 	if semverRe.MatchString(ver) {
 		ref = "refs/tags/" + ver
 	}
-	if _, err := git("", "clone", "--quiet", "--", gitURL(mod), tmp); err != nil {
+	flag := "--quiet"
+	if onPct != nil {
+		flag = "--progress"
+	}
+	if _, err := gitRun("", onPct, "clone", flag, "--", gitURL(mod), tmp); err != nil {
 		return errorf("cannot download %s@%s: %v", mod, ver, err)
 	}
 	if ref == ver { // a commit hash: a branch or tag named like it must not win

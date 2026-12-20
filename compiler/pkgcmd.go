@@ -93,6 +93,7 @@ func (r *remoteSet) syncVendor(g *graph) error {
 		if err := copyVerified(r, n, src, target); err != nil {
 			return err
 		}
+		r.progress.copied(n.String(), dest)
 	}
 	if r.toHome || r.omitDev {
 		return nil // the shared copy is never pruned; a production install keeps dev trees

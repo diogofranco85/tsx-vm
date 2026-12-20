@@ -3,15 +3,39 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/diogofranco85/tsx-vm/compiler"
 )
 
+// quietArgs removes --quiet/-q from args; unless it was there, progress of the
+// downloads goes to stderr and the returned func prints the summary.
+func quietArgs(args []string) ([]string, func()) {
+	var rest []string
+	quiet := false
+	for _, a := range args {
+		if a == "--quiet" || a == "-q" {
+			quiet = true
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	if quiet {
+		compiler.SetProgress(nil)
+		return rest, func() {}
+	}
+	p := compiler.NewProgress(os.Stderr, os.Stderr)
+	compiler.SetProgress(p)
+	return rest, p.Summary
+}
+
 // The package commands work on the project in the current directory (or the
 // nearest tsv.package.json above it).
 
 func cmdAdd(args []string) error {
+	args, summary := quietArgs(args)
+	defer summary()
 	if len(args) == 0 {
 		return cmdInstall(nil)
 	}
@@ -76,6 +100,8 @@ func cmdAdd(args []string) error {
 // cmdInstall is `tsv install`: with modules it is `tsv add`, without it
 // downloads what the manifest lists.
 func cmdInstall(args []string) error {
+	args, summary := quietArgs(args)
+	defer summary()
 	frozen, production, global := false, false, false
 	var mods []string
 	for _, a := range args {
@@ -126,6 +152,8 @@ func cmdRemove(args []string) error {
 }
 
 func cmdUpdate(args []string) error {
+	args, summary := quietArgs(args)
+	defer summary()
 	if len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		return errors.New("usage: tsv update [<module> ...]")
 	}

@@ -47,6 +47,7 @@ type ociClient struct {
 	bearer       string // current token
 	push         bool
 	hc           *http.Client
+	onBytes      func(int) // progress of blob downloads; nil = silent
 }
 
 func isLoopback(host string) bool {
@@ -212,6 +213,18 @@ func digestOf(data []byte) string {
 }
 
 // readLimited reads a body of at most max bytes.
+// countBody reports the bytes read from a response body.
+type countBody struct {
+	io.ReadCloser
+	on func(int)
+}
+
+func (b countBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.on(n)
+	return n, err
+}
+
 func readLimited(resp *http.Response, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
@@ -293,6 +306,9 @@ func (c *ociClient) getBlob(d string, size int64) ([]byte, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return nil, statusErr("GET blob "+d, resp)
+	}
+	if c.onBytes != nil {
+		resp.Body = countBody{resp.Body, c.onBytes}
 	}
 	data, err := readLimited(resp, size)
 	if err != nil {

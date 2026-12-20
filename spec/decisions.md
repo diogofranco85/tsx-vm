@@ -2033,3 +2033,12 @@ Known limits of 55a: the editor shows the `/** */` of generic classes and export
 | Integrity | `tsv.sum` is checked for the copy used, wherever it is: a tampered vendor or global copy is a `checksum mismatch` error naming the folder (no silent fallback to another copy). The first pin of a module not in `tsv.sum` is still downloaded fresh. |
 | `tsv vendor` | Unchanged and explicit: replaces `./vendor` with the whole graph, reading from `~/.tsv/vendor` or the cache, so global-only dependencies are copied in. |
 | Limits | No `tsv remove --global`; delete the folder by hand. Build-cache keys already hash every file read, so global copies are covered. |
+
+## Install progress (decided by the owner 2026-12-20)
+
+| Topic | Decision |
+|---|---|
+| Where | `tsv add`, `install` and `update` print to stderr only; `--quiet`/`-q` silences. `compiler.SetProgress` turns it on (nil = silent), so builds, `tsv run` and the language server never print. |
+| Per package | `[k/n NN%] module@version  source  NN%`; source is `download`, `cache`, `vendor` or `global` (the last three are 100% at once). `n` is the packages seen so far (the graph is found while walking) and the total is `(done + current fraction) / n`. The copy into `./vendor` or `~/.tsv/vendor` prints `copied to <dir>`, uncounted. |
+| Git | `git clone --progress`; stderr is read at `\r`/`\n` for `Receiving objects: NN%`. All of git's output is still kept for error messages. OCI: bytes read over the sum of the three blob sizes. |
+| TTY | `os.Stat` mode `ModeCharDevice` on stderr: the current line is redrawn with `\r` and clear-line and one final line per package stays; otherwise only the final lines print. A summary ends the run (`installed 3 packages (2 downloaded, 1 from cache)`). |

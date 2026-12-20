@@ -241,6 +241,14 @@ tsv list                          # alias: ls
 `--frozen` falha se o `tsv.sum` mudaria (para CI). `get`, `tidy` e `mod` foram renomeados e hoje só
 imprimem o nome novo (saída 2).
 
+`add`, `install` e `update` mostram o progresso no stderr: uma linha por pacote com `[k/n  NN%]`
+(pacote atual e percentual total, `n` cresce conforme o grafo é descoberto), `módulo@versão`, a
+origem (`download`, `cache`, `vendor` ou `global`) e o percentual do pacote (git: `Receiving objects`;
+registro OCI: bytes lidos). Num terminal a linha do pacote atual é redesenhada no lugar e fica uma
+linha final por pacote; fora de um terminal (CI) só as linhas finais saem. A cópia para `./vendor`
+aparece como `copied to`. No fim: `installed 3 packages (2 downloaded, 1 from cache)`.
+`--quiet`/`-q` silencia tudo; build, run e o servidor de linguagem nunca imprimem progresso.
+
 Uma dependência pode ter um nome (`"dono/pacote": { "github.com/dono/pacote": "v1.0.0" }`), e o import vale com o nome ou com o módulo. `tsv add` usa o `name` `dono/pacote` do manifesto do pacote (`--name`/`--no-name` mudam isso); `remove`, `update` e `why` aceitam nome ou módulo. Veja [Dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote).
 
 `add`, `install`, `update`, `prune` e `remove` sempre deixam as dependências em `./vendor`, mesmo sem
