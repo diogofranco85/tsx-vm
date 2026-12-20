@@ -160,10 +160,7 @@ esgota a memória e derruba a sessão.
 51. TDBC: metadados. *(concluída: `db.meta` (`Meta`: `tables`, `columns`, `primaryKey`, `indexes`, `foreignKeys`, `serverVersion`; também em `Pool` e `PooledConnection`), tipos `TableInfo`/`ColumnInfo`/`IndexInfo`/`ForeignKeyInfo`, gancho `supportsMeta`/`meta*` em `DriverConnectionBase`; SQLite por `sqlite_master` e `pragma_*()` com o nome como parâmetro; `examples/tdbc/meta.test.tsv`, `spec/tdbc.md` §19, `spec/decisions.md` "Stage 51"; sem natives novos nem mudança de bytecode. Próximo passo: `tsv:tdbc/migrate`)*
 52. (planejada) Mais módulos do Node: `stream`, `zlib`, `dns`, `readline`, `assert`, `string_decoder`, `timers/promises`, `perf_hooks`.
 53. Operadores bit a bit (`&` `|` `^` `~` `<<` `>>` `>>>` e compostos) como no TS, em `number` (int32 do JS), `bigint`, `i32`/`i64`. *(concluída: `vm/bitops.go`, `compiler/parser_expr.go`, `examples/bitwise.test.tsv`, bytecode v12 sem opcodes novos)*
-49. (proposta) TDBC: cursores e `fetchSize` (`db.stream<T>` → `AsyncSeq<T>`).
-50. (proposta) TDBC: pool de conexões na stdlib (`TDBC.pool`).
-51. (proposta) TDBC: metadados (`db.meta`: tabelas, colunas, índices, chaves) e base para migrations.
-   Proposta sem decisão do dono: `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md` (numerada lá de 40 a 49; aqui somam 2).
+54. (planejada) Build incremental: cache por módulo em `.tsv-cache/` (cada arquivo vira uma unidade no formato interno do `.tsvl`, chaveada pelo hash do fonte e das declarações que importa; mudar só um corpo não recompila os dependentes), ligação no fim como no `.tsvl` (instâncias de genéricos, decisão de despacho, `vm.Verify`) e **um** `.tsvc` na saída, sem mudança de bytecode. Começa medindo um projeto sintético de 50-100 mil linhas; granularidade por diretório se a ligação dominar. Não é o modelo do Java (`.class` por arquivo carregado em runtime).
 
 As decisões do dono do projeto para cada etapa estão em `/spec/decisions.md` e são obrigatórias.
 Manifesto do projeto: `tsv.package.json`. Configuração do compilador e aliases: `tsv.config.json` (JSONC).
