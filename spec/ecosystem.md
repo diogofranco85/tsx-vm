@@ -55,8 +55,8 @@ const plain = instanceToPlain(obj)                    // honours @Expose/@Exclud
 - class-transformer names: `plainToInstance`, `instanceToPlain`, `@Expose`, `@Exclude`,
   `@Type`, `@Transform`; `excludeExtraneousValues` option.
 - `tsv:http` integration: `body<T>()` middleware, 422 with `{ errors: [{ path, message }] }`.
-- Records: construction goes through the record constructor, so a record is always valid once
-  built; `copy(...)` re-validates.
+- Records: `plainToInstance` builds a record through its constructor and `validate` reads its
+  components like class fields; `new` and `copy(...)` do not validate by themselves.
 
 Core prerequisites (each a small core stage, measured before the package starts):
 1. Decorators on record components (`parser_record.go` refuses them today), registered as
