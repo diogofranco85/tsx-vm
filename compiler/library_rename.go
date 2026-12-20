@@ -3,6 +3,7 @@ package compiler
 import (
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // A generic function ships as source text (the consumer monomorphizes it).
@@ -32,6 +33,9 @@ type renamer struct {
 // renameLocals returns the edits that make the locals of the generic function
 // d (whose tokens are [from, to)) opaque.
 func (s *libSource) renameLocals(d *FuncDecl, from, to int) ([]textEdit, error) {
+	if s.unit { // a unit keeps the names: its instances must equal the source compile
+		return nil, nil
+	}
 	r := &renamer{s: s, used: map[string]bool{}}
 	for i := from; i < to && i < len(s.toks); i++ {
 		if s.toks[i].Kind == TokIdent {
@@ -46,6 +50,9 @@ func (s *libSource) renameLocals(d *FuncDecl, from, to int) ([]textEdit, error) 
 // renameMembers returns the edits that make the locals of the given members
 // (and of the constructor, when given) opaque; the class spans tokens [from, to).
 func (s *libSource) renameMembers(ms []*ClassMember, ctor *FuncDecl, from, to int) ([]textEdit, error) {
+	if s.unit { // a unit keeps the names: its instances must equal the source compile
+		return nil, nil
+	}
 	r := &renamer{s: s, used: map[string]bool{}}
 	for i := from; i < to && i < len(s.toks); i++ {
 		if s.toks[i].Kind == TokIdent {
@@ -70,6 +77,9 @@ func (s *libSource) renameMembers(ms []*ClassMember, ctor *FuncDecl, from, to in
 // renameFuncs is renameMembers for plain functions and trait defaults (class
 // members given as `ms`) written inside the tokens [from, to).
 func (s *libSource) renameFuncs(fns []*FuncDecl, ms []*ClassMember, from, to int) ([]textEdit, error) {
+	if s.unit { // a unit keeps the names: its instances must equal the source compile
+		return nil, nil
+	}
 	r := &renamer{s: s, used: map[string]bool{}}
 	for i := from; i < to && i < len(s.toks); i++ {
 		if s.toks[i].Kind == TokIdent {
@@ -348,7 +358,16 @@ func (s *libSource) rewrite(a, b int, edits []textEdit) string {
 	for _, c := range s.comms {
 		o := s.off(Pos{Line: c.Line, Col: c.Col})
 		if o >= a && o < b {
-			all = append(all, textEdit{o, min(len([]rune(c.Text)), b-o), ""})
+			n, text := min(len([]rune(c.Text)), b-o), ""
+			if s.unit { // blank, keep the newlines: later lines stay where they are
+				text = strings.Map(func(r rune) rune {
+					if r == '\n' {
+						return r
+					}
+					return ' '
+				}, string([]rune(c.Text)[:n]))
+			}
+			all = append(all, textEdit{o, n, text})
 		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].off < all[j].off })

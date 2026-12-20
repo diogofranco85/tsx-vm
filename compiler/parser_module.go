@@ -275,6 +275,9 @@ func (p *parser) exportDecl(out *File) error {
 // exportDefault parses `export default <declaration or expression>`.
 func (p *parser) exportDefault(out *File) error {
 	p.advance() // 'default'
+	if p.decl && p.atDeclare() {
+		p.advance()
+	}
 	counts := [4]int{len(out.Funcs), len(out.Interfaces), len(out.Classes), len(out.Stmts)}
 	spec := func(name string, pos Pos) {
 		out.Exports = append(out.Exports, ExportSpec{Local: name, Export: "default", Pos: pos})

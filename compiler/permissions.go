@@ -182,6 +182,9 @@ type BuildOptions struct {
 	AllowDev bool
 	// Timings, when set, receives how long each phase of BuildFile took.
 	Timings *Timings
+	// unitDecl, when set, replaces the source of a module by the
+	// declarations of its unit (stage 55b).
+	unitDecl func(key string) (*vm.Library, bool)
 }
 
 // Timings are the phases of a build (`tsv build --timings`).

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/diogofranco85/tsx-vm/vm"
 )
 
 // The declarations of a compiled library (stage 39b): `tsv build --lib` writes
@@ -98,6 +100,10 @@ type libSource struct {
 	tokAt  map[[2]int]int
 	// before maps a token index to the comments written right before it.
 	before map[int][]Comment
+	// unit: the declarations of a unit of the per-module cache (stage 55b):
+	// no documentation, comments blanked instead of cut, so a line stays
+	// where the source has it.
+	unit bool
 }
 
 func newLibSource(m *Module, text string) (*libSource, error) {
@@ -154,6 +160,9 @@ func (s *libSource) limit(i int) int {
 
 // doc is the `/** */` comment written right before token i, with a newline.
 func (s *libSource) doc(i int) string {
+	if s.unit {
+		return ""
+	}
 	var text string
 	for _, c := range s.before[i] {
 		if isDocComment(c) {
@@ -181,6 +190,9 @@ func (s *libSource) headIndex(it *topItem) (idx int, public bool) {
 			idx++
 			public = false
 		}
+		if s.unit && s.toks[idx].Kind == KwDefault {
+			idx++
+		}
 	}
 	return idx, public
 }
@@ -191,6 +203,8 @@ type libItem struct {
 	it       *topItem
 	name     string
 	exported bool // listed by the entry file's `export`
+	internal bool // ... as `export internal`
+	def      bool // ... as `export default`
 }
 
 // declGen produces the .d.tsv and the IR.
@@ -204,6 +218,15 @@ type declGen struct {
 	seen    map[string]bool
 	decls   []emittedDecl
 	ir      []string
+	// unit is the declaration mode of the per-module cache (stage 55b): one
+	// source, every import kept as written, internal exports kept, no
+	// renaming, the text of each item placed on the line the source has it
+	// and the generic bodies kept as irItems that remember their position.
+	unit    bool
+	irItems []vm.IRItem
+	// placed are the pieces of a unit's declarations that are not emitted
+	// items (imports, export clauses), each with the position it had.
+	placed []placedText
 	// fieldType is the type the checker inferred for a field written without
 	// one.
 	fieldType func(*ClassDecl, string) string
@@ -237,7 +260,24 @@ type emittedDecl struct {
 // generate returns the text of the .d.tsv and of the IR for the exports of the
 // entry (the last source).
 func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, string) string, varType func(*VarDecl) string) (g *declGen, decl, ir string, err error) {
-	g = &declGen{srcs: srcs, items: map[string][]*libItem{}, impls: map[string][]*libItem{}, emitted: map[*libItem]bool{}, seen: map[string]bool{}, fieldType: fieldType, varType: varType}
+	return generate(srcs, name, fieldType, varType, false)
+}
+
+// generateUnitDecls is the declarations of one module for the per-module cache
+// (stage 55b): the text of the declarations, written so every item sits on
+// the line and column of the source, and the generic bodies as items with
+// the position they have in the source.
+func generateUnitDecls(src *libSource, fieldType func(*ClassDecl, string) string, varType func(*VarDecl) string) (decl string, items []vm.IRItem, err error) {
+	src.unit = true
+	g, decl, _, err := generate([]*libSource{src}, src.m.Name, fieldType, varType, true)
+	if err != nil {
+		return "", nil, err
+	}
+	return decl, g.irItems, nil
+}
+
+func generate(srcs []*libSource, name string, fieldType func(*ClassDecl, string) string, varType func(*VarDecl) string, unit bool) (g *declGen, decl, ir string, err error) {
+	g = &declGen{srcs: srcs, items: map[string][]*libItem{}, impls: map[string][]*libItem{}, emitted: map[*libItem]bool{}, seen: map[string]bool{}, fieldType: fieldType, varType: varType, unit: unit}
 	entry := srcs[len(srcs)-1]
 	byMod := map[*Module]*libSource{}
 	for _, s := range srcs {
@@ -266,7 +306,7 @@ func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, st
 	}
 	var names []string
 	for n, e := range entry.m.exports {
-		if e.internal == "" {
+		if e.internal == "" || unit {
 			names = append(names, n)
 		}
 	}
@@ -277,8 +317,11 @@ func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, st
 		src := byMod[e.mod]
 		if src == nil { // a re-export of a standard module: repeat the clause
 			for _, x := range entry.m.File.Exports {
-				if x.From != nil && x.Export == n {
+				switch {
+				case x.From != nil && x.Export == n:
 					g.stdExports = append(g.stdExports, fmt.Sprintf("export { %s%s } from %q;", x.Local, asName(x.Local, n), x.From.Path))
+				case unit && x.Export == n: // an imported name, exported again
+					g.stdExports = append(g.stdExports, fmt.Sprintf("export { %s%s };", x.Local, asName(x.Local, n)))
 				}
 			}
 			continue
@@ -287,8 +330,12 @@ func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, st
 		if li == nil {
 			return nil, "", "", g.errAt(entry, e.pos, "export %q is not a function, class, interface, type, enum or variable declared on its own (one variable per statement, no destructuring)", n)
 		}
-		if src == entry && e.name == n {
-			li.exported = true
+		if unit && n == "default" && src == entry && li.it.start+1 < len(src.toks) && src.toks[li.it.start+1].Kind == KwDefault {
+			li.exported, li.def = true, true
+		} else if src == entry && e.name == n {
+			li.exported, li.internal = true, e.internal != ""
+		} else if e.internal != "" {
+			return nil, "", "", g.errAt(entry, e.pos, "export %q is internal under another name; a unit cannot declare it", n)
 		} else {
 			clause = append(clause, e.name+asName(e.name, n))
 		}
@@ -325,6 +372,9 @@ func generateDecls(srcs []*libSource, name string, fieldType func(*ClassDecl, st
 		} else {
 			seen[n] = true
 		}
+	}
+	if unit {
+		return g, g.unitText(entry), "", nil
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "// Declarations of the compiled library %s, written by `tsv build --lib`.\n// Do not edit: the bytecode in the .tsvl is checked against them.\n\n", name)
@@ -368,6 +418,15 @@ func (g *declGen) find(from *libSource, name string) *libItem {
 // Named imports are merged per module, so two files importing the same name
 // declare it once.
 func (g *declGen) imports_() error {
+	if g.unit { // a unit's names must resolve as in the source: keep every import as written
+		s := g.srcs[0]
+		for _, it := range s.m.File.items {
+			if _, ok := it.decl.(*ImportDecl); ok && s.toks[it.start].Kind == KwImport {
+				g.place(s, it.start, strings.TrimSpace(s.slice(s.tokOff(it.start), s.itemEnd(it))))
+			}
+		}
+		return nil
+	}
 	var paths []string
 	named := map[string][]ImportSpec{}
 	for _, s := range g.srcs {
@@ -492,6 +551,12 @@ func (g *declGen) emit(li *libItem) error {
 	head := ""
 	if li.exported {
 		head = "export "
+		if li.internal {
+			head = "export internal "
+		}
+		if li.def {
+			head = "export default "
+		}
 	}
 	text := ""
 	switch d := it.decl.(type) {
@@ -526,7 +591,7 @@ func (g *declGen) emit(li *libItem) error {
 			if err != nil {
 				return err
 			}
-			g.ir = append(g.ir, head+strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
+			g.addIR(s, idx, head, strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
 		} else {
 			body := s.bodyRange(d.Body)
 			g.refs(s, [][2]int{{idx, body[0]}}, false)
@@ -576,6 +641,9 @@ func (g *declGen) emit(li *libItem) error {
 			return err
 		}
 		g.refs(s, [][2]int{{idx, it.end}}, true)
+		if g.unit {
+			head = s.slice(s.tokOff(it.start), s.tokOff(idx))
+		}
 		text = s.doc(it.start) + head + strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits))
 	case *InterfaceDecl:
 		src := strings.TrimRight(s.slice(s.tokOff(idx), s.itemEnd(it)), " \t\r\n")
@@ -647,6 +715,12 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 			}
 		}
 		decText = strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(j)), " \t\r\n") + "\n"
+		if g.unit { // the class keeps the line it has in the source
+			decText = strings.TrimRight(decText, "\n") + strings.Repeat("\n", max(s.toks[j].Line-s.toks[j-1].Line, 0))
+			if s.toks[j].Line == s.toks[j-1].Line {
+				decText += " "
+			}
+		}
 		if s.toks[j].Kind == KwExport {
 			j++
 		}
@@ -701,9 +775,9 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 	}
 	sort.Slice(mems, func(i, j int) bool { return mems[i].start < mems[j].start })
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s%s%sdeclare %s {\n", s.doc(it.start), decText, head, strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(open)), " \t\r\n"))
+	fmt.Fprintf(&sb, "%s%s%sdeclare %s {%s", s.doc(it.start), decText, head, strings.TrimRight(s.slice(s.tokOff(idx), s.tokOff(open)), " \t\r\n"), g.eol(""))
 	if implicit && !d.Record {
-		sb.WriteString("  " + implicitCtor + "\n")
+		sb.WriteString("  " + implicitCtor + g.eol(implicitCtor))
 	}
 	for i, m := range mems {
 		limit := s.limit(closing)
@@ -734,7 +808,7 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 				sb.WriteString("  " + l + "\n")
 			}
 		}
-		sb.WriteString("  " + line + "\n")
+		sb.WriteString("  " + line + g.eol(line))
 	}
 	sb.WriteString("}")
 	g.refs(s, outside(idx, it.end, cut), decorated)
@@ -758,7 +832,7 @@ func (g *declGen) classIR(li *libItem, d *ClassDecl, idx int, head string, mems 
 			return err
 		}
 		g.refs(s, [][2]int{{idx, it.end}}, true)
-		g.ir = append(g.ir, head+strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
+		g.addIR(s, idx, head, strings.TrimSpace(s.rewrite(s.tokOff(idx), s.itemEnd(it), edits)))
 		g.generics = append(g.generics, d.Name)
 		return nil
 	}
@@ -774,6 +848,25 @@ func (g *declGen) classIR(li *libItem, d *ClassDecl, idx int, head string, mems 
 	edits, err := s.renameMembers(gen, nil, idx, it.end)
 	if err != nil {
 		return err
+	}
+	if g.unit { // one item per method, each at its own position
+		for i, m := range mems {
+			if m.field == nil || m.field.Fn == nil || len(m.field.Fn.TypeParams) == 0 {
+				continue
+			}
+			limit, end := s.limit(it.end-1), it.end
+			if i+1 < len(mems) {
+				limit, end = s.limit(mems[i+1].start), mems[i+1].start
+			}
+			g.refs(s, [][2]int{{m.start, end}}, true)
+			t := s.toks[m.start]
+			if t.Line < 2 {
+				return g.errAt(s, Pos{Line: t.Line, Col: t.Col}, "a generic method on the first line of a file cannot be part of a unit")
+			}
+			g.irItems = append(g.irItems, vm.IRItem{Line: uint32(t.Line - 1), Col: 1,
+				Text: "class " + d.Name + " {\n" + strings.Repeat(" ", t.Col-1) + strings.TrimSpace(s.rewrite(s.tokOff(m.start), limit, edits)) + "\n}"})
+		}
+		return nil
 	}
 	var sb strings.Builder
 	sb.WriteString("class " + d.Name + " {\n")
@@ -843,4 +936,98 @@ func (g *declGen) implText(li *libItem) (string, error) {
 	sb.WriteString("}")
 	g.refs(s, outside(idx, it.end, cut), false)
 	return sb.String(), nil
+}
+
+// placedText is a piece of a unit's declarations and the source position of
+// its first token.
+type placedText struct {
+	line, col int
+	text      string
+}
+
+// place keeps text to be written where token i of s is.
+func (g *declGen) place(s *libSource, i int, text string) {
+	g.placed = append(g.placed, placedText{s.toks[i].Line, s.toks[i].Col, text})
+}
+
+// posWriter writes text at the line and column the source has it, so a unit's
+// declarations carry the same positions as the source they stand for.
+type posWriter struct {
+	sb        strings.Builder
+	line, col int
+}
+
+func (w *posWriter) write(s string) {
+	if w.line == 0 {
+		w.line, w.col = 1, 1
+	}
+	w.sb.WriteString(s)
+	for _, r := range s {
+		if r == '\n' {
+			w.line, w.col = w.line+1, 1
+		} else {
+			w.col++
+		}
+	}
+}
+
+// at moves to line, col with newlines and spaces; when the writer is already
+// past it (text of a declaration longer than the source's), a space separates.
+func (w *posWriter) at(line, col int) {
+	w.write("")
+	if line > w.line {
+		w.write(strings.Repeat("\n", line-w.line))
+	}
+	if line == w.line && col > w.col {
+		w.write(strings.Repeat(" ", col-w.col))
+	} else if w.col > 1 {
+		w.write(" ")
+	}
+}
+
+// unitText writes the declarations of a unit: every piece at its position.
+func (g *declGen) unitText(s *libSource) string {
+	pieces := append([]placedText(nil), g.placed...)
+	for _, d := range g.decls {
+		t := s.toks[d.item.it.start]
+		pieces = append(pieces, placedText{t.Line, t.Col, d.text})
+	}
+	sort.SliceStable(pieces, func(i, j int) bool {
+		if pieces[i].line != pieces[j].line {
+			return pieces[i].line < pieces[j].line
+		}
+		return pieces[i].col < pieces[j].col
+	})
+	var w posWriter
+	for _, p := range pieces {
+		w.at(p.line, p.col)
+		w.write(p.text)
+	}
+	if len(g.aliasClause) > 0 {
+		w.write("\nexport { " + strings.Join(g.aliasClause, ", ") + " };")
+	}
+	for _, x := range g.stdExports {
+		w.write("\n" + x)
+	}
+	return w.sb.String() + "\n"
+}
+
+// addIR keeps the text of a generic body: the library's IR, or, for a unit, an
+// item with the source position of its first token.
+func (g *declGen) addIR(s *libSource, idx int, head, text string) {
+	if !g.unit {
+		g.ir = append(g.ir, head+text)
+		return
+	}
+	g.irItems = append(g.irItems, vm.IRItem{Line: uint32(s.toks[idx].Line), Col: uint32(s.toks[idx].Col), Text: text})
+}
+
+// eol ends a line of a class declaration: a newline, except in a unit, whose
+// declarations must not take more lines than the source (a `//` comment still
+// ends its line).
+func (g *declGen) eol(line string) string {
+	if g.unit && !strings.Contains(line, "//") {
+		return " "
+	}
+	return "\n"
 }

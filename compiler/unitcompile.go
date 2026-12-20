@@ -11,19 +11,18 @@ import (
 // module has its own init function. The UnitMap says who owns what, so the
 // program can be split into one unit per module.
 func compileUnits(mods []*Module) (*vm.Program, *vm.UnitMap, error) {
-	info, err := checkAll(mods, checkOpts{units: true})
+	r, err := compileRound(mods, programAsync(mods))
 	if err != nil {
 		return nil, nil, err
 	}
-	p, g, err := compile(mods[len(mods)-1].File, info, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	return p, ownership(mods, info, g), nil
+	return r.prog, r.um, nil
 }
 
 // unitOf is the unit id a module's items belong to.
 func unitOf(m *Module) string {
+	if m.Key == stdEntryKey { // the stand-in entry of the standard unit holds nothing
+		return vm.EntryUnit
+	}
 	if m.Std {
 		return vm.StdUnit
 	}
@@ -161,14 +160,7 @@ func linkUnits(mods []*Module) (*vm.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{vm.StdUnit}
-	seen := map[string]bool{vm.StdUnit: true}
-	for _, m := range mods {
-		if id := unitOf(m); !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
+	ids := unitIDs(mods)
 	units, err := vm.Split(p, um, ids)
 	if err != nil {
 		return nil, err
@@ -176,6 +168,12 @@ func linkUnits(mods []*Module) (*vm.Program, error) {
 	order := make([]*vm.Library, len(ids))
 	for i, id := range ids {
 		order[i] = units[id]
+	}
+	// The standard unit is the one every build of these standard modules
+	// makes, whatever the round it was cut from.
+	keys, errs, async := stdPart(mods)
+	if order[0], err = compileStdUnit(keys, errs, async); err != nil {
+		return nil, err
 	}
 	return vm.LinkUnits(order)
 }

@@ -64,28 +64,12 @@ func (l *loader) parseLib(key, name, source string, ctx *pkgCtx) (*Module, error
 			return nil, err
 		}
 		m.alias = append(m.alias, irName)
-		for _, body := range ir.Funcs {
-			decl := (*FuncDecl)(nil)
-			for _, d := range f.Funcs {
-				if d.Name == body.Name && len(d.TypeParams) > 0 {
-					decl = d
-				}
-			}
-			if decl == nil {
-				return nil, newError(irName, body.Pos.Line, body.Pos.Col, "the library's generic body %q has no declaration in %s", body.Name, declName)
-			}
-			decl.Body, decl.ExprBody, decl.Arrow, decl.Toks, decl.Extern, decl.Linked = body.Body, body.ExprBody, body.Arrow, body.Toks, false, ""
-		}
-	}
-	if lib.IR != "" {
-		if err := attachClassIR(f, lib, strings.TrimSuffix(name, LibSuffix)+".ir.tsv", declName); err != nil {
+		if err := attachIR(f, ir, irName, declName); err != nil {
 			return nil, err
 		}
 	}
-	for _, d := range f.Funcs {
-		if len(d.TypeParams) > 0 && d.Extern {
-			return nil, newError(declName, d.NamePos.Line, d.NamePos.Col, "the generic function %q has no body in the library", d.Name)
-		}
+	if err := noGenericStubs(f, declName); err != nil {
+		return nil, err
 	}
 	at := Pos{Line: 1, Col: 1, File: fileID(declName)}
 	f.Funcs = append(f.Funcs, &FuncDecl{Pos: at, Name: vm.InitStub, NamePos: at, Result: &TypeNode{Pos: at, Name: "void"},
@@ -95,13 +79,37 @@ func (l *loader) parseLib(key, name, source string, ctx *pkgCtx) (*Module, error
 	return m, nil
 }
 
+// attachIR gives the generic functions, classes, and generic methods of the
+// declarations f the source ir carries for them.
+func attachIR(f, ir *File, irName, declName string) error {
+	for _, body := range ir.Funcs {
+		decl := (*FuncDecl)(nil)
+		for _, d := range f.Funcs {
+			if d.Name == body.Name && len(d.TypeParams) > 0 {
+				decl = d
+			}
+		}
+		if decl == nil {
+			return newError(irName, body.Pos.Line, body.Pos.Col, "the library's generic body %q has no declaration in %s", body.Name, declName)
+		}
+		decl.Body, decl.ExprBody, decl.Arrow, decl.Toks, decl.Extern, decl.Linked = body.Body, body.ExprBody, body.Arrow, body.Toks, false, ""
+	}
+	return attachClassIR(f, ir, irName, declName)
+}
+
+// noGenericStubs refuses a generic declaration the IR gave no body.
+func noGenericStubs(f *File, declName string) error {
+	for _, d := range f.Funcs {
+		if len(d.TypeParams) > 0 && d.Extern {
+			return newError(declName, d.NamePos.Line, d.NamePos.Col, "the generic function %q has no body in the library", d.Name)
+		}
+	}
+	return nil
+}
+
 // attachClassIR gives the generic classes, and the generic methods of the
 // others, of the declarations the source the library carried for them.
-func attachClassIR(f *File, lib *vm.Library, irName, declName string) error {
-	ir, err := Parse(lib.IR, irName)
-	if err != nil {
-		return err
-	}
+func attachClassIR(f *File, ir *File, irName, declName string) error {
 	fill := func(dst, src *FuncDecl) {
 		dst.Body, dst.ExprBody, dst.Extern, dst.Linked = src.Body, src.ExprBody, false, ""
 	}
@@ -171,6 +179,9 @@ func (l *loader) libStd(m *Module) error {
 // an in-memory program.
 func (g *gen) linkLibs() error {
 	if len(g.info.Libs) == 0 {
+		if g.info.Units { // a unit's declarations are implemented by the unit they stand for
+			return nil
+		}
 		return g.noStubs()
 	}
 	if g.prior != nil {
@@ -292,25 +303,7 @@ func BuildLibrary(entry string, opts ...BuildOptions) (*LibraryResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	inferred := map[*ClassDecl]map[string]string{}
-	for _, k := range info.Classes {
-		for _, st := range k.statics {
-			if k.decl != nil {
-				if inferred[k.decl] == nil {
-					inferred[k.decl] = map[string]string{}
-				}
-				inferred[k.decl][st.member.Name] = st.sym.Type.str(true)
-			}
-		}
-		for _, f := range k.fields {
-			if k.decl != nil && f.owner == k {
-				if inferred[k.decl] == nil {
-					inferred[k.decl] = map[string]string{}
-				}
-				inferred[k.decl][f.name] = f.typ.String()
-			}
-		}
-	}
+	inferred := inferredFields(info)
 	dg, decl, ir, err := generateDecls(srcs, name, func(d *ClassDecl, field string) string { return inferred[d][field] },
 		func(d *VarDecl) string { return info.Refs[d].sym.Type.str(true) })
 	if err != nil {
@@ -461,4 +454,29 @@ func EntryKind(path string, head []byte) string {
 		return "bytecode"
 	}
 	return "source"
+}
+
+// inferredFields are the types the checker gave the fields and static members
+// written without one, by class declaration and name.
+func inferredFields(info *Info) map[*ClassDecl]map[string]string {
+	inferred := map[*ClassDecl]map[string]string{}
+	for _, k := range info.Classes {
+		for _, st := range k.statics {
+			if k.decl != nil {
+				if inferred[k.decl] == nil {
+					inferred[k.decl] = map[string]string{}
+				}
+				inferred[k.decl][st.member.Name] = st.sym.Type.str(true)
+			}
+		}
+		for _, f := range k.fields {
+			if k.decl != nil && f.owner == k {
+				if inferred[k.decl] == nil {
+					inferred[k.decl] = map[string]string{}
+				}
+				inferred[k.decl][f.name] = f.typ.String()
+			}
+		}
+	}
+	return inferred
 }

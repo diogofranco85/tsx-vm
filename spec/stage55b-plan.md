@@ -313,6 +313,25 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    learns from a dependency's body that is not in its declarations fails here). Also
    `TestUnitDeclPositions`: a runtime error inside a generic instance compiled from IR reports
    the declaring file and line.
+   *Phase 5 done (notes):* `compiler/unitdecl.go` (`compileRound`, `unitRound.decls`,
+   `parseUnit`, `compileStdUnit`, `roundOf`), `generateUnitDecls` in `library_decl.go`,
+   `parseDecl` (declaration mode by flag). Deviations: (1) the decl text is **placed**: every item
+   starts on the line and column it has in the source (a `posWriter` pads with newlines/spaces;
+   class members are joined on one line, no docs), because a stub class keeps `TypeInfo.Line`
+   and a generic body keeps its columns; the IR items carry the original start `Line/Col` and are
+   re-materialized by padding (a non-generic class's generic method is wrapped as `class N {` on
+   the line before). No renaming of locals and comments are blanked, not cut, in unit mode.
+   (2) Imports of the module are kept verbatim, internal exports kept (`export internal`),
+   `export default <decl>` supported, re-exports of imported names written as export clauses;
+   a generic method on line 1 or an `export internal` under another name is an error (the driver
+   falls back). (3) Program-wide facts a round cannot see are parameters of it: `async`
+   (`checkOpts.async`; every loop yields) and the standard set; they must be in every unit key
+   and in the index. Globals of the last module of a round are prefixed like any other in unit
+   mode (`checker.units`). (4) A stub function keeps only its parameters (`LocalCount =
+   ParamCount`, params' `LocalTypes`). (5) The standard unit is always `compileStdUnit` (also in
+   `linkUnits`): its module order is canonical (sorted), not the program's. (6) `noStubs` is off
+   in unit mode. Tests: `TestUnitDeclEquivalence` (all `examples/` + `bench/` programs and a
+   2000-line genproject), `TestUnitDeclLink`, `TestUnitDeclPositions`.
 6. **Driver and unit cache (behind `TSV_UNIT_CACHE=on`).** `compiler/unitbuild.go`
    (`BuildUnits`, keys, rounds, fallbacks, error retry), `compiler/unitcache.go` (layout,
    store, lookup, trim integration), hook in `BuildCache.Build` after the stage-54 miss and

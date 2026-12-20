@@ -208,8 +208,11 @@ func (s *splitter) fn(old uint32) (uint32, bool) {
 	s.funcs[old] = n
 	if !s.mine(r) {
 		s.foreign(ForeignFunc, n, r)
-		s.out.Functions = append(s.out.Functions, &Function{Name: f.Name, ParamCount: f.ParamCount, LocalCount: f.LocalCount,
-			Async: f.Async, Gen: f.Gen, Code: []byte{byte(OpRet)}, Result: s.vt(f.Result), LocalTypes: s.vts_(f.LocalTypes)})
+		// A stub is its signature only: the locals of the body it stands for
+		// must not leak into the unit (the declarations have none).
+		params := f.LocalTypes[:min(int(f.ParamCount), len(f.LocalTypes))]
+		s.out.Functions = append(s.out.Functions, &Function{Name: f.Name, ParamCount: f.ParamCount, LocalCount: f.ParamCount,
+			Async: f.Async, Gen: f.Gen, Code: []byte{byte(OpRet)}, Result: s.vt(f.Result), LocalTypes: s.vts_(params)})
 		return n, true
 	}
 	s.out.Functions = append(s.out.Functions, nil)

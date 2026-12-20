@@ -61,6 +61,9 @@ type Module struct {
 	// alias are other file names whose positions belong to this module (the
 	// text of a library's generic bodies).
 	alias []string
+	// src is the text of a user module (stage 55b reads it again to write
+	// the module's declarations); empty for a module read from a unit.
+	src string
 }
 
 // nsDefault reports whether the default import of m, when it declares no
@@ -160,6 +163,9 @@ type loader struct {
 	pkgs   map[node]*pkgCtx
 	// imports is the `import` permission: which remote hosts may be used.
 	imports ImportPolicy
+	// unitDecl, when set, stands in for the source of a module: the
+	// declarations of its unit in the per-module cache (stage 55b).
+	unitDecl func(key string) (*vm.Library, bool)
 }
 
 // displayName is the name of a source file in diagnostics: the path relative
@@ -201,6 +207,7 @@ func loadFrom(abs, source string, read ReadFunc, opts ...BuildOptions) ([]*Modul
 		l.imports = *o.Import
 	}
 	l.noSig = firstOpts(opts).SkipSignatures
+	l.unitDecl = firstOpts(opts).unitDecl
 	l.remote.offline = firstOpts(opts).Offline
 	l.remote.imports = l.imports
 	l.remote.omitDev = !firstOpts(opts).AllowDev
@@ -243,6 +250,9 @@ func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 			return l.parseLib(key, name, source, ctx)
 		}
 	}
+	if lib, ok := l.unitDeclOf(key, ctx); ok {
+		return l.parseUnit(key, name, lib, ctx)
+	}
 	f, err := Parse(source, name)
 	if err != nil {
 		return nil, err
@@ -250,7 +260,12 @@ func (l *loader) parse(key, name, source string, ctx *pkgCtx) (*Module, error) {
 	if err := noNamespaces(f, name); err != nil {
 		return nil, err
 	}
-	m := &Module{Key: key, Name: name, File: f, Std: ctx == nil, ctx: ctx}
+	return l.newModule(key, name, source, f, ctx)
+}
+
+// newModule is the module of the parsed file f.
+func (l *loader) newModule(key, name, source string, f *File, ctx *pkgCtx) (*Module, error) {
+	m := &Module{Key: key, Name: name, File: f, Std: ctx == nil, ctx: ctx, src: source}
 	if !m.Std {
 		m.Dir = filepath.Dir(key)
 		// The `internal` rule follows the file's real directory: a symlink in

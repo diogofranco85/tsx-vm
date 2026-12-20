@@ -321,6 +321,8 @@ type checker struct {
 	// inputStarts are the lines (of the entry) where a `tsv repl` input
 	// begins; nil in a normal check.
 	inputStarts []int
+	// units: the round is compiled in unit mode (checkOpts.units).
+	units bool
 }
 
 // newInput reports that a `tsv repl` input begins between statements prev and

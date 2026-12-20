@@ -264,7 +264,8 @@ func Check(f *File) (*Info, error) {
 // global table: the entry module's own names stay as written, every other
 // module's are prefixed with its file, so two modules can both declare `x`.
 func (c *checker) globalName(name string) string {
-	if c.env == nil || c.env.mod == c.mods[len(c.mods)-1] {
+	// A unit names its own globals alike whichever module ends the round.
+	if c.env == nil || (c.env.mod == c.mods[len(c.mods)-1] && !c.units) {
 		return name
 	}
 	return c.env.mod.Name + ":" + name
@@ -296,6 +297,9 @@ type checkOpts struct {
 	// and every module gets its own init function instead of sharing the
 	// <module> function.
 	units bool
+	// async says the whole program uses async code, which the round of a
+	// unit does not see: its loops yield (codegen loopTop).
+	async bool
 }
 
 // checkAll is checkModules for callers that want more. The Info built so far
@@ -357,6 +361,8 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 		natives:       map[*FuncDecl]Signature{},
 	}
 	c.inputStarts = o.inputs
+	c.units = o.units
+	c.info.UsesAsync = o.async
 	if o.globals != nil {
 		c.seedGlobals = map[string]int{}
 		for i, g := range o.globals {
