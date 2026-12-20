@@ -278,6 +278,7 @@ func cmdTest(args []string) error {
 // ponytail: a restart runs beforeAll hooks and the file's top level again.
 func runTestSource(o *testOptions, label, path, source string) fileResult {
 	res := fileResult{File: label}
+	restoreGC := compileGC()
 	prog, uses, err := compiler.BuildSourceUses(path, source, o.build)
 	if err == nil && uses["di"] {
 		// The container is put back after every test, so the isolation call
@@ -286,6 +287,7 @@ func runTestSource(o *testOptions, label, path, source string) fileResult {
 		isolated := strings.Replace(source, "await __tsvtest.runAll()", "import __tsvdi from \"tsv:test/di\"\n__tsvdi.isolateContainer()\nawait __tsvtest.runAll()", 1)
 		prog, _, err = compiler.BuildSourceUses(path, isolated, o.build)
 	}
+	restoreGC()
 	if err != nil {
 		res.Err = err.Error()
 		return res

@@ -794,26 +794,34 @@ func osRead(path string) ([]byte, error) { return os.ReadFile(path) }
 
 // BuildFile compiles the program whose entry is the file at path.
 func BuildFile(path string, opts ...BuildOptions) (*vm.Program, error) {
+	p, _, err := buildFileWith(path, osRead, firstOpts(opts))
+	return p, err
+}
+
+// buildFileWith is BuildFile reading through read; it also returns the
+// modules the program linked.
+func buildFileWith(path string, read ReadFunc, opts BuildOptions) (*vm.Program, []*Module, error) {
 	t0 := time.Now()
-	mods, err := LoadProgram(path, osRead, opts...)
+	mods, err := LoadProgram(path, read, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	tm := firstOpts(opts).Timings
+	tm := opts.Timings
 	if tm == nil {
-		return buildModules(mods)
+		p, err := buildModules(mods)
+		return p, mods, err
 	}
 	tm.Load = time.Since(t0)
 	t0 = time.Now()
 	info, err := checkModules(mods)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tm.Check = time.Since(t0)
 	t0 = time.Now()
 	p, err := Compile(mods[len(mods)-1].File, info)
 	tm.Codegen = time.Since(t0)
-	return p, err
+	return p, mods, err
 }
 
 // BuildSource compiles an entry whose text is in hand. Its imports resolve as

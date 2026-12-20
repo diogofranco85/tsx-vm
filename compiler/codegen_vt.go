@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/diogofranco85/tsx-vm/vm"
 )
@@ -83,24 +82,31 @@ func (g *gen) vtNode(n vm.VTNode) uint32 {
 		g.vtypes = []vm.VTNode{{}}
 		g.vtIdx = map[string]uint32{}
 	}
-	key := vtKey(n)
-	if id, ok := g.vtIdx[key]; ok {
+	var buf [48]byte
+	key := vtKeyBytes(buf[:0], n)
+	if id, ok := g.vtIdx[string(key)]; ok {
 		return id
 	}
 	id := uint32(len(g.vtypes))
 	g.vtypes = append(g.vtypes, n)
-	g.vtIdx[key] = id
+	g.vtIdx[string(key)] = id
 	return id
 }
 
-func vtKey(n vm.VTNode) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d/%d/%d", n.Kind, n.Type, n.Elem)
+func vtKey(n vm.VTNode) string { return string(vtKeyBytes(nil, n)) }
+
+// vtKeyBytes appends the key to b; a map lookup of string(b) does not allocate.
+func vtKeyBytes(b []byte, n vm.VTNode) []byte {
+	b = strconv.AppendInt(b, int64(n.Kind), 10)
+	b = append(b, '/')
+	b = strconv.AppendUint(b, uint64(n.Type), 10)
+	b = append(b, '/')
+	b = strconv.AppendUint(b, uint64(n.Elem), 10)
 	for _, c := range n.List {
-		b.WriteByte(',')
-		b.WriteString(strconv.Itoa(int(c)))
+		b = append(b, ',')
+		b = strconv.AppendUint(b, uint64(c), 10)
 	}
-	return b.String()
+	return b
 }
 
 // vtUnion is the union of descriptors, flattened and deduplicated; Top

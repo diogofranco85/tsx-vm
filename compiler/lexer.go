@@ -339,7 +339,9 @@ func Tokenize(source, file string) ([]Token, error) {
 // tokenize is Tokenize plus the comments, in source order.
 func tokenize(source, file string) ([]Token, []Comment, error) {
 	l := &lexer{file: file, src: []rune(source), i: 0, line: 1, start: 0}
-	var toks []Token
+	// One token per ~5 source bytes is typical; sizing up front avoids the
+	// doubling copies of append on large files.
+	toks := make([]Token, 0, len(source)/5+8)
 	var comments []Comment
 
 	// pendingNewline carries "a line break was seen before this token" through
@@ -460,6 +462,9 @@ func tokenize(source, file string) ([]Token, []Comment, error) {
 
 		// Loose equality is lexed only to be refused with a usable message.
 		for loose, strict := range looseEquality {
+			if c != rune(loose[0]) {
+				continue
+			}
 			if l.hasPrefix(loose) && !l.hasPrefix(loose+"=") {
 				return nil, nil, newError(l.file, l.line, col,
 					"use '%s' instead of '%s'; TSX-VM has no loose equality", strict, loose)

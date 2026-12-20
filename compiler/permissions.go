@@ -187,6 +187,10 @@ type BuildOptions struct {
 // Timings are the phases of a build (`tsv build --timings`).
 type Timings struct {
 	Load, Check, Codegen time.Duration
+	// Marshal is the serialization of the image and Cache the lookup, on a
+	// cached build (Hit: the image came from the cache, nothing was compiled).
+	Marshal, Cache time.Duration
+	Hit            bool
 }
 
 func firstOpts(opts []BuildOptions) BuildOptions {

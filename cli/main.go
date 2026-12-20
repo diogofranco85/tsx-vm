@@ -27,6 +27,7 @@ usage:
       --env-file=<file>             load a .env file before the program runs (repeatable;
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
+      --no-cache                    do not use the build cache (.tsv-cache/)
       --verify                      prove the compiled program with the bytecode verifier before running it
       --virtual-clock               timers fire in due order without real waiting
       --allow-import[=host,...]     remote module hosts (see docs/tooling/permissions.mdx)
@@ -42,10 +43,12 @@ usage:
       --only                        run only tests marked .only (a file with none runs nothing)
       --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
       --allow-read[=paths] ...      same permission flags as run (denied by default)
-  tsv build [--debug|--release] [--timings] <file.tsv> [-o out | --out-dir dir]
+  tsv build [--debug|--release] [--timings] [--no-cache] <file.tsv> [-o out | --out-dir dir]
                                    compile to bytecode (.tsvc); --release drops columns and the
                                    locals table, --debug (the default) keeps them; --out-dir
                                    (or "outDir" in tsv.package.json) picks the folder
+  tsv cache dir|clean [file.tsv|dir]
+                                   where the build cache of the project lives / empty it
   tsv build --lib [--sign <keyfile>] <file.tsv> [-o out.tsvl | --out-dir dir]
   tsv publish [--sign <key>] [--dry-run] [--tag <name>] [--registry-token-env <NAME>]
                                    build the library and push it to the registry named by
@@ -131,6 +134,8 @@ func run(args []string) error {
 		return err
 	case "build":
 		return cmdBuild(args[1:])
+	case "cache":
+		return cmdCache(args[1:])
 	case "disasm":
 		return cmdDisasm(args[1:])
 	case "debug":
@@ -207,13 +212,40 @@ func load(path string, opts ...compiler.BuildOptions) (*vm.Program, error) {
 	return p, nil
 }
 
+// loadCached is load through the build cache. A program the cache served is
+// unmarshaled and verified like any image from a file (verified reports it).
+func loadCached(file string, bo compiler.BuildOptions, noCache bool) (p *vm.Program, verified bool, err error) {
+	var c *compiler.BuildCache
+	if !strings.HasSuffix(file, ".tsvc") {
+		c = openCache(file, noCache)
+	}
+	if c == nil {
+		p, err = load(file, bo)
+		return p, false, err
+	}
+	r, err := c.Build(file, false, bo)
+	if err != nil {
+		return nil, false, err
+	}
+	if !r.Hit {
+		return r.Program, false, nil
+	}
+	if p, err = vm.Unmarshal(r.Image); err == nil {
+		err = vm.Verify(p)
+	}
+	if err != nil { // cannot happen for an image this compiler wrote
+		return nil, false, fmt.Errorf("build cache: %w (run with --no-cache)", err)
+	}
+	return p, true, nil
+}
+
 func cmdRun(args []string) error {
 	const use = "usage: tsv run [flags] <file.tsv|file.tsvc> [args...]"
 	var opts vm.Options
 	host := &vm.Host{}
 	var pf permFlags
 	var file string
-	var verify bool
+	var verify, noCache bool
 	var rest, envFiles []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -239,6 +271,8 @@ func cmdRun(args []string) error {
 		switch a {
 		case "--verify":
 			verify = true
+		case "--no-cache":
+			noCache = true
 		case "--gc-stats":
 			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
 		case "--virtual-clock":
@@ -267,11 +301,13 @@ func cmdRun(args []string) error {
 		return err
 	}
 	rp.host(host)
-	p, err := load(file, rp.build())
+	restoreGC := compileGC()
+	p, verified, err := loadCached(file, rp.build(), noCache)
+	restoreGC()
 	if err != nil {
 		return err
 	}
-	if verify {
+	if verify && !verified {
 		if err := vm.Verify(p); err != nil {
 			return err
 		}
@@ -302,6 +338,7 @@ func cmdRun(args []string) error {
 			return fmt.Errorf("TSV_CPUPROFILE: %w", err)
 		}
 	}
+	beforeVM()
 	err = vm.RunWith(p, os.Stdout, os.Stderr, opts)
 	pprof.StopCPUProfile() // no-op when no profile is running
 	var exit *vm.ExitError
@@ -324,7 +361,7 @@ func manifestEnvFiles(entry string) ([]string, error) {
 func cmdBuild(args []string) error {
 	var src, out, outDir string
 	var pf permFlags
-	release, lib, timings := false, false, false
+	release, lib, timings, noCache := false, false, false, false
 	signKey := ""
 	for i := 0; i < len(args); i++ {
 		if ok, err := pf.take(args[i]); err != nil {
@@ -335,6 +372,8 @@ func cmdBuild(args []string) error {
 		switch args[i] {
 		case "--timings":
 			timings = true
+		case "--no-cache":
+			noCache = true
 		case "--lib":
 			lib = true
 		case "--sign":
@@ -399,30 +438,45 @@ func cmdBuild(args []string) error {
 	if timings {
 		bo.Timings = &tm
 	}
-	p, err := load(src, bo)
-	if err != nil {
-		return err
-	}
-	if release {
-		p = p.Release()
+	restoreGC := compileGC()
+	defer restoreGC()
+	var p *vm.Program
+	var image []byte
+	hit := false
+	if c := openCache(src, noCache); c != nil {
+		r, err := c.Build(src, release, bo)
+		if err != nil {
+			return err
+		}
+		p, image, hit = r.Program, r.Image, r.Hit
+	} else {
+		if p, err = load(src, bo); err != nil {
+			return err
+		}
+		if release {
+			p = p.Release()
+		}
+		t0 := time.Now()
+		if image, err = p.Marshal(); err != nil {
+			return err
+		}
+		tm.Marshal = time.Since(t0)
 	}
 	t0 := time.Now()
-	image, err := p.Marshal()
-	if err != nil {
-		return err
-	}
-	tMarshal := time.Since(t0)
-	t0 = time.Now()
 	if err := os.WriteFile(out, image, 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s (%d bytes)\n", out, len(image))
 	if timings {
 		tWrite := time.Since(t0)
+		if hit {
+			fmt.Fprintf(os.Stderr, "timings: cache hit: lookup %v, write %v (nothing compiled)\n", tm.Cache, tWrite)
+			return nil
+		}
 		t0 = time.Now()
 		verr := vm.Verify(p)
 		fmt.Fprintf(os.Stderr, "timings: load(read+parse) %v, check %v, codegen %v, marshal %v, write %v (verify, not part of build: %v, err=%v)\n",
-			tm.Load, tm.Check, tm.Codegen, tMarshal, tWrite, time.Since(t0), verr)
+			tm.Load, tm.Check, tm.Codegen, tm.Marshal, tWrite, time.Since(t0), verr)
 	}
 	return nil
 }

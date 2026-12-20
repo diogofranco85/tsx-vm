@@ -78,7 +78,7 @@ Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perf
 ## `tsv build`
 
 ```bash
-tsv build [--debug|--release] <arquivo.tsv> [-o saida.tsvc | --out-dir pasta]
+tsv build [--debug|--release] [--timings] [--no-cache] <arquivo.tsv> [-o saida.tsvc | --out-dir pasta]
 tsv build --lib [--sign <chave.key>] <arquivo.tsv> [-o saida.tsvl | --out-dir pasta]
 tsv keygen <nome>
 ```
@@ -103,6 +103,36 @@ casarem com o bytecode, nada é escrito. Com `--sign` assina o `.tsvl` (ed25519)
 $ tsv build examples/fib.tsv
 wrote examples/fib.tsvc (366 bytes)
 ```
+
+## Cache de build e `--timings`
+
+`tsv build` e `tsv run` guardam o `.tsvc` final em `.tsv-cache/`, ao lado do `tsv.package.json` (ou do arquivo de
+entrada, sem manifesto). Na próxima vez, se nada mudou, o bytecode sai do cache sem compilar: um projeto de 100 mil
+linhas leva cerca de 2 s frio e 0,07 s quente. `tsv run` ainda roda o verificador de bytecode na imagem do cache,
+como em qualquer `.tsvc` carregado de arquivo.
+
+O cache vale só enquanto tudo que o build leu continua igual, por conteúdo (hash): os fontes, os `.tsvl` e
+`.d.tsv`, o `tsv.package.json`, o `tsv.config.json` (aliases) e o `tsv.sum`, o resultado do `autoImport` e até
+os caminhos que foram tentados e **não existiam** (criar `./dep.tsv` ao lado de `./dep/index.tsv` muda o que
+`import "./dep"` resolve, e invalida). Também entram na chave a versão do compilador, `--release` ou `--debug` e
+as permissões de importação. Programa com erro nunca vai para o cache.
+
+```bash
+tsv build --timings app.tsv      # load, check, codegen, marshal, write; ou "cache hit"
+tsv build --no-cache app.tsv     # ignora o cache (também em tsv run)
+tsv cache dir [arquivo|pasta]    # imprime a pasta do cache do projeto
+tsv cache clean [arquivo|pasta]  # apaga as entradas
+```
+
+- Cada entrada tem um SHA-256; uma entrada corrompida é ignorada e refeita. A pasta é limitada a 256 MiB
+  (as menos usadas saem primeiro) e as gravações são atômicas.
+- Segue as regras do manifesto: sem cache na raiz do sistema nem direto no diretório temporário, e uma
+  `.tsv-cache` gravável por todos, de outro dono ou que seja link simbólico é recusada com um aviso.
+- `tsv dev`, `tsv test` e `tsv build --lib` não usam o cache.
+- Durante a compilação o `tsv` relaxa o coletor de lixo do Go (`GOGC` 800, limite suave de 1 GiB) e o
+  restaura antes de o programa rodar; um `GOGC` ou `GOMEMLIMIT` no ambiente vence. O custo é mais memória na
+  compilação (cerca de 700 MB num projeto de 100 mil linhas).
+- Ponha `.tsv-cache/` no `.gitignore` do projeto.
 
 ## `tsv disasm`
 

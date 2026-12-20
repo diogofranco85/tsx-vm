@@ -301,24 +301,31 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 	keep := o.keep
 	entry := mods[len(mods)-1]
 	module := &FuncDecl{Pos: Pos{Line: 1, Col: 1, File: fileID(entry.Name)}, Name: ModuleName, Body: &Block{}}
+	// The big maps are sized from the declarations (a large program has ~25
+	// typed expressions and ~12 bound names per function or class), so they
+	// do not rehash their way up.
+	decls := 0
+	for _, m := range mods {
+		decls += len(m.File.Funcs) + len(m.File.Classes)
+	}
 	c := &checker{
 		info: &Info{
-			Types:      map[Expr]Type{},
-			Refs:       map[Node]Ref{},
-			LocalCount: map[*FuncDecl]int{},
+			Types:      make(map[Expr]Type, decls*20),
+			Refs:       make(map[Node]Ref, decls*10),
+			LocalCount: make(map[*FuncDecl]int, decls*2),
 			FuncIndex:  map[string]int{},
-			FuncOf:     map[*FuncDecl]int{},
+			FuncOf:     make(map[*FuncDecl]int, decls*2),
 			Parent:     map[*FuncDecl]*FuncDecl{},
 			Captures:   map[*FuncDecl][]Capture{},
 			FuncValues: map[Expr]int{},
-			ScopeSyms:  map[Node][]*symbol{},
+			ScopeSyms:  make(map[Node][]*symbol, decls*3),
 			OptTests:   map[Expr]bool{},
 			SelfRefs:   map[*FuncLit]*symbol{},
 			Module:     module,
 			LocalNames: map[*FuncDecl][]string{},
 			Lowered:    map[Expr]*Lowering{},
 			Called:     map[*Call]int{},
-			Access:     map[Expr]*Access{},
+			Access:     make(map[Expr]*Access, decls*3),
 			Bound:      map[*Member]*Bound{},
 			Shapes:     map[*ObjectLit]Type{},
 			Spreads:    map[*ObjectLit]*spreadPlan{},
