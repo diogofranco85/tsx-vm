@@ -62,18 +62,18 @@
           "captures": { "1": { "name": "storage.type.function.tsv" }, "2": { "name": "entity.name.function.tsv" } }
         },
         {
-          "match": "\\b(class|interface|enum|trait|type)\\s+([A-Za-z_$][\\w$]*)",
+          "match": "\\b(class|interface|enum|trait|type|record)\\s+([A-Za-z_$][\\w$]*)",
           "captures": { "1": { "name": "storage.type.class.tsv" }, "2": { "name": "entity.name.type.tsv" } }
         },
-        { "match": "\\b(let|const)\\b", "name": "storage.type.tsv" }
+        { "match": "\\b(let|const|using)\\b", "name": "storage.type.tsv" }
       ]
     },
     "keyword": {
       "patterns": [
         { "name": "keyword.control.tsv", "match": "\\b(if|else|while|for|do|break|continue|return|switch|case|default|try|catch|finally|throw|await|yield|match|when|defer|select)\\b" },
         { "name": "keyword.control.import.tsv", "match": "\\b(import|export|from|as)\\b" },
-        { "name": "keyword.operator.expression.tsv", "match": "\\b(new|typeof|instanceof|of|in|is)\\b" },
-        { "name": "storage.modifier.tsv", "match": "\\b(async|static|readonly|abstract|final|override|public|private|protected|internal|extends|implements|declare|native|extension|impl)\\b" },
+        { "name": "keyword.operator.expression.tsv", "match": "\\b(new|typeof|instanceof|of|in|is|keyof)\\b" },
+        { "name": "storage.modifier.tsv", "match": "\\b(async|static|readonly|abstract|final|override|public|private|protected|internal|extends|implements|declare|native|extension|impl|operator)\\b" },
         { "name": "variable.language.this.tsv", "match": "\\b(this|super)\\b" }
       ]
     },

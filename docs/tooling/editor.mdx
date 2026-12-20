@@ -1,0 +1,270 @@
+---
+title: "Configurar o editor (IntelliSense)"
+description: "Instalar a extensão do VS Code, ligar o servidor de linguagem, usar os snippets, depurar e configurar outros editores."
+---
+
+O IntelliSense do TSX-VM vem do [servidor de linguagem](/tooling/lsp) (`tsv lsp`), que usa o mesmo compilador do
+`tsv build`. A extensão de `editors/vscode/` liga o servidor ao VS Code e traz o realce de sintaxe, os
+snippets e o depurador.
+
+## 1. Instalar o binário
+
+```sh
+make build            # gera bin/tsv
+sudo cp bin/tsv /usr/local/bin/tsv   # ou qualquer pasta do PATH
+tsv --version
+```
+
+## 2. Instalar a extensão no VS Code
+
+A extensão não é publicada. Escolha um dos caminhos:
+
+**Pacote `.vsix`** (recomendado):
+
+```sh
+cd editors/vscode
+npx @vscode/vsce package          # gera tsx-vm-0.1.0.vsix
+code --install-extension tsx-vm-0.1.0.vsix
+```
+
+**Sem empacotar** (útil ao mexer na extensão): link simbólico na pasta de extensões e reinício do VS Code.
+
+```sh
+ln -s "$PWD/editors/vscode" ~/.vscode/extensions/tsx-vm-dev
+```
+
+Ou, dentro do VS Code, a paleta de comandos (`Ctrl+Shift+P`): **Developer: Install Extension from Location...** e
+escolha `editors/vscode`.
+
+A extensão não tem dependência de npm e não precisa de build.
+
+## 3. Dizer onde está o `tsv`
+
+A extensão procura o binário nesta ordem:
+
+1. a variável de ambiente `TSV_PATH` (abra o VS Code com `TSV_PATH=/caminho/tsv code .`);
+2. a configuração `tsv.path` das **suas** configurações de usuário (`settings.json`);
+3. `tsv` no `PATH`.
+
+`tsv.path` tem escopo de máquina: o `.vscode/settings.json` de um projeto aberto **não** escolhe qual programa
+roda.
+
+```json
+{ "tsv.path": "/home/voce/tsx-vm/bin/tsv" }
+```
+
+## 4. O que você ganha
+
+Abra um `.tsv`; a extensão inicia `tsv lsp`. O que está no editor e ainda não foi salvo é o que vale.
+
+| Recurso | Como usar |
+|---|---|
+| Diagnósticos | erros de sintaxe e de tipo sublinhados, com a posição exata |
+| Hover | passe o mouse: assinatura ou tipo da expressão |
+| Ir para a definição | `F12` / `Ctrl+clique`, entre módulos, aliases e pacotes de `vendor/` ou do cache |
+| Autocompletar | `.` para membros; `Ctrl+Espaço` para nomes e palavras-chave |
+| Ajuda de assinatura | ao digitar `(` e `,`, com o parâmetro ativo |
+| Documentação | comentários `/** */` (`@param`, `@returns`, `@example`, `@deprecated`) no hover e no autocompletar |
+| Outline | `Ctrl+Shift+O` lista funções, classes, enums, records... |
+
+Detalhes e limites em [Servidor de linguagem](/tooling/lsp). Pontos que costumam surpreender:
+
+- **Bibliotecas compiladas** (`.tsvl`): o hover, o autocompletar e a ajuda de assinatura saem do `.d.tsv` ao lado
+  dela, e a definição abre esse arquivo.
+- **Pacotes remotos** (`github.com/...`): o servidor **nunca baixa nada**. Rode `tsv install` (ou `tsv add`) no
+  projeto; o erro `is not in the cache; run tsv install` some na próxima edição.
+- Um diagnóstico por documento: o verificador de tipos para no primeiro erro.
+
+## 5. Snippets
+
+Digite o prefixo e `Tab`. 98 snippets; `editors/vscode/snippets.test.js` compila cada um.
+
+| Prefixo | Gera |
+|---|---|
+| `fn` | Typed function |
+| `afn` | Async function |
+| `main` | main function + call |
+| `amain` | async main + call |
+| `af` | Arrow function |
+| `co` | Typed const |
+| `le` | Typed let |
+| `if` | if |
+| `ife` | if / else |
+| `ifx` | if as an expression |
+| `dox` | do block as an expression |
+| `for` | Counting for |
+| `forof` | for...of |
+| `forawait` | for await...of |
+| `while` | while |
+| `switch` | switch |
+| `try` | try / catch |
+| `tryf` | try / catch / finally |
+| `class` | Class with a constructor |
+| `classx` | Class that extends another |
+| `aclass` | Abstract class |
+| `iface` | Interface |
+| `type` | Type alias |
+| `ftype` | Function type alias |
+| `union` | Union of literals |
+| `tunion` | Discriminated union with match |
+| `enum` | Enum |
+| `enumd` | Enum with data (ADT) |
+| `rec` | Immutable data class (record) |
+| `recm` | Record with a body |
+| `copy` | copy(field: v) of a record |
+| `match` | match expression |
+| `when` | one arm of a match |
+| `whenif` | match arm with a guard |
+| `result` | Function that returns a Result |
+| `try?` | Propagate an Err with ? |
+| `ok` | Ok value |
+| `err` | Err value |
+| `pipe` | Pipe with % placeholder |
+| `gfn` | Generic function |
+| `gclass` | Generic class |
+| `giface` | Generic interface |
+| `trait` | Trait with a default method |
+| `impl` | Implement a trait for an existing class |
+| `ext` | Extension methods on a type |
+| `extg` | Extension on a generic type |
+| `op` | Operator overloading in a class |
+| `keyof` | keyof / T[K] indexed access |
+| `dobj` | Object destructuring |
+| `darr` | Array destructuring |
+| `spread` | Object spread |
+| `deco` | Class with a decorator |
+| `imp` | Named import |
+| `impt` | Import from a tsv: module |
+| `exfn` | Exported function |
+| `doc` | JSDoc comment (hover / signature help) |
+| `aw` | await a promise |
+| `all` | Promise.all |
+| `sleep` | Wait some milliseconds |
+| `defer` | Run at scope exit |
+| `gen` | Generator function |
+| `using` | Disposable resource (dispose at scope exit) |
+| `ausing` | Async disposable resource |
+| `disp` | Class implementing Disposable |
+| `tg` | Structured concurrency: taskGroup |
+| `tga` | g.async returns a Task<T> |
+| `timeout` | withTimeout |
+| `chan` | Bounded channel |
+| `produce` | g.produce reader |
+| `select` | select over channels and a timeout |
+| `mutex` | Mutex |
+| `seq` | Seq (LINQ) pipeline |
+| `emitter` | Typed EventEmitter |
+| `onevent` | Method subscribed to an event |
+| `svc` | Injectable service |
+| `singleton` | Singleton service |
+| `resolve` | Resolve from the container |
+| `app` | tsv:http router app |
+| `route` | Route on an app |
+| `group` | Route group |
+| `mw` | Middleware |
+| `onerror` | Error handler |
+| `serve` | Low level HTTP server |
+| `fetch` | fetch a URL |
+| `fetchj` | fetch with JSON body |
+| `testfile` | Test file header |
+| `test` | One test |
+| `describe` | Test suite |
+| `exp` | expect(...).toBe(...) |
+| `expeq` | expect(...).toEqual(...) |
+| `tclient` | In-process HTTP test client |
+| `db` | Connect to a database |
+| `dbq` | Typed query |
+| `dbtx` | Transaction |
+| `dbpool` | Connection pool |
+| `log` | console.log |
+| `logt` | console.log with a label |
+| `tpl` | Template string |
+
+## 6. Depurar
+
+A extensão registra o tipo de depurador `tsv`. Em `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "tsv",
+      "request": "launch",
+      "name": "Debug this file",
+      "program": "${file}",
+      "args": [],
+      "allow": ["--allow-read"],
+      "stopOnEntry": false,
+      "virtualClock": false
+    }
+  ]
+}
+```
+
+`allow` recebe as flags de permissão de `tsv run`. O depurador precisa de Node instalado (o VS Code já exige para
+adaptadores `runtime: node`). Mais em [Depuração](/tooling/debug).
+
+## 7. Problemas comuns
+
+| Sintoma | Causa e conserto |
+|---|---|
+| Aviso `cannot start "tsv lsp"` | `tsv` fora do `PATH`; defina `TSV_PATH` ou `tsv.path`. Realce, snippets e depurador seguem funcionando |
+| Nada de hover nem autocompletar | veja o painel **Output** (lista suspensa), canal **TSX-VM**: lá aparece o stderr do servidor |
+| Mudei o `tsv.path` e nada mudou | recarregue a janela (**Developer: Reload Window**) |
+| `.tsv` sem realce | o modo de linguagem deve ser `TSX-VM` (canto inferior direito) |
+| Alias ou pacote não resolve | o `tsv.package.json` e o `tsv.config.json` são procurados subindo só até o primeiro `.git` ou o `$HOME`; um manifesto em `/`, no tmp, gravável por todos ou de outro dono é recusado com erro |
+| `is not in the cache; run tsv install` | pacote remoto ainda não baixado |
+
+Para testar o cliente sem o VS Code: `node editors/vscode/test.js [caminho/do/tsv]`.
+
+## 8. Outros editores
+
+Qualquer cliente LSP serve: o comando é `tsv lsp` (stdio) para arquivos `*.tsv`. As configurações abaixo são
+**genéricas** e não foram testadas em cada editor; ajuste ao seu ambiente. Sem a extensão, você não tem o realce
+do TextMate nem os snippets (use `editors/vscode/syntaxes` e `snippets` como base).
+
+**Neovim** (`nvim-lspconfig`):
+
+```lua
+vim.filetype.add({ extension = { tsv = "tsv" } })
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "tsv",
+  callback = function(ev)
+    vim.lsp.start({
+      name = "tsv",
+      cmd = { "tsv", "lsp" },
+      root_dir = vim.fs.root(ev.buf, { "tsv.package.json", "tsv.config.json", ".git" }),
+    })
+  end,
+})
+```
+
+**Helix** (`~/.config/helix/languages.toml`):
+
+```toml
+[language-server.tsv]
+command = "tsv"
+args = ["lsp"]
+
+[[language]]
+name = "tsv"
+scope = "source.tsv"
+file-types = ["tsv"]
+roots = ["tsv.package.json", "tsv.config.json"]
+language-servers = ["tsv"]
+comment-token = "//"
+indent = { tab-width = 2, unit = "  " }
+```
+
+**Zed** (`settings.json`):
+
+```json
+{
+  "lsp": { "tsv": { "binary": { "path": "tsv", "arguments": ["lsp"] } } },
+  "file_types": { "TSX-VM": ["tsv"] }
+}
+```
+
+O Zed só liga um servidor a uma linguagem registrada por extensão; sem uma extensão de linguagem para `.tsv`
+essa configuração pode não bastar.

@@ -137,6 +137,7 @@
               "tooling/debug",
               "tooling/dev",
               "tooling/lsp",
+              "tooling/editor",
               "tooling/repl",
               "tooling/permissions",
               "tooling/security",

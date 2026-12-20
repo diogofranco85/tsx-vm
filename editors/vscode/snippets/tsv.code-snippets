@@ -1,118 +1,101 @@
+// Snippets of the TSX-VM VS Code extension. editors/vscode/snippets.test.js compiles every one.
 {
-  // Only constructs the TSX-VM compiler accepts today (stage 9).
-  "Function": {
-    "scope": "tsv",
-    "prefix": "fn",
-    "body": ["function ${1:name}(${2:x}: ${3:number}): ${4:void} {", "\t$0", "}"],
-    "description": "Typed function"
-  },
-  "Main": {
-    "scope": "tsv",
-    "prefix": "main",
-    "body": ["function main(): void {", "\t$0", "}", "", "main()"],
-    "description": "main function + call"
-  },
-  "Arrow function": {
-    "scope": "tsv",
-    "prefix": "af",
-    "body": ["(${1:x}: ${2:number}): ${3:number} => ${0:x}"],
-    "description": "Arrow function"
-  },
-  "Const": {
-    "scope": "tsv",
-    "prefix": "co",
-    "body": ["const ${1:name}: ${2:number} = ${0:0}"],
-    "description": "Typed const"
-  },
-  "Let": {
-    "scope": "tsv",
-    "prefix": "le",
-    "body": ["let ${1:name}: ${2:number} = ${0:0}"],
-    "description": "Typed let"
-  },
-  "If": {
-    "scope": "tsv",
-    "prefix": "if",
-    "body": ["if (${1:cond}) {", "\t$0", "}"]
-  },
-  "If else": {
-    "scope": "tsv",
-    "prefix": "ife",
-    "body": ["if (${1:cond}) {", "\t$2", "} else {", "\t$0", "}"]
-  },
-  "For": {
-    "scope": "tsv",
-    "prefix": "for",
-    "body": ["for (let ${1:i} = 0; $1 < ${2:n}; $1++) {", "\t$0", "}"]
-  },
-  "For of": {
-    "scope": "tsv",
-    "prefix": "forof",
-    "body": ["for (const ${1:item} of ${2:items}) {", "\t$0", "}"]
-  },
-  "While": {
-    "scope": "tsv",
-    "prefix": "while",
-    "body": ["while (${1:cond}) {", "\t$0", "}"]
-  },
-  "Class": {
-    "scope": "tsv",
-    "prefix": "class",
-    "body": [
-      "class ${1:Name} {",
-      "\tconstructor(${2:public x: number}) {}",
-      "",
-      "\t${3:method}(): ${4:void} {",
-      "\t\t$0",
-      "\t}",
-      "}"
-    ]
-  },
-  "Class extends": {
-    "scope": "tsv",
-    "prefix": "classx",
-    "body": [
-      "class ${1:Name} extends ${2:Base} {",
-      "\tconstructor(${3}) {",
-      "\t\tsuper(${4})",
-      "\t}",
-      "\t$0",
-      "}"
-    ]
-  },
-  "Abstract class": {
-    "scope": "tsv",
-    "prefix": "aclass",
-    "body": [
-      "abstract class ${1:Name} {",
-      "\tabstract ${2:method}(): ${3:number}",
-      "\t$0",
-      "}"
-    ]
-  },
-  "Interface": {
-    "scope": "tsv",
-    "prefix": "iface",
-    "body": ["interface ${1:Name} {", "\t${2:field}: ${3:number}$0", "}"]
-  },
-  "Type alias": {
-    "scope": "tsv",
-    "prefix": "type",
-    "body": ["type ${1:Name} = ${0:number}"]
-  },
-  "Function type": {
-    "scope": "tsv",
-    "prefix": "ftype",
-    "body": ["type ${1:Fn} = (${2:a}: ${3:number}) => ${0:number}"]
-  },
-  "Console log": {
-    "scope": "tsv",
-    "prefix": "log",
-    "body": ["console.log($0)"]
-  },
-  "Template string log": {
-    "scope": "tsv",
-    "prefix": "logt",
-    "body": ["console.log(`${1:label}: \\${${0:value}}`)"]
-  }
+  "Function": {"scope":"tsv","prefix":"fn","body":["function ${1:name}(${2:x}: ${3:number}): ${4:void} {","\t$0","}"],"description":"Typed function"},
+  "Async function": {"scope":"tsv","prefix":"afn","body":["async function ${1:name}(${2:x}: ${3:number}): Promise<${4:void}> {","\t$0","}"],"description":"Async function"},
+  "Main": {"scope":"tsv","prefix":"main","body":["function main(): void {","\t$0","}","","main()"],"description":"main function + call"},
+  "Async main": {"scope":"tsv","prefix":"amain","body":["async function main(): Promise<void> {","\t$0","}","","main()"],"description":"async main + call"},
+  "Arrow function": {"scope":"tsv","prefix":"af","body":["(${1:x}: ${2:number}): ${3:number} => ${0:x}"],"description":"Arrow function"},
+  "Const": {"scope":"tsv","prefix":"co","body":["const ${1:name}: ${2:number} = ${0:0}"],"description":"Typed const"},
+  "Let": {"scope":"tsv","prefix":"le","body":["let ${1:name}: ${2:number} = ${0:0}"],"description":"Typed let"},
+  "If": {"scope":"tsv","prefix":"if","body":["if (${1:true}) {","\t$0","}"],"description":"if"},
+  "If else": {"scope":"tsv","prefix":"ife","body":["if (${1:true}) {","\t$2","} else {","\t$0","}"],"description":"if / else"},
+  "If expression": {"scope":"tsv","prefix":"ifx","body":["const ${1:name} = if (${2:true}) { ${3:1} } else { ${0:2} }"],"description":"if as an expression"},
+  "Do expression": {"scope":"tsv","prefix":"dox","body":["const ${1:name} = do { const ${2:tmp} = ${3:1}; ${0:tmp + 1} }"],"description":"do block as an expression"},
+  "For": {"scope":"tsv","prefix":"for","body":["for (let ${1:i} = 0; ${1:i} < ${2:10}; ${1:i}++) {","\t$0","}"],"description":"Counting for"},
+  "For of": {"scope":"tsv","prefix":"forof","body":["for (const ${1:item} of ${2:items}) {","\t$0","}"],"description":"for...of"},
+  "For await": {"scope":"tsv","prefix":"forawait","body":["for await (const ${1:item} of ${2:ch}) {","\t$0","}"],"description":"for await...of"},
+  "While": {"scope":"tsv","prefix":"while","body":["while (${1:true}) {","\t$0","}"],"description":"while"},
+  "Switch": {"scope":"tsv","prefix":"switch","body":["switch (${1:value}) {","\tcase ${2:1}:","\t\t$0","\t\tbreak","\tdefault:","\t\tbreak","}"],"description":"switch"},
+  "Try catch": {"scope":"tsv","prefix":"try","body":["try {","\t$1","} catch (${2:e}) {","\t$0","}"],"description":"try / catch"},
+  "Try catch finally": {"scope":"tsv","prefix":"tryf","body":["try {","\t$1","} catch (${2:e}) {","\t$3","} finally {","\t$0","}"],"description":"try / catch / finally"},
+  "Class": {"scope":"tsv","prefix":"class","body":["class ${1:Name} {","\tconstructor(public ${2:x}: ${3:number}) {}","","\t$0","}"],"description":"Class with a constructor"},
+  "Class extends": {"scope":"tsv","prefix":"classx","body":["class ${1:Name} extends ${2:Base} {","\tconstructor(x: number) {","\t\tsuper(x)","\t}","","\t$0","}"],"description":"Class that extends another"},
+  "Abstract class": {"scope":"tsv","prefix":"aclass","body":["abstract class ${1:Name} {","\tabstract ${2:run}(): ${3:void}","}"],"description":"Abstract class"},
+  "Interface": {"scope":"tsv","prefix":"iface","body":["interface ${1:Name} {","\t${2:id}: ${3:number}","\t$0","}"],"description":"Interface"},
+  "Type alias": {"scope":"tsv","prefix":"type","body":["type ${1:Name} = ${0:number}"],"description":"Type alias"},
+  "Function type": {"scope":"tsv","prefix":"ftype","body":["type ${1:Fn} = (${2:x}: ${3:number}) => ${0:number}"],"description":"Function type alias"},
+  "Union": {"scope":"tsv","prefix":"union","body":["type ${1:Mode} = \"${2:a}\" | \"${3:b}\""],"description":"Union of literals"},
+  "Tagged union": {"scope":"tsv","prefix":"tunion","body":["interface ${1:Circle} { kind: \"circle\"; r: number }","interface ${2:Rect} { kind: \"rect\"; w: number; h: number }","type ${3:Shape} = ${1:Circle} | ${2:Rect}","","function ${4:area}(s: ${3:Shape}): number {","\treturn match (s) {","\t\twhen { kind: \"circle\", r }: 3 * r * r","\t\twhen { kind: \"rect\", w, h }: w * h","\t}","}"],"description":"Discriminated union with match"},
+  "Enum": {"scope":"tsv","prefix":"enum","body":["enum ${1:Color} { ${2:Red}, ${3:Green}, ${0:Blue} }"],"description":"Enum"},
+  "Enum with data": {"scope":"tsv","prefix":"enumd","body":["enum ${1:Expr} { ${2:Num}(n: number), ${3:Add}(l: number, r: number) }"],"description":"Enum with data (ADT)"},
+  "Record": {"scope":"tsv","prefix":"rec","body":["record ${1:Point}(${2:x}: ${3:number}, ${4:y}: ${5:number})"],"description":"Immutable data class (record)"},
+  "Record with methods": {"scope":"tsv","prefix":"recm","body":["record ${1:User}(${2:id}: number, ${3:name}: string) {","\t${4:label}(): string { return this.${3:name} }","}"],"description":"Record with a body"},
+  "Record copy": {"scope":"tsv","prefix":"copy","body":["${1:p}.copy(${2:x}: ${0:1})"],"description":"copy(field: v) of a record"},
+  "Match": {"scope":"tsv","prefix":"match","body":["match (${1:value}) {","\twhen ${2:1}: ${3:\"one\"}","\tdefault: ${0:\"other\"}","}"],"description":"match expression"},
+  "Match when": {"scope":"tsv","prefix":"when","body":["when ${1:1}: ${0:\"one\"}"],"description":"one arm of a match"},
+  "Match guard": {"scope":"tsv","prefix":"whenif","body":["when ${1:n} if (${2:n > 0}): ${0:\"positive\"}"],"description":"match arm with a guard"},
+  "Result function": {"scope":"tsv","prefix":"result","body":["function ${1:parse}(s: string): Result<${2:number}, ${3:string}> {","\tconst n = parseInt(s)","\tif (isNaN(n)) { return Err(\"not a number: \" + s) }","\treturn Ok(n)","}"],"description":"Function that returns a Result"},
+  "Result try": {"scope":"tsv","prefix":"try?","body":["const ${1:x} = ${2:parse}(${3:\"1\"})?"],"description":"Propagate an Err with ?"},
+  "Ok": {"scope":"tsv","prefix":"ok","body":["Ok(${0:value})"],"description":"Ok value"},
+  "Err": {"scope":"tsv","prefix":"err","body":["Err(${0:\"message\"})"],"description":"Err value"},
+  "Pipe": {"scope":"tsv","prefix":"pipe","body":["${1:value} |> ${2:double}(%) |> ${0:double}(%)"],"description":"Pipe with % placeholder"},
+  "Generic function": {"scope":"tsv","prefix":"gfn","body":["function ${1:name}<${2:T}>(${3:x}: ${2:T}): ${2:T} {","\treturn ${3:x}","}"],"description":"Generic function"},
+  "Generic class": {"scope":"tsv","prefix":"gclass","body":["class ${1:Box}<${2:T}> {","\tconstructor(public value: ${2:T}) {}","","\t$0","}"],"description":"Generic class"},
+  "Generic interface": {"scope":"tsv","prefix":"giface","body":["interface ${1:Repo}<${2:T}> {","\tfind(id: number): ${2:T} | null","\t$0","}"],"description":"Generic interface"},
+  "Trait": {"scope":"tsv","prefix":"trait","body":["trait ${1:Show} {","\t${2:label}(): string","\t${3:banner}(): string { return \"[\" + this.${2:label}() + \"]\" }","}"],"description":"Trait with a default method"},
+  "Impl trait": {"scope":"tsv","prefix":"impl","body":["impl ${1:Show} for ${2:Tag} {","\t${3:label}(): string { return ${0:\"\"} }","}"],"description":"Implement a trait for an existing class"},
+  "Extension": {"scope":"tsv","prefix":"ext","body":["extension ${1:string} {","\t${2:shout}(): string { return this.toUpperCase() + \"!\" }","}"],"description":"Extension methods on a type"},
+  "Generic extension": {"scope":"tsv","prefix":"extg","body":["extension<${1:T}> ${1:T}[] {","\t${2:firstOr}(d: ${1:T}): ${1:T} { return this.length > 0 ? this[0] : d }","}"],"description":"Extension on a generic type"},
+  "Operator": {"scope":"tsv","prefix":"op","body":["operator ${1:+}(o: ${2:Vec}): ${2:Vec} {","\treturn $0o","}"],"description":"Operator overloading in a class"},
+  "Keyof": {"scope":"tsv","prefix":"keyof","body":["function ${1:get}<T, K extends keyof T>(o: T, k: K): T[K] {","\treturn o[k]","}"],"description":"keyof / T[K] indexed access"},
+  "Destructure object": {"scope":"tsv","prefix":"dobj","body":["const { ${1:a}, ${2:b} } = ${0:obj}"],"description":"Object destructuring"},
+  "Destructure array": {"scope":"tsv","prefix":"darr","body":["const [${1:a}, ${2:b}] = ${0:pair}"],"description":"Array destructuring"},
+  "Spread object": {"scope":"tsv","prefix":"spread","body":["const ${1:copy} = { ...${2:obj}, ${0:x}: 1 }"],"description":"Object spread"},
+  "Decorator class": {"scope":"tsv","prefix":"deco","body":["@${1:injectable}()","class ${2:Name} {","\t$0","}"],"description":"Class with a decorator"},
+  "Import": {"scope":"tsv","prefix":"imp","body":["import { ${2:name} } from \"${1:./module}\""],"description":"Named import"},
+  "Import tsv": {"scope":"tsv","prefix":"impt","body":["import { ${2:sleep} } from \"tsv:${1:flow}\""],"description":"Import from a tsv: module"},
+  "Export function": {"scope":"tsv","prefix":"exfn","body":["export function ${1:name}(${2:x}: ${3:number}): ${4:void} {","\t$0","}"],"description":"Exported function"},
+  "Doc comment": {"scope":"tsv","prefix":"doc","body":["/**"," * ${1:Summary.}"," * @param ${2:x} ${3:what it is}"," * @returns ${0:what it returns}"," */"],"description":"JSDoc comment (hover / signature help)"},
+  "Await": {"scope":"tsv","prefix":"aw","body":["const ${1:r} = await ${0:work()}"],"description":"await a promise"},
+  "Promise all": {"scope":"tsv","prefix":"all","body":["const [${1:a}, ${2:b}] = await Promise.all([${3:work()}, ${0:work()}])"],"description":"Promise.all"},
+  "Sleep": {"scope":"tsv","prefix":"sleep","body":["await sleep(${0:100})"],"description":"Wait some milliseconds"},
+  "Defer": {"scope":"tsv","prefix":"defer","body":["defer ${0:console.log(\"done\")}"],"description":"Run at scope exit"},
+  "Generator": {"scope":"tsv","prefix":"gen","body":["function* ${1:count}(n: number): IterableIterator<number> {","\tfor (let i = 0; i < n; i++) {","\t\tyield i","\t}","}"],"description":"Generator function"},
+  "Using": {"scope":"tsv","prefix":"using","body":["using ${1:res} = ${0:new Res()}"],"description":"Disposable resource (dispose at scope exit)"},
+  "Await using": {"scope":"tsv","prefix":"ausing","body":["await using ${1:res} = ${0:new ARes()}"],"description":"Async disposable resource"},
+  "Disposable class": {"scope":"tsv","prefix":"disp","body":["class ${1:Res} implements Disposable {","\tdispose(): void {","\t\t$0","\t}","}"],"description":"Class implementing Disposable"},
+  "Task group": {"scope":"tsv","prefix":"tg","body":["await taskGroup(async (g) => {","\tg.spawn(async (s) => { $1 })","\t$0","})"],"description":"Structured concurrency: taskGroup"},
+  "Task group async": {"scope":"tsv","prefix":"tga","body":["const ${1:t} = g.async(async (s) => ${2:1})","const ${3:r} = await ${1:t}.promise"],"description":"g.async returns a Task<T>"},
+  "Timeout": {"scope":"tsv","prefix":"timeout","body":["const ${1:r} = await withTimeout(${2:1000}, async (s) => {","\t${0:return 1}","})"],"description":"withTimeout"},
+  "Channel": {"scope":"tsv","prefix":"chan","body":["const ${1:ch} = boundedChannel<${2:number}>(${3:4})"],"description":"Bounded channel"},
+  "Produce": {"scope":"tsv","prefix":"produce","body":["const ${1:r} = g.produce<${2:number}>(async (out) => {","\tawait out.send(${0:1})","})"],"description":"g.produce reader"},
+  "Select": {"scope":"tsv","prefix":"select","body":["const ${1:r} = await select<${2:string}>([${3:ch}.recv(), after<${2:string}>(${4:50})])","if (${1:r}.kind === \"recv\") { $0 } else { }"],"description":"select over channels and a timeout"},
+  "Mutex": {"scope":"tsv","prefix":"mutex","body":["const ${1:lock} = new Mutex()"],"description":"Mutex"},
+  "Seq": {"scope":"tsv","prefix":"seq","body":["const ${1:out} = ${2:items}.seq().where((x) => ${3:x > 0}).select((x) => ${4:x * 2}).toArray()"],"description":"Seq (LINQ) pipeline"},
+  "Event emitter": {"scope":"tsv","prefix":"emitter","body":["interface ${1:Events} {","\t\"${2:join}\": (name: string) => void","}","const ${3:bus} = new EventEmitter<${1:Events}>()","${3:bus}.on(\"${2:join}\", (name) => { $0 })"],"description":"Typed EventEmitter"},
+  "OnEvent": {"scope":"tsv","prefix":"onevent","body":["@OnEvent<${1:Events}>(\"${2:join}\")","${3:handler}(name: string): void {","\t$0","}"],"description":"Method subscribed to an event"},
+  "DI service": {"scope":"tsv","prefix":"svc","body":["@injectable()","class ${1:UserService} {","\tconstructor(private ${2:dep}: ${3:Dep}) {}","","\t$0","}"],"description":"Injectable service"},
+  "DI singleton": {"scope":"tsv","prefix":"singleton","body":["@singleton()","class ${1:Name} {","\t$0","}"],"description":"Singleton service"},
+  "DI resolve": {"scope":"tsv","prefix":"resolve","body":["const ${1:svc} = container.resolve(${0:Service})"],"description":"Resolve from the container"},
+  "Http app": {"scope":"tsv","prefix":"app","body":["const app = http.create()","","app.get(\"/\", (ctx) => ctx.text(\"${1:hello}\"))","","const server = app.listen({ port: ${2:3000} })"],"description":"tsv:http router app"},
+  "Http route": {"scope":"tsv","prefix":"route","body":["app.${1:get}(\"/${2:items/:id}\", async (ctx) => {","\treturn ctx.json({ ${3:id}: ctx.params.${4:id} })","})"],"description":"Route on an app"},
+  "Http group": {"scope":"tsv","prefix":"group","body":["app.group(\"/${1:api}\", (g) => {","\tg.get(\"/${2:ping}\", (ctx) => ctx.text(\"pong\"))","})"],"description":"Route group"},
+  "Http middleware": {"scope":"tsv","prefix":"mw","body":["app.use(async (ctx, next) => {","\t$1","\treturn await next()","})"],"description":"Middleware"},
+  "Http onError": {"scope":"tsv","prefix":"onerror","body":["app.onError((err, ctx) => ctx.json({ error: err.message }, { status: 500 }))"],"description":"Error handler"},
+  "Serve": {"scope":"tsv","prefix":"serve","body":["const ${1:server} = serve({ port: ${2:3000} }, async (req: Request): Promise<Response> => {","\t${0:return new Response(\"ok\")}","})"],"description":"Low level HTTP server"},
+  "Fetch": {"scope":"tsv","prefix":"fetch","body":["const ${1:res} = await fetch(\"${2:http://127.0.0.1:3000}\")","const ${3:body} = await ${1:res}.text()"],"description":"fetch a URL"},
+  "Fetch json": {"scope":"tsv","prefix":"fetchj","body":["const ${1:res} = await fetch(\"${2:http://127.0.0.1:3000}\", { method: \"POST\", body: JSON.stringify({ ${0:a}: 1 }) })"],"description":"fetch with JSON body"},
+  "Test file": {"scope":"tsv","prefix":"testfile","body":["import { test, describe, expect } from \"tsv:test\"","","describe(\"${1:suite}\", () => {","\ttest(\"${2:works}\", () => {","\t\texpect(${3:1 + 1}).toBe(${0:2})","\t})","})"],"description":"Test file header"},
+  "Test": {"scope":"tsv","prefix":"test","body":["test(\"${1:name}\", ${2:async }() => {","\t$0","})"],"description":"One test"},
+  "Describe": {"scope":"tsv","prefix":"describe","body":["describe(\"${1:suite}\", () => {","\t$0","})"],"description":"Test suite"},
+  "Expect": {"scope":"tsv","prefix":"exp","body":["expect(${1:1 + 1}).toBe(${0:2})"],"description":"expect(...).toBe(...)"},
+  "Expect equal": {"scope":"tsv","prefix":"expeq","body":["expect(${1:[1, 2]}).toEqual(${0:[1, 2]})"],"description":"expect(...).toEqual(...)"},
+  "Test client": {"scope":"tsv","prefix":"tclient","body":["const client = testClient((req) => new Response(\"${1:ok}\"))","const res = await client.get(\"/${2:path}\")","expect(res.status).toBe(${0:200})"],"description":"In-process HTTP test client"},
+  "TDBC connect": {"scope":"tsv","prefix":"db","body":["const ${1:db} = await TDBC.connect(\"${2:sqlite::memory:}\")"],"description":"Connect to a database"},
+  "TDBC query": {"scope":"tsv","prefix":"dbq","body":["const ${1:rows} = await ${2:db}.query<${3:Row}>(\"${4:select * from t where id = ?}\", [${0:1}])"],"description":"Typed query"},
+  "TDBC transaction": {"scope":"tsv","prefix":"dbtx","body":["await ${1:db}.transaction(async (tx) => {","\tawait tx.exec(\"${2:insert into t (a) values (1)}\")","\t$0","})"],"description":"Transaction"},
+  "TDBC pool": {"scope":"tsv","prefix":"dbpool","body":["const ${1:pool} = TDBC.pool(\"${2:sqlite::memory:}\", { max: ${3:4} })","await ${1:pool}.withConnection(async (c) => {","\t$0","})"],"description":"Connection pool"},
+  "Console log": {"scope":"tsv","prefix":"log","body":["console.log(${0:\"hello\"})"],"description":"console.log"},
+  "Console log typed": {"scope":"tsv","prefix":"logt","body":["console.log(\"${1:label}:\", ${0:value})"],"description":"console.log with a label"},
+  "Template string": {"scope":"tsv","prefix":"tpl","body":["`${1:text} \\${${0:1}}`"],"description":"Template string"}
 }

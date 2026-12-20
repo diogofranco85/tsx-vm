@@ -3,6 +3,8 @@
 Highlighting, snippets, a language server and a debugger for `.tsv` programs. It is not published:
 build a `.vsix` and install it from the file.
 
+Setup guide (install, `tsv.path`, snippets table, debugging, troubleshooting, other editors): [docs/tooling/editor.mdx](../../docs/tooling/editor.mdx). `node editors/vscode/snippets.test.js` compiles every snippet.
+
 ## Build and install
 
 ```sh
