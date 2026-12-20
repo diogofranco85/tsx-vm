@@ -21,7 +21,7 @@ import (
 // earlier build keeps its unit.
 
 const (
-	unitSchema = "55b-1"
+	unitSchema = "55b-2"
 	// unitMinModules is how many user modules make the unit pipeline worth
 	// its cost; a smaller program is a whole-program build.
 	unitMinModulesDefault = 16
@@ -39,8 +39,10 @@ type UnitStats struct {
 	// Modules is the number of user modules, Reused those whose unit came
 	// from the cache, Compiled those that were compiled, Rounds the number
 	// of compile rounds that ran (0 when everything was reused).
-	Modules, Reused, Compiled, Rounds        int
-	Load, Check, Codegen, Split, Link, Store time.Duration
+	Modules, Reused, Compiled, Rounds              int
+	Load, Read, Check, Codegen, Split, Link, Store time.Duration
+	// Fast is a build that did not load the modules whose files are as they were.
+	Fast bool
 	// Fallback is why the build was the whole-program one ("" when units).
 	Fallback string
 }
@@ -107,11 +109,58 @@ type unitRec struct {
 	Iface   string `json:"iface"`
 	Ifc     string `json:"ifc"`
 	UnitKey string `json:"unit"`
+	// What the fast path needs without loading the module: the file it was
+	// read from, the hash of what it imports (Shape), its user imports.
+	Path  string   `json:"path,omitempty"`
+	Name  string   `json:"name,omitempty"`
+	Shape string   `json:"shape,omitempty"`
+	Deps  []string `json:"deps,omitempty"`
 }
 
+// unitIndex is the record of the last unit build of an entry. Meta (what the
+// build read) and the program-wide facts let the next build skip loading the
+// modules whose files did not change (phase 7); nil Meta: no fast path.
 type unitIndex struct {
-	Schema string    `json:"schema"`
-	Mods   []unitRec `json:"mods"`
+	Schema string     `json:"schema"`
+	Mods   []unitRec  `json:"mods"`
+	Meta   *cacheMeta `json:"meta,omitempty"`
+	Ctx    string     `json:"ctx,omitempty"`
+	Std    []string   `json:"std,omitempty"`
+	Errs   bool       `json:"errs,omitempty"`
+	Async  bool       `json:"async,omitempty"`
+}
+
+// umod is a user module as the build needs it: enough to key, order and
+// link it without the loaded module.
+type umod struct {
+	Key, Name, Path, Shape string
+	Deps                   []string // user imports, in order
+}
+
+// shapeOf hashes what a module's key reads of its imports and flags: when it
+// is the same, an edit of the source did not change what the build sees of
+// the module's place in the program.
+func shapeOf(m *Module) string {
+	parts := []string{strconv.FormatBool(m.File.UsesAsync), strconv.FormatBool(m.File.UsesErrors)}
+	for _, ri := range m.imports {
+		parts = append(parts, ri.decl.Ref.Path, ri.target.Key)
+	}
+	parts = append(parts, "deps")
+	for _, d := range m.deps {
+		parts = append(parts, d.Key)
+	}
+	return hashOf(parts...)
+}
+
+func umodOf(m *Module, rec *recorder) *umod {
+	u := &umod{Key: m.Key, Name: m.Name, Shape: shapeOf(m)}
+	if _, ok := rec.files[m.Key]; ok && m.src != "" {
+		u.Path = m.Key
+	}
+	for _, d := range userDeps(m) {
+		u.Deps = append(u.Deps, d.Key)
+	}
+	return u
 }
 
 func hashOf(parts ...string) string {
@@ -225,6 +274,17 @@ func (c *BuildCache) indexName(abs string, opts BuildOptions) string {
 }
 
 func buildUnits(abs string, opts BuildOptions, rec *recorder, store *unitStore, index string, st *UnitStats) (*vm.Program, []*Module, error) {
+	var ix *unitIndex
+	if store != nil && index != "" {
+		ix = readIndex(store.path("index", index))
+	}
+	if ix != nil {
+		if p, mods, ok := fastUnits(abs, opts, rec, store, index, ix, st); ok {
+			return p, mods, nil
+		}
+		*st = UnitStats{}
+		*rec = recorder{files: map[string]string{}}
+	}
 	t0 := time.Now()
 	mods, err := LoadProgram(abs, rec.read, opts)
 	if err != nil {
@@ -239,22 +299,38 @@ func buildUnits(abs string, opts BuildOptions, rec *recorder, store *unitStore, 
 	if !ok {
 		return nil, mods, errNoUnits{"the build read something that cannot be cached"}
 	}
-	var prev map[string]unitRec
-	if store != nil && index != "" {
-		prev = readIndex(store.path("index", index))
+	var um []*umod
+	src := map[string]string{}
+	async := programAsync(mods)
+	for _, m := range user {
+		um = append(um, umodOf(m, rec))
+		src[m.Key] = srcKey(m, ctx, async)
 	}
-	p, err := linkProgram(abs, opts, rec, store, index, mods, user, ctx, prev, st)
+	var prev map[string]unitRec
+	if ix != nil {
+		prev = recMap(ix)
+	}
+	lp := &linkPlan{abs: abs, opts: opts, rec: rec, store: store, index: index, mods: mods, user: um, src: src, ctx: ctx}
+	lp.keys, lp.errs, lp.async = stdPart(mods)
+	mods, user = nil, nil // the checker uses them up; do not hold the syntax trees
+	p, err := lp.link(prev, st)
 	if err != nil && prev != nil { // a stale or damaged unit: once more from nothing
 		*st = UnitStats{Load: st.Load}
-		p, err = linkProgram(abs, opts, rec, store, index, mods, user, ctx, nil, st)
+		mods, err = LoadProgram(abs, rec.read, opts)
+		if err != nil {
+			return nil, nil, err
+		}
+		lp.first, lp.mods, lp.all, lp.light = nil, mods, nil, nil
+		mods = nil
+		p, err = lp.link(nil, st)
 	}
 	if err != nil {
-		return nil, mods, errNoUnits{err.Error()}
+		return nil, nil, errNoUnits{err.Error()}
 	}
-	return p, mods, nil
+	return p, lp.metaMods(), nil
 }
 
-func readIndex(path string) map[string]unitRec {
+func readIndex(path string) *unitIndex {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
@@ -263,6 +339,10 @@ func readIndex(path string) map[string]unitRec {
 	if json.Unmarshal(data, &ix) != nil || ix.Schema != unitSchema {
 		return nil
 	}
+	return &ix
+}
+
+func recMap(ix *unitIndex) map[string]unitRec {
 	out := map[string]unitRec{}
 	for _, r := range ix.Mods {
 		out[r.Key] = r
@@ -270,10 +350,100 @@ func readIndex(path string) map[string]unitRec {
 	return out
 }
 
-// linkProgram is the build proper: decide which modules to compile, compile
-// them in at most two rounds, link every unit.
-func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore, index string, mods, user []*Module, ctx string, prev map[string]unitRec, st *UnitStats) (*vm.Program, error) {
-	keys, errs, async := stdPart(mods)
+// fastUnits is the build of a program whose last build left an index with
+// its Meta (phase 7): when only the sources of some modules changed, the
+// others are not parsed, only read as the declarations of their units. A
+// changed module that imports otherwise than before (or flips the
+// program-wide async, error or standard-module facts) is not a fast edit: ok
+// is false and the caller loads the whole program.
+func fastUnits(abs string, opts BuildOptions, rec *recorder, store *unitStore, index string, ix *unitIndex, st *UnitStats) (*vm.Program, []*Module, bool) {
+	if ix.Meta == nil || ix.Ctx == "" || len(ix.Mods) == 0 {
+		return nil, nil, false
+	}
+	isSrc := map[string]bool{}
+	for _, r := range ix.Mods {
+		if r.Path == "" {
+			return nil, nil, false
+		}
+		isSrc[r.Path] = true
+	}
+	changed, ok := ix.Meta.changes(abs, isSrc)
+	if !ok || len(changed) == 0 {
+		return nil, nil, false
+	}
+	lp := &linkPlan{abs: abs, opts: opts, rec: rec, store: store, index: index, ctx: ix.Ctx, fast: map[string]bool{},
+		keys: ix.Std, errs: ix.Errs, async: ix.Async}
+	lp.src = map[string]string{}
+	for _, r := range ix.Mods {
+		lp.user = append(lp.user, &umod{Key: r.Key, Name: r.Name, Path: r.Path, Shape: r.Shape, Deps: r.Deps})
+		lp.src[r.Key] = r.SrcKey
+	}
+	for _, p := range changed {
+		lp.fast[p] = true
+		lp.src[p] = ""
+	}
+	p, err := lp.link(recMap(ix), st)
+	if err != nil {
+		return nil, nil, false
+	}
+	st.Fast = true
+	return p, lp.metaMods(), true
+}
+
+// linkPlan is what a unit build knows before it compiles: the user modules
+// (as the index or the loader gave them), their source keys and the
+// program-wide facts. fast is set for a build that did not load the program:
+// the changed modules (their source key is not known until they are loaded).
+type linkPlan struct {
+	abs         string
+	opts        BuildOptions
+	rec         *recorder
+	store       *unitStore
+	index       string
+	mods        []*Module // the program as loaded; nil in a fast build
+	user        []*umod
+	src         map[string]string
+	ctx         string
+	keys        []string
+	errs, async bool
+	fast        map[string]bool
+	first       []*Module
+	all         []*Module // the modules of the last round's load
+	light       []*Module
+}
+
+// metaMods are the modules the stage 54 entry's dependencies are taken from.
+func (lp *linkPlan) metaMods() []*Module {
+	if lp.light != nil {
+		return lp.light
+	}
+	if lp.all != nil {
+		return lp.all
+	}
+	return lp.mods
+}
+
+// lightMods keeps of the modules what rec.meta reads (their package
+// context), so the syntax trees can be freed before the link.
+func lightMods(mods []*Module) []*Module {
+	seen := map[*pkgCtx]bool{}
+	out := []*Module{}
+	for _, m := range mods {
+		if !seen[m.ctx] {
+			seen[m.ctx] = true
+			out = append(out, &Module{ctx: m.ctx})
+		}
+	}
+	return out
+}
+
+// link is the build proper: decide which modules to compile, compile them in
+// at most two rounds, link every unit.
+func (lp *linkPlan) link(prev map[string]unitRec, st *UnitStats) (*vm.Program, error) {
+	abs, opts, rec, store, index := lp.abs, lp.opts, lp.rec, lp.store, lp.index
+	user, src, ctx, async := lp.user, lp.src, lp.ctx, lp.async
+	keys, errs := lp.keys, lp.errs
+	lp.first = lp.mods
 	// The standard unit does not depend on the user's modules: made meanwhile.
 	stdKey := hashOf(append([]string{unitSchema, binaryID(), strconv.FormatBool(errs), strconv.FormatBool(async)}, sortedCopy(keys)...)...)
 	stdDone := make(chan stdUnit, 1)
@@ -286,10 +456,6 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 		stdDone <- stdUnit{lib, !ok, err}
 	}()
 	st.Modules, st.Reused, st.Compiled, st.Rounds = len(user), 0, 0, 0
-	src := map[string]string{}
-	for _, m := range user {
-		src[m.Key] = srcKey(m, ctx, async)
-	}
 	// What is already known: the unit of every module whose source key is the
 	// one of the earlier build.
 	have := map[string]*vm.Library{}
@@ -303,12 +469,14 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 			need[m.Key] = true
 		}
 	}
+	tRead := time.Now()
 	got := make([]*vm.Library, len(cand))
 	parallel(len(cand), func(i int) {
 		if lib, ok := store.get(cand[i].UnitKey); ok && lib.Name == cand[i].Key {
 			got[i] = lib
 		}
 	})
+	st.Read = time.Since(tRead)
 	for i, r := range cand {
 		if got[i] != nil {
 			have[r.Key], haveKey[r.Key] = got[i], r.UnitKey
@@ -317,16 +485,17 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 		}
 	}
 	fresh := map[string]*vm.Library{} // compiled in this build
-	first := mods                     // the modules as loaded; compiling them uses them up
+	first := &lp.first                // the modules as loaded; compiling them uses them up
 	round := func(set map[string]bool) error {
 		if len(set) == 0 {
 			return nil
 		}
 		st.Rounds++
-		units, err := compileSet(abs, opts, rec, set, user, have, fresh, async, st, &first)
+		units, all, err := compileSet(abs, opts, rec, set, len(user), have, fresh, async, st, first)
 		if err != nil {
 			return err
 		}
+		lp.all = all
 		for k, u := range units {
 			fresh[k] = u
 			delete(have, k)
@@ -336,19 +505,24 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 	if err := round(need); err != nil {
 		return nil, err
 	}
+	if lp.fast != nil {
+		if err := lp.checkFast(); err != nil {
+			return nil, err
+		}
+	}
 	// Interface closures, in link order. A module is redone when a unit it
 	// was compiled against may have changed: a dependency to be redone, or
 	// whose interface is not the one its earlier build recorded.
 	ifc := map[string]string{}
 	redo := map[string]bool{}
 	for _, m := range user {
-		deps := userDeps(m)
+		deps := m.Deps
 		bad := false
 		for _, d := range deps {
-			bad = bad || redo[d.Key]
+			bad = bad || redo[d]
 			// A reused unit was compiled against the interfaces its build
 			// recorded; one that is not the same now makes it stale.
-			if r, ok := prev[d.Key]; !need[m.Key] && !bad && (!ok || r.Ifc != ifc[d.Key]) {
+			if r, ok := prev[d]; !need[m.Key] && !bad && (!ok || r.Ifc != ifc[d]) {
 				bad = true
 			}
 		}
@@ -367,9 +541,11 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 	}
 	for _, m := range user {
 		if redo[m.Key] {
-			ifc[m.Key] = ifcOf(fresh[m.Key], userDeps(m), ifc)
+			ifc[m.Key] = ifcOf(fresh[m.Key], m.Deps, ifc)
 		}
 	}
+	lp.light = lightMods(lp.metaMods())
+	lp.all, lp.mods, lp.first = nil, nil, nil
 	// The standard unit.
 	t0 := time.Now()
 	sr := <-stdDone
@@ -391,8 +567,8 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 			lib, isNew = have[m.Key], false
 		}
 		var depIfc []string
-		for _, d := range userDeps(m) {
-			depIfc = append(depIfc, ifc[d.Key])
+		for _, d := range m.Deps {
+			depIfc = append(depIfc, ifc[d])
 		}
 		key := hashOf(append([]string{src[m.Key]}, depIfc...)...)
 		if isNew {
@@ -406,7 +582,8 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 			}
 			st.Reused++
 		}
-		ix.Mods = append(ix.Mods, unitRec{Key: m.Key, SrcKey: src[m.Key], Iface: iface(lib), Ifc: ifc[m.Key], UnitKey: key})
+		ix.Mods = append(ix.Mods, unitRec{Key: m.Key, SrcKey: src[m.Key], Iface: iface(lib), Ifc: ifc[m.Key], UnitKey: key,
+			Path: m.Path, Name: m.Name, Shape: m.Shape, Deps: m.Deps})
 		order = append(order, lib)
 	}
 	// The units are written while they are linked.
@@ -429,6 +606,16 @@ func linkProgram(abs string, opts BuildOptions, rec *recorder, store *unitStore,
 	if err != nil {
 		return nil, err
 	}
+	ix.Ctx, ix.Std, ix.Errs, ix.Async = ctx, keys, errs, async
+	if mm := lp.metaMods(); mm != nil && store != nil {
+		fast := true
+		for _, m := range user {
+			fast = fast && m.Path != ""
+		}
+		if meta, ok := rec.meta(abs, mm); ok && fast {
+			ix.Meta = meta
+		}
+	}
 	if store != nil {
 		if data, err := json.Marshal(ix); err == nil {
 			store.put("index", index, data)
@@ -445,10 +632,10 @@ func sortedCopy(s []string) []string {
 
 // ifcOf is the interface closure of a module: its own interface and those of
 // its dependencies.
-func ifcOf(lib *vm.Library, deps []*Module, ifc map[string]string) string {
+func ifcOf(lib *vm.Library, deps []string, ifc map[string]string) string {
 	parts := []string{iface(lib)}
 	for _, d := range deps {
-		parts = append(parts, ifc[d.Key])
+		parts = append(parts, ifc[d])
 	}
 	return hashOf(parts...)
 }
@@ -456,7 +643,7 @@ func ifcOf(lib *vm.Library, deps []*Module, ifc map[string]string) string {
 // compileSet compiles the modules of set from source, with every other user
 // module read from its unit's declarations (a unit in have, or one compiled
 // in this build), and returns their units.
-func compileSet(abs string, opts BuildOptions, rec *recorder, set map[string]bool, user []*Module, have, fresh map[string]*vm.Library, async bool, st *UnitStats, first *[]*Module) (map[string]*vm.Library, error) {
+func compileSet(abs string, opts BuildOptions, rec *recorder, set map[string]bool, nUser int, have, fresh map[string]*vm.Library, async bool, st *UnitStats, first *[]*Module) (map[string]*vm.Library, []*Module, error) {
 	known := func(k string) *vm.Library {
 		if l := fresh[k]; l != nil && !set[k] {
 			return l
@@ -473,12 +660,12 @@ func compileSet(abs string, opts BuildOptions, rec *recorder, set map[string]boo
 	}
 	t0 := time.Now()
 	var all []*Module
-	if *first != nil && len(set) == len(user) { // everything is source: the program as it was loaded
+	if *first != nil && len(set) == nUser { // everything is source: the program as it was loaded
 		all, *first = *first, nil
 	} else {
 		var err error
 		if all, err = LoadProgram(abs, rec.read, o); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		*first = nil // the checker has changed the modules
 	}
@@ -491,7 +678,7 @@ func compileSet(abs string, opts BuildOptions, rec *recorder, set map[string]boo
 		}
 	}
 	if len(roots) != len(set) {
-		return nil, fmt.Errorf("the modules of the program changed while it was built")
+		return nil, nil, fmt.Errorf("the modules of the program changed while it was built")
 	}
 	st.Load += time.Since(t0)
 	t0 = time.Now()
@@ -504,24 +691,24 @@ func compileSet(abs string, opts BuildOptions, rec *recorder, set map[string]boo
 	srcs := sources(rootMods) // meanwhile, for the declarations
 	r, err := compileRoundTimed(roundOf(all, roots), async, st)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	t0 = time.Now()
 	units, err := vm.Split(r.prog, r.um, ids, carryFunc(all, known))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	inferred := inferredFields(r.info)
 	for _, m := range rootMods {
 		d, err := r.decls(m, inferred, srcs(m))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		u := units[unitOf(m)]
 		u.Decl, u.IRItems, u.Std = d.Decl, d.IRItems, d.Std
 	}
 	st.Split += time.Since(t0)
-	return units, nil
+	return units, all, nil
 }
 
 // compileRoundTimed is compileRound that adds its phases to st.
@@ -553,4 +740,29 @@ type stdUnit struct {
 	lib   *vm.Library
 	fresh bool
 	err   error
+}
+
+// checkFast confirms, once the changed modules are loaded, that the fast
+// build was sound: each of them imports what its record says, so neither the
+// resolution, nor the standard modules, nor the program-wide async and error
+// facts moved. It also gives them their source keys.
+func (lp *linkPlan) checkFast() error {
+	byKey := map[string]*Module{}
+	for _, m := range lp.all {
+		byKey[m.Key] = m
+	}
+	for _, u := range lp.user {
+		if !lp.fast[u.Key] {
+			continue
+		}
+		m := byKey[u.Key]
+		if m == nil || m.src == "" {
+			return fmt.Errorf("%s was not loaded from source", u.Name)
+		}
+		if shapeOf(m) != u.Shape {
+			return fmt.Errorf("%s imports otherwise than before", u.Name)
+		}
+		lp.src[u.Key] = srcKey(m, lp.ctx, lp.async)
+	}
+	return nil
 }

@@ -113,13 +113,29 @@ func TestUnitBuildScenarios(t *testing.T) {
 	put(t, dir, "m2.tsv", unitModule(2, 102))
 	img, st, _ = ubuild(t, c, main)
 	wantStats(t, "body edit", st, 1, 1)
+	if !st.Fast {
+		t.Error("a body edit was not a fast build")
+	}
 	same("body edit", img)
 
 	// A change of an interface: its dependents.
 	put(t, dir, "m2.tsv", unitModule(2, 102)+"export function extra2(): number { return 1 }\n")
 	img, st, _ = ubuild(t, c, main)
 	wantStats(t, "interface edit", st, 5, 2)
+	if !st.Fast {
+		t.Error("an interface edit was not a fast build")
+	}
 	same("interface edit", img)
+
+	// A new import is a full load, and the same answer.
+	put(t, dir, "m3.tsv", "import { id0 } from \"./m0\"\n"+unitModule(3, 3)+"export const z: number = id0(1)\n")
+	img, st, _ = ubuild(t, c, main)
+	if st.Fast || st.Fallback != "" {
+		t.Errorf("an edit that adds an import: %+v", st)
+	}
+	same("new import", img)
+	put(t, dir, "m3.tsv", unitModule(3, 3))
+	ubuild(t, c, main)
 
 	// A new body again: only that module.
 	put(t, dir, "m4.tsv", unitModule(4, 104)+"export function extra2(): number { return 1 }\n")

@@ -331,42 +331,56 @@ func (r *recorder) meta(abs string, mods []*Module) (*cacheMeta, bool) {
 
 // valid reports whether everything the entry depended on still holds.
 func (m *cacheMeta) valid(abs string) bool {
+	_, ok := m.changes(abs, nil)
+	return ok
+}
+
+// changes is valid for a build that may have edited the files in isSrc: it
+// lists them (those whose contents differ) and reports false when anything
+// else changed.
+func (m *cacheMeta) changes(abs string, isSrc map[string]bool) (changed []string, ok bool) {
 	dir := filepath.Dir(abs)
 	if cfg, err := findUp(dir, configFile); err != nil || cfg != m.Config {
-		return false
+		return nil, false
 	}
 	if man, err := findUp(dir, manifestFile); err != nil || man != m.Manifest {
-		return false
+		return nil, false
 	}
 	auto, on, err := AutoImportFiles(abs)
 	if err != nil || on != m.AutoOn || len(auto) != len(m.Auto) {
-		return false
+		return nil, false
 	}
 	for i := range auto {
 		if auto[i] != m.Auto[i] {
-			return false
+			return nil, false
 		}
 	}
 	for _, d := range m.Deps {
 		switch d.K {
 		case "f":
 			data, err := os.ReadFile(d.P)
-			if err != nil || sum(data) != d.H {
-				return false
+			if err != nil {
+				return nil, false
+			}
+			if sum(data) != d.H {
+				if !isSrc[d.P] {
+					return nil, false
+				}
+				changed = append(changed, d.P)
 			}
 		case "n":
 			if _, err := os.Stat(d.P); !missing(err) {
-				return false
+				return nil, false
 			}
 		case "d":
 			if st, err := os.Stat(d.P); err != nil || !st.IsDir() {
-				return false
+				return nil, false
 			}
 		default:
-			return false
+			return nil, false
 		}
 	}
-	return true
+	return changed, true
 }
 
 // --- the entry file: magic, meta length, meta (JSON), image, SHA-256 of all before ---

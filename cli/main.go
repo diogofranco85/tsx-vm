@@ -515,8 +515,8 @@ func cmdBuild(args []string) error {
 			if u.Fallback != "" {
 				fmt.Fprintf(os.Stderr, "timings: whole-program build (%s)\n", u.Fallback)
 			} else {
-				fmt.Fprintf(os.Stderr, "timings: units: %d modules, %d reused, %d compiled in %d rounds; load %v, check %v, codegen %v, split %v, link %v, store %v\n",
-					u.Modules, u.Reused, u.Compiled, u.Rounds, u.Load, u.Check, u.Codegen, u.Split, u.Link, u.Store)
+				fmt.Fprintf(os.Stderr, "timings: units: %d modules, %d reused, %d compiled in %d rounds (fast: %v); load %v, read %v, check %v, codegen %v, split %v, link %v, store %v\n",
+					u.Modules, u.Reused, u.Compiled, u.Rounds, u.Fast, u.Load, u.Read, u.Check, u.Codegen, u.Split, u.Link, u.Store)
 			}
 		}
 		t0 = time.Now()

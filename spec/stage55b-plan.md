@@ -370,6 +370,20 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    scenarios rerun through the index path (same assertions) plus "edit adds an import" →
    full load; warm body-edit budget met (≤ 0.8 s, ≤ 40 % of cold); otherwise profile and fix
    before phase 9 (likely suspects: unit unmarshal → parallel `UnmarshalLibrary`, decl parse).
+   *Phase 7 done (notes):* the index (schema `55b-2`) keeps what the last build read
+   (`Meta`, the stage 54 dependency list), the context hash, the standard-module set and the
+   async/errors facts, and per module its file, `Shape` (hash of its resolved imports, deps
+   and async/errors flags) and user deps. `fastUnits`: `cacheMeta.changes` hashes the
+   recorded files; if only module sources differ (and the manifests, probes, autoImport list
+   are as before) the changed modules are the `need` set and the program is **never loaded
+   in full**: the one reload of `compileSet` parses the changed modules and reads every other
+   one from its unit's declarations. After that round `checkFast` requires each changed
+   module's `Shape` to be the recorded one (an edit that adds or drops an import, or flips
+   async/errors, is not fast: full load, same answer) and gives it its source key. Any error
+   in the fast build falls back to the full path. `linkProgram` is now `linkPlan.link` over
+   `umod` records (key, name, deps), not loaded modules; the syntax trees are freed before
+   the link (`lightMods`). `UnitStats.Fast`, `Read` and `--timings` show it. Index per
+   build also stores `Meta` only when every module has a file path.
 8. **Link-time devirtualization (conditional).** Compare runtime of a multi-module
    method-heavy program (add `bench/genproject -calls` mode or a `bench/virtual/` project)
    built whole vs units. If units are > 3 % slower: `vm/devirt.go` on the linked program
