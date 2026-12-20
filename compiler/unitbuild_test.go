@@ -297,3 +297,25 @@ func TestUnitConcurrentRounds(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestUnitCacheCleanAndOff(t *testing.T) {
+	unitsOn(t)
+	dir, main := unitProject(t, 4)
+	c := newCache(t, dir)
+	ubuild(t, c, main)
+	if files, _ := filepath.Glob(filepath.Join(c.Dir, "units", "*")); len(files) == 0 {
+		t.Fatal("no units stored")
+	}
+	if _, _, err := c.Clean(); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"units", "index"} {
+		if files, _ := filepath.Glob(filepath.Join(c.Dir, sub, "*")); len(files) != 0 {
+			t.Errorf("clean left %d files in %s/", len(files), sub)
+		}
+	}
+	t.Setenv("TSV_UNIT_CACHE", "off")
+	if _, st, _ := ubuild(t, c, main); st != nil {
+		t.Errorf("TSV_UNIT_CACHE=off built from units: %+v", st)
+	}
+}

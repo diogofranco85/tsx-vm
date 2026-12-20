@@ -78,7 +78,7 @@ Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perf
 ## `tsv build`
 
 ```bash
-tsv build [--debug|--release] [--timings] [--no-cache] <arquivo.tsv> [-o saida.tsvc | --out-dir pasta]
+tsv build [--debug|--release] [--timings] [--no-cache] [--no-unit-cache] <arquivo.tsv> [-o saida.tsvc | --out-dir pasta]
 tsv build --lib [--sign <chave.key>] <arquivo.tsv> [-o saida.tsvl | --out-dir pasta]
 tsv keygen <nome>
 ```
@@ -117,11 +117,27 @@ os caminhos que foram tentados e **não existiam** (criar `./dep.tsv` ao lado de
 `import "./dep"` resolve, e invalida). Também entram na chave a versão do compilador, `--release` ou `--debug` e
 as permissões de importação. Programa com erro nunca vai para o cache.
 
+### Cache por módulo
+
+Quando o cache do programa inteiro não serve (algo mudou) e o projeto tem 16 módulos ou mais, o build compila **por
+módulo**: cada arquivo vira uma unidade em `.tsv-cache/units/`, chaveada pelo hash do fonte, dos imports e das
+declarações (interfaces) das dependências, e as unidades são ligadas num único `.tsvc`. Editar o corpo de uma função
+recompila só aquele arquivo; mudar uma interface recompila quem depende dela. No projeto de 100 mil linhas (885
+módulos): frio cerca de 1,4 vez o build inteiro (2,6 s contra 1,9 s, com mais memória), edição de corpo cerca de
+0,9 s, edição de interface no meio da cadeia cerca de 2,5 s. O programa tem o mesmo comportamento do build inteiro,
+mas os bytes do `.tsvc` não são iguais. Programas que usam `tsv:di`, `tsv:events` ou decorators, que importam um
+`.tsvl` ou que têm menos de 16 módulos são compilados inteiros (`--timings` diz o motivo). `tsv dev` também compila
+inteiro (a imagem do hot reload precisa do programa fechado).
+
+```bash
+tsv build --no-unit-cache app.tsv  # compila inteiro (ou TSV_UNIT_CACHE=off); o cache do .tsvc continua
+```
+
 ```bash
 tsv build --timings app.tsv      # load, check, codegen, marshal, write; ou "cache hit"
-tsv build --no-cache app.tsv     # ignora o cache (também em tsv run)
+tsv build --no-cache app.tsv     # ignora todo o cache, inclusive as unidades (também em tsv run)
 tsv cache dir [arquivo|pasta]    # imprime a pasta do cache do projeto
-tsv cache clean [arquivo|pasta]  # apaga as entradas
+tsv cache clean [arquivo|pasta]  # apaga as entradas (imagens, unidades e índices)
 ```
 
 - Cada entrada tem um SHA-256; uma entrada corrompida é ignorada e refeita. A pasta é limitada a 256 MiB

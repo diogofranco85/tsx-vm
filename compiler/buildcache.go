@@ -140,7 +140,7 @@ func (c *BuildCache) Build(entry string, release bool, opts BuildOptions) (*Cach
 	return &CachedBuild{Program: p, Image: image}, nil
 }
 
-// unitsOrWhole is the build of a cache miss: from units when TSV_UNIT_CACHE=on
+// unitsOrWhole is the build of a cache miss: from units unless TSV_UNIT_CACHE=off
 // and the program allows it, else (or when the unit build fails for any
 // reason) the whole-program build, whose result and diagnostics are the
 // stage 54 ones.
@@ -162,8 +162,8 @@ func unitsOrWhole(c *BuildCache, abs string, opts BuildOptions, rec *recorder) (
 	return buildFileWith(abs, rec.read, opts)
 }
 
-// BuildUncached is BuildFile for `--no-cache`: from units, without reading or
-// writing the cache, when TSV_UNIT_CACHE=on allows it.
+// BuildUncached is the unit pipeline without a store (cold), for tests;
+// `--no-cache` is BuildFile.
 func BuildUncached(abs string, opts BuildOptions) (*vm.Program, error) {
 	if !UnitCacheOn() {
 		return BuildFile(abs, opts)

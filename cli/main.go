@@ -28,6 +28,7 @@ usage:
                                    the process environment wins, the last file wins among files)
       --gc-stats  --max-memory <bytes>
       --no-cache                    do not use the build cache (.tsv-cache/)
+      --no-unit-cache               build the program whole, not from per-module units (TSV_UNIT_CACHE=off)
       --verify                      prove the compiled program with the bytecode verifier before running it
       --virtual-clock               timers fire in due order without real waiting
       --allow-import[=host,...]     remote module hosts (see docs/tooling/permissions.mdx)
@@ -43,7 +44,7 @@ usage:
       --only                        run only tests marked .only (a file with none runs nothing)
       --no-doctests  --pass-with-no-tests  --real-clock  --reporter=json
       --allow-read[=paths] ...      same permission flags as run (denied by default)
-  tsv build [--debug|--release] [--timings] [--no-cache] <file.tsv> [-o out | --out-dir dir]
+  tsv build [--debug|--release] [--timings] [--no-cache] [--no-unit-cache] <file.tsv> [-o out | --out-dir dir]
                                    compile to bytecode (.tsvc); --release drops columns and the
                                    locals table, --debug (the default) keeps them; --out-dir
                                    (or "outDir" in tsv.package.json) picks the folder
@@ -249,7 +250,7 @@ func loadCached(file string, bo compiler.BuildOptions, noCache bool) (p *vm.Prog
 	}
 	if c == nil {
 		if !strings.HasSuffix(file, ".tsvc") {
-			p, err = compiler.BuildUncached(file, bo)
+			p, err = compiler.BuildFile(file, bo)
 			return p, false, err
 		}
 		p, err = load(file, bo)
@@ -305,6 +306,8 @@ func cmdRun(args []string) error {
 			verify = true
 		case "--no-cache":
 			noCache = true
+		case "--no-unit-cache":
+			os.Setenv("TSV_UNIT_CACHE", "off")
 		case "--gc-stats":
 			opts.Stats = func(s vm.GCStats) { fmt.Fprintln(os.Stderr, s) }
 		case "--virtual-clock":
@@ -409,6 +412,8 @@ func cmdBuild(args []string) error {
 			timings = true
 		case "--no-cache":
 			noCache = true
+		case "--no-unit-cache":
+			os.Setenv("TSV_UNIT_CACHE", "off")
 		case "--lib":
 			lib = true
 		case "--sign":
@@ -488,7 +493,7 @@ func cmdBuild(args []string) error {
 		}
 		p, image, hit = r.Program, r.Image, r.Hit
 	} else {
-		if p, err = compiler.BuildUncached(src, bo); err != nil {
+		if p, err = compiler.BuildFile(src, bo); err != nil {
 			return err
 		}
 		if release {

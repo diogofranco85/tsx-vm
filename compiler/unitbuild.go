@@ -30,9 +30,9 @@ const (
 // unitMinModules is a variable for the tests.
 var unitMinModules = unitMinModulesDefault
 
-// UnitCacheOn reports whether the unit pipeline is asked for
-// (TSV_UNIT_CACHE=on, stage 55b phase 6; off by default).
-func UnitCacheOn() bool { return os.Getenv("TSV_UNIT_CACHE") == "on" }
+// UnitCacheOn reports whether the unit pipeline may be used (stage 55b): on
+// unless TSV_UNIT_CACHE=off (`--no-unit-cache` sets it).
+func UnitCacheOn() bool { return os.Getenv("TSV_UNIT_CACHE") != "off" }
 
 // UnitStats is what a unit build did (`tsv build --timings`).
 type UnitStats struct {
