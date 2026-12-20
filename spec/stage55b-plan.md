@@ -289,6 +289,20 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    passes on every linked program; `Program.Link` tests unchanged.
    Measure: link time on the 100k project is linear (time 25k/50k/100k, ratio ≤ 2.3 per
    doubling).
+   *Phase 4 done (notes):* `vm/linkunits.go`; `compiler.BuildFileUnits` (exported for the test,
+   phase 6 builds on `linkUnits`). `Link` and `LinkUnits` share the `linker` (the dedup maps of
+   files, constants, natives and descriptors persist across units). Deviations: a Copy function
+   that meets an earlier one of the same key is merged and must be `reflect.DeepEqual` to it,
+   otherwise the link fails (it cannot append a second one after the callers were rewritten);
+   copy classes are compared by a fingerprint that lists a union's members in text order (the
+   numbering differs per unit); the entry function is function 0, like the whole build's
+   `<module>`. Stub layout or signature mismatches and missing symbols are `ErrStale`.
+   Measured (genproject, GC off, link only): 25k/50k/100k lines = 0.13/0.43/1.64 s, linear in the
+   total size of the units, which is itself quadratic there: `Box<k>` holds a `Box<k-1><number>`
+   field, so every unit copies the whole chain of instances below the ones it imports (types
+   per unit 125 -> 457 from 25k to 100k lines). Real projects with shallow generic chains do not
+   grow like this; decide in phase 6/9 whether a copy that is only reached through a field type
+   should be carried at all.
 5. **Unit declarations and decl-mode rounds.** `generateDecls` unit mode, parser `decl` flag,
    loader hook `loader.unitDecl func(key string) (*vm.Library, bool)` that parses a unit's decl
    + IR items under the module's Key/Name, `iface`. `compileStdUnit`. Acceptance:

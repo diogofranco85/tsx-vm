@@ -48,6 +48,12 @@ type linker struct {
 	fresh    []bool // lib type -> appended, not matched or merged into an existing one
 	stubbed  []bool // lib type -> the stub of an exported class
 	vtIdx    map[string]uint32
+	// fileAt, constAt and nativeAt are the dedup maps of the program's
+	// tables. LinkUnits keeps them across units (rebuilding them from the
+	// program on every call is quadratic); Link leaves them nil.
+	fileAt, constAt, nativeAt map[string]uint32
+	units                     bool // the library is a unit: JSON schemas are renumbered
+	canon                     bool // fingerprints list a union's members in text order
 }
 
 // Link merges lib into p; id is the Stub every declaration of lib carries.
@@ -100,10 +106,13 @@ func (l *linker) run(lib *Library) error {
 }
 
 func (l *linker) mapFiles() {
-	at := map[string]uint32{}
-	for i, f := range l.dst.Files {
-		if _, dup := at[f]; !dup {
-			at[f] = uint32(i)
+	at := l.fileAt
+	if at == nil {
+		at = map[string]uint32{}
+		for i, f := range l.dst.Files {
+			if _, dup := at[f]; !dup {
+				at[f] = uint32(i)
+			}
 		}
 	}
 	l.files = make([]uint32, max(len(l.lib.Files), 1)) // entry 0 is the prelude's, even with no table
@@ -142,10 +151,13 @@ func constKey(c Constant) string {
 }
 
 func (l *linker) mapConsts() error {
-	at := map[string]uint32{}
-	for i, c := range l.dst.Constants {
-		if _, dup := at[constKey(c)]; !dup {
-			at[constKey(c)] = uint32(i)
+	at := l.constAt
+	if at == nil {
+		at = map[string]uint32{}
+		for i, c := range l.dst.Constants {
+			if _, dup := at[constKey(c)]; !dup {
+				at[constKey(c)] = uint32(i)
+			}
 		}
 	}
 	l.consts = make([]uint32, len(l.lib.Constants))
@@ -156,6 +168,12 @@ func (l *linker) mapConsts() error {
 				return fmt.Errorf("a class marker names the type %d, which does not exist", t)
 			}
 			c = Constant{Kind: ConstNumber, Num: float64(l.types[t])}
+		}
+		if l.units && c.Kind == ConstString && isMarkedSchema(c.Str) {
+			var good bool
+			if c.Str, good = renumberSchema(c.Str, table(l.types), false); !good {
+				return fmt.Errorf("a JSON schema names a type that does not exist")
+			}
 		}
 		j, ok := at[constKey(c)]
 		if !ok {
@@ -289,10 +307,10 @@ func (l *linker) fingerprint(p *Program, t TypeInfo) string {
 	b.WriteString(shape(t))
 	b.WriteString("|" + t.Name)
 	for _, f := range t.Fields {
-		b.WriteString("," + p.describeVT(f.VT))
+		b.WriteString("," + p.describe(f.VT, l.canon))
 	}
 	for _, m := range t.Methods {
-		b.WriteString(";" + p.describeVT(m.Sig))
+		b.WriteString(";" + p.describe(m.Sig, l.canon))
 	}
 	if int(t.SuperIndex) < len(p.Types) && t.SuperIndex != 0 {
 		b.WriteString("^" + p.Types[t.SuperIndex].Name)
@@ -315,11 +333,13 @@ func (l *linker) mapVTypes() {
 	if len(l.dst.VTypes) == 0 {
 		l.dst.VTypes = []VTNode{{}}
 	}
-	l.vtIdx = map[string]uint32{}
-	for i, n := range l.dst.VTypes {
-		if i > 0 {
-			if _, dup := l.vtIdx[vtKey(n)]; !dup {
-				l.vtIdx[vtKey(n)] = uint32(i)
+	if l.vtIdx == nil {
+		l.vtIdx = map[string]uint32{}
+		for i, n := range l.dst.VTypes {
+			if i > 0 {
+				if _, dup := l.vtIdx[vtKey(n)]; !dup {
+					l.vtIdx[vtKey(n)] = uint32(i)
+				}
 			}
 		}
 	}
@@ -416,7 +436,11 @@ func (l *linker) sameLayout(have, lib TypeInfo) error {
 }
 
 // describeVT renders a descriptor for a diagnostic.
-func (p *Program) describeVT(i uint32) string {
+func (p *Program) describeVT(i uint32) string { return p.describe(i, false) }
+
+// describe is describeVT; with canon the members of a union are listed in
+// text order, so two programs that number the members differently agree.
+func (p *Program) describe(i uint32, canon bool) string {
 	if i == 0 {
 		return "void"
 	}
@@ -451,6 +475,9 @@ func (p *Program) describeVT(i uint32) string {
 			ms := make([]string, len(n.List))
 			for k, c := range n.List {
 				ms[k] = walk(c, depth+1)
+			}
+			if canon {
+				sort.Strings(ms)
 			}
 			return strings.Join(ms, " | ")
 		}
@@ -557,12 +584,15 @@ func (l *linker) mapGlobals(lib *Library) error {
 }
 
 func (l *linker) mapNatives() error {
-	at := map[string]uint32{}
+	at := l.nativeAt
 	key := func(n NativeRef) string {
 		return fmt.Sprintf("%s/%d/%t/%v/%d", n.Name, n.ArgCount, n.IsAsync, n.Params, n.Result)
 	}
-	for i, n := range l.dst.Natives {
-		at[key(n)] = uint32(i)
+	if at == nil {
+		at = map[string]uint32{}
+		for i, n := range l.dst.Natives {
+			at[key(n)] = uint32(i)
+		}
 	}
 	l.natives = make([]uint32, len(l.lib.Natives))
 	for i, n := range l.lib.Natives {

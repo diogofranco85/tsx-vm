@@ -1359,6 +1359,17 @@ exists. The signature (stage 39c, optional) covers `"TSVL-sig-v1\0"` plus every 
 modules, the declarations, the IR and the program's disassembly. The trailer detects corruption,
 not tampering; trust comes from the verifier and from the optional signature.
 
+**Units** (stage 55b, `vm.Split`, `vm.LinkUnits`). A version 4 library that came out of `Split` is one module of a
+unit-mode program: function 0 is its init (the joined top-level code; no method points at 0), `Funcs`, `Classes` and
+`Vars` name what the module owns by symbol key (`file:name`), `Foreign` lists the stubs of other units' items (a stub type
+keeps its layout, a stub function its signature), `Copies` the ownerless items every using unit carries. A
+`JSON.parse<R>` or row-schema constant names its types by index (`"t":N`) and ends with `,"m":1}` in a unit; Split and
+LinkUnits renumber it and LinkUnits drops the mark. `LinkUnits(order)` links the units (standard unit first, an
+imported unit before its importers) in one pass: each stub is resolved by (unit, key) and compared with its target
+(`ErrStale` on a mismatch), copies merge by key, and the inits are joined into the entry function (function 0, named
+`<module>`): each trailing `RET` but the last is dropped, jump targets, handlers, lines, hints and the locals table move by
+the code offset, local slots (and the captures of the closures an init makes) by the slots before. No `.tsvc` change.
+
 **Linking** (`Program.Link`, `vm/link.go`). The consumer is compiled from the library's `.d.tsv`,
 so each declared function, method, constructor, class and the library's own top-level code
 (`$init`) is a *stub*: a `Function` or `TypeInfo` whose `Stub` names the library

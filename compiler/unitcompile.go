@@ -152,3 +152,41 @@ func classKey(t Type) string {
 	}
 	return key
 }
+
+// linkUnits compiles mods in one unit-mode round, splits the program into one
+// unit per module (the standard modules share one) and links the units again:
+// the pipeline of a cold unit build (stage 55b). The program is not verified.
+func linkUnits(mods []*Module) (*vm.Program, error) {
+	p, um, err := compileUnits(mods)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{vm.StdUnit}
+	seen := map[string]bool{vm.StdUnit: true}
+	for _, m := range mods {
+		if id := unitOf(m); !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	units, err := vm.Split(p, um, ids)
+	if err != nil {
+		return nil, err
+	}
+	order := make([]*vm.Library, len(ids))
+	for i, id := range ids {
+		order[i] = units[id]
+	}
+	return vm.LinkUnits(order)
+}
+
+// BuildFileUnits is BuildFile through the unit pipeline: every module compiled
+// in unit mode, split and linked. It exists for the tests and for `tsv build`
+// of phase 6 to build on; the default build does not use it.
+func BuildFileUnits(path string) (*vm.Program, error) {
+	mods, err := LoadProgram(path, osRead)
+	if err != nil {
+		return nil, err
+	}
+	return linkUnits(mods)
+}
