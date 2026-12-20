@@ -16,8 +16,16 @@ import (
 // Function 0 of a unit is its init, so no method points at it (index 0 means
 // abstract).
 
-// Split builds the units named by units from p, whose items m classifies.
-func Split(p *Program, m *UnitMap, units []string) (res map[string]*Library, err error) {
+// Carry says which unit already carries a copy (a generic instance, a helper),
+// by CarryKey. A unit that needs a copy a unit it depends on carries refers to
+// that one instead of carrying its own: a chain of generic instances reached
+// through field types would otherwise be carried again by every unit.
+type Carry func(kind ForeignKind, key string) (unit string, ok bool)
+
+// Split builds the units named by units from p, whose items m classifies. The
+// units are cut in the order given; carry, when set, tells for each one which
+// copies units it depends on carry (done holds the units already cut).
+func Split(p *Program, m *UnitMap, units []string, carry func(unit string, done map[string]*Library) Carry) (res map[string]*Library, err error) {
 	if len(m.Funcs) != len(p.Functions) || len(m.Types) != len(p.Types) || len(m.Globals) != len(p.Globals) {
 		return nil, fmt.Errorf("the unit map does not fit the program")
 	}
@@ -50,8 +58,13 @@ func Split(p *Program, m *UnitMap, units []string) (res map[string]*Library, err
 		}
 	}
 	res = map[string]*Library{}
+	digests := map[uint32]string{}
 	for _, u := range units {
-		lib, err := splitUnit(p, m, meta, u, owned[u])
+		var c Carry
+		if carry != nil {
+			c = carry(u, res)
+		}
+		lib, err := splitUnit(p, m, meta, u, owned[u], c, digests)
 		if err != nil {
 			return nil, fmt.Errorf("splitting unit %s: %w", u, err)
 		}
@@ -65,8 +78,11 @@ type splitter struct {
 	m    *UnitMap
 	meta map[uint32]*ClassMeta
 	unit string
-	out  *Program
-	lib  *Library
+	// carry: the copies other units carry.
+	carry   Carry
+	digests map[uint32]string // layout digests, shared by the units of one split
+	out     *Program
+	lib     *Library
 
 	files, consts, natives, vts, types, funcs, globals map[uint32]uint32
 	constAt, nativeAt, vtAt, fileAt                    map[string]uint32
@@ -79,13 +95,13 @@ type splitter struct {
 // ownedItems are the old indices of what a unit owns.
 type ownedItems struct{ funcs, types, globals []uint32 }
 
-func splitUnit(p *Program, m *UnitMap, meta map[uint32]*ClassMeta, unit string, own *ownedItems) (lib *Library, err error) {
+func splitUnit(p *Program, m *UnitMap, meta map[uint32]*ClassMeta, unit string, own *ownedItems, carry Carry, digests map[uint32]string) (lib *Library, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("malformed program (%v)", r)
 		}
 	}()
-	s := &splitter{p: p, m: m, meta: meta, unit: unit,
+	s := &splitter{p: p, m: m, meta: meta, unit: unit, carry: carry, digests: digests,
 		files: map[uint32]uint32{}, consts: map[uint32]uint32{}, natives: map[uint32]uint32{}, vts: map[uint32]uint32{},
 		types: map[uint32]uint32{}, funcs: map[uint32]uint32{}, globals: map[uint32]uint32{},
 		constAt: map[string]uint32{}, nativeAt: map[string]uint32{}, vtAt: map[string]uint32{}, fileAt: map[string]uint32{},
@@ -188,6 +204,17 @@ func (s *splitter) drain() error {
 	return nil
 }
 
+// ref is the owner of an item as this unit sees it: a copy another unit
+// already carries belongs to that unit.
+func (s *splitter) ref(kind ForeignKind, r UnitRef) UnitRef {
+	if r.Copy && s.carry != nil {
+		if d, ok := s.carry(kind, r.Key); ok && d != s.unit {
+			return UnitRef{Unit: d, Key: r.Key}
+		}
+	}
+	return r
+}
+
 // mine says whether an item is part of this unit: owned by it or ownerless.
 func (s *splitter) mine(r UnitRef) bool { return r.Copy || r.Unit == s.unit }
 
@@ -203,7 +230,7 @@ func (s *splitter) fn(old uint32) (uint32, bool) {
 	if n, ok := s.funcs[old]; ok {
 		return n, true
 	}
-	r, f := s.m.Funcs[old], s.p.Functions[old]
+	r, f := s.ref(ForeignFunc, s.m.Funcs[old]), s.p.Functions[old]
 	n := uint32(len(s.out.Functions))
 	s.funcs[old] = n
 	if !s.mine(r) {
@@ -245,7 +272,7 @@ func (s *splitter) typ(old uint32) (uint32, bool) {
 	if n, ok := s.types[old]; ok {
 		return n, true
 	}
-	r := s.m.Types[old]
+	r := s.ref(ForeignType, s.m.Types[old])
 	n := uint32(len(s.out.Types))
 	s.types[old] = n
 	s.out.Types = append(s.out.Types, TypeInfo{})
@@ -253,6 +280,12 @@ func (s *splitter) typ(old uint32) (uint32, bool) {
 	switch {
 	case !s.mine(r):
 		s.foreign(ForeignType, n, r)
+		d, ok := s.digests[old]
+		if !ok {
+			d = LayoutDigest(s.p, s.p.Types[old])
+			s.digests[old] = d
+		}
+		s.lib.Foreign[len(s.lib.Foreign)-1].Check = d
 	case r.Copy:
 		s.lib.Copies = append(s.lib.Copies, ForeignRef{Kind: ForeignType, Index: n, Key: r.Key})
 	default:
@@ -263,8 +296,27 @@ func (s *splitter) typ(old uint32) (uint32, bool) {
 
 // fillType copies the layout of a type (and its metadata, if it is ours).
 func (s *splitter) fillType(old uint32) {
-	t, own := s.p.Types[old], s.mine(s.m.Types[old])
+	t, own := s.p.Types[old], s.mine(s.ref(ForeignType, s.m.Types[old]))
 	n := s.types[old]
+	if !own {
+		// A stub keeps the shape the unit's code is checked against (how many
+		// fields and methods, which slots) but none of the types they name:
+		// those are the owner's, proved by the digest at link, and must not
+		// drag the classes a field mentions into every unit that mentions
+		// this one.
+		out := TypeInfo{Kind: t.Kind, Name: t.Name, VTableSize: t.VTableSize}
+		out.SuperIndex, _ = s.typ(t.SuperIndex)
+		for _, f := range t.Fields {
+			f.VT = 0
+			out.Fields = append(out.Fields, f)
+		}
+		for _, m := range t.Methods {
+			m.Sig, m.FuncIndex = 0, 0
+			out.Methods = append(out.Methods, m)
+		}
+		s.out.Types[n] = out
+		return
+	}
 	out := TypeInfo{Kind: t.Kind, Name: t.Name, VTableSize: t.VTableSize, Line: t.Line}
 	out.SuperIndex, _ = s.typ(t.SuperIndex)
 	for _, x := range t.Interfaces {
@@ -343,7 +395,7 @@ func (s *splitter) global(old uint32) (uint32, bool) {
 	if n, ok := s.globals[old]; ok {
 		return n, true
 	}
-	r := s.m.Globals[old]
+	r := s.ref(ForeignGlobal, s.m.Globals[old])
 	n := uint32(len(s.out.Globals))
 	s.globals[old] = n
 	s.out.Globals = append(s.out.Globals, s.p.Globals[old])

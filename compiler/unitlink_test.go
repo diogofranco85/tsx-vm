@@ -52,7 +52,7 @@ func TestLinkUnitsMissingUnitIsStale(t *testing.T) {
 			ids = append(ids, id)
 		}
 	}
-	units, err := vm.Split(p, um, ids)
+	units, err := vm.Split(p, um, ids, carryFunc(mods, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

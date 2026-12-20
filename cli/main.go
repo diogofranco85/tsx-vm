@@ -248,6 +248,10 @@ func loadCached(file string, bo compiler.BuildOptions, noCache bool) (p *vm.Prog
 		c = openCache(file, noCache)
 	}
 	if c == nil {
+		if !strings.HasSuffix(file, ".tsvc") {
+			p, err = compiler.BuildUncached(file, bo)
+			return p, false, err
+		}
 		p, err = load(file, bo)
 		return p, false, err
 	}
@@ -484,7 +488,7 @@ func cmdBuild(args []string) error {
 		}
 		p, image, hit = r.Program, r.Image, r.Hit
 	} else {
-		if p, err = load(src, bo); err != nil {
+		if p, err = compiler.BuildUncached(src, bo); err != nil {
 			return err
 		}
 		if release {
@@ -506,6 +510,14 @@ func cmdBuild(args []string) error {
 		if hit {
 			fmt.Fprintf(os.Stderr, "timings: cache hit: lookup %v, write %v (nothing compiled)\n", tm.Cache, tWrite)
 			return nil
+		}
+		if u := tm.Units; u != nil {
+			if u.Fallback != "" {
+				fmt.Fprintf(os.Stderr, "timings: whole-program build (%s)\n", u.Fallback)
+			} else {
+				fmt.Fprintf(os.Stderr, "timings: units: %d modules, %d reused, %d compiled in %d rounds; load %v, check %v, codegen %v, split %v, link %v, store %v\n",
+					u.Modules, u.Reused, u.Compiled, u.Rounds, u.Load, u.Check, u.Codegen, u.Split, u.Link, u.Store)
+			}
 		}
 		t0 = time.Now()
 		verr := vm.Verify(p)

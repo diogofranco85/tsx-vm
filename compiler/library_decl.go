@@ -97,7 +97,6 @@ type libSource struct {
 	toks   []Token
 	comms  []Comment
 	starts []int
-	tokAt  map[[2]int]int
 	// before maps a token index to the comments written right before it.
 	before map[int][]Comment
 	// unit: the declarations of a unit of the per-module cache (stage 55b):
@@ -111,15 +110,12 @@ func newLibSource(m *Module, text string) (*libSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &libSource{m: m, src: []rune(text), toks: toks, comms: comms, tokAt: map[[2]int]int{}, before: map[int][]Comment{}}
+	s := &libSource{m: m, src: []rune(text), toks: toks, comms: comms, before: map[int][]Comment{}}
 	s.starts = []int{0}
 	for i, r := range s.src {
 		if r == '\n' {
 			s.starts = append(s.starts, i+1)
 		}
-	}
-	for i, t := range toks {
-		s.tokAt[[2]int{t.Line, t.Col}] = i
 	}
 	for _, c := range comms {
 		s.before[c.Before] = append(s.before[c.Before], c)
@@ -527,7 +523,7 @@ func (s *libSource) bodyRange(b *Block) [2]int {
 	if b == nil || b.End.Line == 0 {
 		return [2]int{0, 0}
 	}
-	return [2]int{s.tokAt[[2]int{b.Pos.Line, b.Pos.Col}], s.tokAt[[2]int{b.End.Line, b.End.Col}] + 1}
+	return [2]int{s.at(b.Pos.Line, b.Pos.Col), s.at(b.End.Line, b.End.Col) + 1}
 }
 
 // outside is [a, b) without the given ranges.
@@ -603,7 +599,7 @@ func (g *declGen) emit(li *libItem) error {
 		}
 		typ := g.varType(d)
 		if d.Declared != nil {
-			c := s.tokAt[[2]int{d.NamePos.Line, d.NamePos.Col}]
+			c := s.at(d.NamePos.Line, d.NamePos.Col)
 			if s.toks[c+1].Kind == PuncColon { // `x: T = ...`: the type as written
 				e := c + 2
 				for s.toks[e].Kind != PuncAssign {
@@ -689,7 +685,7 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 	// are text of the source.
 	written := func(m *ClassMember) bool {
 		// Members of `impl` blocks and copies of trait defaults are not written in the class.
-		ti, in := s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}]
+		ti, in := s.lookup(m.Pos.Line, m.Pos.Col)
 		if m.Pos.File != d.Pos.File || !in || ti < li.it.start || ti >= li.it.end {
 			return false
 		}
@@ -756,9 +752,9 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 		if !written(m) {
 			continue
 		}
-		start := s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}]
+		start := s.at(m.Pos.Line, m.Pos.Col)
 		if len(m.Decorators) > 0 {
-			start = s.tokAt[[2]int{m.Decorators[0].Pos.Line, m.Decorators[0].Pos.Col}]
+			start = s.at(m.Decorators[0].Pos.Line, m.Decorators[0].Pos.Col)
 			decorated = true
 		}
 		if generic && m.Fn == nil && m.Type == nil && !m.Static {
@@ -771,7 +767,7 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 	}
 	var cut [][2]int
 	if !implicit && !d.Record {
-		mems = append(mems, libMember{start: s.tokAt[[2]int{d.Ctor.Pos.Line, d.Ctor.Pos.Col}], body: d.Ctor.Body})
+		mems = append(mems, libMember{start: s.at(d.Ctor.Pos.Line, d.Ctor.Pos.Col), body: d.Ctor.Body})
 	}
 	sort.Slice(mems, func(i, j int) bool { return mems[i].start < mems[j].start })
 	var sb strings.Builder
@@ -791,7 +787,7 @@ func (g *declGen) classText(li *libItem, d *ClassDecl, idx int, head string) (st
 			line = strings.TrimRight(s.slice(from, s.off(m.body.Pos)), " \t\r\n") + ";"
 			cut = append(cut, s.bodyRange(m.body))
 		case m.field != nil && m.field.Fn == nil && m.field.Value != nil:
-			eq := s.tokAt[[2]int{m.pos.Line, m.pos.Col}]
+			eq := s.at(m.pos.Line, m.pos.Col)
 			for s.toks[eq].Kind != PuncAssign {
 				eq++
 			}
@@ -929,7 +925,7 @@ func (g *declGen) implText(li *libItem) (string, error) {
 		if m.Fn == nil || m.Fn.Body == nil || len(m.Fn.TypeParams) > 0 {
 			return "", g.errAt(s, m.NamePos, "a generic method of an impl block cannot be part of a compiled library yet")
 		}
-		start := s.tokAt[[2]int{m.Pos.Line, m.Pos.Col}]
+		start := s.at(m.Pos.Line, m.Pos.Col)
 		sb.WriteString("  " + strings.TrimRight(s.slice(s.tokOff(start), s.off(m.Fn.Body.Pos)), " \t\r\n") + ";\n")
 		cut = append(cut, s.bodyRange(m.Fn.Body))
 	}
@@ -1030,4 +1026,22 @@ func (g *declGen) eol(line string) string {
 		return " "
 	}
 	return "\n"
+}
+
+// lookup is the index of the token that starts at line, col.
+func (s *libSource) lookup(line, col int) (int, bool) {
+	i := sort.Search(len(s.toks), func(i int) bool {
+		t := s.toks[i]
+		return t.Line > line || t.Line == line && t.Col >= col
+	})
+	if i < len(s.toks) && s.toks[i].Line == line && s.toks[i].Col == col {
+		return i, true
+	}
+	return 0, false
+}
+
+// at is lookup for a position known to be a token's.
+func (s *libSource) at(line, col int) int {
+	i, _ := s.lookup(line, col)
+	return i
 }

@@ -100,6 +100,10 @@ type ForeignRef struct {
 	Index uint32
 	Unit  string
 	Key   string
+	// Check, for a foreign class, is the digest of the layout the unit was
+	// compiled against (LayoutDigest); the stub itself carries no layout, so
+	// a stub never drags the classes its fields name into the unit.
+	Check string
 }
 
 // IRItem is one generic, trait or extension declaration kept as text, with the
@@ -193,6 +197,7 @@ func (l *Library) content() ([]byte, error) {
 			w.u32(ref.Index)
 			w.str(ref.Unit)
 			w.str(ref.Key)
+			w.str(ref.Check)
 		}
 	}
 	w.u32(uint32(len(l.IRItems)))
@@ -397,7 +402,7 @@ func UnmarshalLibrary(data []byte) (lib *Library, err error) {
 // the program is read).
 func (l *Library) readUnit(r *reader) error {
 	for _, dst := range []*[]ForeignRef{&l.Foreign, &l.Copies} {
-		n, err := r.count(13)
+		n, err := r.count(17)
 		if err != nil {
 			return err
 		}
@@ -415,6 +420,9 @@ func (l *Library) readUnit(r *reader) error {
 				return err
 			}
 			if ref.Key, err = r.str(); err != nil {
+				return err
+			}
+			if ref.Check, err = r.str(); err != nil {
 				return err
 			}
 			*dst = append(*dst, ref)

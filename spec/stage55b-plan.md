@@ -344,6 +344,25 @@ Each phase: code + tests + `make check`; spec/docs edits named in the phase.
    `.tsvl` importer → whole build with reason; output after every scenario equals a fresh
    cold build byte for byte. Measure all budgets (expected: warm misses the 0.8 s target
    because every source is still parsed).
+   *Phase 6 done (notes):* `compiler/unitbuild.go` (driver, keys, index, fallbacks; one file instead of
+   `unitcache.go`), `unitdecl.go` (`carryFunc`, parallel reads, background tokenization), hook in
+   `BuildCache.Build` (`unitsOrWhole`) and `BuildUncached` for `--no-cache`, `--timings` line. Index
+   per entry: `index/<c.key(entry)>.json`. Any error or unresolvable stub -> one cold retry -> whole
+   build (`Timings.Units.Fallback`). **Quadratic size fix** (the plan did not foresee it): (a) a
+   Copy that a unit already carried by a transitive import is a Foreign of the later units
+   (`vm.Carry`, `Split(..., carry)`, `LinkUnits` falls back to the copy tables); (b) foreign class
+   stubs keep only shape (counts, slots, super) and `ForeignRef.Check` = `vm.LayoutDigest`, compared
+   at link instead of the full layout (`.tsvl` v4 Foreign gained `Check`, no version bump, dev-only).
+   Units on the 100k-line genproject: 178 MB -> 22 MB. Not covered: a reused unit whose carrier no
+   longer carries a copy is found by `ErrStale` at link (-> cold retry), not by a pre-check; the
+   output after a copy-set change is valid but may not be byte-identical to a cold build.
+   **Measured** (100k lines, noisy machine): stage-54 cold ~1.98 s / 712 MB RSS; units cold ~2.65 s /
+   935 MB (1.34x, 1.31x: budgets 1.3x / 1.2x NOT met); body edit 884/885 reused, 1 round, ~1.6 s
+   build (budget 0.8 s NOT met: all sources are still parsed (~0.8 s) and 884 units unmarshaled;
+   needs the phase 7 index fast path); interface edit of a mid-chain module: 443 recompiled, 2
+   rounds, ~2.9 s; no-op: stage-54 hit ~0.07 s. `units/` = 22 MB. Tests: `TestUnitBuildScenarios`,
+   `TestUnitBuildResolution`, `TestUnitBuildErrorsAndFallbacks`, `TestUnitBuildCompiledLibrary`,
+   `TestUnitConcurrentRounds`.
 7. **Index fast path.** Warm load from `index/<entryKey>.json`: validate the non-source
    cacheDeps (reuse stage 54 `cacheMeta.valid`), hash every module source, parse only
    changed modules; if a changed module's resolved imports differ, or any validation fails,

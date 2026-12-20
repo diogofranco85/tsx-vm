@@ -194,6 +194,8 @@ type Timings struct {
 	// cached build (Hit: the image came from the cache, nothing was compiled).
 	Marshal, Cache time.Duration
 	Hit            bool
+	// Units is what the unit pipeline did (stage 55b), nil when it was not asked for.
+	Units *UnitStats
 }
 
 func firstOpts(opts []BuildOptions) BuildOptions {

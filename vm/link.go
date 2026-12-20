@@ -1,6 +1,8 @@
 package vm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"sort"
@@ -45,8 +47,9 @@ type linker struct {
 	funcs    []uint32
 	globals  []uint32
 	natives  []uint32
-	fresh    []bool // lib type -> appended, not matched or merged into an existing one
-	stubbed  []bool // lib type -> the stub of an exported class
+	fresh    []bool         // lib type -> appended, not matched or merged into an existing one
+	stubbed  []bool         // lib type -> the stub of an exported class
+	checks   map[int]string // unit mode: lib type -> layout digest of its stub
 	vtIdx    map[string]uint32
 	// fileAt, constAt and nativeAt are the dedup maps of the program's
 	// tables. LinkUnits keeps them across units (rebuilding them from the
@@ -318,6 +321,14 @@ func (l *linker) fingerprint(p *Program, t TypeInfo) string {
 	return b.String()
 }
 
+// LayoutDigest is a short digest of the layout of a class: what a unit that
+// refers to it checks at link time instead of carrying the layout.
+func LayoutDigest(p *Program, t TypeInfo) string {
+	l := &linker{canon: true}
+	sum := sha256.Sum256([]byte(l.fingerprint(p, t)))
+	return hex.EncodeToString(sum[:8])
+}
+
 // vtKey identifies a descriptor of the program's table.
 func vtKey(n VTNode) string {
 	var b strings.Builder
@@ -383,7 +394,11 @@ func (l *linker) fixTypes() error {
 		t := l.lib.Types[i]
 		j := l.types[i]
 		if !l.fresh[i] {
-			if l.stubbed[i] {
+			if l.stubbed[i] && l.units {
+				if want := l.checks[i]; want != "" && want != LayoutDigest(l.dst, l.dst.Types[j]) {
+					return fmt.Errorf("class %s has another layout than the one the unit was compiled against", t.Name)
+				}
+			} else if l.stubbed[i] {
 				if err := l.sameLayout(l.dst.Types[j], t); err != nil {
 					return err
 				}

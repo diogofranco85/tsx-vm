@@ -73,7 +73,7 @@ func unitLibrary() *Library {
 		GlobalTypes: []uint32{0, 0},
 	}
 	return &Library{Name: "a", Prog: p, Init: 0,
-		Foreign: []ForeignRef{{ForeignFunc, 1, "b", "b:g"}, {ForeignType, 1, "b", "b:B"}, {ForeignGlobal, 1, "b", "b:y"}},
+		Foreign: []ForeignRef{{ForeignFunc, 1, "b", "b:g", ""}, {ForeignType, 1, "b", "b:B", "d1"}, {ForeignGlobal, 1, "b", "b:y", ""}},
 		Copies:  []ForeignRef{{Kind: ForeignFunc, Index: 2, Key: "a:Box<number>.get"}},
 		IRItems: []IRItem{{Line: 7, Col: 3, Text: "function id<T>(x: T): T { return x }"}}}
 }
@@ -87,7 +87,7 @@ func TestUnitLibraryRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != LibVersion || got.Init != 0 || len(got.Foreign) != 3 || got.Foreign[2] != (ForeignRef{ForeignGlobal, 1, "b", "b:y"}) ||
+	if got.Version != LibVersion || got.Init != 0 || len(got.Foreign) != 3 || got.Foreign[2] != (ForeignRef{ForeignGlobal, 1, "b", "b:y", ""}) ||
 		len(got.Copies) != 1 || got.Copies[0].Key != "a:Box<number>.get" || got.IRItems[0] != (IRItem{7, 3, "function id<T>(x: T): T { return x }"}) {
 		t.Errorf("round trip = %+v", got)
 	}

@@ -2,7 +2,10 @@ package compiler
 
 import (
 	"fmt"
+	"math/bits"
+	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/diogofranco85/tsx-vm/vm"
 )
@@ -94,13 +97,15 @@ func compileRound(mods []*Module, async bool) (*unitRound, error) {
 }
 
 // decls writes the declarations of module m, which was source in the round.
-func (r *unitRound) decls(m *Module, inferred map[*ClassDecl]map[string]string) (*vm.Library, error) {
+func (r *unitRound) decls(m *Module, inferred map[*ClassDecl]map[string]string, s *libSource) (*vm.Library, error) {
 	if m.src == "" || m.Std || m.Lib != nil {
 		return nil, fmt.Errorf("%s: a unit has no declarations of a module that was not read from source", m.Name)
 	}
-	s, err := newLibSource(m, m.src)
-	if err != nil {
-		return nil, err
+	if s == nil {
+		var err error
+		if s, err = newLibSource(m, m.src); err != nil {
+			return nil, err
+		}
 	}
 	decl, items, err := generateUnitDecls(s, func(d *ClassDecl, field string) string { return inferred[d][field] },
 		func(d *VarDecl) string { return r.info.Refs[d].sym.Type.str(true) })
@@ -149,7 +154,7 @@ func compileStdUnit(stdKeys []string, errs, async bool) (*vm.Library, error) {
 	if err != nil {
 		return nil, err
 	}
-	units, err := vm.Split(r.prog, r.um, []string{vm.StdUnit})
+	units, err := vm.Split(r.prog, r.um, []string{vm.StdUnit}, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -220,4 +225,129 @@ func stdPart(mods []*Module) (keys []string, errs, async bool) {
 		async = async || m.File.UsesAsync
 	}
 	return keys, errs, async
+}
+
+// carryFunc tells Split which copies the units a module imports carry (stage
+// 55b phase 6): a unit then refers to them instead of carrying its own, which
+// keeps the size of a unit independent of how many units precede it. known
+// finds the unit of a module that was cut in an earlier round. A copy is
+// found among the units the module imports, directly or not (a bitset of
+// ancestors per module); of several the one that comes first in link order.
+func carryFunc(mods []*Module, known func(id string) *vm.Library) func(string, map[string]*vm.Library) vm.Carry {
+	var user []*Module
+	at := map[string]int{}
+	for _, m := range mods {
+		if !m.Std {
+			at[m.Key] = len(user)
+			user = append(user, m)
+		}
+	}
+	words := (len(user) + 63) / 64
+	anc := make([][]uint64, len(user)) // ancestors of each module, as bits
+	for i, m := range user {
+		a := make([]uint64, words)
+		for _, d := range userDeps(m) {
+			j, ok := at[d.Key]
+			if !ok || j >= i {
+				continue
+			}
+			a[j/64] |= 1 << (j % 64)
+			for w, b := range anc[j] {
+				a[w] |= b
+			}
+		}
+		anc[i] = a
+	}
+	carriers := map[string][]int{} // copy -> the modules whose unit carries it
+	indexed := make([]bool, len(user))
+	index := func(j int, lib *vm.Library) {
+		if indexed[j] || lib == nil {
+			return
+		}
+		indexed[j] = true
+		for _, cp := range lib.Copies {
+			k := string(rune('0'+cp.Kind)) + cp.Key
+			carriers[k] = append(carriers[k], j)
+		}
+	}
+	return func(id string, done map[string]*vm.Library) vm.Carry {
+		i, ok := at[id]
+		if !ok {
+			return nil
+		}
+		for w, b := range anc[i] {
+			for ; b != 0; b &= b - 1 {
+				j := w*64 + bits.TrailingZeros64(b)
+				lib := done[user[j].Key]
+				if lib == nil && known != nil {
+					lib = known(user[j].Key)
+				}
+				index(j, lib)
+			}
+		}
+		return func(kind vm.ForeignKind, key string) (string, bool) {
+			best := -1
+			for _, j := range carriers[string(rune('0'+kind))+key] {
+				if anc[i][j/64]&(1<<(j%64)) != 0 && (best < 0 || j < best) {
+					best = j
+				}
+			}
+			if best < 0 {
+				return "", false
+			}
+			return user[best].Key, true
+		}
+	}
+}
+
+// parallel runs f(0..n-1) on as many goroutines as there are processors.
+func parallel(n int, f func(i int)) {
+	workers := min(runtime.GOMAXPROCS(0), n)
+	var wg sync.WaitGroup
+	next := make(chan int, n)
+	for i := 0; i < n; i++ {
+		next <- i
+	}
+	close(next)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				f(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// sources tokenizes the text of mods in the background (it only reads the
+// text), for their declarations: wait(m) gives the source of m.
+func sources(mods []*Module) (wait func(*Module) *libSource) {
+	done := make([]chan struct{}, len(mods))
+	out := make([]*libSource, len(mods))
+	at := map[*Module]int{}
+	for i, m := range mods {
+		done[i], at[m] = make(chan struct{}), i
+	}
+	jobs := make(chan int, len(mods))
+	for i := range mods {
+		jobs <- i
+	}
+	close(jobs)
+	for w := 0; w < max(1, min(runtime.GOMAXPROCS(0)/2, len(mods))); w++ {
+		go func() {
+			for i := range jobs {
+				if s, err := newLibSource(mods[i], mods[i].src); err == nil {
+					out[i] = s
+				}
+				close(done[i])
+			}
+		}()
+	}
+	return func(m *Module) *libSource {
+		i := at[m]
+		<-done[i]
+		return out[i]
+	}
 }

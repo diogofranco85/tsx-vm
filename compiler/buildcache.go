@@ -119,7 +119,7 @@ func (c *BuildCache) Build(entry string, release bool, opts BuildOptions) (*Cach
 		return &CachedBuild{Image: image, Hit: true}, nil
 	}
 	rec := &recorder{files: map[string]string{}}
-	p, mods, err := buildFileWith(abs, rec.read, opts)
+	p, mods, err := unitsOrWhole(c, abs, opts, rec)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +138,38 @@ func (c *BuildCache) Build(entry string, release bool, opts BuildOptions) (*Cach
 		c.store(path, meta, image)
 	}
 	return &CachedBuild{Program: p, Image: image}, nil
+}
+
+// unitsOrWhole is the build of a cache miss: from units when TSV_UNIT_CACHE=on
+// and the program allows it, else (or when the unit build fails for any
+// reason) the whole-program build, whose result and diagnostics are the
+// stage 54 ones.
+func unitsOrWhole(c *BuildCache, abs string, opts BuildOptions, rec *recorder) (*vm.Program, []*Module, error) {
+	if UnitCacheOn() {
+		st := &UnitStats{}
+		p, mods, err := c.buildUnits(abs, opts, rec, st)
+		if err == nil {
+			if tm := opts.Timings; tm != nil {
+				tm.Load, tm.Check, tm.Codegen, tm.Units = st.Load, st.Check, st.Codegen, st
+			}
+			return p, mods, nil
+		}
+		st.Fallback = err.Error()
+		if opts.Timings != nil {
+			opts.Timings.Units = st
+		}
+	}
+	return buildFileWith(abs, rec.read, opts)
+}
+
+// BuildUncached is BuildFile for `--no-cache`: from units, without reading or
+// writing the cache, when TSV_UNIT_CACHE=on allows it.
+func BuildUncached(abs string, opts BuildOptions) (*vm.Program, error) {
+	if !UnitCacheOn() {
+		return BuildFile(abs, opts)
+	}
+	p, _, err := unitsOrWhole(nil, abs, opts, &recorder{files: map[string]string{}})
+	return p, err
 }
 
 // --- the key ---
@@ -415,10 +447,6 @@ func checkCacheDir(dir string) error {
 // trim deletes the least recently used entries until the folder fits its cap;
 // keep (the entry just written) stays.
 func (c *BuildCache) trim(keep string) {
-	des, err := os.ReadDir(c.Dir)
-	if err != nil {
-		return
-	}
 	type ent struct {
 		path string
 		size int64
@@ -426,13 +454,19 @@ func (c *BuildCache) trim(keep string) {
 	}
 	var all []ent
 	var total int64
-	for _, d := range des {
-		if !strings.HasSuffix(d.Name(), cacheSuffix) {
+	for _, sub := range []string{"", "units", "index"} {
+		des, err := os.ReadDir(filepath.Join(c.Dir, sub))
+		if err != nil {
 			continue
 		}
-		if info, err := d.Info(); err == nil {
-			all = append(all, ent{filepath.Join(c.Dir, d.Name()), info.Size(), info.ModTime()})
-			total += info.Size()
+		for _, d := range des {
+			if d.IsDir() || strings.HasPrefix(d.Name(), cacheTmp) || (sub == "" && !strings.HasSuffix(d.Name(), cacheSuffix)) {
+				continue
+			}
+			if info, err := d.Info(); err == nil {
+				all = append(all, ent{filepath.Join(c.Dir, sub, d.Name()), info.Size(), info.ModTime()})
+				total += info.Size()
+			}
 		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
@@ -450,23 +484,30 @@ func (c *BuildCache) trim(keep string) {
 // the folder itself when that leaves it empty; it reports the entries removed
 // and their bytes.
 func (c *BuildCache) Clean() (n int, bytes int64, err error) {
-	des, err := os.ReadDir(c.Dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, nil
-	} else if err != nil {
-		return 0, 0, err
-	}
-	for _, d := range des {
-		if !strings.HasSuffix(d.Name(), cacheSuffix) && !strings.HasPrefix(d.Name(), cacheTmp) {
+	for _, sub := range []string{"", "units", "index"} {
+		dir := filepath.Join(c.Dir, sub)
+		des, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
-		}
-		if info, err := d.Info(); err == nil {
-			bytes += info.Size()
-		}
-		if err := os.Remove(filepath.Join(c.Dir, d.Name())); err != nil {
+		} else if err != nil {
 			return n, bytes, err
 		}
-		n++
+		for _, d := range des {
+			if d.IsDir() || (!strings.HasSuffix(d.Name(), cacheSuffix) && !strings.HasPrefix(d.Name(), cacheTmp) && sub == "") ||
+				(sub != "" && !strings.HasSuffix(d.Name(), ".unit") && !strings.HasSuffix(d.Name(), ".json") && !strings.HasPrefix(d.Name(), cacheTmp)) {
+				continue
+			}
+			if info, err := d.Info(); err == nil {
+				bytes += info.Size()
+			}
+			if err := os.Remove(filepath.Join(dir, d.Name())); err != nil {
+				return n, bytes, err
+			}
+			n++
+		}
+		if sub != "" {
+			os.Remove(dir)
+		}
 	}
 	os.Remove(c.Dir) // only succeeds when empty
 	return n, bytes, nil

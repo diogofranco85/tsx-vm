@@ -22,7 +22,7 @@ func coldUnits(t *testing.T, path string) (mods []*Module, r *unitRound, units m
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
-	units, err = vm.Split(r.prog, r.um, unitIDs(mods))
+	units, err = vm.Split(r.prog, r.um, unitIDs(mods), carryFunc(mods, nil))
 	if err != nil {
 		t.Fatalf("%s: split: %v", path, err)
 	}
@@ -54,7 +54,7 @@ func TestUnitDeclEquivalence(t *testing.T) {
 			if m.Std || m.Lib != nil {
 				continue
 			}
-			d, err := r.decls(m, inferred)
+			d, err := r.decls(m, inferred, nil)
 			if err != nil {
 				t.Fatalf("%s: declarations of %s: %v", path, m.Name, err)
 			}
@@ -83,7 +83,7 @@ func TestUnitDeclEquivalence(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %s: round: %v", path, m.Name, err)
 			}
-			got, err := vm.Split(r2.prog, r2.um, []string{unitOf(self)})
+			got, err := vm.Split(r2.prog, r2.um, []string{unitOf(self)}, carryFunc(mods2, func(id string) *vm.Library { return cold[id] }))
 			if err != nil {
 				t.Fatalf("%s: %s: split: %v", path, m.Name, err)
 			}
@@ -135,7 +135,7 @@ func TestUnitDeclLink(t *testing.T) {
 		decls := map[string]*vm.Library{}
 		for _, m := range mods {
 			if !m.Std {
-				d, err := r.decls(m, inferred)
+				d, err := r.decls(m, inferred, nil)
 				if err != nil {
 					t.Fatalf("%s: %v", path, err)
 				}
@@ -150,6 +150,7 @@ func TestUnitDeclLink(t *testing.T) {
 		ids := unitIDs(mods)
 		order := make([]*vm.Library, len(ids))
 		order[0] = std
+		built := map[string]*vm.Library{}
 		for i, id := range ids[1:] {
 			var self *Module
 			mods2, err := LoadProgram(path, osRead, BuildOptions{unitDecl: func(k string) (*vm.Library, bool) {
@@ -168,11 +169,11 @@ func TestUnitDeclLink(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %s: %v", path, id, err)
 			}
-			got, err := vm.Split(r2.prog, r2.um, []string{id})
+			got, err := vm.Split(r2.prog, r2.um, []string{id}, carryFunc(mods2, func(k string) *vm.Library { return built[k] }))
 			if err != nil {
 				t.Fatal(err)
 			}
-			order[i+1] = got[id]
+			order[i+1], built[id] = got[id], got[id]
 		}
 		warm, err := vm.LinkUnits(order)
 		if err != nil {
@@ -208,7 +209,7 @@ func TestUnitDeclPositions(t *testing.T) {
 	write("main.tsv", "import { boom } from \"./lib\";\nboom<number>(1);\n")
 	path := filepath.Join(dir, "main.tsv")
 	mods, r, _ := coldUnits(t, path)
-	lib, err := r.decls(mods[len(mods)-2], inferredFields(r.info))
+	lib, err := r.decls(mods[len(mods)-2], inferredFields(r.info), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestUnitDeclPositions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := vm.Split(r2.prog, r2.um, []string{mainKey})
+	got, err := vm.Split(r2.prog, r2.um, []string{mainKey}, carryFunc(mods2, func(string) *vm.Library { return nil }))
 	if err != nil {
 		t.Fatal(err)
 	}

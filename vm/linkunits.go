@@ -142,14 +142,18 @@ func (u *unitLinker) add(lib *Library) error {
 func (u *unitLinker) mapTypes(l *linker, lib *Library, refs *unitRefs) (merged []int, err error) {
 	n := len(l.lib.Types)
 	l.types, l.fresh, l.stubbed = make([]uint32, n), make([]bool, n), make([]bool, n)
+	l.checks = map[int]string{}
 	for i := 1; i < n; i++ {
 		at := [2]uint32{uint32(ForeignType), uint32(i)}
 		if f, ok := refs.foreign[at]; ok {
 			j, ok := u.symT[symKey(f.Unit, f.Key)]
+			if !ok { // a copy that unit carries
+				j, ok = u.cpT[f.Key]
+			}
 			if !ok {
 				return nil, stale("the class %s of unit %s is not there", f.Key, f.Unit)
 			}
-			l.types[i], l.stubbed[i] = j, true
+			l.types[i], l.stubbed[i], l.checks[i] = j, true, f.Check
 			continue
 		}
 		var syms, cps map[string]uint32
@@ -202,6 +206,9 @@ func (u *unitLinker) mapFuncs(l *linker, lib *Library, refs *unitRefs) (same map
 		case foreign:
 			j, ok := u.symF[symKey(f.Unit, f.Key)]
 			if !ok {
+				j, ok = u.cpF[f.Key]
+			}
+			if !ok {
 				return nil, stale("the function %s of unit %s is not there", f.Key, f.Unit)
 			}
 			l.funcs[i] = j
@@ -243,6 +250,9 @@ func (u *unitLinker) mapGlobals(l *linker, lib *Library, refs *unitRefs) error {
 		vt := l.vt(l.lib.GlobalTypes[i])
 		if f, ok := refs.foreign[at]; ok {
 			j, ok := u.symG[symKey(f.Unit, f.Key)]
+			if !ok {
+				j, ok = u.cpG[f.Key]
+			}
 			if !ok {
 				return stale("the variable %s of unit %s is not there", f.Key, f.Unit)
 			}

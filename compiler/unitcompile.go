@@ -161,7 +161,7 @@ func linkUnits(mods []*Module) (*vm.Program, error) {
 		return nil, err
 	}
 	ids := unitIDs(mods)
-	units, err := vm.Split(p, um, ids)
+	units, err := vm.Split(p, um, ids, carryFunc(mods, nil))
 	if err != nil {
 		return nil, err
 	}
