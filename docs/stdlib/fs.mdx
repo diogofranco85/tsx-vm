@@ -1,51 +1,258 @@
 ---
 title: "fs e fs/promises"
-description: "Sistema de arquivos síncrono e assíncrono, com erros tipados."
+description: "Ler, escrever, listar e remover arquivos e diretórios, de forma síncrona ou assíncrona."
 ---
+
+`tsv:fs` é a API síncrona do sistema de arquivos e `tsv:fs/promises` é a mesma API devolvendo
+`Promise`. As duas seguem o `node:fs`.
 
 ```typescript
 import { readFileSync, writeFileSync } from "tsv:fs"
-import { readFile } from "tsv:fs/promises"
+import { readFile, writeFile } from "tsv:fs/promises"
 ```
 
-Também se importa com `fs` e `fs/promises` (ou `node:`, por compatibilidade). Todas as chamadas exigem
-[permissão](/stdlib/process#permissoes): `--allow-read` e `--allow-write`, ou no
-`tsv.package.json`:
+Os nomes `fs` e `fs/promises`, sem prefixo, são o mesmo módulo; `node:fs` é aceito por
+compatibilidade.
+
+## Permissões
+
+Todo acesso ao disco é negado por padrão. Leituras pedem `--allow-read` e escritas pedem
+`--allow-write`, com escopo opcional por caminho:
+
+```bash
+tsv run --allow-read=./data --allow-write=./out app.tsv
+```
+
+Ou no `tsv.package.json`, onde caminhos relativos valem a partir da pasta do manifesto:
 
 ```json
 { "tsv": { "permissions": { "read": ["./data"], "write": ["./out"] } } }
 ```
 
-Caminhos relativos do manifesto valem a partir da pasta dele, não do diretório de trabalho.
+Sem a permissão, a chamada lança [`PermissionDenied`](#erros). A permissão é conferida no
+destino real do caminho, depois de seguir os symlinks: um link dentro de um diretório
+liberado que aponta para fora dele é negado. Detalhes em [Permissões](/tooling/permissions).
 
-| `fs` (síncrono) | `fs/promises` |
-|---|---|
-| `readFileSync(path)` / `readFileSync(path, encoding)` | `readFile` |
-| `writeFileSync(path, data)` | `writeFile` |
-| `appendFileSync(path, data)` | `appendFile` |
-| `existsSync(path)` | `access` (resolve com um `boolean`) |
-| `mkdirSync(path, { recursive })` | `mkdir` |
-| `readdirSync(path)` | `readdir` |
-| `rmSync(path, { recursive, force })` | `rm` |
-| `statSync(path)` | `stat` |
+## Síncrono ou assíncrono
 
-`readFileSync(path)` devolve um [`Buffer`](/stdlib/bytes); com um encoding (`"utf8"`, `"hex"`,
-`"base64"`...) devolve uma `string`. Vale o mesmo para `readFile`. `writeFileSync` e
-`appendFileSync` (e `writeFile`, `appendFile`) aceitam `string | Uint8Array`. A forma com
-objeto de opções (`{ encoding: "utf8" }`) não existe; passe o encoding como string. `statSync` devolve `size`, `mtimeMs`, `isFile()` e `isDirectory()`.
+| | `tsv:fs` | `tsv:fs/promises` |
+|---|---|---|
+| Enquanto a operação roda | **todos** os fibers ficam parados | os outros fibers e os timers continuam |
+| Use em | scripts, inicialização, leitura de configuração | servidores e qualquer código concorrente |
 
-## Síncrono bloqueia tudo
+## Resumo
 
-As funções `*Sync` bloqueiam **todos** os fibers até terminarem, como em Node. As de
-`fs/promises` rodam numa goroutine do host e entregam o resultado pela fila de conclusões,
-então os outros fibers e os timers continuam andando enquanto o arquivo é lido.
+| `tsv:fs` | `tsv:fs/promises` | Permissão |
+|---|---|---|
+| [`readFileSync`](#readfile) | `readFile` | leitura |
+| [`writeFileSync`](#writefile) | `writeFile` | escrita |
+| [`appendFileSync`](#appendfile) | `appendFile` | escrita |
+| [`existsSync`](#exists) | `access` | leitura |
+| [`mkdirSync`](#mkdir) | `mkdir` | escrita |
+| [`readdirSync`](#readdir) | `readdir` | leitura |
+| [`rmSync`](#rm) | `rm` | escrita |
+| [`statSync`](#stat) | `stat` | leitura |
+
+## Funções
+
+Cada função abaixo existe nas duas formas. A assíncrona recebe os mesmos argumentos e
+devolve uma `Promise` do mesmo resultado.
+
+### readFileSync, readFile {#readfile}
+
+```typescript
+function readFileSync(path: string): Buffer
+function readFileSync(path: string, encoding: string): string
+
+function readFile(path: string): Promise<Buffer>
+function readFile(path: string, encoding: string): Promise<string>
+```
+
+Lê o arquivo inteiro.
+
+<ParamField path="path" type="string" required>
+  O arquivo a ler.
+</ParamField>
+
+<ParamField path="encoding" type="string">
+  Como decodificar o conteúdo: `"utf8"`, `"hex"`, `"base64"` e as outras codificações do
+  [`Buffer`](/stdlib/bytes). Uma codificação desconhecida lança `TypeError`.
+</ParamField>
+
+**Devolve** um [`Buffer`](/stdlib/bytes) com os bytes ou, com `encoding`, uma `string`.
+
+```typescript
+writeFileSync("data/b.bin", new Uint8Array([1, 2, 3]))
+
+readFileSync("data/b.bin")          // <Buffer 01 02 03>
+readFileSync("data/b.bin", "hex")   // "010203"
+```
+
+### writeFileSync, writeFile {#writefile}
+
+```typescript
+function writeFileSync(path: string, data: string | Uint8Array): void
+function writeFile(path: string, data: string | Uint8Array): Promise<void>
+```
+
+Grava o arquivo, criando-o ou **substituindo** o conteúdo anterior.
+
+<ParamField path="path" type="string" required>
+  O arquivo a gravar. O diretório precisa existir.
+</ParamField>
+
+<ParamField path="data" type="string | Uint8Array" required>
+  O conteúdo. Uma `string` é gravada em UTF-8.
+</ParamField>
+
+### appendFileSync, appendFile {#appendfile}
+
+```typescript
+function appendFileSync(path: string, data: string | Uint8Array): void
+function appendFile(path: string, data: string | Uint8Array): Promise<void>
+```
+
+Acrescenta ao fim do arquivo, criando-o se não existir. Os parâmetros são os de
+[`writeFileSync`](#writefile).
+
+```typescript
+writeFileSync("out/notes.txt", "one\n")
+appendFileSync("out/notes.txt", "two\n")
+readFileSync("out/notes.txt", "utf8")   // "one\ntwo\n"
+```
+
+### existsSync, access {#exists}
+
+```typescript
+function existsSync(path: string): boolean
+function access(path: string): Promise<boolean>
+```
+
+<ParamField path="path" type="string" required>
+  O caminho a testar.
+</ParamField>
+
+**Devolve** `true` se o caminho existe.
+
+<Warning>
+  `existsSync` lança `PermissionDenied` sem a permissão de leitura: dizer se um arquivo
+  existe já é ler o sistema de arquivos. No Node ele nunca lança. E `access` resolve com um
+  `boolean`, em vez de rejeitar quando o caminho não existe.
+</Warning>
+
+### mkdirSync, mkdir {#mkdir}
+
+```typescript
+function mkdirSync(path: string, options?: { recursive?: boolean }): void
+function mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
+```
+
+Cria um diretório.
+
+<ParamField path="path" type="string" required>
+  O diretório a criar.
+</ParamField>
+
+<ParamField path="options.recursive" type="boolean" default="false">
+  Cria também os diretórios pais que faltam, e não falha se o diretório já existe.
+</ParamField>
+
+**Erros**: sem `recursive`, `FsError` com `code` `"EEXIST"` se o caminho já existe e
+`"ENOENT"` se o pai não existe.
+
+```typescript
+mkdirSync("out/a/b", { recursive: true })
+```
+
+### readdirSync, readdir {#readdir}
+
+```typescript
+function readdirSync(path: string): string[]
+function readdir(path: string): Promise<string[]>
+```
+
+<ParamField path="path" type="string" required>
+  O diretório a listar.
+</ParamField>
+
+**Devolve** os nomes das entradas do diretório, em ordem alfabética, sem o caminho e sem
+`.` e `..`.
+
+**Erros**: `FsError` com `code` `"ENOTDIR"` se o caminho não é um diretório.
+
+```typescript
+readdirSync("out/a")   // [ 'b', 'notes.txt' ]
+```
+
+### rmSync, rm {#rm}
+
+```typescript
+function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void
+function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
+```
+
+Remove um arquivo ou diretório.
+
+<ParamField path="path" type="string" required>
+  O caminho a remover.
+</ParamField>
+
+<ParamField path="options.recursive" type="boolean" default="false">
+  Remove um diretório com todo o conteúdo. Sem ela, remover um diretório que não está vazio
+  lança `FsError`.
+</ParamField>
+
+<ParamField path="options.force" type="boolean" default="false">
+  Não falha quando o caminho não existe. Os outros erros continuam sendo lançados.
+</ParamField>
+
+```typescript
+rmSync("out/a", { recursive: true })
+rmSync("out/talvez.txt", { force: true })
+```
+
+### statSync, stat {#stat}
+
+```typescript
+function statSync(path: string): Stats
+function stat(path: string): Promise<Stats>
+```
+
+<ParamField path="path" type="string" required>
+  O caminho a consultar.
+</ParamField>
+
+**Devolve** um [`Stats`](#stats).
+
+```typescript
+const s = statSync("out/notes.txt")
+console.log(s.size, s.isFile(), s.isDirectory())   // 8 true false
+```
+
+## Classe Stats {#stats}
+
+| Membro | Tipo | Descrição |
+|---|---|---|
+| `size` | `number` | tamanho em bytes |
+| `mtimeMs` | `number` | última modificação, em milissegundos desde a época Unix |
+| `isFile()` | `boolean` | se é um arquivo comum |
+| `isDirectory()` | `boolean` | se é um diretório |
 
 ## Erros
 
-Uma falha vira um `FsError` (subclasse de `Error`) com `code`, como em Node:
+| Erro | Quando | Campos |
+|---|---|---|
+| `FsError` | a operação falhou no sistema de arquivos | `code` (`"ENOENT"`, `"EEXIST"`, `"ENOTDIR"`...) e `message` no formato do Node |
+| `PermissionDenied` | falta `--allow-read` ou `--allow-write` para o caminho | `message` diz a flag que libera |
+| `TypeError` | `encoding` desconhecido | |
+
+`FsError` e `PermissionDenied` são subclasses globais de `Error`. Nas funções de
+`fs/promises`, o erro rejeita a `Promise`.
 
 ```typescript
-try { readFileSync("/tmp/nao-existe") } catch (e) {
+try {
+  readFileSync("/tmp/nao-existe")
+} catch (e) {
   if (e instanceof FsError) { console.log(e.code, e.message) }
 }
 ```
@@ -54,9 +261,19 @@ try { readFileSync("/tmp/nao-existe") } catch (e) {
 ENOENT ENOENT: no such file or directory, open '/tmp/nao-existe'
 ```
 
-Sem a permissão de leitura, `existsSync` lança `PermissionDenied`, diferente do Node, onde
-ele nunca lança: dizer se um arquivo existe já é ler o sistema de arquivos.
+## Diferenças do Node
 
-A permissão é checada no destino real do caminho, depois de seguir os symlinks, inclusive um
-symlink que aponta para um arquivo que ainda não existe. Um link dentro de um diretório
-liberado que leva para fora dele é negado.
+| Node | TSX-VM |
+|---|---|
+| `readFileSync(path, { encoding: "utf8" })` | passe a codificação como string: `readFileSync(path, "utf8")` |
+| `existsSync` nunca lança | lança `PermissionDenied` sem permissão de leitura |
+| `access(path)` rejeita se o caminho não existe | resolve com `false` |
+| callbacks (`fs.readFile(path, cb)`) | não existem; use `fs/promises` |
+| streams, `watch`, `copyFile`, `rename`, descritores de arquivo | não existem |
+| `Stats` com `mode`, `uid`, `ctime`... | só `size`, `mtimeMs`, `isFile()` e `isDirectory()` |
+
+## Veja também
+
+- [`path`](/stdlib/path): montar e decompor os caminhos.
+- [`Buffer` e `Uint8Array`](/stdlib/bytes): o que `readFileSync(path)` devolve.
+- [Permissões](/tooling/permissions): escopos, perfis e o manifesto.

@@ -1,17 +1,218 @@
 ---
 title: "path"
-description: "Caminhos com semântica POSIX, escritos em TSX-VM."
+description: "Montar, normalizar e decompor caminhos de arquivo, com semântica POSIX."
 ---
+
+O módulo `tsv:path` manipula caminhos como texto: ele nunca toca o disco e não precisa de
+permissão. A API é a do `node:path` no modo POSIX.
 
 ```typescript
 import path from "tsv:path"
-console.log(path.join("/srv", "app", "..", "data", "a.txt"), path.extname("report.final.pdf"))
+// ou só o que for usar
+import { join, extname } from "tsv:path"
 ```
 
-```text
-/srv/data/a.txt .pdf
+<Note>
+  Só a semântica POSIX existe: o separador é sempre `/`, em qualquer sistema. Não há
+  `path.win32`, `path.posix`, `path.parse` nem `path.format`.
+</Note>
+
+## Resumo
+
+| Membro | Devolve |
+|---|---|
+| [`join(...parts)`](#join) | as partes unidas e normalizadas |
+| [`resolve(...parts)`](#resolve) | um caminho absoluto |
+| [`normalize(p)`](#normalize) | o caminho sem `.`, `..` e `/` repetidas |
+| [`relative(from, to)`](#relative) | o caminho de `from` até `to` |
+| [`dirname(p)`](#dirname) | a parte do diretório |
+| [`basename(p, ext?)`](#basename) | o último segmento |
+| [`extname(p)`](#extname) | a extensão, com o ponto |
+| [`isAbsolute(p)`](#isabsolute) | se o caminho começa na raiz |
+| [`sep`](#constantes), [`delimiter`](#constantes) | `"/"` e `":"` |
+
+## Funções
+
+### join
+
+```typescript
+function join(...parts: string[]): string
 ```
 
-`join`, `resolve`, `dirname`, `basename(p, ext?)`, `extname`, `relative`, `normalize`,
-`isAbsolute` e `sep`. `resolve` usa `process.cwd()`, que não precisa de permissão. Só a
-semântica POSIX existe.
+Une as partes com `/` e [normaliza](#normalize) o resultado. Partes vazias são ignoradas.
+
+<ParamField path="parts" type="string[]">
+  Os segmentos, na ordem. Um segmento absoluto no meio **não** reinicia o caminho; para
+  isso use [`resolve`](#resolve).
+</ParamField>
+
+**Devolve** o caminho unido, ou `"."` quando não sobra nenhuma parte.
+
+```typescript
+path.join("/srv", "app", "..", "data", "a.txt")   // "/srv/data/a.txt"
+path.join("a", "", "b/../c")                      // "a/c"
+path.join()                                       // "."
+```
+
+### resolve
+
+```typescript
+function resolve(...parts: string[]): string
+```
+
+Resolve as partes para um caminho absoluto, da direita para a esquerda, parando na primeira
+parte absoluta. Se nenhuma for absoluta, parte de `process.cwd()`.
+
+<ParamField path="parts" type="string[]">
+  Os segmentos. Partes vazias são ignoradas.
+</ParamField>
+
+**Devolve** um caminho absoluto e normalizado, sem `/` no fim (exceto a raiz).
+
+```typescript
+path.resolve("/srv/app", "../data", "a.txt")   // "/srv/data/a.txt"
+path.resolve("/a", "/b", "c")                  // "/b/c"
+path.resolve("src")                            // "<diretório atual>/src"
+```
+
+### normalize
+
+```typescript
+function normalize(p: string): string
+```
+
+Resolve os segmentos `.` e `..` e junta separadores repetidos. Uma `/` no fim é mantida.
+
+<ParamField path="p" type="string" required>
+  O caminho a normalizar.
+</ParamField>
+
+**Devolve** o caminho normalizado; `"."` para a string vazia. Num caminho relativo, os
+`..` que sobem além do início são mantidos.
+
+```typescript
+path.normalize("/a//b/./c/../d/")   // "/a/b/d/"
+path.normalize("../../x")           // "../../x"
+path.normalize("")                  // "."
+```
+
+### relative
+
+```typescript
+function relative(from: string, to: string): string
+```
+
+Calcula o caminho que leva de `from` até `to`. Os dois são [resolvidos](#resolve) antes,
+então caminhos relativos valem a partir de `process.cwd()`.
+
+<ParamField path="from" type="string" required>
+  O diretório de partida.
+</ParamField>
+
+<ParamField path="to" type="string" required>
+  O destino.
+</ParamField>
+
+**Devolve** o caminho relativo, ou `""` quando os dois são o mesmo.
+
+```typescript
+path.relative("/srv/app/src", "/srv/data/a.txt")   // "../../data/a.txt"
+path.relative("/a", "/a")                          // ""
+```
+
+### dirname
+
+```typescript
+function dirname(p: string): string
+```
+
+<ParamField path="p" type="string" required>
+  O caminho. Barras no fim são ignoradas.
+</ParamField>
+
+**Devolve** tudo antes do último segmento; `"."` quando não há diretório e `"/"` para um
+filho direto da raiz.
+
+```typescript
+path.dirname("/srv/app/a.txt")   // "/srv/app"
+path.dirname("a.txt")            // "."
+path.dirname("/a")               // "/"
+```
+
+### basename
+
+```typescript
+function basename(p: string, ext?: string): string
+```
+
+<ParamField path="p" type="string" required>
+  O caminho. Barras no fim são ignoradas.
+</ParamField>
+
+<ParamField path="ext" type="string">
+  Um sufixo a remover do resultado. Não é removido quando o nome inteiro é igual a ele.
+</ParamField>
+
+**Devolve** o último segmento do caminho; `""` para a raiz.
+
+```typescript
+path.basename("/srv/app/report.pdf")           // "report.pdf"
+path.basename("/srv/app/report.pdf", ".pdf")   // "report"
+path.basename("/srv/app/")                     // "app"
+```
+
+### extname
+
+```typescript
+function extname(p: string): string
+```
+
+<ParamField path="p" type="string" required>
+  O caminho.
+</ParamField>
+
+**Devolve** a extensão do último segmento, do último `.` até o fim; `""` quando não há
+ponto ou quando o nome começa com ele.
+
+```typescript
+path.extname("report.final.pdf")   // ".pdf"
+path.extname(".bashrc")            // ""
+path.extname("Makefile")           // ""
+```
+
+### isAbsolute
+
+```typescript
+function isAbsolute(p: string): boolean
+```
+
+<ParamField path="p" type="string" required>
+  O caminho.
+</ParamField>
+
+**Devolve** `true` se o caminho começa com `/`.
+
+```typescript
+path.isAbsolute("/a")    // true
+path.isAbsolute("a/b")   // false
+```
+
+## Constantes
+
+| Constante | Valor | Uso |
+|---|---|---|
+| `path.sep` | `"/"` | separador de segmentos |
+| `path.delimiter` | `":"` | separador de listas de caminhos, como em `PATH` |
+
+## Diferenças do Node
+
+| Node | TSX-VM |
+|---|---|
+| `path.win32` e `path.posix` | não existem; tudo é POSIX |
+| `path.parse`, `path.format`, `path.toNamespacedPath` | não existem |
+| `path.basename(p, undefined)` | omita o argumento; `undefined` não existe |
+
+## Veja também
+
+- [`fs`](/stdlib/fs): ler e escrever os arquivos que esses caminhos nomeiam.
+- [`process`](/stdlib/process): `process.cwd()`, usado por `resolve` e `relative`.
