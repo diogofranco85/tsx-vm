@@ -81,6 +81,11 @@ func (g *gen) metadata() {
 		for _, p := range meta.ctor {
 			cm.Ctor = append(cm.Ctor, vm.CtorParam{Name: p.name, Type: g.typeRef(p.typ)})
 		}
+		for _, f := range meta.fields {
+			t := g.typeRef(f.typ)
+			t.Nullable = t.Nullable || f.optional
+			cm.Fields = append(cm.Fields, vm.FieldMeta{Name: f.name, Readonly: f.readonly, Type: t})
+		}
 		for _, r := range meta.runs {
 			s := vm.DecoratorSite{Target: r.Target, Static: r.Static, Name: r.Dec.Text,
 				File: g.fileIndex(r.Dec.Pos.File), Line: uint32(r.Dec.Pos.Line), Col: uint32(r.Dec.Pos.Col)}

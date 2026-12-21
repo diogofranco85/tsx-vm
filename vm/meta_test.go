@@ -19,6 +19,10 @@ func metaProgram(mut func(*Program)) *Program {
 				{Name: "xs", Type: TypeRefInfo{Name: "Array", Kind: RefArray, Nullable: true,
 					Args: []TypeRefInfo{{Name: "Animal", Kind: RefClass, Class: 1}}}},
 			},
+			Fields: []FieldMeta{
+				{Name: "age", Readonly: true, Type: TypeRefInfo{Name: "number", Kind: RefPrimitive}},
+				{Name: "friend", Type: TypeRefInfo{Name: "Animal", Kind: RefClass, Nullable: true, Class: 1}},
+			},
 			Sites: []DecoratorSite{
 				{Target: SiteClass, Name: "controller", File: 1, Line: 3, Col: 1},
 				{Target: SiteMethod, Member: "list", Static: true, Name: "get", File: 1, Line: 5, Col: 3},
@@ -50,6 +54,8 @@ func TestMetadataTableRoundTripsAndDisassembles(t *testing.T) {
 		"metadata:",
 		"@1   Animal",
 		"constructor(n: Named, xs: Array<Animal> | null)",
+		"field readonly age: number",
+		"field friend: Animal | null",
 		"@controller on class  (a.tsv:3:1)",
 		"@get on method static list  (a.tsv:5:3)",
 		"@q on param list[1]  (a.tsv:5:12)",
@@ -79,6 +85,9 @@ func TestLoaderValidatesTheMetadataTable(t *testing.T) {
 		{"descriptor class is an interface", func(p *Program) {
 			p.Classes[0].Ctor[1].Type.Args[0].Class = 2
 		}, "names type 2, which is not a class"},
+		{"repeated field", func(p *Program) { p.Classes[0].Fields[1].Name = "age" }, `repeats field "age"`},
+		{"bad field type", func(p *Program) { p.Classes[0].Fields[0].Type.Kind = 20 }, "unknown type descriptor kind 20"},
+		{"field class is an interface", func(p *Program) { p.Classes[0].Fields[1].Type.Class = 2 }, "names type 2, which is not a class"},
 		{"unknown target", func(p *Program) { p.Classes[0].Sites[0].Target = 9 }, "unknown target 9"},
 		{"unknown file", func(p *Program) { p.Classes[0].Sites[0].File = 7 }, "file index 7 out of range"},
 		{"unnamed site", func(p *Program) { p.Classes[0].Sites[0].Name = "" }, "has no name"},

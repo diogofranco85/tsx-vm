@@ -1179,6 +1179,14 @@ reads one target:
 | `.param(method, index)` / `.staticParam(...)` | a view of a parameter; the constructor is `"constructor"` |
 | `.memberNames(key, isStatic)` | the members that set `key`, inherited ones first |
 | `.constructorParams()` | `TypeRef[]` |
+| `.fields()` | `FieldInfo[]`: the public instance fields, inherited first, then the class's own, in declaration order |
+
+`FieldInfo` has `name`, `isReadonly` and `type` (a `TypeRef`; an optional
+field is nullable). It carries names and types only, never a value, so it
+cannot read or write an instance (soundness unchanged). It works inside a
+decorator too: `metadataOf(ctx.class).fields()` in a field decorator sees the
+whole class, because the table is static. Private and protected fields,
+statics and generic classes are not listed.
 
 Metadata is **inherited** for every target: a subclass sees what its
 superclass set unless it sets the same key itself.

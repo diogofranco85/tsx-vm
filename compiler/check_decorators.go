@@ -228,6 +228,7 @@ func (c *checker) classArg(call *Call, fn *FuncDecl) error {
 // classMeta is what the checker hands codegen for the metadata table.
 type classMeta struct {
 	ctor     []ctorType
+	fields   []*fieldInfo // the public instance fields the class declares itself
 	runs     []*DecoratorRun
 	provider *diProvider
 }
@@ -252,7 +253,12 @@ func (c *checker) decorate(s *ClassStmt, k *classInfo) error {
 	for i, p := range k.ctor.Params[1:] {
 		meta.ctor = append(meta.ctor, ctorType{p.Name, k.ctorSig.Params[i+1]})
 	}
-	if len(meta.ctor) > 0 || len(runs) > 0 {
+	for _, f := range k.fields {
+		if f.owner == k && f.access == "" {
+			meta.fields = append(meta.fields, f)
+		}
+	}
+	if len(meta.ctor) > 0 || len(runs) > 0 || len(meta.fields) > 0 {
 		c.info.Metas[k] = meta
 	}
 	return nil

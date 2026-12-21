@@ -307,6 +307,14 @@ type CtorParam struct {
 	Type TypeRefInfo
 }
 
+// FieldMeta is one public instance field a class declares itself (version 13):
+// its name, whether it is readonly and its static type.
+type FieldMeta struct {
+	Name     string
+	Readonly bool
+	Type     TypeRefInfo
+}
+
 // SiteTarget is what a decorator is placed on.
 type SiteTarget byte
 
@@ -383,6 +391,7 @@ type ProviderInfo struct {
 type ClassMeta struct {
 	Type     uint32
 	Ctor     []CtorParam
+	Fields   []FieldMeta
 	Sites    []DecoratorSite
 	Provider *ProviderInfo
 }
@@ -555,6 +564,12 @@ func (p *Program) Marshal() ([]byte, error) {
 		for _, prm := range c.Ctor {
 			w.str(prm.Name)
 			w.typeRef(prm.Type)
+		}
+		w.u32(uint32(len(c.Fields)))
+		for _, f := range c.Fields {
+			w.str(f.Name)
+			w.bool(f.Readonly)
+			w.typeRef(f.Type)
 		}
 		w.u32(uint32(len(c.Sites)))
 		for _, s := range c.Sites {
@@ -1220,6 +1235,23 @@ func readClassMeta(r *reader) (ClassMeta, error) {
 			return c, err
 		}
 		c.Ctor = append(c.Ctor, prm)
+	}
+	nFields, err := r.count(18)
+	if err != nil {
+		return c, err
+	}
+	for k := 0; k < nFields; k++ {
+		var f FieldMeta
+		if f.Name, err = r.str(); err != nil {
+			return c, err
+		}
+		if f.Readonly, err = r.bool(); err != nil {
+			return c, err
+		}
+		if f.Type, err = readTypeRef(r, 0); err != nil {
+			return c, err
+		}
+		c.Fields = append(c.Fields, f)
 	}
 	nSites, err := r.count(24)
 	if err != nil {

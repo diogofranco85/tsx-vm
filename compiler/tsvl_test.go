@@ -360,3 +360,27 @@ func TestDeclarationsKeepTSDoc(t *testing.T) {
 		t.Errorf("parsed doc %+v", d)
 	}
 }
+
+func TestLinkKeepsTheFieldsOfALibraryClass(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"lib.tsv":  "export class Pt { readonly x: number = 0\n  tags: string[] = [] }\n",
+		"main.tsv": "import { Pt } from \"./lib.tsvl\"\nconsole.log(new Pt().x)\n",
+	})
+	buildLib(t, dir, "lib.tsv")
+	p, err := BuildFile(filepath.Join(dir, "main.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.Verify(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range p.Classes {
+		if p.Types[c.Type].Name == "Pt" {
+			if len(c.Fields) != 2 || c.Fields[0].Name != "x" || !c.Fields[0].Readonly || c.Fields[1].Type.String() != "Array<string>" {
+				t.Errorf("fields = %+v", c.Fields)
+			}
+			return
+		}
+	}
+	t.Error("class Pt has no metadata after the link")
+}

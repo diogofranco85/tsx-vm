@@ -1,6 +1,6 @@
 # TSX-VM bytecode format (`.tsvc`)
 
-Version 12. Little-endian. Signed integers are two's complement.
+Version 13. Little-endian. Signed integers are two's complement.
 
 The compiler (Go) and the VM (Go) share only this format. Any other
 implementation that reads this file can run TSX-VM programs, which is what
@@ -853,7 +853,7 @@ depth and type consistency are proved by the verifier below.
 Output is stable so tests can assert on it:
 
 ```
-TSX-VM bytecode v12  entry=<module>  globals=1
+TSX-VM bytecode v13  entry=<module>  globals=1
 checksum sha256:<64 hex digits>   (only when the program was loaded from a .tsvc)
 
 files:
@@ -932,8 +932,10 @@ and the place of every decorator. No opcode changed.
 ClassMetaTable = vec<ClassMeta>
 ClassMeta      = u32 type            ; index in the type table; a class, once per class
                  vec<CtorParam>
+                 vec<FieldMeta>        ; version 13
                  vec<DecoratorSite>
 CtorParam      = str name, TypeRef
+FieldMeta      = str name, u8 readonly, TypeRef   ; version 13
 TypeRef        = str name            ; "Dep", "Array", "Map", "Function", "union", "null", "number"
                  u8 kind             ; 0 class, 1 interface, 2 primitive, 3 array, 4 function, 5 union, 6 null
                  u8 nullable         ; 0 or 1 (`T | null`)
@@ -953,6 +955,17 @@ whose entry names a type that is not a class, repeats a class, holds a
 index that is not a class, or a site with an unknown target, an unknown file,
 no name, a member on a class site, no member on another, an index on a
 non-parameter site, or a `static` class site.
+
+Version 13 (stage E1-core C2) adds `vec<FieldMeta>` between the constructor
+parameters and the sites: the public instance fields the class declares itself
+(a record's components too; no inherited, private, protected or static ones),
+in declaration order, with the field's static type (`T | null` for an optional
+field). The compiler emits it for every user class that has any such field or
+any other metadata; stdlib classes carry none. The loader refuses a class that
+repeats a field name or holds a bad `TypeRef`. `tsv disasm` prints
+`field [readonly ]name: type`. The natives `Meta.fieldNames`,
+`Meta.fieldReadonly`, `Meta.fieldRefNames` and `Meta.fieldRefShape` read it
+(no I/O). Images of version 12 are refused ("rebuild"); no opcode changed.
 
 The decorators themselves are ordinary calls in the module's code: the
 compiler emits, where the class is declared, one `CALL` of a function of the
@@ -1002,6 +1015,9 @@ The fiber context natives `Fiber.getContext` and `Fiber.setContext` are
 described in spec/concurrency.md, section 11.
 
 ## Changes from version 8
+
+Version 13 (stage E1-core C2) adds the field list to the class metadata table
+(see "Class metadata table"); no opcode changed.
 
 Version 12 (bitwise operators, decided 2026-12-17) changes no file layout and
 adds no opcode: `BIT_AND`, `BIT_OR`, `BIT_XOR`, `BIT_NOT`, `SHL`, `SHR` and

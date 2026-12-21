@@ -20,6 +20,10 @@ native "Meta.className" function metaClassName(id: number): string
 native "Meta.superOf" function metaSuperOf(id: number): number
 native "Meta.refNames" function metaRefNames(id: number): string[]
 native "Meta.refShape" function metaRefShape(id: number): number[]
+native "Meta.fieldNames" function metaFieldNames(id: number): string[]
+native "Meta.fieldReadonly" function metaFieldReadonly(id: number): number[]
+native "Meta.fieldRefNames" function metaFieldRefNames(id: number): string[]
+native "Meta.fieldRefShape" function metaFieldRefShape(id: number): number[]
 
 const HANDLES: Map<number, ClassHandle> = new Map<number, ClassHandle>()
 
@@ -194,6 +198,19 @@ function buildRef(names: string[], shape: number[], at: number[]): TypeRef {
   return new TypeRef(names[i], kind, shape[s + 1] === 1, args, cls === 0 || kind !== "class" ? null : handleOf(cls))
 }
 
+/** FieldInfo is one public instance field of a class: its name, whether it is readonly and its static type. It holds no value. */
+export final class FieldInfo {
+  readonly name: string
+  readonly isReadonly: boolean
+  readonly type: TypeRef
+
+  constructor(name: string, isReadonly: boolean, type: TypeRef) {
+    this.name = name
+    this.isReadonly = isReadonly
+    this.type = type
+  }
+}
+
 // ClassMetadata is what metadataOf(C) returns.
 export final class ClassMetadata {
   readonly handle: ClassHandle
@@ -228,6 +245,24 @@ export final class ClassMetadata {
       for (const s of key.scopesWith(prefix)) {
         const name = s.slice(prefix.length)
         if (!out.includes(name)) { out.push(name) }
+      }
+    }
+    return out
+  }
+
+  /** fields lists the public instance fields of the class (a record's components too): inherited ones first, then its own, in declaration order. Names and types only, never values; it works inside a decorator, as the table is static. */
+  fields(): FieldInfo[] {
+    const chainIds = chain(this.handle.id)
+    const out: FieldInfo[] = []
+    for (let i = chainIds.length - 1; i >= 0; i--) {
+      const id = chainIds[i]
+      const names = metaFieldNames(id)
+      const ro = metaFieldReadonly(id)
+      const refNames = metaFieldRefNames(id)
+      const shape = metaFieldRefShape(id)
+      const at: number[] = [0, 1]
+      for (let k = 0; k < names.length; k++) {
+        out.push(new FieldInfo(names[k], ro[k] === 1, buildRef(refNames, shape, at)))
       }
     }
     return out

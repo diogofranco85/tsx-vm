@@ -737,6 +737,9 @@ func (l *linker) copyMeta() {
 		for _, c := range m.Ctor {
 			n.Ctor = append(n.Ctor, CtorParam{Name: c.Name, Type: ref(c.Type)})
 		}
+		for _, f := range m.Fields {
+			n.Fields = append(n.Fields, FieldMeta{Name: f.Name, Readonly: f.Readonly, Type: ref(f.Type)})
+		}
 		for _, s := range m.Sites {
 			s.File = l.files[s.File]
 			n.Sites = append(n.Sites, s)

@@ -39,8 +39,64 @@ func ctorRefs(m *Machine, id uint32) (names []Value, shape []float64) {
 	return names, shape
 }
 
+// fieldRefs flattens the declared fields' types like ctorRefs does:
+// shape[0] is the field count, names holds one name per field, then the type
+// nodes (refNames/refShape layout) follow in field order.
+func fieldRefs(m *Machine, id uint32) (fields []Value, readonly []float64, names []Value, shape []float64) {
+	shape, readonly = []float64{0}, []float64{}
+	if meta := m.prog.classMeta(id); meta != nil {
+		shape[0] = float64(len(meta.Fields))
+		for _, f := range meta.Fields {
+			fields = append(fields, Str(f.Name))
+			ro := 0.0
+			if f.Readonly {
+				ro = 1
+			}
+			readonly = append(readonly, ro)
+			flattenRef(f.Type, &names, &shape)
+		}
+	}
+	return fields, readonly, names, shape
+}
+
 func init() {
 	register(map[string]NativeFunc{
+		// Meta.fieldNames answers the names of the fields a class declares
+		// itself (no inherited ones), Meta.fieldReadonly one 0/1 per field,
+		// and Meta.fieldRefNames/Meta.fieldRefShape the types, flattened in
+		// the layout of refNames/refShape.
+		"Meta.fieldNames": func(m *Machine, a []Value) (Value, error) {
+			id, err := metaClass(m, a[0])
+			if err != nil {
+				return Null, err
+			}
+			f, _, _, _ := fieldRefs(m, id)
+			return Ref(&Array{Elems: f}), nil
+		},
+		"Meta.fieldReadonly": func(m *Machine, a []Value) (Value, error) {
+			id, err := metaClass(m, a[0])
+			if err != nil {
+				return Null, err
+			}
+			_, ro, _, _ := fieldRefs(m, id)
+			return Ref(&Array{nums: ro}), nil
+		},
+		"Meta.fieldRefNames": func(m *Machine, a []Value) (Value, error) {
+			id, err := metaClass(m, a[0])
+			if err != nil {
+				return Null, err
+			}
+			_, _, n, _ := fieldRefs(m, id)
+			return Ref(&Array{Elems: n}), nil
+		},
+		"Meta.fieldRefShape": func(m *Machine, a []Value) (Value, error) {
+			id, err := metaClass(m, a[0])
+			if err != nil {
+				return Null, err
+			}
+			_, _, _, s := fieldRefs(m, id)
+			return Ref(&Array{nums: s}), nil
+		},
 		"Meta.className": func(m *Machine, a []Value) (Value, error) {
 			id, err := metaClass(m, a[0])
 			if err != nil {

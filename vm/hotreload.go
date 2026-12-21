@@ -355,6 +355,8 @@ func sameMeta(old, next *Image) error {
 			return restartf("class %s changed its injection options or dependencies", name)
 		case !reflect.DeepEqual(a.Ctor, b.Ctor):
 			return restartf("class %s changed its constructor parameters", name)
+		case !reflect.DeepEqual(a.Fields, b.Fields):
+			return restartf("class %s changed its fields", name)
 		case !sameSites(a.Sites, b.Sites):
 			return restartf("class %s changed its decorators", name)
 		}

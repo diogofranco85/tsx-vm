@@ -364,6 +364,9 @@ func (s *splitter) classMeta(cm *ClassMeta, n uint32) ClassMeta {
 	for _, c := range cm.Ctor {
 		out.Ctor = append(out.Ctor, CtorParam{Name: c.Name, Type: ref(c.Type)})
 	}
+	for _, f := range cm.Fields {
+		out.Fields = append(out.Fields, FieldMeta{Name: f.Name, Readonly: f.Readonly, Type: ref(f.Type)})
+	}
 	for _, site := range cm.Sites {
 		site.File = s.file(site.File)
 		out.Sites = append(out.Sites, site)

@@ -44,6 +44,7 @@ console.log(metadataOf(C).member("f").get(Rota)) // /x
 | `meta.param(method, i)`, `meta.staticParam(method, i)` | `MetadataView` de um parâmetro (`"constructor"` para o construtor) |
 | `meta.memberNames(key, isStatic)` | membros que gravaram a chave, os herdados primeiro |
 | `meta.constructorParams()` | `TypeRef[]` dos parâmetros do construtor |
+| `meta.fields()` | `FieldInfo[]` dos campos públicos de instância (herdados primeiro, depois os da classe; records incluídos): `name`, `isReadonly`, `type` (`TypeRef`). Só nomes e tipos, nunca valores; funciona dentro de um decorator de campo (`metadataOf(ctx.class).fields()`) |
 | `view.get(key)`, `view.getAll(key)` | leitura de um `MetadataView` (a herança vale) |
 
 `ClassHandle`: `id`, `name` e `parent()` (`ClassHandle | null`); há um por classe, então serve de chave de `Map`.

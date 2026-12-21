@@ -453,6 +453,13 @@ func (p *Program) disassembleClasses(sb *strings.Builder) {
 			}
 			fmt.Fprintf(sb, "        constructor(%s)\n", strings.Join(parts, ", "))
 		}
+		for _, f := range c.Fields {
+			ro := ""
+			if f.Readonly {
+				ro = "readonly "
+			}
+			fmt.Fprintf(sb, "        field %s%s: %s\n", ro, f.Name, f.Type)
+		}
 		for _, s := range c.Sites {
 			fmt.Fprintf(sb, "        @%s on %s", s.Name, siteNames[s.Target])
 			if s.Target != SiteClass {

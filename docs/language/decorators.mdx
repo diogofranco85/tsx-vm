@@ -117,6 +117,7 @@ nome de uma classe (ou um `ClassHandle`).
 | `param(metodo, i)` | a visão de um parâmetro (`"constructor"` para o construtor) |
 | `memberNames(chave, ehStatic)` | os membros que gravaram a chave |
 | `constructorParams()` | `TypeRef[]` |
+| `fields()` | `FieldInfo[]`: campos públicos de instância, os herdados primeiro (`name`, `isReadonly`, `type`: um `TypeRef`) |
 
 A metadata é **herdada**: a subclasse enxerga o que a superclasse gravou, a menos que grave a
 mesma chave. `ctx.class` é um `ClassHandle`, um por classe, que serve de chave de `Map`.

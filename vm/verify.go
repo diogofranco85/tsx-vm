@@ -159,6 +159,16 @@ func (p *Program) validateClasses() error {
 				return fmt.Errorf("class %q constructor parameter %d: %w", p.Types[c.Type].Name, k, err)
 			}
 		}
+		names := map[string]bool{}
+		for k, f := range c.Fields {
+			if names[f.Name] {
+				return fmt.Errorf("class %q repeats field %q", p.Types[c.Type].Name, f.Name)
+			}
+			names[f.Name] = true
+			if err := p.validateTypeRef(f.Type); err != nil {
+				return fmt.Errorf("class %q field %d: %w", p.Types[c.Type].Name, k, err)
+			}
+		}
 		for k, s := range c.Sites {
 			if err := p.validateSite(s); err != nil {
 				return fmt.Errorf("class %q decorator site %d: %w", p.Types[c.Type].Name, k, err)

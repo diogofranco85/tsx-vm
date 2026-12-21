@@ -206,3 +206,41 @@ console.log(r.equals(new P(1, "a", true)), q.x, q.y, q.z, r.equals(q), r.toStrin
 		t.Errorf("record decorators:\n got %q\nwant %q", out, want)
 	}
 }
+
+func TestClassMetadataFieldsListsPublicFieldsInheritedFirst(t *testing.T) {
+	out, err := decRun(t, `
+import { FieldInfo } from "tsv:decorators"
+function peek(ctx: FieldDecorator): void {
+  const names: string[] = []
+  for (const x of metadataOf(ctx.class).fields()) { names.push(x.name) }
+  console.log("at decoration", ctx.name, names.join(","))
+}
+class Base { readonly id: number = 0; private secret: string = "s"; static n: number = 1 }
+class Sub extends Base {
+  @peek a: string = ""
+  tags: string[] = []
+  next: Sub | null = null
+  b?: number
+}
+record R(x: number, @peek y: string[]) {}
+function show(fs: FieldInfo[]): void {
+  console.log(fs.map((f: FieldInfo): string => f.name + (f.isReadonly ? "!" : "") + ":" + f.type.toString()).join(" "))
+}
+show(metadataOf(Sub).fields())
+show(metadataOf(Base).fields())
+show(metadataOf(R).fields())
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"at decoration a id,a,tags,next,b",
+		"at decoration y x,y",
+		"id!:number a:string tags:Array<string> next:Sub | null b:number | null",
+		"id!:number",
+		"x!:number y!:Array<string>",
+	}, "\n") + "\n"
+	if out != want {
+		t.Errorf("fields:\n got %q\nwant %q", out, want)
+	}
+}
