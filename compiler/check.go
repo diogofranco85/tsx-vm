@@ -2390,6 +2390,9 @@ func (c *checker) namedCall(call *Call, callee *Ident) (Type, error) {
 	if name == "rowSchema" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 0 {
 		return c.rowSchemaCall(call)
 	}
+	if (name == "jsonSchemaOf" || name == "jsonWriteSchemaOf") && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 0 {
+		return c.jsonSchemaCall(call)
+	}
 	if name == "routeParams" && c.env != nil && c.env.mod.Std && len(call.TypeArgs) == 1 && len(call.Args) == 1 {
 		return c.routeParamsCall(call)
 	}

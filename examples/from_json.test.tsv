@@ -1,0 +1,78 @@
+import { test, describe, expect } from "tsv:test"
+import { fromJson, toJson } from "tsv:decorators"
+
+class Endereco {
+  rua: string = ""
+  cep: string | null = null
+}
+
+class Pessoa {
+  nome: string = ""
+  idade: number = 0
+  endereco: Endereco = new Endereco()
+  tags: string[] = []
+  filhos: Endereco[] = []
+}
+
+class Cliente extends Pessoa {
+  vip: boolean = false
+}
+
+class Segredo {
+  nome: string = ""
+  private chave: string = "k"
+  chaveLida(): string { return this.chave }
+}
+
+record Ponto(x: number, y: number, rotulo: string | null)
+
+const PESSOA = '{"nome":"Ana","idade":30,"endereco":{"rua":"A","cep":null},"tags":["a","b"],"filhos":[{"rua":"B","cep":"1"}],"vip":true}'
+
+describe("fromJson and toJson", () => {
+  test("a class is built without its constructor, inherited fields included", () => {
+    const c = fromJson<Cliente>(JSON.parse(PESSOA))
+    expect(c.nome).toBe("Ana")
+    expect(c.vip).toBe(true)
+    expect(c.endereco.rua).toBe("A")
+    expect(c.endereco.cep).toBe(null)
+    expect(c.filhos[0].cep).toBe("1")
+    expect(c.tags).toEqual(["a", "b"])
+  })
+  test("toJson round trips", () => {
+    const c = fromJson<Cliente>(JSON.parse(PESSOA))
+    const back = toJson<Cliente>(c)
+    expect(JSON.stringify(back, null, 0)).toBe('{"nome":"Ana","idade":30,"endereco":{"rua":"A","cep":null},"tags":["a","b"],"filhos":[{"rua":"B","cep":"1"}],"vip":true}')
+  })
+  test("a record round trips", () => {
+    const p = fromJson<Ponto>(JSON.parse('{"x":1,"y":2}'))
+    expect(p.equals(new Ponto(1, 2, null))).toBe(true)
+    expect(JSON.stringify(toJson<Ponto>(p), null, 0)).toBe('{"x":1,"y":2,"rotulo":null}')
+  })
+  test("an array of classes", () => {
+    const xs = fromJson<Endereco[]>(JSON.parse('[{"rua":"a"},{"rua":"b","cep":"2"}]'))
+    expect(xs.length).toBe(2)
+    expect(xs[1].cep).toBe("2")
+  })
+  test("the error carries the path", () => {
+    expect(() => fromJson<Pessoa>(JSON.parse('{"nome":"a","idade":1,"endereco":{"rua":1},"tags":[],"filhos":[]}'))).toThrow("$.endereco.rua: expected string, found number")
+    expect(() => fromJson<Pessoa>(JSON.parse('{"nome":"a","idade":1,"endereco":{"rua":"x"},"tags":[],"filhos":[{"rua":"a"},{"cep":"1"}]}'))).toThrow("$.filhos[1].rua: missing field")
+    expect(() => fromJson<Pessoa>(JSON.parse('{"nome":"a"}'))).toThrow("$.idade: missing field")
+  })
+  test("JSON.parse<C> builds the same class", () => {
+    expect(JSON.parse<Endereco>('{"rua":"z"}').rua).toBe("z")
+  })
+})
+
+class ComChave {
+  nome: string = ""
+  private chave: string = "k"
+  private mapa: Map<string, number> = new Map<string, number>()
+}
+
+describe("toJson on a class with private fields", () => {
+  test("omits them", () => {
+    const c = new ComChave()
+    c.nome = "x"
+    expect(JSON.stringify(toJson<ComChave>(c), null, 0)).toBe('{"nome":"x"}')
+  })
+})

@@ -300,6 +300,23 @@ func TestP1JSONSchemaIsValidated(t *testing.T) {
 	wantStage(t, p, nil, "run", "is an interface")
 }
 
+// An "o" node must name every field of its shape, or build would leave null
+// slots; a partial schema (toJson's) can write a value but not build one.
+func TestJSONSchemaNamesEveryField(t *testing.T) {
+	for _, c := range []struct{ schema, msg string }{
+		{`{"k":"o","t":1,"f":[{"n":"x","s":{"k":"n"}}]}`, `the field "y" is not in the schema`},
+		{`{"k":"o","t":1}`, `the field "x" is not in the schema`},
+		{`{"k":"o","t":1,"w":true,"f":[{"n":"x","s":{"k":"n"}}]}`, "a partial schema cannot build a value"},
+	} {
+		p := craftBase()
+		p.Types = append(p.Types, TypeInfo{Kind: TypeClass, Name: "P", Fields: []Field{{Name: "x", Slot: 0, VT: tNum}, {Name: "y", Slot: 1, VT: tNum}}})
+		p.Constants = append(p.Constants, Constant{Kind: ConstString, Str: "{}"}, Constant{Kind: ConstString, Str: c.schema})
+		p.Natives = []NativeRef{{Name: "Json.parse", ArgCount: 2, Params: []uint32{tStr, tStr}, Result: tAny}}
+		p.Functions = []*Function{{Name: "<module>", MaxStack: 3, Code: asm(OpPushConst, u32b(4), OpPushConst, u32b(5), OpCallNative, u32b(0), 2, OpPop, OpRet)}}
+		wantStage(t, p, nil, "run", c.msg)
+	}
+}
+
 // Finding 2 (defence in depth): any Go runtime error the verifier did not
 // foresee ends the program with an InternalError and a trace, never the host.
 func TestP1RuntimeErrorBecomesInternalError(t *testing.T) {

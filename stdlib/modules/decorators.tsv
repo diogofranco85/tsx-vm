@@ -24,6 +24,8 @@ native "Meta.fieldNames" function metaFieldNames(id: number): string[]
 native "Meta.fieldReadonly" function metaFieldReadonly(id: number): number[]
 native "Meta.fieldRefNames" function metaFieldRefNames(id: number): string[]
 native "Meta.fieldRefShape" function metaFieldRefShape(id: number): number[]
+native "Json.fromValue" function jsonFromValue(value: JsonValue, schema: string): $any
+native "Json.toValue" function jsonToValue(obj: $any, schema: string): JsonValue
 
 const HANDLES: Map<number, ClassHandle> = new Map<number, ClassHandle>()
 
@@ -368,4 +370,14 @@ function runField(f: (ctx: FieldDecorator) => void, id: number, name: string, is
 
 function runParam(f: (ctx: ParameterDecorator) => void, id: number, name: string, method: string, index: number, isStatic: boolean, site: string): void {
   try { f(new ParameterDecorator(id, name, method, index, isStatic)) } catch (e) { throw failed(site, e) }
+}
+
+/** fromJson<C> builds a value of the static type C from a JsonValue, checking its shape first like JSON.parse<C> does a text. A class is built field by field WITHOUT running its constructor, so every instance field (inherited ones too) must be public and describable in JSON, else the instantiation does not compile. A record is built by its components. It throws a TypeError with the path of the first bad field, `$.items[2].id: expected number, found string`; a missing key of a nullable field reads as null. Types that JSON.parse<T> refuses (bigint, Date, Map, functions, recursive types) are refused. */
+export function fromJson<C>(value: JsonValue): C {
+  return cast<C>(jsonFromValue(value, jsonSchemaOf<C>()))
+}
+
+/** toJson<C> is the JsonValue of an instance of C: its public fields, in declaration order, inherited first. Private and protected fields never appear and may have any type; the public ones must be describable in JSON like fromJson<C>'s. */
+export function toJson<C>(obj: C): JsonValue {
+  return jsonToValue(obj, jsonWriteSchemaOf<C>())
 }

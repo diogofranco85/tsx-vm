@@ -53,3 +53,7 @@ console.log(metadataOf(C).member("f").get(Rota)) // /x
 
 `name`, `kind: TypeRefKind` (`"class" | "interface" | "primitive" | "array" | "function" | "union" | "null"`),
 `nullable`, `args: TypeRef[]`, `classRef: ClassHandle | null` (só para `kind` `"class"`) e `toString()`.
+
+## fromJson e toJson
+
+`fromJson<C>(value: JsonValue): C` valida o `JsonValue` contra o tipo estático `C` (erro com caminho, `$.itens[2].id: expected number, found string`) e o monta; `toJson<C>(obj: C): JsonValue` escreve os campos públicos. Um `record` é montado pelos componentes; uma classe é montada **sem rodar o construtor**, e só se todos os campos de instância (herdados inclusive) forem públicos e descritíveis em JSON, senão é erro de compilação no ponto da instanciação, com o nome do campo. São genéricos da stdlib instanciados em `C` no ponto da chamada: não saem de um `ClassHandle` nem de um decorator. Detalhes em [JSON](/stdlib/json).

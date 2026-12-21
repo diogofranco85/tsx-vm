@@ -1058,8 +1058,9 @@ the same name in the file wins. `fs`, `fs/promises` and `path` are imported.
   throws `SyntaxError` for malformed JSON or `TypeError` with the path of the
   bad field: `$.items[2].id: expected number, found string`. `T` may be
   primitives, literals, unions, `T | null`, arrays, tuples, object types and
-  interfaces; a class is refused (`JSON.parse<P>: a class cannot be built from
-  JSON`). Extra fields are ignored; a missing non-optional field is
+  interfaces; a class is built field by field without its constructor when
+  every instance field is public and describable, else refused
+  (`JSON.parse<P>: P.y is private: ...`; §14, `fromJson`). Extra fields are ignored; a missing non-optional field is
   `$.f: missing field`.
 - `JSON.parse(text)` returns `JsonValue = null | boolean | number | string |
   JsonArray | JsonObject`. TSX-VM has no index signatures, so the two
@@ -1209,6 +1210,38 @@ store is `private`; the only way to store is `ctx.metadata.set` on the
 target's own scope. A decorator's return value is `void`, so there is no
 replacement to apply. Private members are not exposed by any reader, and the
 class table only holds names and types.
+
+### `fromJson<C>` and `toJson<C>` (stage E1-core C3)
+
+`tsv:decorators` also exports `fromJson<C>(value: JsonValue): C` and
+`toJson<C>(obj: C): JsonValue`. They are **standard generics instantiated on
+the static type `C` at the call site**, lowered like `JSON.parse<C>`
+(`jsonSchemaOf<C>()` is a compile-time constant descriptor handed to
+`Json.fromValue` / `Json.toValue`): the type comes from the program text, never
+from a `ClassHandle`, a `TypeRef` or a decorator, so the soundness above is
+unchanged. A handle still cannot build or read an instance.
+
+- `fromJson` validates the `JsonValue` like `JSON.parse<C>` does a text (same
+  `TypeError`, `$.items[2].id: expected number, found string`, first error only)
+  and builds `C`.
+- A **record** is built by its components. A **class** is built field by field
+  **without running its constructor** (field initializers do not run either),
+  so every instance field, inherited ones included, must be `public` and
+  describable in JSON; otherwise the instantiation does not compile, at the
+  call site, naming the field (`P.y is private: ...`). Library classes
+  (`Date`, `Map`, `Set`, `Buffer`...), abstract classes, `bigint`, functions
+  and recursive types are refused as in `JSON.parse<T>`.
+- A key missing from the JSON for a nullable (`T | null`) or optional field of a
+  class or record reads as `null`; a missing non-nullable field is
+  `$.f: missing field`.
+- `toJson` writes the public fields in declaration order (inherited first)
+  and never a private or protected one, so `toJson<C>` also accepts a class
+  whose private fields have any type (its schema is *partial*: it can write a
+  value, never build one).
+- `JSON.parse<C>` accepts the same classes (it shares the descriptor).
+- The VM refuses a crafted descriptor whose `o` node does not name every field
+  of its shape (a build would leave null slots) unless it is partial, and
+  never builds from a partial one.
 
 ### Deliberate differences from TypeScript 5 decorators
 

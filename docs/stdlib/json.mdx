@@ -34,10 +34,30 @@ TypeError: $.lines[0].qty: expected number, found string
 interface. Campos a mais no JSON são ignorados; um campo obrigatório ausente é
 `$.campo: missing field`. Um [`record`](/language/records) também serve como `T` (`JSON.parse<User>(...)`
 devolve um `User` de verdade, com `equals`, `copy` e os métodos do corpo; records aninhados valem).
-Uma **classe** comum é recusada em tempo de compilação:
+Uma **classe** comum também serve, com uma condição: ela é montada campo a campo **sem rodar o
+construtor** (nem os inicializadores), então todo campo de instância, herdado inclusive, precisa ser
+público e descritível em JSON. Caso contrário o código não compila, apontando o campo:
 
 ```text
-c.tsv:2:22: JSON.parse<P>: a class cannot be built from JSON; parse into an interface, a record or a type with the same fields and construct the class from it
+c.tsv:3:12: JSON.parse<P>: P.y is private: a class is built from JSON without its constructor, so every instance field must be public (use a record, or parse into an interface and construct the class from it)
+```
+
+Classes da biblioteca (`Date`, `Map`...), classes abstratas, `bigint`, funções e tipos recursivos
+continuam recusados. A chave ausente de um campo da classe ou do record com tipo `T | null` vira `null`.
+
+## `fromJson<C>` e `toJson<C>`
+
+De `tsv:decorators`: o mesmo validador sobre um `JsonValue` já lido, útil depois de um
+`JSON.parse(text)` sem tipo ou de um corpo HTTP. `fromJson<C>(v)` valida e monta `C` (mesmo
+`TypeError` com caminho, só o primeiro erro); `toJson<C>(obj)` devolve o `JsonValue` de `obj` só com
+os campos **públicos** (nunca os privados), na ordem de declaração.
+
+```typescript
+import { fromJson, toJson } from "tsv:decorators"
+
+class Address { street: string = ""; zip: string | null = null }
+const a = fromJson<Address>(JSON.parse('{"street":"A"}'))   // zip === null
+console.log(JSON.stringify(toJson<Address>(a), null, 0))    // {"street":"A","zip":null}
 ```
 
 ## `JSON.parse(text)` sem tipo

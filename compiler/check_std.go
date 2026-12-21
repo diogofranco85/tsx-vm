@@ -137,6 +137,7 @@ type schema struct {
 	T int           `json:"t,omitempty"`
 	L any           `json:"l,omitempty"`
 	M int           `json:"m,omitempty"` // vm.SchemaMark, unit mode only
+	W bool          `json:"w,omitempty"` // partial: private fields left out, toJson only
 }
 
 type schemaField struct {
@@ -155,11 +156,18 @@ func schemaOf(t Type, shape func(Type) int, active map[Type]bool) (*schema, erro
 // tdbc_core.tsv): a flat object of number, bigint, string, boolean, Uint8Array,
 // literals, null and unions of them.
 func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (*schema, error) {
+	return schemaBuild(t, shape, active, db, false)
+}
+
+// schemaBuild is schemaOfMode; write describes what toJson writes: the public
+// fields only, so a class with private fields has a partial schema (W) that
+// can write a value but never build one.
+func schemaBuild(t Type, shape func(Type) int, active map[Type]bool, db, write bool) (*schema, error) {
 	switch nn := t.NonNull(); {
 	case t == TypeNull:
 		return &schema{K: "z"}, nil
 	case t.IsNullable():
-		inner, err := schemaOfMode(nn, shape, active, db)
+		inner, err := schemaBuild(nn, shape, active, db, write)
 		if err != nil {
 			return nil, err
 		}
@@ -191,7 +199,7 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 	case t.IsUnion():
 		out := &schema{K: "u"}
 		for _, m := range t.Members() {
-			e, err := schemaOfMode(m, shape, active, db)
+			e, err := schemaBuild(m, shape, active, db, write)
 			if err != nil {
 				return nil, err
 			}
@@ -201,7 +209,7 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 	case db && (t.IsArray() || t.IsTuple()):
 		return nil, fmt.Errorf("a column cannot be an array or a tuple")
 	case t.IsArray():
-		e, err := schemaOfMode(t.Elem(), shape, active, db)
+		e, err := schemaBuild(t.Elem(), shape, active, db, write)
 		if err != nil {
 			return nil, err
 		}
@@ -209,17 +217,26 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 	case t.IsTuple():
 		out := &schema{K: "t"}
 		for _, el := range t.TupleElems() {
-			e, err := schemaOfMode(el, shape, active, db)
+			e, err := schemaBuild(el, shape, active, db, write)
 			if err != nil {
 				return nil, err
 			}
 			out.E = append(out.E, e)
 		}
 		return out, nil
-	case isRecord(t):
+	case t.IsClass():
 		// A record is built field by field: its constructor does nothing else.
+		// Any other class is built the same way, without running its
+		// constructor, so every instance field must be public and describable.
+		k := t.obj().class
 		if db && len(active) > 0 {
-			return nil, fmt.Errorf("a column cannot be a record")
+			return nil, fmt.Errorf("a column cannot be a record or a class")
+		}
+		if isStdFile(fileName(k.decl.Pos.File)) && !k.decl.Record {
+			return nil, fmt.Errorf("a class cannot be built from JSON; parse into an interface, a record or a type with the same fields and construct the class from it")
+		}
+		if k.decl.Abstract {
+			return nil, fmt.Errorf("the abstract class %s cannot be built from JSON", k.name)
 		}
 		if active[t] {
 			return nil, fmt.Errorf("recursive types are not supported")
@@ -227,16 +244,22 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 		active[t] = true
 		defer delete(active, t)
 		out := &schema{K: "o", T: shape(t)}
-		for _, f := range t.obj().class.fields {
-			s, err := schemaOfMode(f.typ, shape, active, db)
+		for _, f := range k.fields {
+			if f.access != "" && write {
+				out.W = true
+				continue
+			}
+			if f.access != "" {
+				return nil, fmt.Errorf("%s.%s is %s: a class is built from JSON without its constructor, so every instance field must be public (use a record, or parse into an interface and construct the class from it)", f.owner.name, f.name, f.access)
+			}
+			s, err := schemaBuild(f.typ, shape, active, db, write)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %v", f.name, err)
 			}
-			out.F = append(out.F, schemaField{N: f.name, S: s})
+			// A missing key of a nullable or optional field reads as null.
+			out.F = append(out.F, schemaField{N: f.name, O: f.optional || f.typ.IsNullable(), S: s})
 		}
 		return out, nil
-	case t.IsClass():
-		return nil, fmt.Errorf("a class cannot be built from JSON; parse into an interface, a record or a type with the same fields and construct the class from it")
 	case t.IsObject():
 		if db && len(active) > 0 {
 			return nil, fmt.Errorf("a column cannot be an object")
@@ -251,7 +274,7 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 			if mem.Method {
 				return nil, fmt.Errorf("the method %q cannot be read from JSON", mem.Name)
 			}
-			f, err := schemaOfMode(mem.Type, shape, active, db)
+			f, err := schemaBuild(mem.Type, shape, active, db, write)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %v", mem.Name, err)
 			}
@@ -264,8 +287,8 @@ func schemaOfMode(t Type, shape func(Type) int, active map[Type]bool, db bool) (
 }
 
 // schemaText is the descriptor of t as the VM reads it.
-func (g *gen) schemaText(t Type, db bool) (string, error) {
-	s, err := schemaOfMode(t, g.typeIndex, map[Type]bool{}, db)
+func (g *gen) schemaText(t Type, db, write bool) (string, error) {
+	s, err := schemaBuild(t, g.typeIndex, map[Type]bool{}, db, write)
 	if err != nil {
 		return "", err
 	}
@@ -291,6 +314,23 @@ func (c *checker) rowSchemaCall(call *Call) (Type, error) {
 		return TypeInvalid, c.errAt(at, "row type %s: %v", t, err)
 	}
 	c.lower(call, &Lowering{Schema: t, Rows: true})
+	return TypeString, nil
+}
+
+// jsonSchemaCall checks `jsonSchemaOf<T>()`, which only the library may write:
+// the JSON descriptor of T as a string constant, for fromJson; and
+// `jsonWriteSchemaOf<T>()`, the one toJson writes by, which leaves private
+// fields out instead of refusing them. The error names the user's instantiation, not the library line.
+func (c *checker) jsonSchemaCall(call *Call) (Type, error) {
+	t, err := c.resolve(call.TypeArgs[0])
+	if err != nil {
+		return TypeInvalid, err
+	}
+	write := call.Callee.(*Ident).Name == "jsonWriteSchemaOf"
+	if _, err := schemaBuild(t, func(Type) int { return 0 }, map[Type]bool{}, false, write); err != nil {
+		return TypeInvalid, c.errAt(c.userSite(call.TypeArgs[0].Pos), "%s cannot be read or written as JSON: %v", t, err)
+	}
+	c.lower(call, &Lowering{Schema: t, Write: write})
 	return TypeString, nil
 }
 

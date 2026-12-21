@@ -112,12 +112,12 @@ console.log(JSON.stringify({ a: 1, b: [1, 2] }, null, "--"))
 		"{\n--\"a\": 1,\n--\"b\": [\n----1,\n----2\n--]\n}\n")
 }
 
-func TestJSONParseRefusesAClass(t *testing.T) {
+func TestJSONParseRefusesAClassWithPrivateFields(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "t.tsv")
-	os.WriteFile(file, []byte("class P { x: number = 0 }\nJSON.parse<P>('{}')\n"), 0o644)
+	os.WriteFile(file, []byte("class P { x: number = 0\n private y: number = 1 }\nJSON.parse<P>('{}')\n"), 0o644)
 	_, err := compiler.BuildFile(file)
-	if err == nil || !strings.Contains(err.Error(), "t.tsv:2:12: JSON.parse<P>: a class cannot be built from JSON") {
+	if err == nil || !strings.Contains(err.Error(), "t.tsv:3:12: JSON.parse<P>: P.y is private: a class is built from JSON without its constructor") {
 		t.Errorf("got %v", err)
 	}
 }

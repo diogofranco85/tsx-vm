@@ -24,8 +24,10 @@ type jsonSchema struct {
 	Elems  []*jsonSchema `json:"e,omitempty"`
 	Fields []jsonField   `json:"f,omitempty"`
 	Shape  int           `json:"t,omitempty"`
-	Lit    any           `json:"l,omitempty"`
-	lit    string
+	// Partial (w) leaves fields of the shape out: only toJson may write by it.
+	Partial bool `json:"w,omitempty"`
+	Lit     any  `json:"l,omitempty"`
+	lit     string
 	// db marks a database row schema (TDBC): it adds the kinds g (bigint) and
 	// y (Uint8Array), d (Date), and lets a boolean be read from the integer 0 or 1.
 	db bool
@@ -69,6 +71,25 @@ func (t *jsonSchema) wellFormed() error {
 		}
 	}
 	return nil
+}
+
+// canBuild reports a schema that names every field of every shape, which a
+// value can be built from.
+func (t *jsonSchema) canBuild() bool {
+	if t.Partial {
+		return false
+	}
+	for _, e := range t.Elems {
+		if !e.canBuild() {
+			return false
+		}
+	}
+	for _, f := range t.Fields {
+		if !f.Type.canBuild() {
+			return false
+		}
+	}
+	return true
 }
 
 // check validates a schema, which is data of the image, against the program
@@ -116,6 +137,20 @@ func (t *jsonSchema) check(m *Machine) error {
 			}
 			if !found {
 				return bad("%s has no field %q", info.Name, f.Name)
+			}
+		}
+		// Every field of the shape is named, so build leaves no slot unset;
+		// a partial schema (toJson) is the one that may name fewer.
+		for _, sf := range info.Fields {
+			if t.Partial {
+				break
+			}
+			named := false
+			for _, f := range t.Fields {
+				named = named || f.Name == sf.Name
+			}
+			if !named {
+				return bad("%s: the field %q is not in the schema", info.Name, sf.Name)
 			}
 		}
 	default:
@@ -643,21 +678,39 @@ func init() {
 			if err != nil {
 				return Null, err
 			}
-			key := asStr(a[1])
-			sch, ok := m.schemas[key]
-			if !ok {
-				if sch, err = parseSchema(key); err != nil {
-					return Null, err
-				}
-				if err = sch.check(m); err != nil {
-					return Null, err
-				}
-				m.schemas[key] = sch
+			sch, err := m.builder(asStr(a[1]))
+			if err != nil {
+				return Null, err
 			}
 			if msg := sch.validate(n, "$"); msg != "" {
 				return Null, jsonType("%s", msg)
 			}
 			return m.build(sch, n), nil
+		},
+		// Json.fromValue(value, schema) validates a JsonValue like Json.parse
+		// does a text, and builds the typed value.
+		"Json.fromValue": func(m *Machine, a []Value) (Value, error) {
+			sch, err := m.builder(asStr(a[1]))
+			if err != nil {
+				return Null, err
+			}
+			n, err := m.nodeOf(a[0], 0)
+			if err != nil {
+				return Null, err
+			}
+			if msg := sch.validate(n, "$"); msg != "" {
+				return Null, jsonType("%s", msg)
+			}
+			return m.build(sch, n), nil
+		},
+		// Json.toValue(obj, schema) is the JsonValue of obj as the schema
+		// describes it: only the fields it names.
+		"Json.toValue": func(m *Machine, a []Value) (Value, error) {
+			sch, err := m.schemaFor(asStr(a[1]))
+			if err != nil {
+				return Null, err
+			}
+			return m.toValue(sch, a[0], 0)
 		},
 		"Json.any": func(m *Machine, a []Value) (Value, error) {
 			n, err := scanJSONIn(m, asStr(a[0]))
