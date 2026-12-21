@@ -2085,3 +2085,7 @@ Prerequisite 3 of `tsv-validate`. `tsv:decorators` exports `fromJson<C>(JsonValu
 - **toJson** uses a *partial* descriptor (`"w":true` on a class node that left private fields out), so a class with private fields of any type can be written, never built. The loader refuses an `o` node that does not name every field of its shape (a crafted image could leave null slots) unless it is partial, and `Json.parse`/`Json.fromValue` refuse any partial schema.
 - A union is written by the first member that holds the runtime value (exact shape first, then structurally). Nesting is capped at 512 levels, like the scanner.
 - No bytecode change (v13).
+
+## Stage E1-core C4: `typeRefOf<T>()` (owner decision 2026-12-21)
+
+Prerequisite 4 of `tsv-validate`. `typeRefOf<T>(): TypeRef` in `tsv:decorators` is an ordinary std generic whose body is the std-only intrinsic `typeRefParts<T>()` (`compiler/check_typeref.go`): the checker flattens the instantiated `T` with `describeRef` (the same function the class table uses, now shared with `gen.typeRef`) into two array literals (names; four numbers per node, class slots as type-table indexes via `TypeIdx`, so linking and splitting renumber them) and lowers the call to `typeRefFrom(names, shape)`, which reuses `buildRef`. Monomorphization makes it work inside generic functions. `TypeRef.equals(other)` is structural (kind, name, nullable, arguments, class id); `toString()` already existed. No new native, no bytecode change (v13).

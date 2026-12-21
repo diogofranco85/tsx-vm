@@ -244,3 +244,32 @@ show(metadataOf(R).fields())
 		t.Errorf("fields:\n got %q\nwant %q", out, want)
 	}
 }
+
+// typeRefOf<T>() lets a decorator factory compare T with the field's type and
+// throw while the class is declared.
+func TestTypeRefOfCompareAndThrowAtDeclaration(t *testing.T) {
+	const src = `import { typeRefOf, metadataOf, FieldDecorator } from "tsv:decorators"
+function Transform<T>(f: (v: T) => T): (ctx: FieldDecorator) => void {
+  return (ctx: FieldDecorator): void => {
+    const want = typeRefOf<T>()
+    for (const fi of metadataOf(ctx.class).fields()) {
+      if (fi.name === ctx.name && !fi.type.equals(want)) {
+        throw new Error("@Transform on " + ctx.class.name + "." + ctx.name + ": field is " + fi.type.toString() + ", expects " + want.toString())
+      }
+    }
+  }
+}
+function trim(s: string): string { return s }
+record Ok(@Transform<string>(trim) nome: string)
+console.log("declared")
+record Bad(@Transform<string>(trim) idade: number)
+console.log("unreachable")
+`
+	out, err := runHost(t, src, &vm.Host{})
+	if err == nil || !strings.Contains(err.Error(), "@Transform on Bad.idade: field is number, expects string") {
+		t.Fatalf("got %v", err)
+	}
+	if strings.Contains(out, "unreachable") {
+		t.Errorf("ran past the bad declaration: %q", out)
+	}
+}

@@ -1202,6 +1202,17 @@ its result; for a union its members) and `classRef` (a `ClassHandle`, for a
 class, else `null`). `Map<string, Store[]> | null` is a nullable `class` named
 `Map` whose arguments are `string` and an `array` of the `interface` `Store`.
 
+`typeRefOf<T>(): TypeRef` (stage E1-core C4) is the descriptor of the static
+type `T` itself, with the same encoding: a compile-time constant per
+instantiation (an intrinsic of `tsv:decorators`, `typeRefParts<T>()`, lowered
+to the flattened names and shape arrays), so inside a generic function `T` is
+the instantiated type. `TypeRef.equals(other)` compares kind, name,
+nullability, arguments in order and the class (`classRef.id`), and `toString()`
+prints it, so a decorator factory such as `Transform<T>(f: (v: T) => T)` can
+compare `typeRefOf<T>()` with the field's `TypeRef` from
+`metadataOf(ctx.class).fields()` and throw at class declaration. It reads a
+type, never a value, so it adds no access to what is decorated.
+
 ### Soundness
 
 Nothing here reaches what is decorated. Contexts have `readonly` fields; the

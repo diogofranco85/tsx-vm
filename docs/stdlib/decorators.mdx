@@ -52,7 +52,22 @@ console.log(metadataOf(C).member("f").get(Rota)) // /x
 ## TypeRef
 
 `name`, `kind: TypeRefKind` (`"class" | "interface" | "primitive" | "array" | "function" | "union" | "null"`),
-`nullable`, `args: TypeRef[]`, `classRef: ClassHandle | null` (só para `kind` `"class"`) e `toString()`.
+`nullable`, `args: TypeRef[]`, `classRef: ClassHandle | null` (só para `kind` `"class"`), `toString()` e `equals(other)` (compara estruturalmente: tipo, nome, `nullable`, argumentos e a classe).
+
+`typeRefOf<T>(): TypeRef` devolve o `TypeRef` do tipo estático `T`, uma constante de compilação por instanciação (dentro de uma função genérica, `T` é o tipo instanciado). Serve para um decorator genérico conferir o tipo do campo na declaração da classe:
+
+```typescript
+function Transform<T>(f: (v: T) => T): (ctx: FieldDecorator) => void {
+  return (ctx: FieldDecorator): void => {
+    const want = typeRefOf<T>()
+    for (const fi of metadataOf(ctx.class).fields()) {
+      if (fi.name === ctx.name && !fi.type.equals(want)) {
+        throw new Error("field is " + fi.type.toString() + ", expects " + want.toString())
+      }
+    }
+  }
+}
+```
 
 ## fromJson e toJson
 

@@ -183,6 +183,20 @@ export final class TypeRef {
     if (this.nullable && this.kind !== "null") { s = s + " | null" }
     return s
   }
+
+  /** equals compares two descriptors structurally: kind, name, nullability, arguments (in order) and, for a class, the class itself. `string` equals `string`, `string | null` does not equal `string`, `Box<number>` does not equal `Box<string>`. */
+  equals(other: TypeRef): boolean {
+    if (this.kind !== other.kind || this.name !== other.name || this.nullable !== other.nullable) { return false }
+    if (this.args.length !== other.args.length) { return false }
+    const a = this.classRef
+    const b = other.classRef
+    if ((a === null) !== (b === null)) { return false }
+    if (a !== null && b !== null && a.id !== b.id) { return false }
+    for (let i = 0; i < this.args.length; i++) {
+      if (!this.args[i].equals(other.args[i])) { return false }
+    }
+    return true
+  }
 }
 
 // buildRef reads one descriptor from the flattened form the host gives: at[0]
@@ -198,6 +212,18 @@ function buildRef(names: string[], shape: number[], at: number[]): TypeRef {
   const cls = shape[s + 2]
   const kind = KINDS[shape[s]]
   return new TypeRef(names[i], kind, shape[s + 1] === 1, args, cls === 0 || kind !== "class" ? null : handleOf(cls))
+}
+
+// typeRefFrom builds a TypeRef from the compiler's flattened descriptor of a
+// type (typeRefParts<T>(), the layout of the class table's TypeRefs).
+function typeRefFrom(names: string[], shape: number[]): TypeRef {
+  const at: number[] = [0, 0]
+  return buildRef(names, shape, at)
+}
+
+/** typeRefOf<T>() is the TypeRef of the static type T, a compile-time constant per instantiation: `typeRefOf<string | null>()` is a nullable primitive `string`. Inside a generic function T is the instantiated type. Compare it with a field's `TypeRef` (`metadataOf(ctx.class).fields()`) using `equals`, and print it with `toString()`. */
+export function typeRefOf<T>(): TypeRef {
+  return typeRefParts<T>()
 }
 
 /** FieldInfo is one public instance field of a class: its name, whether it is readonly and its static type. It holds no value. */

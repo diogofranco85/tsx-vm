@@ -104,15 +104,39 @@ func (g *gen) metadata() {
 	}
 }
 
-// typeRef describes a static type for the runtime: a generic instance by its
-// generic's name and arguments, a union by its members, a function by its
-// parameters then its result.
-func (g *gen) typeRef(t Type) vm.TypeRefInfo {
-	out := vm.TypeRefInfo{Nullable: t.IsNullable()}
+// refNode is a TypeRefInfo before the type table indexes are known: Class is
+// the class or named interface the node stands for, or TypeInvalid.
+type refNode struct {
+	Name     string
+	Kind     vm.TypeRefKind
+	Nullable bool
+	Class    Type
+	Args     []refNode
+}
+
+// typeRef describes a static type for the runtime.
+func (g *gen) typeRef(t Type) vm.TypeRefInfo { return g.refInfo(describeRef(g.info.Insts, t)) }
+
+func (g *gen) refInfo(n refNode) vm.TypeRefInfo {
+	out := vm.TypeRefInfo{Name: n.Name, Kind: n.Kind, Nullable: n.Nullable}
+	if n.Class != TypeInvalid {
+		out.Class = uint32(g.typeIndex(n.Class))
+	}
+	for _, a := range n.Args {
+		out.Args = append(out.Args, g.refInfo(a))
+	}
+	return out
+}
+
+// describeRef describes a static type: a generic instance by its generic's
+// name and arguments, a union by its members, a function by its parameters
+// then its result. It serves the class table and typeRefOf<T>().
+func describeRef(insts map[Type]instRec, t Type) refNode {
+	out := refNode{Nullable: t.IsNullable(), Class: TypeInvalid}
 	b := t.NonNull()
 	args := func(ts ...Type) {
 		for _, a := range ts {
-			out.Args = append(out.Args, g.typeRef(a))
+			out.Args = append(out.Args, describeRef(insts, a))
 		}
 	}
 	switch {
@@ -120,17 +144,17 @@ func (g *gen) typeRef(t Type) vm.TypeRefInfo {
 		out.Name, out.Kind = "null", vm.RefNull
 	case b.IsClass() || b.IsObject():
 		out.Name = b.String()
-		if rec, ok := g.info.Insts[b]; ok {
+		if rec, ok := insts[b]; ok {
 			out.Name = rec.generic
 			args(rec.args...)
 		}
 		switch {
 		case b.IsClass():
-			out.Kind, out.Class = vm.RefClass, uint32(g.typeIndex(b))
+			out.Kind, out.Class = vm.RefClass, b
 		default:
 			out.Kind = vm.RefInterface
 			if b.obj().name != "" {
-				out.Class = uint32(g.typeIndex(b))
+				out.Class = b
 			}
 		}
 	case b.IsPromise():

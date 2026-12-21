@@ -1,0 +1,60 @@
+import { test, describe, expect } from "tsv:test"
+import { typeRefOf, metadataOf, FieldDecorator, TypeRef } from "tsv:decorators"
+
+class Box<T> { v: T | null = null }
+class Endereco { rua: string = "" }
+
+record Pessoa(
+  nome: string,
+  apelido: string | null,
+  idade: number,
+  tags: string[],
+  casa: Endereco,
+  id: string | number
+)
+
+// A decorator factory that checks the field's type at class declaration.
+function Transform<T>(f: (v: T) => T): (ctx: FieldDecorator) => void {
+  return (ctx: FieldDecorator): void => {
+    const want = typeRefOf<T>()
+    for (const fi of metadataOf(ctx.class).fields()) {
+      if (fi.name === ctx.name && !fi.type.equals(want)) {
+        throw new Error("@Transform on " + ctx.class.name + "." + ctx.name + ": field is " + fi.type.toString() + ", expects " + want.toString())
+      }
+    }
+  }
+}
+
+function describeT<T>(): string { return typeRefOf<T>().toString() }
+
+function upper(s: string): string { return s }
+
+describe("typeRefOf", () => {
+  test("primitives, nullable, arrays, unions, classes", () => {
+    const f = metadataOf(Pessoa).fields()
+    expect(typeRefOf<string>().equals(f[0].type)).toBe(true)
+    expect(typeRefOf<string | null>().equals(f[1].type)).toBe(true)
+    expect(typeRefOf<string>().equals(f[1].type)).toBe(false)
+    expect(typeRefOf<number>().equals(f[2].type)).toBe(true)
+    expect(typeRefOf<string[]>().equals(f[3].type)).toBe(true)
+    expect(typeRefOf<number[]>().equals(f[3].type)).toBe(false)
+    expect(typeRefOf<Endereco>().equals(f[4].type)).toBe(true)
+    expect(typeRefOf<string | number>().equals(f[5].type)).toBe(true)
+    expect(typeRefOf<Endereco>().kind).toBe("class")
+    expect(typeRefOf<Endereco>().classRef !== null).toBe(true)
+    expect(typeRefOf<null>().kind).toBe("null")
+  })
+  test("generics and names", () => {
+    expect(typeRefOf<Box<number>>().toString()).toBe("Box<number>")
+    expect(typeRefOf<Box<number>>().equals(typeRefOf<Box<string>>())).toBe(false)
+    expect(typeRefOf<Box<number>>().equals(typeRefOf<Box<number>>())).toBe(true)
+    expect(typeRefOf<number[] | null>().toString()).toBe("Array<number> | null")
+  })
+  test("inside a generic function T is the instance", () => {
+    expect(describeT<string>()).toBe("string")
+    expect(describeT<Endereco[]>()).toBe("Array<Endereco>")
+  })
+  test("a decorator can compare against its field and throw", () => {
+    expect(typeRefOf<number>().equals(metadataOf(Pessoa).fields()[2].type)).toBe(true)
+  })
+})
