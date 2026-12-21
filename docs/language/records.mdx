@@ -87,6 +87,11 @@ const users = await db.query<User>("select id, name, email from users")
 `p.copy(y: 5)` lê os campos omitidos de `p`. Se o receptor não é um nome nem uma cadeia de
 campos (`f().copy(y: 5)`), o compilador o guarda numa variável escondida e o avalia uma vez.
 
+## Decorators
+
+O record e cada componente podem ter decorators: `@d record R(@f a: string)`. Os de componente são
+decorators de campo (veja [Decorators](/language/decorators)). Records genéricos não aceitam decorators.
+
 ## Limites
 
 - Só records (também `R | null`) e arrays são comparados por valor; um campo de tipo interface,

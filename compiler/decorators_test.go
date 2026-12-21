@@ -172,3 +172,34 @@ func TestParserNeverReadsPastTheEnd(t *testing.T) {
 		}()
 	}
 }
+
+func TestRecordDecorators(t *testing.T) {
+	f := parseOK(t, `@a record R(@x @y p: string, q: number)`)
+	k := f.Classes[0]
+	if len(k.Decorators) != 1 || len(k.Ctor.Params[0].Decorators) != 2 || len(k.Ctor.Params[1].Decorators) != 0 || !k.Ctor.Params[0].RecordField {
+		t.Fatalf("record decorators: class %d, params %+v", len(k.Decorators), k.Ctor.Params)
+	}
+	cp := k.Members[len(k.Members)-1]
+	if cp.Name != "copy" || len(cp.Fn.Params[0].Decorators) != 0 {
+		t.Errorf("copy must carry no decorators: %+v", cp)
+	}
+	if got := parseErr(t, `record R<T>(@x a: T)`); got != `a.tsv:1:13: a decorator cannot be placed in the generic class "R"; decorate a non-generic subclass instead` {
+		t.Errorf("generic record: %q", got)
+	}
+	if got := parseErr(t, `@x record R<T>(a: T)`); got != `a.tsv:1:1: a decorator cannot be placed in the generic class "R"; decorate a non-generic subclass instead` {
+		t.Errorf("generic record class decorator: %q", got)
+	}
+}
+
+func TestRecordDecoratorsCheck(t *testing.T) {
+	checkOK(t, decHead+`@cls record R(@fld a: string, @fld @fld b: number)`)
+	cases := []struct{ src, want string }{
+		{`record R(@cls a: string)`, "a.tsv:8:10: @cls cannot decorate a field: it has type (ClassDecorator) => void, expected a function taking FieldDecorator (a decorator factory must be called, e.g. @cls(...))"},
+		{`record R(@prm a: string)`, "a.tsv:8:10: @prm cannot decorate a field: it has type (ParameterDecorator) => void, expected a function taking FieldDecorator (a decorator factory must be called, e.g. @prm(...))"},
+	}
+	for _, tc := range cases {
+		if got := checkSrc(t, decHead+tc.src); got != tc.want {
+			t.Errorf("%s\n got %q\nwant %q", tc.src, got, tc.want)
+		}
+	}
+}

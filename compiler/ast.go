@@ -1626,12 +1626,15 @@ func (*ExprStmt) stmtNode() {}
 // (`private x: number`) is also a field: Property is set, with its Access
 // ("" for public) and Readonly.
 type Param struct {
-	Pos      Pos
-	Name     string
-	Type     *TypeNode
-	Property bool
-	Access   string
-	Readonly bool
+	Pos Pos
+	// RecordField marks a parameter that is a record component: its
+	// decorators are field decorators, not parameter decorators.
+	RecordField bool
+	Name        string
+	Type        *TypeNode
+	Property    bool
+	Access      string
+	Readonly    bool
 	// Optional is `name?: T`, allowed in constructors only: its type is
 	// `T | null` and an omitted argument is null.
 	Optional bool

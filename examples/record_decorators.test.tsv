@@ -1,0 +1,24 @@
+import { test, describe, expect } from "tsv:test"
+import { MetadataKey, metadataOf, FieldDecorator } from "tsv:decorators"
+
+const Rule = new MetadataKey<string>("rule")
+function rule(v: string): (ctx: FieldDecorator) => void {
+  return (ctx: FieldDecorator): void => { ctx.metadata.set(Rule, v) }
+}
+
+record Endereco(@rule("min3") rua: string, cep: string, @rule("digits") @rule("last") numero: number)
+
+describe("decorators on record components", () => {
+  test("are field decorators, read by member name", () => {
+    const m = metadataOf(Endereco)
+    expect(m.member("rua").get(Rule)).toBe("min3")
+    expect(m.member("cep").get(Rule)).toBe(null)
+    expect(m.member("numero").get(Rule)).toBe("digits")
+    expect(m.memberNames(Rule, false)).toEqual(["rua", "numero"])
+  })
+  test("do not change equals or copy", () => {
+    const a = new Endereco("x", "1", 2)
+    expect(a.equals(new Endereco("x", "1", 2))).toBe(true)
+    expect(a.copy(numero: 3).numero).toBe(3)
+  })
+})

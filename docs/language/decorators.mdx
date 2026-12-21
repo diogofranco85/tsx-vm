@@ -58,6 +58,20 @@ Não se decora construtor (decore os parâmetros ou a classe), função, variáv
 `type`, `enum`, parâmetro de função comum, nem nada **dentro de uma classe genérica**: cada
 instância rodaria os decorators de novo. Decore uma subclasse não genérica.
 
+## Records
+
+Um `record` aceita decorators na classe (`@d record R(...)`) e em cada componente do cabeçalho. O
+decorator de um componente é um **decorator de campo** (`FieldDecorator`), como se o campo fosse
+declarado na classe; o metadata fica em `metadataOf(R).member("nome")` e `memberNames`. Em classes comuns,
+`constructor(@d readonly x)` continua sendo decorator de parâmetro.
+
+```typescript
+record Endereco(@MinLength(3) rua: string, @Foo() @Bar cep: string)
+```
+
+A ordem segue o cabeçalho; vários no mesmo componente rodam de baixo para cima; os da classe por último.
+Um record genérico recusa decorators, como qualquer classe genérica. O `copy(...)` gerado não os leva.
+
 ## Ordem de execução
 
 Como no TC39: no ponto da declaração da classe, antes do que vem depois dela e dos

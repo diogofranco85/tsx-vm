@@ -64,8 +64,12 @@ func (c *checker) decoratorRuns(k *classInfo) ([]*DecoratorRun, error) {
 				if err := c.onEventDecs(k, p.Decorators, nil); err != nil {
 					return err
 				}
-				runs, err := c.checkTarget(p.Decorators, vm.SiteParam,
-					&DecoratorRun{Name: p.Name, Member: name, Index: i, Static: static})
+				target, proto := vm.SiteParam, &DecoratorRun{Name: p.Name, Member: name, Index: i, Static: static}
+				if p.RecordField {
+					// A record component is a field of the record.
+					target, proto = vm.SiteField, &DecoratorRun{Name: p.Name}
+				}
+				runs, err := c.checkTarget(p.Decorators, target, proto)
 				if err != nil {
 					return err
 				}

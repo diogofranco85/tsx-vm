@@ -2056,6 +2056,10 @@ Known limits of 55a: the editor shows the `/** */` of generic classes and export
 | Git | `git clone --progress`; stderr is read at `\r`/`\n` for `Receiving objects: NN%`. All of git's output is still kept for error messages. OCI: bytes read over the sum of the three blob sizes. |
 | TTY | `os.Stat` mode `ModeCharDevice` on stderr: the current line is redrawn with `\r` and clear-line and one final line per package stays; otherwise only the final lines print. A summary ends the run (`installed 3 packages (2 downloaded, 1 from cache)`). |
 
+## Stage E1-core C1: decorators on record components (owner decision 2026-12-21)
+
+Prerequisite 1 of `tsv-validate` (`spec/ecosystem.md`). A decorator before a record component is a **field** decorator (`FieldDecorator`, scope `m/<name>`), not a parameter decorator; class decorators before `record` are allowed; plain classes keep `constructor(@d readonly x)` as parameter decorators; generic records still refuse decorators. Implementation: `parser_record.go` copies the decorator tokens to the generated constructor parameter and the parser sets `Param.RecordField`; `check_decorators.go` classifies those as `SiteField`. `copy` parameters carry no decorators. Compiled libraries keep the decorators in the `.d.tsv` record header, like class fields. No bytecode change.
+
 ## Stage 55b: per-module build cache (units), on by default (owner decision 2026-12-20)
 
 Plan and phase notes: `spec/stage55b-plan.md`. A build that misses the stage 54 cache and has at least 16 user modules compiles one **unit** per module (`.tsvl` v4, `.tsv-cache/units/<key>.unit`), cuts them from a unit-mode round (`vm.Split`) and links them (`vm.LinkUnits`) into a single `.tsvc`; `index/<entry>.json` remembers the keys and what the last build read.

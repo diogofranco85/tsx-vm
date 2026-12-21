@@ -32,13 +32,16 @@ func (p *parser) atRecord() bool {
 type recField struct {
 	name Token
 	typ  []Token
+	// decs are the decorators written before the component; decToks their
+	// tokens, copied in front of the constructor parameter.
+	decs    []*Decorator
+	decToks []Token
 }
 
 func (p *parser) recordDecl(out *File) error {
 	kw := p.advance()
-	if len(p.decs) > 0 {
-		return p.errorAt(kw, "a record cannot have decorators")
-	}
+	classDecs := p.decs
+	p.decs = nil
 	name := p.advance()
 	var tps []TypeParam
 	var tpToks []Token
@@ -113,9 +116,17 @@ func (p *parser) recordDecl(out *File) error {
 
 	toks := p.recordTokens(kw, name, tpToks, tps, fields, implToks, body, have)
 	sub := &parser{file: p.file, toks: toks, std: p.std, decl: p.decl}
+	sub.decs = classDecs
 	d, err := sub.classDecl()
 	if err != nil {
 		return err
+	}
+	// The record's own parameters are its fields: their decorators are field
+	// decorators (spec/types.md section 14).
+	if d.Ctor != nil {
+		for i := range d.Ctor.Params {
+			d.Ctor.Params[i].RecordField = true
+		}
 	}
 	if err := p.noGenericDecorators(d); err != nil {
 		return err
@@ -136,6 +147,14 @@ func (p *parser) recordDecl(out *File) error {
 // recordField parses `name: Type [= literal]`.
 func (p *parser) recordField(prev []recField) (recField, error) {
 	var f recField
+	if p.at(PuncAt) {
+		s := p.i
+		decs, err := p.decorators()
+		if err != nil {
+			return f, err
+		}
+		f.decs, f.decToks = decs, p.toks[s:p.i]
+	}
 	name, err := p.expect(TokIdent)
 	if err != nil {
 		return f, err
@@ -203,6 +222,7 @@ func (p *parser) recordTokens(kw, name Token, tpToks []Token, tps []TypeParam, f
 		if i > 0 {
 			text(",")
 		}
+		raw(f.decToks)
 		text("readonly")
 		out = append(out, f.name)
 		text(":")

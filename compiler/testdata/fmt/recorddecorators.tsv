@@ -1,0 +1,6 @@
+import { ClassDecorator, FieldDecorator } from "tsv:decorators"
+function cls(ctx: ClassDecorator): void {}
+function fld(ctx: FieldDecorator): void {}
+@cls
+record  Endereco( @fld   rua:string,@fld @fld cep : string,numero:number )
+export @cls record Pt(@fld x:number)

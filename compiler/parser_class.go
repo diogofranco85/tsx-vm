@@ -778,7 +778,7 @@ func (p *parser) decoratedDecl(out *File) error {
 	switch {
 	case p.at(KwExport):
 		return p.exportDecl(out)
-	case p.atClass():
+	case p.atClass(), p.atRecord():
 		return p.topDecl(out)
 	}
 	if p.at(TokEOF) {

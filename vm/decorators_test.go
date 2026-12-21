@@ -172,3 +172,37 @@ console.log(seen.size, seen.get(metadataOf(A).handle), seen.get(metadataOf(B).ha
 		t.Errorf("got %q want %q", out, want)
 	}
 }
+
+func TestRecordComponentDecoratorsAreFieldDecorators(t *testing.T) {
+	out, err := decRun(t, `
+function tag(v: string): (ctx: FieldDecorator) => void {
+  return (ctx: FieldDecorator): void => { ctx.metadata.set(Tag, v); console.log("tag", v, ctx.name) }
+}
+@log("c")
+record P(@f("1") @tag("one") x: number, y: string, @tag("three") @f("3") z: boolean) {
+  show(): string { return this.y }
+}
+const md = metadataOf(P)
+console.log(md.member("x").get(Tag), md.member("y").get(Tag), md.member("z").get(Tag))
+console.log(md.memberNames(Tag, false))
+const r = new P(1, "a", true)
+const q = r.copy(2)
+console.log(r.equals(new P(1, "a", true)), q.x, q.y, q.z, r.equals(q), r.toString())
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"tag one x",
+		"field 1 x false",
+		"field 3 z false",
+		"tag three z",
+		"class c P class false",
+		"one null three",
+		"[ 'x', 'z' ]",
+		"true 2 a true false P { x: 1, y: 'a', z: true }",
+	}, "\n") + "\n"
+	if out != want {
+		t.Errorf("record decorators:\n got %q\nwant %q", out, want)
+	}
+}

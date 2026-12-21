@@ -1143,6 +1143,17 @@ the class), functions, variables, interfaces, aliases and enums, on a
 parameter of a plain function, and anywhere inside a generic class, whose
 instances would each run them again (decorate a non-generic subclass).
 
+### Records
+
+A record may be decorated: `@d record R(@f a: string, @g @h b: number)`. The decorators before `record`
+are class decorators. A decorator before a component is a **field decorator** (`FieldDecorator`, scope
+`m/<component>`, read by `metadataOf(R).member("a")` and `memberNames`), exactly as if `a` were a decorated
+field; this differs from a plain class, where `constructor(@d readonly x)` stays a parameter decorator. The
+parser copies the decorator tokens in front of the generated constructor parameter and marks it
+(`Param.RecordField`); the generated `copy(...)` parameters carry none. Run order: the components in header
+order (before the declared methods), several on one component bottom-up, then the class decorators. A
+generic record refuses decorators like any generic class. `.d.tsv` declarations keep them in the header.
+
 ### Order
 
 As TC39. Where the class is declared, before the statements that follow it
