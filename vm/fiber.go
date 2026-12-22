@@ -40,10 +40,10 @@ type Fiber struct {
 	awaiting *Promise
 	// mode is the AWAIT mode it is blocked in.
 	mode byte
-	// ctx is the fiber-local context (stage 19): one value the standard
-	// module "di" keeps its request scope in. A fiber created while another
-	// runs starts with the creator's value, so a scope reaches child fibers.
-	ctx Value
+	// ctx is the legacy fiber-local value used by di; locals are the public,
+	// named slots of tsv:context. Both are inherited by child fibers.
+	ctx    Value
+	locals map[string]Value
 	// tag is the test that started the fiber, plus one (0 for none): the test
 	// runner blames a fault on it (see Machine.fault).
 	tag int
@@ -68,6 +68,7 @@ func (m *Machine) newFiber() *Fiber {
 	f := &Fiber{id: m.nextFiber}
 	if m.cur != nil {
 		f.ctx, f.tag = m.cur.ctx, m.cur.tag
+		f.locals = m.cur.locals
 	}
 	m.fibers = append(m.fibers, f)
 	return f
@@ -315,7 +316,8 @@ type timer struct {
 	due      float64
 	seq      int
 	cb       *Closure
-	ctx      Value   // the fiber context of whoever armed the timer
+	ctx      Value   // the legacy fiber context of whoever armed the timer
+	locals   map[string]Value
 	tag      int     // the test that armed it, as Fiber.tag
 	interval float64 // > 0 for setInterval
 	index    int
@@ -357,6 +359,7 @@ func (m *Machine) addTimer(cb *Closure, ms float64, repeat bool) int {
 	t := &timer{id: m.nextTimer, due: m.clock.Now() + ms, seq: m.nextTimer, cb: cb}
 	if m.cur != nil {
 		t.ctx, t.tag = m.cur.ctx, m.cur.tag
+		t.locals = m.cur.locals
 	}
 	if repeat {
 		t.interval = ms
@@ -387,6 +390,7 @@ func (m *Machine) fireTimer() error {
 	}
 	f := m.startFiber(t.cb, nil, nil)
 	f.ctx, f.tag = t.ctx, t.tag
+	f.locals = t.locals
 	if err := m.run(f); err != nil && !m.fault(err, f, f.tag) {
 		return err
 	}

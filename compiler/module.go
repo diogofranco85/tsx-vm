@@ -103,8 +103,8 @@ type exportEntry struct {
 // the `tsv:` or `node:` prefix, to the embedded module that provides them.
 var stdSpecifiers = map[string]string{
 	"fs": "fs", "path": "path", "fs/promises": "fs_promises", "process": "process",
-	"buffer": "bytes", "crypto": "crypto", "url": "url", "querystring": "querystring", "util": "util", "os": "os", "child_process": "child_process", "cluster": "cluster", "dotenv": "dotenv", "logger": "logger",
-	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "flow": "flow", "iter": "iter", "seq": "seq",
+	"buffer": "bytes", "crypto": "crypto", "url": "url", "json": "json", "querystring": "querystring", "util": "util", "os": "os", "child_process": "child_process", "cluster": "cluster", "dotenv": "dotenv", "logger": "logger",
+	"net": "net", "http": "http", "http/core": "http_core", "decorators": "decorators", "di": "di", "context": "context", "flow": "flow", "iter": "iter", "seq": "seq",
 	"events": "events", "test": "test", "test/di": "test_di", "test/http": "test_http",
 	"regex": "regex", "tdbc": "tdbc", "tdbc/core": "tdbc_core", "tdbc/sqlite": "tdbc_sqlite",
 }
@@ -141,7 +141,7 @@ func stdSpec(spec string) (name string, ok bool, err error) {
 	return name, ok, nil
 }
 
-var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:querystring, tsv:util, tsv:os, tsv:child_process, tsv:cluster, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
+var stdList = "tsv:fs, tsv:fs/promises, tsv:path, tsv:process, tsv:buffer, tsv:crypto, tsv:url, tsv:json, tsv:querystring, tsv:util, tsv:os, tsv:child_process, tsv:cluster, tsv:dotenv, tsv:logger, tsv:net, tsv:http, tsv:http/core, tsv:decorators, tsv:di, tsv:context, tsv:flow, tsv:iter, tsv:events, tsv:test, tsv:test/di, tsv:test/http, tsv:regex, tsv:tdbc, tsv:tdbc/core, tsv:tdbc/sqlite"
 
 // stdModuleKey is the key of an embedded standard-library module.
 func stdModuleKey(name string) string { return "@std/" + name + ".tsv" }

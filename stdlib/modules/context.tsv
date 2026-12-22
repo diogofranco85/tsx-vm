@@ -1,0 +1,30 @@
+// Named fiber-local values. A child fiber and a timer inherit the current
+// snapshot; a later set only changes the current fiber and future children.
+
+native "Fiber.localGet" function localGet(key: string): $any
+native "Fiber.localSet" function localSet(key: string, value: $any): void
+native "Fiber.localRestore" function localRestore(key: string, value: $any): void
+
+let nextKey = 0
+
+export final class ContextKey<T> {
+  private key: string
+
+  constructor(name: string) { this.key = name + ":" + String(nextKey++) }
+
+  get(): T | null { return cast<T | null>(localGet(this.key)) }
+
+  run<R>(value: T, fn: () => R): R {
+    const prev = localGet(this.key)
+    localSet(this.key, value)
+    try { return fn() } finally { localRestore(this.key, prev) }
+  }
+
+  async runAsync<R>(value: T, fn: () => Promise<R>): Promise<R> {
+    const prev = localGet(this.key)
+    localSet(this.key, value)
+    const promise = fn()
+    localRestore(this.key, prev)
+    return await promise
+  }
+}

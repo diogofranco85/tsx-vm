@@ -249,6 +249,11 @@ with it. The VM never looks inside the value; the collector treats it as a
 root. The standard module `"di"` keeps its request scope there, so a scope is
 inherited by child fibers and never shared between two concurrent ones.
 
+The public `tsv:context` module provides typed named slots through
+`ContextKey<T>`. Slots use copy-on-write snapshots: `run` and `runAsync`
+restore the caller immediately, while child fibers and timers keep the values
+they inherited. Slots coexist with the DI scope and are collector roots.
+
 ## 12. Generators (stage 21)
 
 A generator is **not** a fiber and not a compiler state machine. It is a heap
@@ -395,4 +400,3 @@ names it: `fiber #2 awaiting channel jobs (receive) created at ...`, or
 `select over a (receive), b (receive)`. Nothing else changes: a channel waiter
 is an awaiting fiber, so it is a deadlock exactly when nothing can run, no timer
 is pending and the entry fiber is blocked.
-

@@ -231,6 +231,9 @@ func (m *Machine) collect() {
 	scan(m.stack[:m.sp], m.calls)
 	for _, fb := range m.fibers {
 		visit(fb.ctx)
+		for _, v := range fb.locals {
+			visit(v)
+		}
 		if fb == m.cur {
 			continue
 		}
@@ -258,6 +261,9 @@ func (m *Machine) collect() {
 	for _, t := range m.timers {
 		visit(Ref(t.cb))
 		visit(t.ctx)
+		for _, v := range t.locals {
+			visit(v)
+		}
 	}
 	for _, hs := range m.handlers {
 		for _, c := range hs {
