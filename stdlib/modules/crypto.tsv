@@ -8,6 +8,17 @@
 // so streaming a very large input holds all of it in memory; the supported
 // algorithms are sha256, sha512, sha384, sha224, sha1 and md5, with no `crypto.subtle`.
 
+native "Crypto.signJwtData" function cryptoSignJwtData(alg: string, key: string, data: string): $any
+native "Crypto.verifyJwtData" function cryptoVerifyJwtData(alg: string, key: string, data: string, sig: Uint8Array): boolean
+
+export function signJwtData(alg: string, key: string, data: string): Buffer {
+  return Buffer.wrap(cryptoSignJwtData(alg, key, data))
+}
+
+export function verifyJwtData(alg: string, key: string, data: string, sig: Uint8Array): boolean {
+  return cryptoVerifyJwtData(alg, key, data, sig)
+}
+
 native "Crypto.hash" function cryptoHash(alg: string, data: Uint8Array): $any
 native "Crypto.hmac" function cryptoHmac(alg: string, key: Uint8Array, data: Uint8Array): $any
 native "Crypto.randomBytes" function cryptoRandomBytes(n: number): $any

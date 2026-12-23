@@ -316,7 +316,7 @@ type timer struct {
 	due      float64
 	seq      int
 	cb       *Closure
-	ctx      Value   // the legacy fiber context of whoever armed the timer
+	ctx      Value // the legacy fiber context of whoever armed the timer
 	locals   map[string]Value
 	tag      int     // the test that armed it, as Fiber.tag
 	interval float64 // > 0 for setInterval

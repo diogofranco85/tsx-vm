@@ -74,6 +74,19 @@ func buildLib(t *testing.T, dir, entry string) *LibraryResult {
 	return r
 }
 
+func TestLibraryOptionalCallbackField(t *testing.T) {
+	dir := writeFiles(t, map[string]string{"lib.tsv": `
+function clock(): number { return 1 }
+const defaultClock = clock
+export interface Options { clock?: () => number }
+export function now(options?: Options): number {
+  const opts: Options = options ?? {}
+  const read = opts.clock ?? defaultClock
+  return read()
+}`})
+	buildLib(t, dir, "lib.tsv")
+}
+
 func TestDeclarationsAreTheExportsWithTheirDocs(t *testing.T) {
 	dir := writeFiles(t, map[string]string{"lib.tsv": libFixture, "helper.tsv": libHelper})
 	r := buildLib(t, dir, "lib.tsv")

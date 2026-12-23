@@ -1,0 +1,8 @@
+---
+title: "tsv-jobs"
+description: "Durable delayed jobs for TSX-VM"
+---
+
+[tsv-jobs](https://github.com/diogofranco85/tsv-jobs) schedules background jobs in Redis or PostgreSQL. Each worker limits its own concurrent handlers, retries failed jobs with backoff, and drains active handlers on shutdown.
+
+A lease expiring can cause redelivery. Make side effects idempotent, keep worker clocks synchronized, and choose a lease longer than the expected handler runtime.

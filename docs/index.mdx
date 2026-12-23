@@ -1,17 +1,39 @@
 ---
 title: "TSX-VM"
-sidebarTitle: "Introdução"
+sidebarTitle: "Conheça a linguagem"
 description: "A sintaxe do TypeScript, com tipos estáticos e sólidos, compilada para um bytecode próprio e executada numa VM própria."
 mode: "wide"
 ---
 
-<div className="mt-2 mb-10 max-w-3xl">
-  <p className="text-xl leading-8 text-gray-700 dark:text-gray-300">
-    Escreva como em TypeScript. Rode numa VM feita para isso: **sem JavaScript, sem `any`, sem
-    surpresas em tempo de execução**. Se o compilador aceita o programa, a VM nunca precisa olhar um
-    tipo.
-  </p>
-</div>
+<section className="tsv-hero" aria-labelledby="tsv-hero-title">
+  <div>
+    <p className="tsv-kicker">LINGUAGEM / COMPILADOR / VM</p>
+    <h2 id="tsv-hero-title">Do arquivo .tsv ao bytecode, sem passar por JavaScript.</h2>
+    <p>Escreva funções e tipos com uma sintaxe familiar. O compilador verifica o programa e a VM executa o bytecode gerado.</p>
+    <nav aria-label="Comece por aqui" className="tsv-actions">
+      <a href="/quickstart">Rodar meu primeiro programa</a>
+      <a href="/language/syntax">Explorar a sintaxe</a>
+    </nav>
+  </div>
+  <div className="tsv-sample">
+
+```typescript ola.tsv
+function saudar(nome: string): string {
+  return `Olá, ${nome}!`
+}
+
+console.log(saudar("TSV"))
+```
+
+```bash Terminal
+tsv run ola.tsv
+# Olá, TSV!
+```
+
+  </div>
+</section>
+
+## Explore a documentação
 
 <CardGroup cols={2}>
   <Card title="Primeiros passos" icon="rocket" href="/quickstart" horizontal>
@@ -19,6 +41,12 @@ mode: "wide"
   </Card>
   <Card title="Referência da linguagem" icon="book-open" href="/language/syntax" horizontal>
     Sintaxe, tipos, classes, generics, `async`, módulos e decorators.
+  </Card>
+  <Card title="Ferramentas" icon="wrench" href="/tooling/editor" horizontal>
+    Configure o editor para navegar pelos tipos e depurar programas TSV.
+  </Card>
+  <Card title="Pacotes" icon="box" href="/packages/overview" horizontal>
+    Consulte a estrutura do toolchain e o manifesto de pacotes.
   </Card>
 </CardGroup>
 

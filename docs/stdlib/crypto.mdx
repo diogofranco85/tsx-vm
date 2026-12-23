@@ -1,11 +1,17 @@
 ---
-title: "crypto"
+title: "Crypto"
 description: "Hashes, HMAC, números aleatórios, senhas com Argon2id e IDs Snowflake."
 ---
 
 ```typescript
 import crypto from "tsv:crypto"
 ```
+
+## Assinaturas JWT
+
+`signJwtData(alg, key, data): Buffer` assina os bytes UTF-8 de `data` e devolve a assinatura sem base64url. `verifyJwtData(alg, key, data, sig: Uint8Array): boolean` recebe esses bytes de assinatura. Para JWS compacto, `data` é `header.payload` já codificado, sem remontar o JSON.
+
+Escolha o algoritmo pela configuração confiável: `RS256` usa RSA PKCS#1 v1.5 com SHA-256 (mínimo de 2048 bits); `EdDSA` usa Ed25519. Use PEM privado PKCS#8 sem senha para assinar e público SPKI para verificar; RSA também aceita PKCS#1. Algoritmo ou chave inválidos lançam erro; assinatura incorreta devolve `false`. Essas funções não validam claims.
 
 Também se importa com `crypto` (ou `node:`, por compatibilidade). Fora do módulo existem os globais `crypto.randomUUID()` e
 `crypto.getRandomValues(bytes)`, como na Web.

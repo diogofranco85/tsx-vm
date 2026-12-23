@@ -6,6 +6,12 @@ published like `tsv-pg` (`github.com/diogofranco85/<repo>`, `tsv publish` to
 needs something the core lacks, that gap becomes a core stage and is not worked around in the
 package.
 
+DDD and SOLID are mandatory for every ecosystem package. Its spec must name the bounded context,
+its vocabulary and invariants. Keep application policies independent of I/O; use narrow ports at
+real substitution boundaries, and test the policies separately from their infrastructure adapters.
+Document public APIs with `/** ... */` JSDoc in the source. Verify that `tsv build --lib` preserves
+usage constraints and options in the generated `.d.tsv` so consumers can read them in the editor.
+
 Order is by how many projects need it. Each package starts with a short spec in its repo
 (API, decisions, tests) before code, and a test suite that runs with `tsv test`.
 
@@ -17,6 +23,8 @@ Order is by how many projects need it. Each package starts with a short spec in 
 | E4 | `tsv-mail` | SMTP client over `tsv:net` with STARTTLS/TLS and AUTH PLAIN/LOGIN, MIME builder (text, HTML, attachments), pluggable transport for tests | core |
 | E5 | `tsv-redis` | RESP3 client over `tsv:net` (TLS, AUTH, pipelining, pool, pub/sub on channels), the common commands typed | core |
 | E6 | `tsv-jobs` | Job queue: delayed and retried jobs with backoff, concurrency limit per queue, graceful shutdown with `AbortSignal`; backends TDBC (`SKIP LOCKED` on Postgres) and Redis | E5, TDBC |
+
+Core `tsv:crypto` provides `signJwtData` and `verifyJwtData` for RS256 and Ed25519 EdDSA. Token serialization and claim validation remain package responsibilities.
 
 Each package's own roadmap lives in its repository (`ROADMAP.md`); this table only tracks
 order and dependencies. A package is "done" here when it has a tagged release, docs in its

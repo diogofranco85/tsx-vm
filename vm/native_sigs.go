@@ -79,6 +79,8 @@ var nativeSigs = map[string]nativeSig{
 	"Cluster.wait":              {min: 1, max: 1, returns: true, params: "n", result: '?'},
 	"Crypto.argon2id":           {min: 6, max: 6, returns: true, params: "??nnnn", result: '?'},
 	"Crypto.fillRandom":         {min: 1, max: 1, returns: false, params: "?", result: '\x00'},
+	"Crypto.signJwtData":        {min: 3, max: 3, returns: true, params: "sss", result: '?'},
+	"Crypto.verifyJwtData":      {min: 4, max: 4, returns: true, params: "sss?", result: 'b'},
 	"Crypto.hash":               {min: 2, max: 2, returns: true, params: "s?", result: '?'},
 	"Crypto.hmac":               {min: 3, max: 3, returns: true, params: "s??", result: '?'},
 	"Crypto.pbkdf2":             {min: 5, max: 5, returns: true, params: "??nns", result: '?'},

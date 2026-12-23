@@ -69,7 +69,7 @@ func (p *Program) Link(lib *Library, id string) (err error) {
 			err = fmt.Errorf("linking library %s: malformed library (%v)", lib.Name, r)
 		}
 	}()
-	l := &linker{dst: p, lib: lib.Prog, id: id}
+	l := &linker{dst: p, lib: lib.Prog, id: id, canon: true}
 	p.Flags &^= FlagLibrary // the linked program is a program, whatever it was built from
 	if err := l.run(lib); err != nil {
 		if _, ok := err.(*LinkError); ok {

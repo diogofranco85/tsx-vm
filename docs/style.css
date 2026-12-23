@@ -1,0 +1,38 @@
+/* Keep Mintlify's responsive navigation; style the shared article shell. */
+#header {
+  padding-block-end: 1.5rem;
+  border-block-end: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+
+#page-title {
+  font-size: clamp(2rem, 4vw, 3rem);
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+#content > :where(p, ul, ol, blockquote) {
+  max-inline-size: 76ch;
+  line-height: 1.75;
+}
+
+@media (min-width: 64rem) {
+  #sidebar-content {
+    border-inline-end: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+    padding-inline-end: 1rem;
+  }
+}
+.tsv-hero {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: center;
+  gap: clamp(1rem, 3vw, 3rem);
+  padding-block: 2rem;
+  border-block-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+.tsv-hero .tsv-kicker { font: 600 .75rem/1.5 monospace; letter-spacing: .12em; }
+.tsv-hero h2 { margin-block: .6rem; font-size: clamp(2rem, 4vw, 3.4rem); line-height: 1.1; text-wrap: balance; }
+.tsv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; margin-block-start: 1.5rem; }
+.tsv-actions a:first-child { background: #1F4FB0; color: white; padding: .65rem 1rem; border-radius: .5rem; text-decoration: none; }
+.tsv-actions a:focus-visible { outline: 3px solid #5B8EF0; outline-offset: 3px; }
+.tsv-sample { min-width: 0; }

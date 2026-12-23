@@ -17,9 +17,6 @@
   "appearance": {
     "default": "system"
   },
-  "background": {
-    "decoration": "gradient"
-  },
   "styling": {
     "eyebrows": "breadcrumbs"
   },
@@ -43,7 +40,7 @@
   "navigation": {
     "tabs": [
       {
-        "tab": "Linguagem",
+        "tab": "Guias",
         "groups": [
           {
             "group": "Começando",
@@ -59,71 +56,76 @@
             "pages": [
               "guides/project-structure"
             ]
-          },
+          }
+        ]
+      },
+      {
+        "tab": "Referência",
+        "groups": [
           {
-            "group": "Referência da linguagem",
+            "group": "Linguagem",
             "pages": [
-              "language/syntax",
-              "language/types",
-              "language/operators",
-              "language/destructuring",
-              "language/control-flow",
-              "language/functions",
-              "language/closures",
-              "language/classes",
-              "language/records",
-              "language/unions",
-              "language/generics",
-              "language/errors",
               "language/async",
-              "language/generators",
               "language/concurrency",
-              "language/modules",
+              "language/control-flow",
               "language/creating-packages",
               "language/decorators",
-              "language/result-match",
+              "language/generators",
+              "language/destructuring",
+              "language/diagnostics",
+              "language/errors",
               "language/expressions",
+              "language/functions",
+              "language/closures",
+              "language/generics",
+              "language/modules",
+              "language/classes",
+              "language/operators",
+              "language/records",
+              "language/result-match",
+              "language/syntax",
+              "language/types",
               "language/traits-extensions",
-              "language/diagnostics"
+              "language/unions"
             ]
           },
           {
             "group": "Biblioteca padrão",
             "pages": [
               "stdlib/overview",
-              "stdlib/console",
-              "stdlib/string",
               "stdlib/array",
-              "stdlib/math",
-              "stdlib/number",
-              "stdlib/collections",
-              "stdlib/seq",
-              "stdlib/iter",
-              "stdlib/json",
-              "stdlib/regex",
-              "stdlib/date",
-              "stdlib/intl",
-              "stdlib/process",
-              "stdlib/fs",
-              "stdlib/path",
-              "stdlib/bytes",
-              "stdlib/crypto",
-              "stdlib/url",
-              "stdlib/querystring",
-              "stdlib/util",
-              "stdlib/os",
               "stdlib/child_process",
               "stdlib/cluster",
-              "stdlib/net",
-              "stdlib/http",
-              "stdlib/tdbc",
-              "stdlib/logger",
-              "stdlib/dotenv",
-              "stdlib/di",
+              "stdlib/console",
+              "stdlib/crypto",
+              "stdlib/date",
               "stdlib/decorators",
+              "stdlib/di",
               "stdlib/events",
+              "stdlib/fs",
               "stdlib/flow",
-              "stdlib/test"
+              "stdlib/http",
+              "stdlib/intl",
+              "stdlib/iter",
+              "stdlib/json",
+              "stdlib/logger",
+              "stdlib/collections",
+              "stdlib/math",
+              "stdlib/net",
+              "stdlib/number",
+              "stdlib/os",
+              "stdlib/path",
+              "stdlib/process",
+              "stdlib/querystring",
+              "stdlib/regex",
+              "stdlib/seq",
+              "stdlib/string",
+              "stdlib/tdbc",
+              "stdlib/test",
+              "stdlib/bytes",
+              "stdlib/url",
+              "stdlib/util",
+              "stdlib/dotenv"
             ]
           }
         ]
