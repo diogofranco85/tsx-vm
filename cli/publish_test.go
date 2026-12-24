@@ -10,7 +10,7 @@ import (
 
 func TestPublishDryRun(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "tsv.package.json"), []byte(`{"name":"o/p","version":"0.1.0","repository":"ghcr.io/o/p"}`), 0o644)
+	os.WriteFile(filepath.Join(dir, "tsv.package.json"), []byte(`{"name":"o/p","type":"library","version":"0.1.0","repository":"ghcr.io/o/p"}`), 0o644)
 	os.WriteFile(filepath.Join(dir, "index.tsv"), []byte("export function id(n: number): number { return n }\n"), 0o644)
 	cmd := exec.Command(tsvBinary, "publish", "--dry-run")
 	cmd.Dir = dir

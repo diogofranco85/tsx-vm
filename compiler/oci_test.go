@@ -152,6 +152,7 @@ func pkgProject(t *testing.T, version string, extra string) string {
 	return writeFiles(t, map[string]string{
 		"tsv.package.json": `{
   "name": "o/p",
+  "type": "library",
   "version": "` + version + `",
   "author": "Ann <ann@example.com>",
   "repository": "ghcr.io/o/p"` + extra + `

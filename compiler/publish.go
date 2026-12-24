@@ -37,6 +37,9 @@ func Publish(dir string, o PublishOptions) (*PublishResult, error) {
 	if m == nil {
 		return nil, errorf("no tsv.package.json found in %s or above", dir)
 	}
+	if err := m.RequireLibrary("tsv publish"); err != nil {
+		return nil, err
+	}
 	if err := m.ValidateForPublish(); err != nil {
 		return nil, err
 	}

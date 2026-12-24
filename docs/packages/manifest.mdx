@@ -16,13 +16,14 @@ O programa nunca escreve `tsv.package.json`, `tsv.config.json` e `tsv.sum` do pr
 
 ## `tsv.package.json`
 
-Chaves do topo: `name`, `version`, `description`, `homepage`, `author`, `repository`, `main` e `tsv`.
+Chaves do topo: `name`, `version`, `type`, `description`, `homepage`, `author`, `repository`, `main` e `tsv`.
 Tudo o que é específico da toolchain fica dentro de `tsv`.
 
 | Chave | Tipo | Significado |
 |---|---|---|
 | `name` | string | nome do pacote; também o nome pelo qual dependentes o importam (veja [dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote)) |
 | `version` | string | versão do pacote, usada por `tsv publish` |
+| `type` | string | tipo do projeto: `application` (padrão quando a chave falta), `library`, `tool` ou `workspace`; veja [tipo do projeto](#tipo-do-projeto) |
 | `description`, `homepage` | string | metadados de publicação |
 | `author` | string ou objeto | `"Nome <email>"` ou `{ "name", "email", "url" }` |
 | `repository` | string | registro OCI de destino do `tsv publish` (ghcr.io) |
@@ -65,6 +66,25 @@ Exemplo completo:
 
 Os arquivos que o `tsv add`/`install` geram ao lado: `tsv.sum` (hash de árvore de cada dependência) e `vendor/`
 (cópia das dependências). Veja [criando pacotes](/language/creating-packages).
+
+## Tipo do projeto
+
+`"type"` diz o que o projeto é e, por isso, quais comandos valem nele. Um valor desconhecido é erro do
+manifesto, com linha e coluna.
+
+| Tipo | Permite | Recusa |
+|---|---|---|
+| `application` (padrão) | `build`, `run`, `dev`, `debug`, `test`, `repl` | `tsv build --lib`, `tsv publish` |
+| `library` | `build --lib`, `publish`, `test`, `repl`, `debug`, `lsp`, `fmt` | `tsv build` sem `--lib`, `tsv run`, `tsv dev` |
+
+Vale o manifesto mais próximo do arquivo (a mesma busca de sempre): uma pasta com o próprio
+`tsv.package.json` (como `examples/`) é outro projeto, com o próprio tipo. Arquivos sem manifesto nenhum
+não são restringidos.
+
+<Warning>
+Quem já publica uma biblioteca precisa acrescentar `"type": "library"` ao `tsv.package.json`: sem a chave o
+projeto é uma `application` e `tsv build --lib`/`tsv publish` dão erro dizendo exatamente isso.
+</Warning>
 
 ## `tsv.config.json`
 

@@ -2080,3 +2080,14 @@ Plan and phase notes: `spec/stage55b-plan.md`. A build that misses the stage 54 
 ## Auto-imported entry (false import cycle)
 
 When the entry is itself matched by `tsv.autoImport` (the LSP analyzes the open file as the entry; `tsv run` of a non-main file), matched files that transitively import the entry are not attached before it: they could only precede it through a cycle. Real cycles among user imports are still reported. DI diagnostics for such an entry are those of the program as seen from it.
+
+## Stage 59: project type in tsv.package.json (owner decisions 2026-12-24)
+
+| Topic | Decision |
+|---|---|
+| Key | Top-level `"type"` (next to name/version/main): `application`, `library`, `tool`, `workspace`. An unknown value is a manifest error with file:line:col. Missing = `application`, deliberately **breaking** for existing library repos: they must add `"type": "library"` (the error says so). |
+| application | build, run, dev, debug, test, repl allowed; `tsv build --lib` and `tsv publish` refused, naming the manifest and the fix. |
+| library | `tsv build --lib` and `tsv publish` allowed; `tsv build` without `--lib`, `tsv run` and `tsv dev` refused. `test`, `repl`, `debug` (for tests), `lsp`, `fmt` allowed. |
+| Which manifest | The nearest one (the usual lookup). A folder with its own `tsv.package.json` (an `examples/` folder, say) is its own project with its own type. Dependencies' types are not checked: only the governing manifest. |
+| No manifest | Loose files are not gated at all: `tsv build --lib` and `tsv run` both work (they behave as applications for permissions, but refusing `--lib` there would break the single-file libraries of `examples/`). The gate needs a manifest to read. |
+| Phases | 59a application/library; 59b tool; 59c workspace (below, as they land). |

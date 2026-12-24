@@ -43,7 +43,9 @@ type Manifest struct {
 	Author      json.RawMessage `json:"author,omitempty"` // "Name <email>" or {name,email,url}
 	Repository  string          `json:"repository,omitempty"`
 	Main        string          `json:"main,omitempty"`
-	TSV         struct {
+	// Type is the project type (projecttype.go); empty means application.
+	Type string `json:"type,omitempty"`
+	TSV  struct {
 		Dependencies Deps `json:"dependencies,omitempty"`
 		// DevDependencies are used only under test/dev/repl/debug; of a
 		// dependency they are ignored. PeerDependencies are npm-style ranges
@@ -327,7 +329,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	if err := decodeJSON(file, src, false, &top); err != nil {
 		return nil, err
 	}
-	if err := rejectUnknownKeys(file, src, top, []string{"name", "version", "description", "homepage", "author", "repository", "main", "tsv"}, "top-level"); err != nil {
+	if err := rejectUnknownKeys(file, src, top, []string{"name", "version", "description", "homepage", "author", "repository", "main", "type", "tsv"}, "top-level"); err != nil {
 		return nil, err
 	}
 	var sect map[string]json.RawMessage
@@ -341,6 +343,9 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	}
 	m := &Manifest{File: file, Dir: filepath.Dir(path)}
 	if err := decodeJSON(file, src, false, m); err != nil {
+		return nil, err
+	}
+	if err := m.checkType(file, src); err != nil {
 		return nil, err
 	}
 	if err := m.checkPublishKeys(file, src); err != nil {

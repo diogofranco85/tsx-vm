@@ -69,7 +69,7 @@ func TestNamedDependencyManifestErrors(t *testing.T) {
 func TestNamedDependencyBothFormsOneModule(t *testing.T) {
 	hub := remoteEnv(t)
 	publish(t, hub, "u/pg", "v0.1.0", map[string]string{
-		"tsv.package.json": `{ "name": "owner/pg", "version": "0.1.0" }`,
+		"tsv.package.json": `{ "name": "owner/pg", "type": "library", "version": "0.1.0" }`,
 		"index.tsv":        "console.log(\"init\")\nexport const v = 1\nexport function reg(): string { return \"reg\" }\n",
 		"sub/x.tsv":        "export const x = 2\n",
 	})

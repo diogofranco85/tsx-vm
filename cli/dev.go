@@ -58,6 +58,9 @@ func cmdDev(args []string) error {
 		if err != nil {
 			return vm.Permissions{}, "", compiler.BuildOptions{}, err
 		}
+		if err := rp.manifest.RequireProgram("tsv dev"); err != nil {
+			return vm.Permissions{}, "", compiler.BuildOptions{}, err
+		}
 		if applied != nil && grows(applied, rp) {
 			fmt.Fprintln(os.Stderr, "tsv dev: the permissions in tsv.package.json grew; keeping the previous ones. Restart `tsv dev` to apply them.")
 			rp = applied

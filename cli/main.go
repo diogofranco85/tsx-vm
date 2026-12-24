@@ -338,6 +338,9 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := rp.manifest.RequireProgram("tsv run"); err != nil {
+		return err
+	}
 	rp.host(host)
 	restoreGC := compileGC()
 	p, verified, err := loadCached(file, rp.build(), noCache)
@@ -457,6 +460,13 @@ func cmdBuild(args []string) error {
 	}
 	if signKey != "" && !lib {
 		return fmt.Errorf("--sign only applies to --lib")
+	}
+	if lib {
+		if err := rp.manifest.RequireLibrary("tsv build --lib"); err != nil {
+			return err
+		}
+	} else if err := rp.manifest.RequireProgram("tsv build"); err != nil {
+		return err
 	}
 	// -o wins, then --out-dir, then tsv.outDir of the manifest, then next to the source.
 	if outDir == "" && rp.manifest != nil && rp.manifest.TSV.OutDir != "" {

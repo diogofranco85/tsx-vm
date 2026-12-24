@@ -97,6 +97,12 @@ tsv fmt --check .
 
 Para testar como um consumidor, crie um projeto à parte e aponte para a versão publicada (passo 7).
 
+<Warning>
+O `tsv.package.json` de uma biblioteca precisa de `"type": "library"`; sem a chave o projeto é uma
+`application` e `tsv build --lib` e `tsv publish` são recusados. Numa biblioteca, `tsv build` (executável),
+`tsv run` e `tsv dev` também são recusados. Veja [tipo do projeto](/packages/manifest#tipo-do-projeto).
+</Warning>
+
 ## 6. Publicar
 
 ```bash

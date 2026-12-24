@@ -83,7 +83,7 @@ tsv build --lib [--sign <chave.key>] <arquivo.tsv> [-o saida.tsvl | --out-dir pa
 tsv keygen <nome>
 ```
 
-Compila para bytecode. Sem `-o`, troca `.tsv` por `.tsvc` ao lado do fonte.
+Compila para bytecode. Sem `-o`, troca `.tsv` por `.tsvc` ao lado do fonte. O `"type"` do manifesto decide qual forma vale: `--lib` só em `library`, sem `--lib` só nos demais tipos ([tipo do projeto](/packages/manifest#tipo-do-projeto)); `tsv run` e `tsv dev` também recusam uma `library`.
 
 A pasta de saída vem, nesta ordem, de `-o` (o arquivo exato), `--out-dir pasta` (relativa ao diretório
 atual) ou `"outDir"` na seção `tsv` do `tsv.package.json` (relativa ao manifesto); sem nenhum deles, o
