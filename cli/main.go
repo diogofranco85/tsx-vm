@@ -294,6 +294,14 @@ func cmdRun(args []string) error {
 			rest = append(rest, a) // everything after the program is its own
 			continue
 		}
+		if a == "--" { // tsv run [flags] -- args: the program is the manifest's entrypoint
+			f, err := entrypointFile("run")
+			if err != nil {
+				return err
+			}
+			file, rest = f, append(rest, args[i+1:]...)
+			break
+		}
 		if ok, err := pf.take(a); err != nil {
 			return err
 		} else if ok {
@@ -337,7 +345,11 @@ func cmdRun(args []string) error {
 		}
 	}
 	if file == "" {
-		return errors.New(use)
+		f, err := entrypointFile("run")
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, use)
+		}
+		file = f
 	}
 	if err := refuseProgramEntry(file); err != nil {
 		return err
@@ -449,15 +461,24 @@ func cmdBuild(args []string) error {
 			}
 			outDir = args[i+1]
 			i++
+		case "--":
 		default:
 			if src != "" {
-				return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl | --out-dir dir]")
+				return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] [file.tsv] [-o out.tsvc|out.tsvl | --out-dir dir]")
 			}
 			src = args[i]
 		}
 	}
 	if src == "" {
-		return fmt.Errorf("usage: tsv build [--debug|--release|--lib [--sign key]] <file.tsv> [-o out.tsvc|out.tsvl | --out-dir dir]")
+		var err error
+		if lib {
+			src, err = libraryEntry()
+		} else {
+			src, err = entrypointFile("build")
+		}
+		if err != nil {
+			return err
+		}
 	}
 	if err := refuseBuildInput(src); err != nil {
 		return err
@@ -650,6 +671,14 @@ func cmdDebug(args []string) error {
 			cfg.Args = append(cfg.Args, a)
 			continue
 		}
+		if a == "--" {
+			f, err := entrypointFile("debug")
+			if err != nil {
+				return err
+			}
+			cfg.Path, cfg.Args = f, append(cfg.Args, args[i+1:]...)
+			break
+		}
 		if _, _, ok := vm.ParsePermissionFlag(a); ok || a == "--allow-all" {
 			cfg.Perms = append(cfg.Perms, a)
 			continue
@@ -670,6 +699,17 @@ func cmdDebug(args []string) error {
 			i++
 		default:
 			cfg.Path = a
+		}
+	}
+	if cfg.Path == "" && (repl || port != "") {
+		f, err := entrypointFile("debug")
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, use)
+		}
+		cfg.Path = f
+	} else if cfg.Path == "" { // the DAP client names the program in its launch request; the entrypoint is the default
+		if f, err := entrypointFile("debug"); err == nil {
+			cfg.Path = f
 		}
 	}
 	if cfg.Path != "" {

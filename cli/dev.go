@@ -27,6 +27,14 @@ func cmdDev(args []string) error {
 			cfg.Args = append(cfg.Args, a)
 			continue
 		}
+		if a == "--" {
+			f, err := entrypointFile("dev")
+			if err != nil {
+				return err
+			}
+			cfg.Entry, cfg.Args = f, append(cfg.Args, args[i+1:]...)
+			break
+		}
 		if ok, err := pf.take(a); err != nil {
 			return err
 		} else if ok {
@@ -43,7 +51,14 @@ func cmdDev(args []string) error {
 			cfg.Entry = a
 		}
 	}
-	if cfg.Entry == "" || strings.HasSuffix(cfg.Entry, ".tsvc") {
+	if cfg.Entry == "" {
+		f, err := entrypointFile("dev")
+		if err != nil {
+			return fmt.Errorf("%w\n%s", err, use)
+		}
+		cfg.Entry = f
+	}
+	if strings.HasSuffix(cfg.Entry, ".tsvc") {
 		return errors.New(use)
 	}
 	if err := refuseProgramEntry(cfg.Entry); err != nil {

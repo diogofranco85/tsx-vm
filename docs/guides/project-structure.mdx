@@ -85,6 +85,7 @@ Tudo é negado por padrão. O manifesto declara a base e um perfil por ambiente 
 {
   "name": "project-api",
   "version": "0.1.0",
+  "entrypoint": "./src/main.tsv",
   "tsv": {
     "envFiles": [".env"],
     "outDir": "dist",
@@ -197,6 +198,7 @@ data/
 
 | Comando | Para quê |
 |---|---|
+| `tsv run` | com `"entrypoint": "./src/main.tsv"` no manifesto, roda sem informar o arquivo (`tsv run -- args`); o mesmo vale para `build`, `dev` e `debug` |
 | `tsv run src/main.tsv` | compila e executa (use `--permission-profile=<perfil>`) |
 | `tsv dev src/main.tsv` | recarrega a cada mudança, com o perfil `dev` ([dev](/tooling/dev)) |
 | `tsv test` | testes e doctests, com o perfil `test` |

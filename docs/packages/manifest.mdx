@@ -23,6 +23,7 @@ Tudo o que é específico da toolchain fica dentro de `tsv`.
 |---|---|---|
 | `name` | string | nome do pacote; também o nome pelo qual dependentes o importam (veja [dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote)) |
 | `version` | string | versão do pacote, usada por `tsv publish` |
+| `entrypoint` | string | arquivo principal da aplicação (ou tool), relativo ao manifesto e existente: `tsv build`, `run`, `dev` e `debug` sem arquivo usam ele; argumentos do programa depois de `--` (`tsv run -- a b`). Erro em `library` e `workspace` |
 | `members` | string[] | só em `"type": "workspace"`: globs das pastas-membro |
 | `bin` | string ou objeto | só em `"type": "tool"`: o arquivo de entrada (o comando é o último segmento de `name`) ou `{ "comando": "./main.tsv" }` |
 | `type` | string | tipo do projeto: `application` (padrão quando a chave falta), `library`, `tool` ou `workspace`; veja [tipo do projeto](#tipo-do-projeto) |

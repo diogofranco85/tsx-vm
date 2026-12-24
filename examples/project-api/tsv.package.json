@@ -1,6 +1,7 @@
 {
   "name": "project-api",
   "version": "0.1.0",
+  "entrypoint": "./src/main.tsv",
   "tsv": {
     "envFiles": [".env"],
     "outDir": "dist",

@@ -75,6 +75,13 @@ passar pelo compilador. A saída do programa vai para stdout, e `console.error`,
 
 Recurso de desenvolvimento: `TSV_CPUPROFILE=<arquivo> tsv run ...` grava um perfil de CPU da execução para `go tool pprof`.
 
+## Sem arquivo: `entrypoint`
+
+Se o `tsv.package.json` mais próximo declara `"entrypoint": "./src/main.tsv"`, `tsv build`, `tsv run`, `tsv dev` e
+`tsv debug` podem ser chamados sem arquivo (de qualquer pasta do projeto); os argumentos do programa vão depois de
+`--`: `tsv run --allow-net -- 8080`. Um arquivo explícito continua valendo. Sem arquivo e sem `entrypoint` o
+comando pede um dos dois. `tsv build --lib` sem arquivo usa o `main` do manifesto (ou `index.tsv`).
+
 ## `tsv build`
 
 ```bash

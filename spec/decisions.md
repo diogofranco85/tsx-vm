@@ -2114,3 +2114,13 @@ When the entry is itself matched by `tsv.autoImport` (the LSP analyzes the open 
 | Members importing each other | `import x from "<member name>[/path]"` resolves locally to the member's `main` (else `index.tsv`) or the path inside it, compiled from source, with the member's own config, manifest and dependencies (which must be in the shared graph, so listed by that member). Checked after relative, stdlib and aliases, before dependency names. No download, no version. |
 | tsv test | At the root (no path, or the root itself) it runs `tsv test --pass-with-no-tests` once per member as a subprocess, each under its member manifest and permissions, and fails if any member fails. A path inside a member behaves as before. |
 | Not done | `**` globs, a `--filter`/`--workspace` flag, running a script in every member, per-member tsv.sum, workspace-level permissions. |
+
+### Stage 59d: entrypoint (owner request 2026-12-24)
+
+| Topic | Decision |
+|---|---|
+| Key | Top-level `"entrypoint": "./src/main.tsv"`, relative to the manifest, inside the project, a `.tsv` file that exists; otherwise a manifest error at the key. An error on `library` (its entry is `main`) and on `workspace` (set it in a member). |
+| Use | `tsv build`, `run`, `dev`, `debug` without a file use the entrypoint of the nearest manifest (from the working directory, any folder below the manifest). Program arguments follow `--` (`tsv run -- a b`; flags before `--`); an explicit file still wins and then everything after it is the program's, as before. `tsv debug` over stdio (a DAP client) only defaults to it; `--repl`/`--port` need one. |
+| Missing | No file and no entrypoint (or no manifest): a usage error that says to pass the file or add `"entrypoint"`. |
+| Library | `tsv build --lib` without a file uses `main`, else `index.tsv` next to the manifest (what `tsv publish` already did). |
+| Tool | `bin` may be omitted when `name` and `entrypoint` exist: the command is the last segment of `name`. |

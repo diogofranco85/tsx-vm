@@ -31,10 +31,14 @@ type ToolBin struct {
 
 func (m *Manifest) checkBin(file, src string) error {
 	if len(m.Bin) == 0 {
-		if m.Type == TypeTool {
-			return keyErr(file, src, "type", `"type": "tool" needs a "bin": {"<command>": "./main.tsv"} (or a string with the entry file)`)
+		if m.Type != TypeTool {
+			return nil
 		}
-		return nil
+		cmd := m.Name[strings.LastIndex(m.Name, "/")+1:]
+		if m.Entrypoint == "" || cmd == "" {
+			return keyErr(file, src, "type", `"type": "tool" needs a "bin": {"<command>": "./main.tsv"}, or an "entrypoint" and a "name" (the command is the last segment of the name)`)
+		}
+		return m.setBins(file, src, []ToolBin{{cmd, m.Entrypoint}})
 	}
 	if m.Type != TypeTool {
 		return keyErr(file, src, "bin", `"bin" only applies to "type": "tool"; set it in %s`, file)
@@ -57,6 +61,11 @@ func (m *Manifest) checkBin(file, src string) error {
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].Cmd < list[j].Cmd })
 	}
+	return m.setBins(file, src, list)
+}
+
+// setBins validates and records the commands.
+func (m *Manifest) setBins(file, src string, list []ToolBin) error {
 	for i, b := range list {
 		if !toolCmdRe.MatchString(b.Cmd) || b.Cmd == "tsv" {
 			return keyErr(file, src, "bin", "bin: %q is not a valid command name (lowercase letters, digits, . _ -; not \"tsv\")", b.Cmd)
