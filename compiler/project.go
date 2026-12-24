@@ -48,7 +48,11 @@ type Manifest struct {
 	// Bin is the "bin" of a tool (tool.go): a file, or {command: file}.
 	Bin  json.RawMessage `json:"bin,omitempty"`
 	Bins []ToolBin       `json:"-"`
-	TSV  struct {
+	// Members are the globs of a workspace (workspace.go).
+	Members   []string    `json:"members,omitempty"`
+	Workspace *Manifest   `json:"-"` // the workspace this project is a member of
+	members   []*Manifest // loaded members of a workspace
+	TSV       struct {
 		Dependencies Deps `json:"dependencies,omitempty"`
 		// DevDependencies are used only under test/dev/repl/debug; of a
 		// dependency they are ignored. PeerDependencies are npm-style ranges
@@ -128,6 +132,9 @@ func FindProject(dir string) (*Project, error) {
 	}
 	if path != "" {
 		if p.Manifest, err = loadManifest(path, shown(path, dir)); err != nil {
+			return nil, err
+		}
+		if err := attachWorkspace(p.Manifest); err != nil {
 			return nil, err
 		}
 	}
@@ -332,7 +339,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	if err := decodeJSON(file, src, false, &top); err != nil {
 		return nil, err
 	}
-	if err := rejectUnknownKeys(file, src, top, []string{"name", "version", "description", "homepage", "author", "repository", "main", "type", "bin", "tsv"}, "top-level"); err != nil {
+	if err := rejectUnknownKeys(file, src, top, []string{"name", "version", "description", "homepage", "author", "repository", "main", "type", "bin", "members", "tsv"}, "top-level"); err != nil {
 		return nil, err
 	}
 	var sect map[string]json.RawMessage
@@ -352,6 +359,9 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 		return nil, err
 	}
 	if err := m.checkBin(file, src); err != nil {
+		return nil, err
+	}
+	if err := m.checkMembers(file, src); err != nil {
 		return nil, err
 	}
 	if err := m.checkPublishKeys(file, src); err != nil {

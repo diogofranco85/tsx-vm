@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -207,6 +208,9 @@ func discover(paths []string, doctests bool) (tests, docs []string, err error) {
 }
 
 func cmdTest(args []string) error {
+	if done, err := testWorkspace(args); done {
+		return err
+	}
 	o, err := parseTestArgs(args)
 	if err != nil {
 		return err
@@ -596,4 +600,57 @@ func hasHookFailures(rs []fileResult) bool {
 		}
 	}
 	return false
+}
+
+// testWorkspace is `tsv test` at the root of a workspace (stage 59c): no path,
+// or only the root itself, runs the tests of every member, each with its own
+// manifest and permissions, and fails if any member does. done is false when
+// the working directory is not a workspace root.
+func testWorkspace(args []string) (done bool, err error) {
+	proj, perr := compiler.FindProject(".")
+	if perr != nil || proj.Manifest == nil || proj.Manifest.ProjectType() != compiler.TypeWorkspace {
+		return false, nil
+	}
+	var flags []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-t" || a == "--testNamePattern" || a == "--max-memory":
+			flags = append(flags, a)
+			if i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		case strings.HasPrefix(a, "-"):
+			flags = append(flags, a)
+		default:
+			if abs, aerr := filepath.Abs(a); aerr != nil || abs != filepath.Clean(proj.Manifest.Dir) {
+				return false, nil // a path inside the workspace: the usual run, under its own manifest
+			}
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return true, err
+	}
+	members := proj.Manifest.MemberDirs()
+	failed := 0
+	for _, dir := range members {
+		rel := dir
+		if wd, werr := os.Getwd(); werr == nil {
+			if r, rerr := filepath.Rel(wd, dir); rerr == nil {
+				rel = r
+			}
+		}
+		fmt.Fprintf(os.Stderr, "== %s\n", filepath.ToSlash(rel))
+		cmd := exec.Command(exe, append(append([]string{"test", "--pass-with-no-tests"}, flags...), rel)...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if cmd.Run() != nil {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return true, fmt.Errorf("tests failed in %d of %d workspace members", failed, len(members))
+	}
+	return true, nil
 }

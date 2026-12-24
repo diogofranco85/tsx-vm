@@ -177,6 +177,9 @@ func protectedFiles(dir string, proj *compiler.Project) []string {
 	}
 	if proj.Manifest != nil {
 		dirs = append(dirs, proj.Manifest.Dir)
+		if ws := proj.Manifest.Workspace; ws != nil {
+			dirs = append(dirs, ws.Dir) // a member shares the workspace's tsv.sum and manifest
+		}
 	}
 	if proj.Config != nil {
 		dirs = append(dirs, proj.Config.Dir)

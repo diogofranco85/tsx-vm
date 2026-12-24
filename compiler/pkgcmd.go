@@ -16,6 +16,15 @@ import (
 // openManifest loads the manifest governing dir; with create, a missing one is
 // made in dir.
 func openManifest(dir string, create bool) (*remoteSet, error) {
+	r, err := openProject(dir, create)
+	if err == nil && r.root.Type == TypeWorkspace {
+		return nil, errorf("%s is a workspace and has no dependencies of its own; run this inside a member (%s), or use tsv install at the root", r.root.Path(), strings.Join(r.root.Members, ", "))
+	}
+	return r, err
+}
+
+// openProject is openManifest that also accepts a workspace root.
+func openProject(dir string, create bool) (*remoteSet, error) {
 	p, err := FindProject(dir)
 	if err != nil {
 		return nil, err
@@ -258,7 +267,7 @@ func Install(dir string, frozen, production bool) ([]string, error) {
 // InstallWith is Install; with global the copies go to ~/.tsv/vendor instead
 // of ./vendor.
 func InstallWith(dir string, frozen, production, global bool) ([]string, error) {
-	r, err := openManifest(dir, false)
+	r, err := openProject(dir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -497,14 +506,14 @@ func Prune(dir string) (added, removed []string, err error) {
 // devDependencies are never in the graph; with production the project's are
 // left out too.
 func Vendor(dir string, production bool) ([]string, error) {
-	r, err := openManifest(dir, false)
+	r, err := openProject(dir, false)
 	if err != nil {
 		return nil, err
 	}
 	r.omitDev = production
 	r.learn = false
 	r.vendor = "" // copy from ~/.tsv/vendor or the cache, not from the copy being replaced
-	final := filepath.Join(r.root.Dir, "vendor")
+	final := filepath.Join(r.root.sharedDir(), "vendor")
 	tmp := final + ".tmp"
 	if err := os.RemoveAll(tmp); err != nil {
 		return nil, err
@@ -564,7 +573,7 @@ func copyTree(src, dest string) error {
 // ["github.com/a/a@v1.0.0", "github.com/b/b@v2.0.0"] means the project
 // requires a, which requires b.
 func Why(dir, mod string) ([]string, error) {
-	r, err := openManifest(dir, false)
+	r, err := openProject(dir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +615,7 @@ func Why(dir, mod string) ([]string, error) {
 // Graph (tsv list) returns the requirement graph as "from to" lines; the project is
 // called by its manifest name ("." when it has none).
 func Graph(dir string) ([]string, error) {
-	r, err := openManifest(dir, false)
+	r, err := openProject(dir, false)
 	if err != nil {
 		return nil, err
 	}

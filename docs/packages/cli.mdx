@@ -283,6 +283,13 @@ existe no global) para `./vendor`.
 `vendor --production` ignoram as devDependencies do projeto. Veja
 [devDependencies e peerDependencies](/language/creating-packages#devdependencies-e-peerdependencies).
 
+### Workspaces (`"type": "workspace"`)
+
+Na raiz de um workspace, `tsv install [--frozen]` instala as dependências de todos os membros num só `tsv.sum` e num
+só `./vendor`, e `tsv test` roda os testes de cada membro (com as permissões dele) e falha se algum falhar.
+`tsv build`, `run` e `dev` na raiz são recusados; `tsv add`, `remove`, `update` e `prune` rodam dentro de um
+membro. Veja [workspace](/packages/manifest#workspace).
+
 ### Ferramentas (`"type": "tool"`)
 
 `tsv add --global <módulo>[@<versão>]` de um pacote cujo manifesto declara `"type": "tool"` e `"bin"` não mexe no

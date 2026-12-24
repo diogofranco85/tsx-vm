@@ -294,8 +294,8 @@ func (r *recorder) meta(abs string, mods []*Module) (*cacheMeta, bool) {
 		if mod.ctx != nil {
 			roots[mod.ctx.root] = true
 			if mod.ctx.remote == nil && mod.ctx.man != nil {
-				vendors[filepath.Join(mod.ctx.man.Dir, "vendor")] = true
-				r.probe(filepath.Join(mod.ctx.man.Dir, "tsv.sum"))
+				vendors[filepath.Join(mod.ctx.man.sharedDir(), "vendor")] = true
+				r.probe(filepath.Join(mod.ctx.man.sharedDir(), "tsv.sum"))
 			}
 		}
 	}

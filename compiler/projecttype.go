@@ -45,6 +45,9 @@ func (m *Manifest) RequireLibrary(cmd string) error {
 	if m == nil || m.ProjectType() == TypeLibrary {
 		return nil
 	}
+	if m.ProjectType() == TypeWorkspace {
+		return errorf("%s: %s declares \"type\": \"workspace\", which has no code of its own; run the command inside a member project", cmd, m.Path())
+	}
 	return errorf("%s: %s %s, so it is not a library; to build or publish it as one, add \"type\": \"library\" to %s", cmd, m.Path(), m.declared(), m.Path())
 }
 

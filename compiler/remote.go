@@ -56,12 +56,12 @@ func newRemoteSet(root *Manifest, learn bool) *remoteSet {
 	r.global = globalVendor()
 	r.progress = installProgress
 	if root != nil {
-		r.vendor = filepath.Join(root.Dir, "vendor")
+		r.vendor = filepath.Join(root.sharedDir(), "vendor")
 	}
 	return r
 }
 
-func (r *remoteSet) sumPath() string { return filepath.Join(r.root.Dir, "tsv.sum") }
+func (r *remoteSet) sumPath() string { return filepath.Join(r.root.sharedDir(), "tsv.sum") }
 
 // ensure reads tsv.sum once.
 func (r *remoteSet) ensure() error {
@@ -295,12 +295,16 @@ func requirements(m *Manifest, dev bool) []node {
 	if m == nil {
 		return nil
 	}
+	return requirementsOf(m.TSV.Dependencies, m.TSV.DevDependencies, dev)
+}
+
+func requirementsOf(deps, devs Deps, dev bool) []node {
 	var out []node
-	for mod, ver := range m.TSV.Dependencies {
+	for mod, ver := range deps {
 		out = append(out, node{mod, ver})
 	}
 	if dev {
-		for mod, ver := range m.TSV.DevDependencies {
+		for mod, ver := range devs {
 			out = append(out, node{mod, ver})
 		}
 	}
@@ -310,9 +314,13 @@ func requirements(m *Manifest, dev bool) []node {
 
 func (r *remoteSet) walk(g *graph) error {
 	seen := map[node]bool{}
-	queue := requirements(r.root, !r.omitDev)
+	deps, devs, err := r.rootDeps()
+	if err != nil {
+		return err
+	}
+	queue := requirementsOf(deps, devs, !r.omitDev)
 	for _, n := range queue {
-		g.dev[n] = r.root.TSV.DevDependencies[n.mod] == n.ver && r.root.TSV.Dependencies[n.mod] == ""
+		g.dev[n] = devs[n.mod] == n.ver && deps[n.mod] == ""
 	}
 	g.edges[node{}] = queue
 	versions := map[string][]string{}
@@ -355,6 +363,10 @@ func (r *remoteSet) checkPeers(g *graph) error {
 		opt     bool
 	}
 	needs := map[string][]need{}
+	rootDeps, _, err := r.rootDeps()
+	if err != nil {
+		return err
+	}
 	for _, n := range g.nodes {
 		m := r.mans[n]
 		if m == nil || g.selected[n.mod] != n.ver {
@@ -372,7 +384,7 @@ func (r *remoteSet) checkPeers(g *graph) error {
 	for _, peer := range peers {
 		list := needs[peer]
 		sort.Slice(list, func(i, j int) bool { return list[i].by < list[j].by })
-		have, ok := r.root.TSV.Dependencies[peer]
+		have, ok := rootDeps[peer]
 		if ok {
 			have = g.selected[peer]
 		}
@@ -422,10 +434,11 @@ func (r *remoteSet) pick(mod string, vs []string) (string, error) {
 	if !hashed || len(distinct) == 1 {
 		return best, nil
 	}
-	if v, ok := r.root.TSV.Dependencies[mod]; ok {
+	deps, devs, _ := r.rootDeps()
+	if v, ok := deps[mod]; ok {
 		return v, nil
 	}
-	if v, ok := r.root.TSV.DevDependencies[mod]; ok && !r.omitDev {
+	if v, ok := devs[mod]; ok && !r.omitDev {
 		return v, nil
 	}
 	sort.Strings(vs)

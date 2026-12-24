@@ -161,6 +161,8 @@ type loader struct {
 	local  *pkgCtx
 	remote *remoteSet
 	pkgs   map[node]*pkgCtx
+	// members are the contexts of the workspace members already opened.
+	members map[string]*pkgCtx
 	// imports is the `import` permission: which remote hosts may be used.
 	imports ImportPolicy
 	// unitDecl, when set, stands in for the source of a module: the
@@ -399,6 +401,13 @@ func (l *loader) resolve(from *Module, ref *ModuleRef) (*Module, error) {
 		}
 	}
 	if man := from.ctx.man; man != nil {
+		member, rest, err := man.memberFor(spec)
+		if err != nil {
+			return nil, errAt("%v", err)
+		}
+		if member != nil {
+			return l.viaMember(from, member, rest, spec, errAt)
+		}
 		if full, named := man.expandName(spec); named {
 			return l.viaRemote(from, full, errAt)
 		}

@@ -23,6 +23,7 @@ Tudo o que é específico da toolchain fica dentro de `tsv`.
 |---|---|---|
 | `name` | string | nome do pacote; também o nome pelo qual dependentes o importam (veja [dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote)) |
 | `version` | string | versão do pacote, usada por `tsv publish` |
+| `members` | string[] | só em `"type": "workspace"`: globs das pastas-membro |
 | `bin` | string ou objeto | só em `"type": "tool"`: o arquivo de entrada (o comando é o último segmento de `name`) ou `{ "comando": "./main.tsv" }` |
 | `type` | string | tipo do projeto: `application` (padrão quando a chave falta), `library`, `tool` ou `workspace`; veja [tipo do projeto](#tipo-do-projeto) |
 | `description`, `homepage` | string | metadados de publicação |
@@ -77,6 +78,7 @@ manifesto, com linha e coluna.
 |---|---|---|
 | `application` (padrão) | `build`, `run`, `dev`, `debug`, `test`, `repl` | `tsv build --lib`, `tsv publish` |
 | `library` | `build --lib`, `publish`, `test`, `repl`, `debug`, `lsp`, `fmt` | `tsv build` sem `--lib`, `tsv run`, `tsv dev` |
+| `workspace` | `install`, `vendor`, `list`, `why`, `test` na raiz (roda todos os membros) | `build`, `run`, `dev`, `publish`, `add`/`remove`/`update`/`prune`; exige `members` e não tem dependências próprias |
 | `tool` | tudo o que a `application` permite, mais `tsv add --global`, que instala o `bin` como comando em `~/.tsv/bin` | `tsv build --lib`, `tsv publish`; exige `bin` |
 
 Vale o manifesto mais próximo do arquivo (a mesma busca de sempre): uma pasta com o próprio
@@ -90,6 +92,21 @@ Veja [ferramentas](/packages/cli#ferramentas-type-tool) para a instalação e a 
 Quem já publica uma biblioteca precisa acrescentar `"type": "library"` ao `tsv.package.json`: sem a chave o
 projeto é uma `application` e `tsv build --lib`/`tsv publish` dão erro dizendo exatamente isso.
 </Warning>
+
+### Workspace
+
+```json
+{ "type": "workspace", "members": ["packages/*", "apps/web"] }
+```
+
+`members` são globs (sintaxe `filepath.Match`, sem `**`) relativos à raiz; cada pasta que casa e tem um
+`tsv.package.json` é um membro com o próprio tipo. Os membros compartilham **um** `tsv.sum` e **um** `./vendor` na
+raiz e são resolvidos como um grafo só: cada módulo na maior versão que algum membro pede. `tsv install` na raiz
+instala tudo; `tsv add` roda dentro de um membro. Um membro importa outro pelo `name` do manifesto
+(`import { x } from "acme/b"`, ou `"acme/b/sub/arquivo"`), sem baixar nada: vale o `main` (ou `index.tsv`) do
+outro, compilado do fonte, e as dependências remotas dele precisam estar no próprio manifesto dele. `tsv test` na
+raiz roda os testes de todos os membros, cada um com as suas permissões. Uma pasta com `tsv.package.json` que
+nenhum glob casa é outro projeto.
 
 ## `tsv.config.json`
 

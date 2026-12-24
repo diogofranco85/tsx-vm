@@ -2103,3 +2103,14 @@ When the entry is itself matched by `tsv.autoImport` (the LSP analyzes the open 
 | Safety on run | Refuses a tool dir/record/image owned by another user or group/world-writable, or whose image hash differs from the record. The image is verified like any `.tsvc`. |
 | Update/remove | `tsv update --global [--yes] [cmd\|module]` re-resolves latest (skips when the version is the same, always rebuilds a local one); `tsv remove --global <cmd\|module[@ver]>` deletes launcher and tool dir (the shared `~/.tsv/vendor` stays). Same command from another module: error, remove first. |
 | Not done | `tsv list --global`; Windows launchers (symlinks; Unix only); tools from OCI registries (registries carry libraries). |
+
+### Stage 59c: workspace (owner decisions 2026-12-24)
+
+| Topic | Decision |
+|---|---|
+| Manifest | `"type": "workspace"` needs `"members": ["packages/*", ...]` (relative `filepath.Match` globs of folders that hold a `tsv.package.json`; no `**`); no dependencies of its own; `members` on any other type is an error. A workspace cannot be a member; member `name`s must be unique. |
+| Membership | A project is a member when the nearest manifest above it is a workspace whose globs match its folder. A folder with its own manifest that no glob matches is a separate project. Inside a member its own type rules apply; build/run/dev/`build --lib`/`publish` at the root are refused. |
+| Shared state | One `tsv.sum` and one `./vendor` at the workspace root (also for builds, `tsv add` inside a member, `tsv vendor`; the build cache probes them). Members are resolved as **one graph**: each module at the highest version any member names (MVS; two different commit hashes still conflict unless... they are reported as the usual conflict). Consequence: a member can build against a newer version than its own manifest pins. `tsv install [--frozen]` at the root installs the union and drops stale sum/vendor entries; `tsv add/remove/update/prune` at the root are refused (run them in a member). |
+| Members importing each other | `import x from "<member name>[/path]"` resolves locally to the member's `main` (else `index.tsv`) or the path inside it, compiled from source, with the member's own config, manifest and dependencies (which must be in the shared graph, so listed by that member). Checked after relative, stdlib and aliases, before dependency names. No download, no version. |
+| tsv test | At the root (no path, or the root itself) it runs `tsv test --pass-with-no-tests` once per member as a subprocess, each under its member manifest and permissions, and fails if any member fails. A path inside a member behaves as before. |
+| Not done | `**` globs, a `--filter`/`--workspace` flag, running a script in every member, per-member tsv.sum, workspace-level permissions. |

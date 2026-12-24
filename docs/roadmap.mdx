@@ -72,7 +72,7 @@ reconhecidas e recusadas com uma mensagem clara. Os [exemplos maiores](/examples
 | 55 | Cache por módulo: cada arquivo uma unidade no formato do `.tsvl`, chaveada pelo hash do fonte e das declarações importadas, ligada no fim em um único `.tsvc`; ligado por padrão (`--no-unit-cache`, `TSV_UNIT_CACHE=off`); DI, eventos, decorators e importadores de `.tsvl` compilam inteiros | concluída |
 | 56 | `tsv:tdbc/migrate` e `tsv:tdbc/seed`: migrações versionadas (`up`/`down`, `tsv migrate`) e seeds idempotentes por ambiente | planejada |
 | 57 | Workers isolados `tsv:worker_threads` com a API do Node: uma VM por worker, heap própria, mensagens por cópia, permissões herdadas no máximo do pai | planejada |
-| 59 | Tipo do projeto no manifesto (`"type"`: `application`, `library`, `tool`, `workspace`): cada tipo libera só os comandos que fazem sentido; sem a chave vale `application` | em andamento (59a application/library e 59b tool concluídas) |
+| 59 | Tipo do projeto no manifesto (`"type"`: `application`, `library`, `tool`, `workspace`): cada tipo libera só os comandos que fazem sentido; sem a chave vale `application` | em andamento (59a application/library e 59b tool e 59c workspace concluídas) |
 | 58 | Ecossistema fora do core, em repositórios próprios como o `tsv-pg`: validação, autenticação (JWT, sessões), Redis, fila de jobs, e-mail e logs estruturados (roadmap em `spec/ecosystem.md`) | planejada |
 
 As etapas 42 a 51 vieram da proposta em `docs/superpowers/specs/2026-12-16-roadmap-40-49-proposta.md` (que as numera 40 a 49), com as decisões do dono em `spec/decisions.md`.
