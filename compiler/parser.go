@@ -1562,7 +1562,9 @@ func (p *parser) tryStmt() (Stmt, error) {
 		return nil, err
 	}
 	t := &Try{Pos: posOf(kw), Block: block}
-	if p.accept(KwCatch) {
+	for p.at(KwCatch) {
+		kwc := p.advance()
+		cl := &CatchClause{Pos: posOf(kwc)}
 		if p.accept(PuncLParen) {
 			if p.at(PuncLBracket) || p.at(PuncLBrace) {
 				return nil, p.errorAt(p.peek(), "destructuring is not supported yet; bind the error to a name")
@@ -1571,9 +1573,9 @@ func (p *parser) tryStmt() (Stmt, error) {
 			if err != nil {
 				return nil, err
 			}
-			t.Name, t.NamePos = name.Str, posOf(name)
+			cl.Name, cl.NamePos = name.Str, posOf(name)
 			if p.accept(PuncColon) {
-				if t.Declared, err = p.typeAnnotation(); err != nil {
+				if cl.Declared, err = p.typeAnnotation(); err != nil {
 					return nil, err
 				}
 			}
@@ -1584,8 +1586,13 @@ func (p *parser) tryStmt() (Stmt, error) {
 		if !p.at(PuncLBrace) {
 			return nil, p.errorAt(p.peek(), "expected '{' to open the catch block, found %s", describe(p.peek()))
 		}
-		if t.Catch, err = p.block(); err != nil {
+		if cl.Body, err = p.block(); err != nil {
 			return nil, err
+		}
+		if t.Catch == nil {
+			t.Name, t.NamePos, t.Declared, t.Catch = cl.Name, cl.NamePos, cl.Declared, cl.Body
+		} else {
+			t.More = append(t.More, cl)
 		}
 	}
 	if p.accept(KwFinally) {

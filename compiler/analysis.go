@@ -366,6 +366,15 @@ func (w *walker) node(n Node) {
 			w.add(declInfo{Name: x.Name, Kind: "const", Pos: x.NamePos, Node: x, Mod: w.a.entry, sym: sym})
 		}
 		w.typ(x.Declared)
+	case *CatchClause:
+		if x.Name != "" {
+			var sym *symbol
+			if r, ok := w.a.Info.refs()[x]; ok {
+				sym = r.sym
+			}
+			w.add(declInfo{Name: x.Name, Kind: "const", Pos: x.NamePos, Node: x, Mod: w.a.entry, sym: sym})
+		}
+		w.typ(x.Declared)
 	case *Call:
 		for _, t := range x.TypeArgs {
 			w.typ(t)
@@ -821,6 +830,8 @@ func (a *Analysis) signature(d declInfo, use bool) string {
 	case *ForOf:
 		return typed("const "+n.Name, typeOfSym(d.sym))
 	case *Try:
+		return typed("const "+n.Name, typeOfSym(d.sym))
+	case *CatchClause:
 		return typed("const "+n.Name, typeOfSym(d.sym))
 	case *ClassDecl:
 		return a.classSig(n)

@@ -159,7 +159,7 @@ func (g *gen) tryStmt(x *Try) error {
 	if x.Catch != nil {
 		skip := g.emitJump(vm.OpJump)
 		handlers = append(handlers, vm.Handler{StartPC: uint32(start), EndPC: uint32(tryEnd), HandlerPC: uint32(len(g.code))})
-		if err := g.catchBlock(x); err != nil {
+		if err := g.catchBlocks(x); err != nil {
 			return err
 		}
 		g.patch(skip)
@@ -193,22 +193,89 @@ func (g *gen) tryStmt(x *Try) error {
 	return g.dispatch(fin)
 }
 
-// catchBlock emits the catch clause: the handler pushed the error, which
-// goes into the binding, or is dropped by `catch { }`.
-func (g *gen) catchBlock(x *Try) error {
+// catchBlocks emits the catch clauses: the handler pushed the error. One
+// clause that catches everything takes it straight into its binding. With
+// typed clauses the error is kept in a temp and tested (instanceof) against
+// each clause in order; no match rethrows it, keeping its stack trace.
+func (g *gen) catchBlocks(x *Try) error {
 	g.stack = 0
 	g.push(1)
-	g.mark(x.Catch.Pos)
-	if err := g.enterScope(x.Catch); err != nil {
-		return err
+	_, filter := g.info.Catches[x]
+	if len(x.More) == 0 && !filter {
+		g.mark(x.Catch.Pos)
+		if err := g.enterScope(x.Catch); err != nil {
+			return err
+		}
+		if x.Name != "" {
+			g.store(g.info.Refs[x])
+		} else {
+			g.emit(vm.OpPop)
+			g.pop(1)
+		}
+		return g.block(x.Catch)
 	}
-	if x.Name != "" {
-		g.store(g.info.Refs[x])
-	} else {
-		g.emit(vm.OpPop)
+	tmp := Ref{Slot: g.temp()}
+	g.store(tmp)
+	type clause struct {
+		key  Node
+		name string
+		body *Block
+	}
+	cls := []clause{{x, x.Name, x.Catch}}
+	for _, m := range x.More {
+		cls = append(cls, clause{m, m.Name, m.Body})
+	}
+	var ends []int
+	all := false
+	for _, cl := range cls {
+		t, typed := g.info.Catches[cl.key]
+		var next, hits []int
+		if typed {
+			parts := t.parts()
+			for i, p := range parts {
+				g.load(tmp)
+				g.emitU32(vm.OpIsType, g.typeIndex(p))
+				if i == len(parts)-1 {
+					next = append(next, g.emitJump(vm.OpJumpIfFalse))
+					g.pop(1)
+				} else {
+					hits = append(hits, g.emitJump(vm.OpJumpIfTrue))
+					g.pop(1)
+				}
+			}
+		}
+		for _, h := range hits {
+			g.patch(h)
+		}
+		g.mark(cl.body.Pos)
+		if err := g.enterScope(cl.body); err != nil {
+			return err
+		}
+		if cl.name != "" {
+			g.load(tmp)
+			g.store(g.info.Refs[cl.key])
+		}
+		if err := g.block(cl.body); err != nil {
+			return err
+		}
+		ends = append(ends, g.emitJump(vm.OpJump))
+		for _, n := range next {
+			g.patch(n)
+		}
+		if !typed {
+			all = true
+			break
+		}
+	}
+	if !all {
+		g.load(tmp)
+		g.emit(vm.OpRethrow)
 		g.pop(1)
 	}
-	return g.block(x.Catch)
+	for _, e := range ends {
+		g.patch(e)
+	}
+	return nil
 }
 
 // dispatch resumes the completion a finally block interrupted.

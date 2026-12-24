@@ -39,3 +39,35 @@ func TestStage43Check(t *testing.T) {
 		checkOK(t, src)
 	}
 }
+
+const catch70 = `class A extends Error {}
+class B extends A {}
+`
+
+func TestTypedCatchReject(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{catch70 + "function f(): void {\n try { } catch (e) { } catch (e: A) { } }",
+			`a.tsv:4:24: this catch clause is unreachable: an earlier catch clause without a type (or typed 'Error') catches everything; put it last`},
+		{catch70 + "function f(): void {\n try { } catch { } catch (e: A) { } }",
+			`a.tsv:4:20: this catch clause is unreachable: an earlier catch clause without a type (or typed 'Error') catches everything; put it last`},
+		{catch70 + "function f(): void {\n try { } catch (e: Error) { } catch (e: A) { } }",
+			`a.tsv:4:31: this catch clause is unreachable: an earlier catch clause without a type (or typed 'Error') catches everything; put it last`},
+		{catch70 + "function f(): void {\n try { } catch (e: A) { } catch (e: B) { } }",
+			`a.tsv:4:37: this catch clause is unreachable: B is already caught by an earlier clause`},
+		{catch70 + "function f(): void {\n try { } catch (e: string) { } }",
+			`a.tsv:4:20: a catch variable can only be typed as an Error class or a union of them, found string`},
+		{catch70 + "function f(): void {\n try { } catch (e: A | null) { } }",
+			`a.tsv:4:20: a catch variable can only be typed as an Error class or a union of them, found A | null`},
+	}
+	for _, c := range cases {
+		if got := checkOrParse(t, c.src); got != c.want {
+			t.Errorf("%s\n  got  %s\n  want %s", c.src, got, c.want)
+		}
+	}
+}
+
+func TestTypedCatchCheck(t *testing.T) {
+	checkOK(t, catch70+`function f(): number {
+ try { return 1 } catch (e: B) { return 2 } catch (e: A) { return e.message.length } catch (e) { return 3 } }`)
+	checkOK(t, catch70+`function f(): void { try { } catch (e: A | B) { console.log(e.message) } catch { } }`)
+}

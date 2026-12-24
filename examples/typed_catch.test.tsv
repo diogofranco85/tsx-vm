@@ -1,0 +1,140 @@
+// Typed catch clauses filter by error class; several clauses are tried in order.
+import { test, expect } from "tsv:test"
+import { Disposable } from "tsv:flow"
+
+class AppError extends Error {}
+class NotFound extends AppError {}
+
+const log: string[] = []
+function reset(): void { while (log.length > 0) { log.pop() } }
+
+function classify(e: Error): string {
+  try {
+    throw e
+  } catch (e: NotFound) {
+    return "notfound"
+  } catch (e: AppError) {
+    return "app"
+  } catch (e: SyntaxError | TypeError) {
+    return "syntax-or-type:" + e.message
+  } catch (e) {
+    return "other"
+  }
+}
+
+test("first matching clause wins, subclasses match", () => {
+  expect(classify(new NotFound("x"))).toBe("notfound")
+  expect(classify(new AppError("x"))).toBe("app")
+  expect(classify(new TypeError("t"))).toBe("syntax-or-type:t")
+  expect(classify(new SyntaxError("s"))).toBe("syntax-or-type:s")
+  expect(classify(new RangeError("r"))).toBe("other")
+})
+
+function filtered(e: Error): string {
+  try {
+    try {
+      throw e
+    } catch (x: TypeError) {
+      log.push("inner")
+      return "inner"
+    } finally {
+      log.push("fin")
+    }
+  } catch (y) {
+    return "outer:" + y.message
+  }
+}
+
+test("an unmatched error propagates, finally still runs", () => {
+  reset()
+  expect(filtered(new TypeError("a"))).toBe("inner")
+  expect(filtered(new RangeError("b"))).toBe("outer:b")
+  expect(log.join(",")).toBe("inner,fin,fin")
+})
+
+test("the stack trace survives the rethrow", () => {
+  let st = ""
+  try {
+    try { throw new RangeError("boom") } catch (e: TypeError) { log.push("no") }
+  } catch (e) { st = e.stack }
+  expect(st.length > 0).toBe(true)
+})
+
+function noFallthrough(e: Error): number {
+  try {
+    throw e
+  } catch (x: TypeError) {
+    return 1
+  }
+}
+
+test("a filtering catch alone does not catch others", () => {
+  expect(noFallthrough(new TypeError("t"))).toBe(1)
+  let msg = ""
+  try { noFallthrough(new Error("e")) } catch (e) { msg = e.message }
+  expect(msg).toBe("e")
+})
+
+async function later(e: Error): Promise<string> {
+  await Promise.resolve(0)
+  try {
+    await Promise.resolve(0)
+    throw e
+  } catch (x: RangeError) {
+    return "range"
+  } catch (x: TypeError) {
+    return "type"
+  }
+}
+
+test("in async functions, after await", async () => {
+  expect(await later(new RangeError("r"))).toBe("range")
+  expect(await later(new TypeError("t"))).toBe("type")
+  let msg = ""
+  try { await later(new Error("z")) } catch (e) { msg = e.message }
+  expect(msg).toBe("z")
+})
+
+function* gen(e: Error): Generator<number> {
+  try {
+    yield 1
+    throw e
+  } catch (x: TypeError) {
+    yield 2
+  }
+}
+
+test("in generators", () => {
+  const out: number[] = []
+  for (const v of gen(new TypeError("t"))) { out.push(v) }
+  expect(out.join(",")).toBe("1,2")
+  let msg = ""
+  try { for (const v of gen(new Error("g"))) { out.push(v) } } catch (e) { msg = e.message }
+  expect(msg).toBe("g")
+})
+
+class Res implements Disposable {
+  dispose(): void { log.push("dispose") }
+}
+
+function withUsing(e: Error): string {
+  try {
+    using r = new Res()
+    defer log.push("defer")
+    throw e
+  } catch (x: AppError) {
+    log.push("caught")
+    return "app"
+  }
+}
+
+test("defer and using run before the filter decides", () => {
+  reset()
+  expect(withUsing(new NotFound("n"))).toBe("app")
+  expect(log.join(",")).toBe("defer,dispose,caught")
+  reset()
+  let msg = ""
+  try { withUsing(new Error("q")) } catch (e) { msg = e.message }
+  expect(msg).toBe("q")
+  expect(log.join(",")).toBe("defer,dispose")
+})

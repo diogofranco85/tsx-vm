@@ -183,6 +183,9 @@ type Info struct {
 	Spreads map[*ObjectLit]*spreadPlan
 	// InstanceOf is the class tested by each `instanceof`.
 	InstanceOf map[*Binary]Type
+	// Catches is the type a filtering catch clause (a *Try for the first,
+	// a *CatchClause after it) tests; clauses that catch everything are absent.
+	Catches map[Node]Type
 	// Casts is the class each checked downcast `as` tests.
 	Casts map[*AsExpr]Type
 	// ToStrings is the `toString()` call that prints an object in a
@@ -2749,10 +2752,15 @@ func children(n Node) []Node {
 		add(x.Body, x.Cond)
 	case *Throw:
 		add(x.Value)
+	case *CatchClause:
+		add(x.Body)
 	case *Try:
 		add(x.Block)
 		if x.Catch != nil {
 			add(x.Catch)
+		}
+		for _, m := range x.More {
+			add(m)
 		}
 		if x.Finally != nil {
 			add(x.Finally)

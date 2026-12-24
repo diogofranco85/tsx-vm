@@ -1576,8 +1576,21 @@ type Try struct {
 	NamePos  Pos
 	Declared *TypeNode
 	Catch    *Block
-	Finally  *Block
+	// More holds the catch clauses after the first one, in source order.
+	More    []*CatchClause
+	Finally *Block
 }
+
+// CatchClause is a catch clause after the first of a try statement.
+type CatchClause struct {
+	Pos      Pos
+	Name     string
+	NamePos  Pos
+	Declared *TypeNode
+	Body     *Block
+}
+
+func (c *CatchClause) Position() Pos { return c.Pos }
 
 // DoWhile is `do Body while (Cond);`.
 type DoWhile struct {

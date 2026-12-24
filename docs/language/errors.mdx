@@ -38,7 +38,7 @@ try {
 // done
 ```
 
-- `catch (e)` tem o tipo `Error`. A única anotação aceita é `catch (e: Error)`; para chegar a
+- `catch (e)` tem o tipo `Error`. Também é possível filtrar por classe (veja "Catch tipado" abaixo); para chegar a
   uma subclasse, use `instanceof`, que faz narrowing.
 - `catch { }` sem variável, `try/finally` sem `catch` e `try/catch/finally` são aceitos.
 - `throw "x"` é erro de compilação:
@@ -113,6 +113,27 @@ for (let i = 0; i < 4; i++) {
 // cleanup 2
 // cleanup 3
 ```
+
+### Catch tipado
+
+`catch (e: T)`, com `T` uma classe de erro ou uma união delas, é um **filtro**: o bloco só
+roda se o valor lançado for instância de `T` (subclasses valem). Caso contrário o erro segue
+adiante, igual (mesmo valor e mesmo stack trace), e o `finally` ainda roda. Dentro do bloco,
+`e` tem o tipo `T`. Pode haver várias cláusulas; são testadas em ordem e vale a primeira que casar.
+
+```typescript
+try {
+  body = JSON.parse<T>(raw)
+} catch (e: SyntaxError) {
+  throw new HttpError(400, "invalid JSON")
+} catch (e: TypeError | RangeError) {
+  throw new HttpError(422, "invalid body")
+}
+```
+
+São erros de compilação: uma cláusula sem tipo (`catch (e)`, `catch { }`, `catch (e: Error)`)
+que não é a última, uma cláusula já coberta pelas anteriores e um tipo que não seja classe de
+erro. Sem cláusula que pega tudo, o erro não casado deixa a função.
 
 ### Narrowing através do `try`
 

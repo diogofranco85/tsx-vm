@@ -1,0 +1,12 @@
+class AppError extends Error {}
+function f(raw: string): number {
+  try {
+    return JSON.parse<number>(raw)
+  } catch (e: SyntaxError) {
+    throw new AppError("bad")
+  }
+  catch (e: TypeError | RangeError) {
+    return 1
+  } catch (e) { return 2 }
+  finally { console.log("done") }
+}

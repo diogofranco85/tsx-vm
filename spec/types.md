@@ -775,8 +775,16 @@ A thrown value must be an `Error` or a subclass, not an arbitrary value, so a
   (a `break` inside a nested loop or `switch` does not count): the function
   need not return after it. Any other constant condition is not proved.
 - **`try { } catch (e) { } finally { }`**, `try/finally` and `catch { }`
-  without a binding behave as in JavaScript. `e` is an `Error`; the only
-  annotation allowed is `catch (e: Error)`. Narrow it with `instanceof`.
+  without a binding behave as in JavaScript. `e` is an `Error`. **Typed
+  catch** (an extension; TS only allows `unknown`/`any`): `catch (e: T)`, with
+  `T` an Error class or a union of them, runs only when the thrown value is an
+  instance of one (subclasses match); otherwise the error propagates unchanged
+  (same value and stack trace; `finally` still runs) and inside `e` has type
+  `T`. Several clauses are tried in order, the first match wins. Errors: a
+  catch-all (`catch (e)`, `catch { }`, `catch (e: Error)`) that is not last, a
+  clause whose classes are all covered by earlier ones, a type that is not an
+  Error class or a union of them. Without a catch-all the catch may not run,
+  so it never makes the try "always return" by itself beyond the rule below.
   `finally` runs on normal exit, on a throw, and on a `return`, `break` or
   `continue` that leaves the try or the catch; a `return` or `throw` in
   `finally` replaces the pending outcome. Runtime errors (an index out of
@@ -786,7 +794,7 @@ A thrown value must be an `Error` or a subclass, not an arbitrary value, so a
   try, and finally after any point of the try or the catch, so each starts
   without the refinements of the variables those blocks assign, and of the
   mutable globals if they call user code. A try or catch exits for the
-  enclosing flow only when every way out of it does (or the finally does).
+  enclosing flow only when every way out of it does (or the finally does); an unmatched typed catch leaves the function, so it counts as an exit.
 - **Uncaught**, an Error stops the program with exit code 1, printing
   `Uncaught Name: message` and the stack; a trap keeps the
   `runtime error: ...` form (spec/bytecode.md).
@@ -818,6 +826,7 @@ Checked statically:
 | prototypes, `with`, `eval` | no dynamic shapes, no dynamic code | classes, interfaces |
 | dynamic `this` | source of most JS confusion | `this` as a typed parameter |
 | overloading | complicates inference and dispatch | unions, distinct names |
+| `catch (e: T)` | TS allows only `unknown`/`any` | a filter by Error class, with several clauses (§10) |
 | destructuring in `catch (...)` and in the initializer of a classic `for` | not supported yet, with dedicated diagnostics (destructuring elsewhere, §3c) | bind the error to a name and destructure it; declare the names before the loop |
 | generic function types, generic virtual methods, variance annotations | not needed by monomorphization (§6) | a generic function or class, a concrete method |
 | declaration merging | surprising at a distance | one declaration per name |

@@ -296,6 +296,14 @@ func (r *renamer) walk(n Node) {
 			}
 			r.walk(x.Catch)
 			r.pop()
+			for _, m := range x.More {
+				r.push()
+				if m.Name != "" {
+					r.declare(m.Name, m.NamePos, false)
+				}
+				r.walk(m.Body)
+				r.pop()
+			}
 		}
 		if x.Finally != nil {
 			r.walk(x.Finally)

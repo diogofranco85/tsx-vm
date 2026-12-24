@@ -339,6 +339,7 @@ func checkAll(mods []*Module, o checkOpts) (*Info, error) {
 			Shapes:     map[*ObjectLit]Type{},
 			Spreads:    map[*ObjectLit]*spreadPlan{},
 			InstanceOf: map[*Binary]Type{},
+			Catches:    map[Node]Type{},
 			Casts:      map[*AsExpr]Type{},
 			ToStrings:  map[Expr]*Call{},
 			Exhaustive: map[*Switch]bool{},

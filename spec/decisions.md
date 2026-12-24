@@ -2067,3 +2067,12 @@ Plan and phase notes: `spec/stage55b-plan.md`. A build that misses the stage 54 
 - **Runtime:** the `.tsvc` of units and of the whole program run the same (100k-line genproject, 3 runs each: 0.81-0.92 s vs 0.84-0.96 s), so link-time devirtualization (plan phase 8) was not done.
 - **Measured (bench/genproject 100000 lines, 885 modules):** cold whole 1.8-2.0 s / 730 MB; cold units 2.6-2.9 s / 950 MB (about 1.4x time, 1.3x RSS: accepted by the owner); body edit about 0.85-1.0 s (budget 0.8 s not met: load of declarations 0.2 s, unit read 0.1 s, check 0.1 s, link 0.12 s, plus the stage 54 lookup and the 13 MB write); interface edit mid-chain about 2.5 s; no-op 0.06 s (stage 54 hit).
 - **Limits:** a line shift above a generic/trait/extension body recompiles importers; a symlink retarget without content change is not seen; when a dependency's copy set changes the link may differ in bytes from a cold unit build; unit declarations of a module on its first line or an `export internal` under another name fall back to the whole build.
+
+## Typed catch (decided by the owner 2026-12-24)
+
+| Topic | Decision |
+|---|---|
+| Syntax | `catch (e: T)` with `T` an Error class or a union of them; several clauses `catch (e: A) {...} catch (e: B \| C) {...} catch (e) {...}`. |
+| Semantics | A filter: the block runs only for an instance of `T` (subclasses match); otherwise the error propagates unchanged, with its original stack trace, and `finally` still runs. First matching clause wins. |
+| Errors | A catch-all (untyped, `catch { }`, `: Error`) that is not last; a clause fully covered by earlier ones; a non-Error type. All with file:line:col. |
+| Implementation | Compile-time desugaring in codegen onto the one existing handler: the error goes to a temp, each typed clause tests `IS_TYPE` per class, no match emits `RETHROW` (which does not refill the stack). No opcode or format change. A single catch-all clause compiles exactly as before. |

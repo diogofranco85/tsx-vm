@@ -50,7 +50,7 @@ func (c *checker) tryStmt(x *Try) error {
 	}
 	if x.Catch != nil {
 		c.invalidateEffects(x.Block)
-		if err := c.catchClause(x); err != nil {
+		if err := c.catchClauses(x); err != nil {
 			return err
 		}
 	}
@@ -58,6 +58,9 @@ func (c *checker) tryStmt(x *Try) error {
 		regions := []Node{x.Block}
 		if x.Catch != nil {
 			regions = append(regions, x.Catch)
+			for _, m := range x.More {
+				regions = append(regions, m.Body)
+			}
 		}
 		c.invalidateEffects(regions...)
 		return c.stmt(x.Finally)
@@ -65,28 +68,86 @@ func (c *checker) tryStmt(x *Try) error {
 	return nil
 }
 
-// catchClause declares the binding, of type Error, in the catch block's own
-// scope, so redeclaring it there is an error as in JavaScript.
-func (c *checker) catchClause(x *Try) error {
-	pop := c.pushScope()
-	defer pop()
-	if x.Name != "" {
+// catchClauses checks every catch clause in order. A clause typed with an
+// Error class (or a union of them) only catches those; an untyped one, or
+// one typed `Error`, catches everything and must be the last.
+func (c *checker) catchClauses(x *Try) error {
+	var seen []Type // the classes earlier clauses catch
+	caughtAll := false
+	each := func(key Node, name string, declared *TypeNode, body *Block, at Pos) error {
+		if caughtAll {
+			return c.errAt(at, "this catch clause is unreachable: an earlier catch clause without a type (or typed 'Error') catches everything; put it last")
+		}
 		et := c.errorType()
-		if x.Declared != nil {
-			t, err := c.resolve(x.Declared)
-			if err != nil {
+		t := et
+		if declared != nil {
+			if name == "" {
+				return c.errAt(declared.Pos, "a catch type needs a variable name, as in 'catch (e: %s)'", declared)
+			}
+			var err error
+			if t, err = c.resolve(declared); err != nil {
 				return err
 			}
-			if t != et {
-				return c.errAt(x.Declared.Pos, "a catch variable can only be annotated as 'Error', found %s; narrow it with 'instanceof'", t)
+			if !c.isErrorType(t) {
+				return c.errAt(declared.Pos, "a catch variable can only be typed as an Error class or a union of them, found %s", t)
 			}
 		}
-		c.declare(x, x.Name, et, false)
+		if containsPart(t, et) {
+			caughtAll = true
+		} else {
+			if c.coveredBy(t, seen) {
+				return c.errAt(declared.Pos, "this catch clause is unreachable: %s is already caught by an earlier clause", t)
+			}
+			c.info.Catches[key] = t
+			seen = append(seen, t.parts()...)
+		}
+		return c.catchBody(key, name, t, body)
 	}
-	if err := c.checkStmts(x.Catch.Stmts); err != nil {
+	if err := each(x, x.Name, x.Declared, x.Catch, x.Catch.Pos); err != nil {
 		return err
 	}
-	c.info.ScopeSyms[x.Catch] = c.scope.order
+	for _, m := range x.More {
+		c.invalidateEffects(x.Block)
+		if err := each(m, m.Name, m.Declared, m.Body, m.Pos); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func containsPart(t, p Type) bool {
+	for _, q := range t.parts() {
+		if q == p {
+			return true
+		}
+	}
+	return false
+}
+
+// coveredBy reports whether every class of t is, or extends, a class in by.
+func (c *checker) coveredBy(t Type, by []Type) bool {
+	return t.every(func(p Type) bool {
+		for _, q := range by {
+			if p.obj().class.extends(q.obj().class) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// catchBody declares the binding, of type t, in the catch block's own
+// scope, so redeclaring it there is an error as in JavaScript.
+func (c *checker) catchBody(key Node, name string, t Type, body *Block) error {
+	pop := c.pushScope()
+	defer pop()
+	if name != "" {
+		c.declare(key, name, t, false)
+	}
+	if err := c.checkStmts(body.Stmts); err != nil {
+		return err
+	}
+	c.info.ScopeSyms[body] = c.scope.order
 	return nil
 }
 
@@ -120,7 +181,23 @@ func tryEnds(x *Try, f func(Stmt) bool) bool {
 	if x.Finally != nil && f(x.Finally) {
 		return true
 	}
-	return f(x.Block) && (x.Catch == nil || f(x.Catch))
+	if !f(x.Block) {
+		return false
+	}
+	if x.Catch == nil {
+		return true
+	}
+	// A filtering catch may not run: the error then leaves the function, so
+	// the try itself ends too, but the others still have to end.
+	if !f(x.Catch) {
+		return false
+	}
+	for _, m := range x.More {
+		if !f(m.Body) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasLoopJump reports a break or continue in s outside nested functions; a
