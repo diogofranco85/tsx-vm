@@ -208,3 +208,32 @@ func TestAutoImportOfDependencyIgnored(t *testing.T) {
 		t.Fatalf("dependency manifest: %v %v", m, err)
 	}
 }
+
+// An entry that is itself auto-imported (the LSP opens any file as entry) must
+// not see a false cycle through a matched file that imports it.
+func TestAutoImportEntryIsMatched(t *testing.T) {
+	dir := tree(t)
+	for n, s := range map[string]string{
+		"tsv.package.json":  `{"tsv": {"autoImport": {"include": ["app/**/*.tsv"]}}}`,
+		"main.tsv":          "import \"./app/bootstrap.tsv\"\n",
+		"app/bootstrap.tsv": "import \"./routes.tsv\"\n",
+		"app/routes.tsv":    "import \"./users.tsv\"\n",
+		"app/users.tsv":     "export const u = 1\n",
+		"app/other.tsv":     "",
+	} {
+		p := filepath.Join(dir, n)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(s), 0o644)
+	}
+	for _, e := range []string{"main.tsv", "app/users.tsv", "app/routes.tsv", "app/bootstrap.tsv"} {
+		if _, err := LoadProgram(filepath.Join(dir, e), osRead); err != nil {
+			t.Errorf("%s: %v", e, err)
+		}
+	}
+	// a real cycle among user imports is still reported
+	os.WriteFile(filepath.Join(dir, "app/users.tsv"), []byte("import \"./routes.tsv\"\n"), 0o644)
+	_, err := LoadProgram(filepath.Join(dir, "app/users.tsv"), osRead)
+	if err == nil || !strings.Contains(err.Error(), "import cycle") {
+		t.Errorf("want cycle, got %v", err)
+	}
+}

@@ -199,6 +199,10 @@ func (l *loader) loadAuto(entry *Module) error {
 	if err != nil {
 		return newError(man.File, 1, 1, "autoImport: %v", err)
 	}
+	matched := false
+	for _, f := range files {
+		matched = matched || f == entry.Key
+	}
 	for _, f := range files {
 		if f == entry.Key {
 			continue
@@ -213,7 +217,32 @@ func (l *loader) loadAuto(entry *Module) error {
 				return err
 			}
 		}
+		// An entry that is itself matched cannot come after a matched file
+		// that imports it: that file is skipped (it still loads through the
+		// entry's import chain).
+		if matched && l.reaches(m, entry, map[*Module]bool{}) {
+			continue
+		}
 		entry.deps = append(entry.deps, m)
 	}
 	return nil
+}
+
+// reaches reports whether from imports target, directly or not. Resolution
+// errors count as "no": visit reports them later with their position.
+func (l *loader) reaches(from, target *Module, seen map[*Module]bool) bool {
+	if seen[from] {
+		return false
+	}
+	seen[from] = true
+	for _, d := range from.File.Imports {
+		dep, err := l.resolve(from, d.Ref)
+		if err != nil || dep.Std || dep.File == nil {
+			continue
+		}
+		if dep == target || l.reaches(dep, target, seen) {
+			return true
+		}
+	}
+	return false
 }

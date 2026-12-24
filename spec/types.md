@@ -995,7 +995,7 @@ excludes everything below it. `exclude` only affects the auto-import: an
 explicit `import "./x.tsv"` of an excluded file keeps working. Every matched
 file enters the program as if the entry began with `import "<file>"` for each,
 sorted by path (bytewise, `/` separated), **before** the entry's own imports;
-the entry is never duplicated; each module still runs once, post-order, cycles
+the entry is never duplicated; when the entry is itself a matched file (an editor opens any file as the entry), the matched files that import it, directly or not, are not attached before it, since that would be a false cycle (they still load through the entry's imports); each module still runs once, post-order, cycles
 are errors, `export internal` applies. Only the root project's `autoImport`
 counts (a dependency's is ignored, like its permissions). `tsv debug` ignores
 the manifest. `tsv dev` restarts when a matching file appears or disappears.

@@ -2076,3 +2076,7 @@ Plan and phase notes: `spec/stage55b-plan.md`. A build that misses the stage 54 
 | Semantics | A filter: the block runs only for an instance of `T` (subclasses match); otherwise the error propagates unchanged, with its original stack trace, and `finally` still runs. First matching clause wins. |
 | Errors | A catch-all (untyped, `catch { }`, `: Error`) that is not last; a clause fully covered by earlier ones; a non-Error type. All with file:line:col. |
 | Implementation | Compile-time desugaring in codegen onto the one existing handler: the error goes to a temp, each typed clause tests `IS_TYPE` per class, no match emits `RETHROW` (which does not refill the stack). No opcode or format change. A single catch-all clause compiles exactly as before. |
+
+## Auto-imported entry (false import cycle)
+
+When the entry is itself matched by `tsv.autoImport` (the LSP analyzes the open file as the entry; `tsv run` of a non-main file), matched files that transitively import the entry are not attached before it: they could only precede it through a cycle. Real cycles among user imports are still reported. DI diagnostics for such an entry are those of the program as seen from it.
