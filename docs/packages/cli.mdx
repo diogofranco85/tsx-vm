@@ -244,6 +244,8 @@ tsv add -D <módulo>[@<versão>]    # --save-dev, --dev: grava em devDependencie
 tsv add --peer <módulo>[@<faixa>] # --save-peer: grava em peerDependencies (sem faixa: ^<última>)
 tsv add [--name <n> | --no-name] <módulo>   # nome da dependência (veja abaixo); aceita URL https://github.com/dono/repo[.git] e git@github.com:dono/repo.git
 tsv add --global <módulo>[@<versão>]   # -g: guarda a cópia em ~/.tsv/vendor, para todos os projetos, e nenhuma em ./vendor
+tsv add --global [--yes] <módulo|pasta>   # se for um tool (`"type": "tool"`), instala o comando em ~/.tsv/bin; veja "Ferramentas" abaixo
+tsv remove --global <comando|módulo>      # desinstala um tool; tsv update --global [--yes] [<comando|módulo>] atualiza
 tsv install [--frozen] [--global] [--production]   # alias: i; --omit=dev é igual a --production
 tsv remove <módulo|nome> ...      # aliases: rm, uninstall, un
 tsv update [<módulo> ...]         # alias: up
@@ -280,6 +282,24 @@ existe no global) para `./vendor`.
 `*.test.tsv`: uma devDependency usada só por testes fica. `install --production` e
 `vendor --production` ignoram as devDependencies do projeto. Veja
 [devDependencies e peerDependencies](/language/creating-packages#devdependencies-e-peerdependencies).
+
+### Ferramentas (`"type": "tool"`)
+
+`tsv add --global <módulo>[@<versão>]` de um pacote cujo manifesto declara `"type": "tool"` e `"bin"` não mexe no
+manifesto do projeto atual: baixa para `~/.tsv/vendor` como sempre, compila e instala o comando em
+`~/.tsv/bin/<comando>` (um link simbólico para o próprio `tsv`, que se reconhece pelo nome e roda a imagem
+compilada em `~/.tsv/tools/<comando>/`). Uma pasta local também vale (`tsv add --global .`), útil para instalar a
+ferramenta que você está desenvolvendo. Se `~/.tsv/bin` não está no `PATH`, o `tsv` avisa uma vez.
+
+**Permissões.** Antes de instalar, o `tsv` mostra as permissões que o manifesto do tool declara (a base mais o
+perfil `default`, se houver) e pede aprovação: `y/N` num terminal, ou `--yes` fora dele (sem terminal e sem `--yes`
+a instalação é recusada). O comando roda com **exatamente** as permissões aprovadas, guardadas em
+`~/.tsv/tools/<comando>/tool.json`; nenhuma flag, variável de ambiente ou edição do manifesto as amplia depois.
+Caminhos relativos nas permissões do tool valem a partir do diretório em que o comando é executado. Uma
+atualização (`tsv update --global` ou `tsv add --global` de novo) que pede **mais** do que foi aprovado pergunta
+de novo; pedindo igual ou menos, não. O `tsv` recusa rodar um tool cujos arquivos tenham outro dono, sejam
+graváveis por outros ou tenham o hash alterado. `tsv remove --global <comando|módulo>` apaga o comando; um comando
+já instalado por outro módulo não é sobrescrito. Um tool também roda localmente como uma aplicação (`tsv run`).
 
 Gerenciam os pacotes remotos do projeto que contém o diretório atual ([detalhes](/language/modules#pacotes-remotos)).
 Os comandos usam o `git` do sistema e, sem argumentos válidos, mostram uma linha `usage: ...`.

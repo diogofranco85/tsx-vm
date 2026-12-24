@@ -23,6 +23,7 @@ Tudo o que é específico da toolchain fica dentro de `tsv`.
 |---|---|---|
 | `name` | string | nome do pacote; também o nome pelo qual dependentes o importam (veja [dependências com nome](/language/creating-packages#dependências-com-nome-e-o-default-do-pacote)) |
 | `version` | string | versão do pacote, usada por `tsv publish` |
+| `bin` | string ou objeto | só em `"type": "tool"`: o arquivo de entrada (o comando é o último segmento de `name`) ou `{ "comando": "./main.tsv" }` |
 | `type` | string | tipo do projeto: `application` (padrão quando a chave falta), `library`, `tool` ou `workspace`; veja [tipo do projeto](#tipo-do-projeto) |
 | `description`, `homepage` | string | metadados de publicação |
 | `author` | string ou objeto | `"Nome <email>"` ou `{ "name", "email", "url" }` |
@@ -76,10 +77,14 @@ manifesto, com linha e coluna.
 |---|---|---|
 | `application` (padrão) | `build`, `run`, `dev`, `debug`, `test`, `repl` | `tsv build --lib`, `tsv publish` |
 | `library` | `build --lib`, `publish`, `test`, `repl`, `debug`, `lsp`, `fmt` | `tsv build` sem `--lib`, `tsv run`, `tsv dev` |
+| `tool` | tudo o que a `application` permite, mais `tsv add --global`, que instala o `bin` como comando em `~/.tsv/bin` | `tsv build --lib`, `tsv publish`; exige `bin` |
 
 Vale o manifesto mais próximo do arquivo (a mesma busca de sempre): uma pasta com o próprio
 `tsv.package.json` (como `examples/`) é outro projeto, com o próprio tipo. Arquivos sem manifesto nenhum
 não são restringidos.
+
+Um `tool` é uma aplicação instalável: `{ "name": "dono/mytool", "type": "tool", "bin": { "mytool": "./main.tsv" } }`.
+Veja [ferramentas](/packages/cli#ferramentas-type-tool) para a instalação e a aprovação das permissões.
 
 <Warning>
 Quem já publica uma biblioteca precisa acrescentar `"type": "library"` ao `tsv.package.json`: sem a chave o

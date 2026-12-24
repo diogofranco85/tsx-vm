@@ -150,11 +150,19 @@ func cacheRoot() (string, error) {
 // globalVendor is ~/.tsv/vendor (TSV_HOME overrides ~/.tsv): the copies
 // `tsv add --global` leaves for every project; "" when there is no home.
 func globalVendor() string {
+	if h := tsvHome(); h != "" {
+		return filepath.Join(h, "vendor")
+	}
+	return ""
+}
+
+// tsvHome is ~/.tsv (TSV_HOME overrides it); "" when there is no home.
+func tsvHome() string {
 	if d := os.Getenv("TSV_HOME"); d != "" {
-		return filepath.Join(d, "vendor")
+		return d
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".tsv", "vendor")
+		return filepath.Join(home, ".tsv")
 	}
 	return ""
 }

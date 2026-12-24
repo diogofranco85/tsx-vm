@@ -45,6 +45,9 @@ type Manifest struct {
 	Main        string          `json:"main,omitempty"`
 	// Type is the project type (projecttype.go); empty means application.
 	Type string `json:"type,omitempty"`
+	// Bin is the "bin" of a tool (tool.go): a file, or {command: file}.
+	Bin  json.RawMessage `json:"bin,omitempty"`
+	Bins []ToolBin       `json:"-"`
 	TSV  struct {
 		Dependencies Deps `json:"dependencies,omitempty"`
 		// DevDependencies are used only under test/dev/repl/debug; of a
@@ -329,7 +332,7 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 	if err := decodeJSON(file, src, false, &top); err != nil {
 		return nil, err
 	}
-	if err := rejectUnknownKeys(file, src, top, []string{"name", "version", "description", "homepage", "author", "repository", "main", "type", "tsv"}, "top-level"); err != nil {
+	if err := rejectUnknownKeys(file, src, top, []string{"name", "version", "description", "homepage", "author", "repository", "main", "type", "bin", "tsv"}, "top-level"); err != nil {
 		return nil, err
 	}
 	var sect map[string]json.RawMessage
@@ -346,6 +349,9 @@ func loadManifestWith(path, name string, perms bool) (*Manifest, error) {
 		return nil, err
 	}
 	if err := m.checkType(file, src); err != nil {
+		return nil, err
+	}
+	if err := m.checkBin(file, src); err != nil {
 		return nil, err
 	}
 	if err := m.checkPublishKeys(file, src); err != nil {

@@ -65,12 +65,14 @@ usage:
                                    definition, completion, outline (see docs/tooling/lsp.mdx)
   tsv repl [--allow-...] [--permission-profile=<name>]
                                    an interactive session on one persistent VM (see docs/tooling/repl.mdx)
-  tsv add [--global] <module>[@<version>] ... add (or move) remote packages in tsv.package.json and tsv.sum
-                                   (aliases: install, i; no version = latest tag)
+  tsv add [--global [--yes]] <module>[@<version>] ... add (or move) remote packages in tsv.package.json and tsv.sum
+                                   (aliases: install, i; no version = latest tag); --global of a
+                                   "type": "tool" package installs its command in ~/.tsv/bin
   tsv install [--frozen|--global]  download every dependency, write tsv.sum; --frozen fails if it
                                    would change (alias: i)
-  tsv remove <module> ...          drop dependencies from the manifest and tsv.sum (rm, uninstall, un)
-  tsv update [module ...]          move dependencies to their latest tag (up)
+  tsv remove [--global] <module> ...  drop dependencies from the manifest and tsv.sum (rm, uninstall, un);
+                                   --global: uninstall a tool (by command or module)
+  tsv update [--global] [module ...]  move dependencies to their latest tag (up); --global: installed tools
   tsv prune                        add the packages the code imports, drop the unused, rewrite tsv.sum
   tsv vendor                       copy every dependency into ./vendor (add/install already do)
   tsv why <module>                 print the chain of requirements that needs a module
@@ -80,7 +82,13 @@ usage:
 Source files use the .tsv extension; bytecode uses .tsvc.`
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	var err error
+	if name := filepath.Base(os.Args[0]); name != "tsv" && compiler.IsTool(name) {
+		err = runTool(name, os.Args[1:]) // started through ~/.tsv/bin/<name> (stage 59b)
+	} else {
+		err = run(os.Args[1:])
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		var ce *compiler.Error
 		if errors.As(err, &ce) {

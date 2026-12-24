@@ -2091,3 +2091,15 @@ When the entry is itself matched by `tsv.autoImport` (the LSP analyzes the open 
 | Which manifest | The nearest one (the usual lookup). A folder with its own `tsv.package.json` (an `examples/` folder, say) is its own project with its own type. Dependencies' types are not checked: only the governing manifest. |
 | No manifest | Loose files are not gated at all: `tsv build --lib` and `tsv run` both work (they behave as applications for permissions, but refusing `--lib` there would break the single-file libraries of `examples/`). The gate needs a manifest to read. |
 | Phases | 59a application/library; 59b tool; 59c workspace (below, as they land). |
+
+### Stage 59b: tool (owner decisions 2026-12-24)
+
+| Topic | Decision |
+|---|---|
+| Manifest | `"type": "tool"` needs `"bin"`: a file (the command is the last segment of `name`) or `{"cmd": "./main.tsv"}`; `bin` on any other type is an error; commands are `[a-z0-9._-]`, never `tsv`; entries are `.tsv` files inside the project. A tool also runs locally like an application; `build --lib`/`publish` are refused. |
+| Install | `tsv add --global <module>[@ver]` (or a local directory, `.`): resolved in a scratch project, so the current manifest is not touched; a package that is not a tool takes the old `--global` path. The sources are copied to `~/.tsv/tools/<cmd>/src.tmp`, dependencies installed (production) and the entry built into `<cmd>.tsvc` + `tool.json` (module, version, image SHA-256, approved permissions); the sources are then deleted. |
+| Launcher | `~/.tsv/bin/<cmd>` is a **symlink to the tsv binary**; `main` sees `argv[0]` is an installed tool and runs the image: no shell, no script, no interpolation. A one-time hint (marker `~/.tsv/tools/.path-hint`) when `~/.tsv/bin` is not in PATH. The bin dir and tools dir are refused if writable by others; a launcher that tsv did not make is never overwritten. |
+| Permissions | Shown at install: the manifest's base plus its `default` profile. Approval: `y/N` on a terminal (`/dev/null` is not one), `--yes` otherwise, refusal without both. The run uses the recorded set and nothing else (no flags, no env, no manifest read at run time; the tool's own directory is write-protected). Relative path scopes mean the directory the command runs from. Update asks again only when something is not covered by the recorded grants (a scope covers itself or a whole-class grant; no prefix reasoning, so it may ask more often than needed). |
+| Safety on run | Refuses a tool dir/record/image owned by another user or group/world-writable, or whose image hash differs from the record. The image is verified like any `.tsvc`. |
+| Update/remove | `tsv update --global [--yes] [cmd\|module]` re-resolves latest (skips when the version is the same, always rebuilds a local one); `tsv remove --global <cmd\|module[@ver]>` deletes launcher and tool dir (the shared `~/.tsv/vendor` stays). Same command from another module: error, remove first. |
+| Not done | `tsv list --global`; Windows launchers (symlinks; Unix only); tools from OCI registries (registries carry libraries). |

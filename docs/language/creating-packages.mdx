@@ -372,6 +372,14 @@ Vale tudo que vale para `tsv add` (`tsv.sum`, `tsv vendor`, `peerDependencies`, 
 e a permissão `import`, aqui para o host `ghcr.io`). Pacotes privados baixam com `GITHUB_TOKEN` no ambiente.
 No manifesto do consumidor a versão aparece como `v0.1.0`. Só o `ghcr.io` é aceito para baixar por enquanto.
 
+## Distribuir uma ferramenta de linha de comando
+
+Um programa instalável não é uma biblioteca: use `"type": "tool"` e `"bin"` no `tsv.package.json`
+(`{ "name": "dono/mytool", "type": "tool", "bin": { "mytool": "./main.tsv" }, "tsv": { "permissions": { ... } } }`).
+Quem roda `tsv add --global github.com/dono/mytool` vê as permissões que o manifesto declara, aprova, e ganha o
+comando `mytool` em `~/.tsv/bin`, que roda só com o que foi aprovado. Detalhes em
+[Ferramentas](/packages/cli#ferramentas-type-tool).
+
 ## Checklist
 
 - [ ] repositório em `host/dono/repo`, com `tsv.package.json` e `index.tsv` na raiz

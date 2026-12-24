@@ -42,11 +42,15 @@ func cmdAdd(args []string) error {
 	sec := compiler.SecDeps
 	var mods []string
 	var opt compiler.AddOptions
+	yes := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
 		case a == "--global" || a == "-g":
 			opt.Global = true
+			continue
+		case a == "--yes" || a == "-y":
+			yes = true
 			continue
 		case a == "--no-name":
 			opt.NoName = true
@@ -66,7 +70,7 @@ func cmdAdd(args []string) error {
 			sec = compiler.SecPeer
 		default:
 			if strings.HasPrefix(a, "-") {
-				return errors.New("usage: tsv add [-D|--save-dev|--dev | --peer|--save-peer] [--global] [--name <n> | --no-name] <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3; with --peer the version is an npm range (tsv add --peer github.com/user/repo@\">=1 <3\")")
+				return errors.New("usage: tsv add [-D|--save-dev|--dev | --peer|--save-peer] [--global] [--name <n> | --no-name] [--yes] <module>[@<version>] ...   e.g. tsv add github.com/user/repo@v1.2.3; with --peer the version is an npm range (tsv add --peer github.com/user/repo@\">=1 <3\")")
 			}
 			mods = append(mods, a)
 		}
@@ -83,6 +87,18 @@ func cmdAdd(args []string) error {
 			mod, ver = a, ""
 			if i := strings.LastIndex(a, "@"); i > len("git@") {
 				mod, ver = a[:i], a[i+1:]
+			}
+		}
+		if opt.Global && sec == compiler.SecDeps {
+			plan, err := compiler.PrepareTool(mod, ver)
+			if err != nil {
+				return err
+			}
+			if plan != nil { // a tool: a command in ~/.tsv/bin, the current project is untouched
+				if err := installTool(plan, yes); err != nil {
+					return err
+				}
+				continue
 			}
 		}
 		got, note, err := compiler.AddWith(".", mod, ver, sec, opt)
@@ -102,12 +118,14 @@ func cmdAdd(args []string) error {
 func cmdInstall(args []string) error {
 	args, summary := quietArgs(args)
 	defer summary()
-	frozen, production, global := false, false, false
+	frozen, production, global, yes := false, false, false, false
 	var mods []string
 	for _, a := range args {
 		switch a {
 		case "--global", "-g":
 			global = true
+		case "--yes", "-y":
+			yes = true
 		case "--frozen":
 			frozen = true
 		case "--production", "--omit=dev":
@@ -122,6 +140,9 @@ func cmdInstall(args []string) error {
 		}
 		if global {
 			mods = append([]string{"--global"}, mods...)
+		}
+		if yes {
+			mods = append([]string{"--yes"}, mods...)
 		}
 		return cmdAdd(mods)
 	}
@@ -139,8 +160,11 @@ func cmdInstall(args []string) error {
 }
 
 func cmdRemove(args []string) error {
+	if len(args) > 1 && (args[0] == "--global" || args[0] == "-g") {
+		return removeTools(args[1:])
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: tsv remove <module> ...")
+		return errors.New("usage: tsv remove <module> ...   |   tsv remove --global <command|module> ...")
 	}
 	if err := compiler.Remove(".", args); err != nil {
 		return err
@@ -154,8 +178,20 @@ func cmdRemove(args []string) error {
 func cmdUpdate(args []string) error {
 	args, summary := quietArgs(args)
 	defer summary()
+	if len(args) > 0 && (args[0] == "--global" || args[0] == "-g") {
+		yes := false
+		var names []string
+		for _, a := range args[1:] {
+			if a == "--yes" || a == "-y" {
+				yes = true
+			} else {
+				names = append(names, a)
+			}
+		}
+		return updateTools(names, yes)
+	}
 	if len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: tsv update [<module> ...]")
+		return errors.New("usage: tsv update [<module> ...]   |   tsv update --global [--yes] [<command|module> ...]")
 	}
 	got, err := compiler.UpdateDeps(".", args)
 	if err != nil {
